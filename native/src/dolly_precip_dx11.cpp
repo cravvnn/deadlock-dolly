@@ -1,4 +1,5 @@
 #include "dolly_precip_dx11.hpp"
+#include "dolly_optical_sampler.hpp"
 
 #include "dolly_shader_cache.hpp"
 
@@ -61,6 +62,7 @@ struct PrecipConstants {
     float look_fog[4];
     float look_b[4];
     float quality_info[4];
+    float tile_global_info[4];
 };
 static_assert(sizeof(PrecipConstants) % 16 == 0, "PrecipConstants must be 16-byte aligned");
 
@@ -375,6 +377,7 @@ bool PrecipitationRendererDX11::render(ID3D11DeviceContext* ctx,
     cb.screen_info[1] = static_cast<float>(camera.height);
     cb.screen_info[2] = 1.0f / static_cast<float>(camera.width);
     cb.screen_info[3] = 1.0f / static_cast<float>(camera.height);
+    optical_sampler::tile_global_info(cb.tile_global_info);
     cb.grid_window[0] = mg.origin_x;
     cb.grid_window[1] = mg.origin_y;
     cb.grid_window[2] = 1.0f / (static_cast<float>(mg.width) * mg.cell_units);

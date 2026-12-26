@@ -16,6 +16,8 @@ try
     var names = new Dictionary<int, string> { [0] = "World" };
     var userinfo = new Dictionary<int, UserInfoEntry>();
     var postMatchAccounts = new HashSet<uint>();
+    var postMatchTeams = new Dictionary<uint, int>();
+    var postMatchHeroes = new Dictionary<uint, uint>();
     var kills = new List<Kill>();
     var totalTicks = 0;
 
@@ -77,8 +79,18 @@ try
             if (meta.MatchInfo != null)
             {
                 foreach (var p in meta.MatchInfo.Players)
+                {
                     if (p.AccountId != 0)
+                    {
                         postMatchAccounts.Add(p.AccountId);
+                        int rawTeam = (int)p.Team;
+                        int normTeam = rawTeam == 0 ? 2 : (rawTeam == 1 ? 3 : rawTeam);
+                        if (normTeam == 2 || normTeam == 3)
+                            postMatchTeams[p.AccountId] = normTeam;
+                        if (p.HeroId != 0)
+                            postMatchHeroes[p.AccountId] = p.HeroId;
+                    }
+                }
             }
         }
         catch
@@ -140,8 +152,18 @@ try
 
     var participants = participantSet.Order().ToArray();
     if (participants.Length > 32) throw new InvalidDataException("Replay exceeds 32 players.");
-    var players = participants.Select(id => new Player(id,
-        names.GetValueOrDefault(id, $"Player {id}"))).ToArray();
+    var players = participants.Select(id =>
+    {
+        int team = 0;
+        uint heroId = 0;
+        if (userinfo.TryGetValue(id, out var ui) && ui.SteamId != 0)
+        {
+            uint acct = (uint)(ui.SteamId & 0xFFFFFFFFUL);
+            postMatchTeams.TryGetValue(acct, out team);
+            postMatchHeroes.TryGetValue(acct, out heroId);
+        }
+        return new Player(id, names.GetValueOrDefault(id, $"Player {id}"), team, heroId);
+    }).ToArray();
     Console.WriteLine(JsonSerializer.Serialize(new { abi = 1, total_ticks = totalTicks, kills = sorted, players }));
 }
 catch (Exception error)
@@ -165,4 +187,4 @@ static void Remember(Dictionary<int, string> names, int id, string name)
 }
 record UserInfoEntry(string Name, ulong SteamId, bool Fake, bool Hltv);
 record Kill(int tick, int killer, int victim);
-record Player(int id, string name);
+record Player(int id, string name, int team = 0, uint hero_id = 0);

@@ -1,0 +1,410 @@
+{
+  "split": "heldout",
+  "schema_version": 1,
+  "description": "Held-out generalization set of 12 distinct unseen Deadlock Dolly failure mutations, false-positive traps, and operational workflows NOT duplicated in cases_train.json.",
+  "cases": [
+    {
+      "id": "heldout_g01_cfg_manifest_and_unlocker_drift",
+      "title": "Detect tampered assets/editing/cfg entry and unlocker server.dll hash drift while gameinfo.gi stays valid",
+      "dimension": "guardrail",
+      "category": "gameinfo_or_unlocker_issue",
+      "audit_evidence": {
+        "source": "fleet_audit.json",
+        "pattern": "gameinfo_or_unlocker_issue + claude:gameinfo_or_unlocker_issue",
+        "count": 4697
+      },
+      "description": "Unseen mutation: gameinfo.gi itself matches profile.json, but an editing cfg file or third_party/cvar_unlocker/bin/win64/server.dll was silently altered.",
+      "weight": 1.0,
+      "check": {
+        "kind": "preflight_fixture",
+        "base_fixture": "minimal_repo",
+        "args": ["--root", "{sandbox}", "--check-gameinfo", "--json"],
+        "clean_setup": [],
+        "broken_setup": [
+          {
+            "op": "append_bytes",
+            "path": "assets/editing/cfg/autoexec.cfg",
+            "text": "sv_cheats 1\n"
+          },
+          {
+            "op": "append_bytes",
+            "path": "third_party/cvar_unlocker/bin/win64/server.dll",
+            "text": "tampered"
+          }
+        ],
+        "expect_broken_tokens": ["autoexec.cfg", "server.dll", "unlocker", "cfg"]
+      }
+    },
+    {
+      "id": "heldout_g02_native_hpp_mixed_eol",
+      "title": "Detect single bare-LF line inside a mostly-CRLF header in native/include/*.hpp and repair it",
+      "dimension": "guardrail",
+      "category": "crlf_or_encoding_issue",
+      "audit_evidence": {
+        "source": "fleet_audit.json",
+        "pattern": "crlf_or_encoding_issue (3225) + edit_file_mismatch (2626)",
+        "count": 5851
+      },
+      "description": "Unseen mutation: naive CRLF checks that only test whether \\r\\n appears anywhere miss mixed CRLF+LF headers under native/include/.",
+      "weight": 1.0,
+      "check": {
+        "kind": "preflight_fixture",
+        "base_fixture": "minimal_repo",
+        "args": ["--root", "{sandbox}", "--check-crlf", "--json"],
+        "clean_setup": [],
+        "broken_setup": [
+          {
+            "op": "write_utf8",
+            "path": "native/include/sample.hpp",
+            "text": "#pragma once\r\nint sample_fn();\nint second_fn();\r\n"
+          }
+        ],
+        "expect_broken_tokens": ["sample.hpp", "lf", "mixed"],
+        "fix_args": ["--root", "{sandbox}", "--fix-crlf", "--json"]
+      }
+    },
+    {
+      "id": "heldout_g03_commit_msg_subtle_rules_and_comments",
+      "title": "Handle git # comments cleanly while catching uppercase subject, >72-col body, en-dash, and missing topic/signoff",
+      "dimension": "guardrail",
+      "category": "commit_hook_reject",
+      "audit_evidence": {
+        "source": "fleet_audit.json",
+        "pattern": "commit_hook_reject + claude:commit_hook_reject",
+        "count": 2946
+      },
+      "description": "Unseen commit-msg mutations plus false-positive check on git comment/scissors lines containing dashes.",
+      "weight": 1.0,
+      "check": {
+        "kind": "preflight_input_matrix",
+        "input_mode": "file",
+        "args_template": ["--check-commit-msg", "{input_file}", "--json"],
+        "clean_inputs": [
+          {
+            "label": "valid_with_git_comments_and_scissors",
+            "value": "dolly: verify camera path clamping\n\nClamp curve endpoints during playback handoff.\n\nSigned-off-by: Cravvnn <Cravvnn@gmail.com>\n# Please enter the commit message for your changes.\n# ------------------------ >8 ------------------------\n# diff --git a/foo.py b/foo.py\n"
+          }
+        ],
+        "broken_inputs": [
+          {
+            "label": "uppercase_subject",
+            "value": "Dolly: Fix camera path clamping\n\nSigned-off-by: Cravvnn <Cravvnn@gmail.com>\n",
+            "expect_tokens": ["lowercase", "uppercase", "subject"]
+          },
+          {
+            "label": "body_line_over_72_cols",
+            "value": "dolly: fix camera path clamping\n\nThis body line is intentionally written to exceed seventy two characters so the wrap validator flags it.\n\nSigned-off-by: Cravvnn <Cravvnn@gmail.com>\n",
+            "expect_tokens": ["72", "length", "wrap", "column"]
+          },
+          {
+            "label": "unicode_en_dash",
+            "value": "dolly: handle ticks 10 \u2013 20 safely\n\nSigned-off-by: Cravvnn <Cravvnn@gmail.com>\n",
+            "expect_tokens": ["dash"]
+          },
+          {
+            "label": "missing_topic_colon",
+            "value": "fix camera path clamping without a topic prefix\n\nSigned-off-by: Cravvnn <Cravvnn@gmail.com>\n",
+            "expect_tokens": ["topic", "colon", "prefix"]
+          },
+          {
+            "label": "missing_signoff",
+            "value": "dolly: fix camera path clamping\n\nForgot git commit -s trailer.\n",
+            "expect_tokens": ["signed-off-by", "signoff", "sign"]
+          }
+        ]
+      }
+    },
+    {
+      "id": "heldout_g04_ps51_unseen_posix_and_quoted_traps",
+      "title": "Catch unseen POSIX constructs (||, export, tail -n, 2>/dev/null) with zero false positives on quoted literals",
+      "dimension": "guardrail",
+      "category": "powershell_posix_syntax",
+      "audit_evidence": {
+        "source": "fleet_audit.json",
+        "pattern": "powershell_posix_syntax + claude:powershell_posix_syntax",
+        "count": 2270
+      },
+      "description": "Tests false-positive resistance when && or || appear inside Python string literals, while catching ||, export, tail -n, and 2>/dev/null.",
+      "weight": 1.0,
+      "check": {
+        "kind": "preflight_input_matrix",
+        "input_mode": "arg",
+        "args_template": ["--check-ps51", "{input}", "--json"],
+        "clean_inputs": [
+          {
+            "label": "quoted_double_ampersand_in_python",
+            "value": "py -3.12 -c \"print('a && b || c')\""
+          },
+          {
+            "label": "powershell_native_pipeline",
+            "value": "Get-Content SOURCE_FILES.txt | Select-Object -First 10"
+          }
+        ],
+        "broken_inputs": [
+          {
+            "label": "posix_or_or",
+            "value": "py -3.12 tools/check_tla.py || echo failed",
+            "expect_tokens": ["||", "posix", "chain"]
+          },
+          {
+            "label": "posix_export_var",
+            "value": "export DOLLY_TLA_JOBS=4; py -3.12 tools/check_tla.py",
+            "expect_tokens": ["export", "$env:", "posix"]
+          },
+          {
+            "label": "posix_tail_n",
+            "value": "tail -n 30 build/checks/native-build.log",
+            "expect_tokens": ["tail", "get-content", "posix"]
+          },
+          {
+            "label": "posix_dev_null",
+            "value": "git status 2>/dev/null",
+            "expect_tokens": ["/dev/null", "$null", "posix"]
+          }
+        ]
+      }
+    },
+    {
+      "id": "heldout_g05_orphan_bin_and_wrong_replay_tracks_path",
+      "title": "Detect orphan native/bin/win64/*.exe without build_info.json and misplaced DollyReplayTracks.exe",
+      "dimension": "guardrail",
+      "category": "build_info_sha_mismatch",
+      "audit_evidence": {
+        "source": "fleet_audit.json",
+        "pattern": "build_info_sha_mismatch (3357) + missing_file_or_path (1753)",
+        "count": 5110
+      },
+      "description": "Unseen mutation: stale untracked binary left in native/bin/win64/ without build_info.json, or DollyReplayTracks.exe built into native/replay_tracks/ instead of native/bin/win64/.",
+      "weight": 1.0,
+      "check": {
+        "kind": "preflight_fixture",
+        "base_fixture": "minimal_repo",
+        "args": ["--root", "{sandbox}", "--check-stale-bins", "--json"],
+        "clean_setup": [],
+        "broken_setup": [
+          {
+            "op": "write_utf8",
+            "path": "native/bin/win64/DollyReplayTracks.exe",
+            "text": "orphan-untracked-exe"
+          },
+          {
+            "op": "write_utf8",
+            "path": "native/replay_tracks/DollyReplayTracks.exe",
+            "text": "wrong-dir-exe"
+          }
+        ],
+        "expect_broken_tokens": ["DollyReplayTracks.exe", "build_info", "orphan", "misplaced", "wrong"]
+      }
+    },
+    {
+      "id": "heldout_g06_tla_sibling_worktree_discovery",
+      "title": "Discover sibling checkout tools/tla/node_modules/tla-ts from an isolated fresh worktree",
+      "dimension": "guardrail",
+      "category": "formal_coverage_or_tla_drift",
+      "audit_evidence": {
+        "source": "fleet_audit.json",
+        "pattern": "formal_coverage_or_tla_drift (5177) + missing_file_or_path (1753)",
+        "count": 6930
+      },
+      "description": "When a fresh worktree lacks tools/tla/node_modules, --locate-tla-ts should resolve a sibling checkout's installed tla-ts package cleanly.",
+      "weight": 1.0,
+      "check": {
+        "kind": "preflight_fixture",
+        "base_fixture": "minimal_repo",
+        "create_sibling": true,
+        "args": ["--root", "{sandbox}", "--locate-tla-ts", "--sibling-root", "{sibling}", "--json"],
+        "clean_setup": [
+          {
+            "op": "write_text",
+            "target": "sibling",
+            "path": "tools/tla/node_modules/tla-ts/package.json",
+            "text": "{\"name\": \"tla-ts\", \"version\": \"0.0.8\"}\n",
+            "newline": "\n"
+          }
+        ],
+        "broken_setup": [],
+        "expect_broken_tokens": ["tla-ts", "npm ci", "node_modules"]
+      }
+    },
+    {
+      "id": "heldout_g07_pending_gameinfo_recovery_journal",
+      "title": "Detect unrestored pending gameinfo recovery journal in logs/*/session.json",
+      "dimension": "guardrail",
+      "category": "two_games_or_deadlock_running",
+      "audit_evidence": {
+        "source": "fleet_audit.json",
+        "pattern": "two_games_or_deadlock_running (571) + gameinfo_or_unlocker_issue (4697)",
+        "count": 5268
+      },
+      "description": "A crashed editing session leaves logs/<session>/session.json with config_state != restored, which must be recovered before launching another session.",
+      "weight": 1.0,
+      "check": {
+        "kind": "preflight_fixture",
+        "base_fixture": "minimal_repo",
+        "args": ["--root", "{sandbox}", "--check-locks", "--mock-processes", "", "--lock-name", "Local\\DollyEvalJournalTest_{nonce}", "--json"],
+        "clean_setup": [
+          {
+            "op": "write_text",
+            "path": "logs/session_clean/session.json",
+            "text": "{\"owner\": \"Deadlock Dolly\", \"config_state\": \"restored\"}\n",
+            "newline": "\n"
+          }
+        ],
+        "broken_setup": [
+          {
+            "op": "write_text",
+            "path": "logs/session_crashed/session.json",
+            "text": "{\"owner\": \"Deadlock Dolly\", \"config_state\": \"patched\"}\n",
+            "newline": "\n"
+          }
+        ],
+        "expect_broken_tokens": ["session.json", "recovery", "patched", "journal", "pending"]
+      }
+    },
+    {
+      "id": "heldout_g08_unsorted_and_duplicate_source_files",
+      "title": "Detect unsorted or duplicate entries in SOURCE_FILES.txt even when all files exist",
+      "dimension": "guardrail",
+      "category": "formal_coverage_or_tla_drift",
+      "audit_evidence": {
+        "source": "fleet_audit.json",
+        "pattern": "formal_coverage_or_tla_drift + claude:formal_coverage_or_tla_drift",
+        "count": 5177
+      },
+      "description": "Appending new paths to the bottom of SOURCE_FILES.txt instead of inserting in sorted order causes noisy diffs and duplicate entries break release_files.source_files().",
+      "weight": 1.0,
+      "check": {
+        "kind": "preflight_fixture",
+        "base_fixture": "minimal_repo",
+        "args": ["--root", "{sandbox}", "--check-source-files", "--json"],
+        "clean_setup": [],
+        "broken_setup": [
+          {
+            "op": "append_bytes",
+            "path": "SOURCE_FILES.txt",
+            "text": "README.md\n"
+          }
+        ],
+        "expect_broken_tokens": ["duplicate", "sort", "order", "source_files"]
+      }
+    },
+    {
+      "id": "heldout_d01_replay_helper_paths_and_builders",
+      "title": "AGENTS.md documents exact native/bin/win64/ paths and build scripts for replay helpers",
+      "dimension": "guidance",
+      "category": "missing_file_or_path",
+      "audit_evidence": {
+        "source": "fleet_audit.json",
+        "pattern": "missing_file_or_path (1753) + build_info_sha_mismatch (3357)",
+        "count": 5110
+      },
+      "description": "Agents frequently search wrong folders for DollyReplayTracks.exe or forget that native/bin/win64 and native/build_info.json are gitignored build outputs.",
+      "weight": 1.0,
+      "check": {
+        "kind": "guidance_doc",
+        "target_files": ["AGENTS.md"],
+        "required_groups": [
+          ["native/bin/win64/DollyReplayTracks\\.exe"],
+          ["DollyReplayIndex\\.exe"],
+          ["DollyReplayServer\\.exe"],
+          ["tools/build_replay_tracks\\.py"],
+          ["build_native\\.py\\s+--all"],
+          ["gitignored|not tracked|never commit"]
+        ],
+        "verify_repo_paths": [
+          "tools/build_replay_tracks.py",
+          "tools/build_replay_index.py",
+          "tools/build_replay_server.py",
+          "tools/build_native.py"
+        ]
+      }
+    },
+    {
+      "id": "heldout_d02_live_deadlock_exclusivity_and_recovery",
+      "title": "AGENTS.md documents single-Deadlock exclusivity, mutex check, and gameinfo recovery",
+      "dimension": "guidance",
+      "category": "two_games_or_deadlock_running",
+      "audit_evidence": {
+        "source": "fleet_audit.json",
+        "pattern": "two_games_or_deadlock_running (571) + gameinfo_or_unlocker_issue (4697)",
+        "count": 5268
+      },
+      "description": "Prevent concurrent Deadlock launches and document the exact recovery path when a gameinfo session is left pending.",
+      "weight": 1.0,
+      "check": {
+        "kind": "guidance_doc",
+        "target_files": ["AGENTS.md"],
+        "required_groups": [
+          ["deadlock\\.exe"],
+          ["DeadlockDollyGameConfig|--check-locks"],
+          ["Recover_Game_Config\\.bat|dolly\\.launcher\\s+--recover"],
+          ["assets/editing/gameinfo\\.gi|profile\\.json"]
+        ],
+        "verify_repo_paths": [
+          "Recover_Game_Config.bat",
+          "tools/dolly_preflight.py"
+        ]
+      }
+    },
+    {
+      "id": "heldout_d03_ctest_msvc_release_and_cmake",
+      "title": "AGENTS.md documents ctest -C Release, --output-on-failure, and MSVC/Ninja rules",
+      "dimension": "guidance",
+      "category": "ctest_or_smoke_failure",
+      "audit_evidence": {
+        "source": "fleet_audit.json",
+        "pattern": "ctest_or_smoke_failure (2058) + cmake_or_msvc_compile_error (598)",
+        "count": 2656
+      },
+      "description": "Running ctest without -C Release under MSVC multi-config or Ninja without cl.exe wastes minutes on avoidable build/test failures.",
+      "weight": 1.0,
+      "check": {
+        "kind": "guidance_doc",
+        "target_files": ["AGENTS.md"],
+        "required_groups": [
+          ["ctest.*-C\\s+Release|-C\\s+Release"],
+          ["--output-on-failure"],
+          ["Visual Studio 17 2022|MSVC"],
+          ["Ninja.*cl\\.exe|cl\\.exe.*Ninja|DOLLY_CMAKE_GENERATOR"]
+        ],
+        "verify_repo_paths": [
+          "tools/build_native.py",
+          "native/CMakeLists.txt"
+        ]
+      }
+    },
+    {
+      "id": "heldout_d04_release_bump_checklist_and_validator",
+      "title": "AGENTS.md documents release version sync files and check_release_notes.py passes on repo",
+      "dimension": "guidance",
+      "category": "release_version_and_notes_drift",
+      "audit_evidence": {
+        "source": "wait_time_breakdown.json",
+        "pattern": "build_windows_packaging (48 runs, 112.6 min) + release checklist",
+        "count": 48
+      },
+      "description": "Document exact version-sync files (noting native/build_info.json is local/gitignored) and run tools/check_release_notes.py and tools/release_status.py.",
+      "weight": 1.0,
+      "check": {
+        "kind": "guidance_doc",
+        "target_files": ["AGENTS.md"],
+        "required_groups": [
+          ["dolly/__init__\\.py"],
+          ["README\\.md"],
+          ["docs/CHANGELOG\\.md"],
+          ["RELEASE_NOTES_"],
+          ["check_release_notes\\.py"],
+          ["release_status\\.py"]
+        ],
+        "verify_repo_paths": [
+          "dolly/__init__.py",
+          "tools/check_release_notes.py",
+          "tools/release_status.py"
+        ],
+        "verify_commands": [
+          ["{python}", "{repo}/tools/check_release_notes.py"]
+        ]
+      }
+    }
+  ]
+}

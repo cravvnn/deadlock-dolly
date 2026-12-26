@@ -1245,6 +1245,28 @@ void editor_set_demo_workspace_snapshot_for_test(
     std::shared_ptr<const demo_workspace_wire::Snapshot> snapshot) noexcept {
     demo_workspace_stub = std::move(snapshot);
 }
+killfeed_wire::Config killfeed_config_stub{};
+killfeed_wire::Config editor_killfeed_config() noexcept {
+    return killfeed_config_stub;
+}
+void editor_set_killfeed_config_for_test(const killfeed_wire::Config* cfg) noexcept {
+    killfeed_config_stub = cfg ? *cfg : killfeed_wire::Config{};
+}
+render_queue_wire::Snapshot render_queue_stub{};
+render_queue_wire::Snapshot editor_render_queue_snapshot() noexcept {
+    return render_queue_stub;
+}
+void editor_set_render_queue_snapshot_for_test(const render_queue_wire::Snapshot* snap) noexcept {
+    render_queue_stub = snap ? *snap : render_queue_wire::Snapshot{};
+}
+std::shared_ptr<const custom_mesh_wire::Config> custom_mesh_stub;
+std::shared_ptr<const custom_mesh_wire::Config> editor_custom_mesh_snapshot() noexcept {
+    return custom_mesh_stub;
+}
+void editor_set_custom_mesh_snapshot_for_test(
+    std::shared_ptr<const custom_mesh_wire::Config> snap) noexcept {
+    custom_mesh_stub = std::move(snap);
+}
 EditorBinding editor_replay_key(ReplayKey key) noexcept {
     const unsigned index = unsigned(key);
     if (index >= kReplayKeyCount)
@@ -1432,6 +1454,13 @@ void set_ik_drag_override(std::uint32_t uid, rig::Limb limb, const float target[
         ik_override_target[axis] = target[axis];
     ik_override_roll = roll;
 }
+void set_ik_pole_drag_override(std::uint32_t uid, rig::Limb limb, const float pole[3]) noexcept {
+    ik_override_uid = uid;
+    ik_override_limb = int(limb);
+    ++ik_override_sets;
+    for (int axis = 0; axis < 3; ++axis)
+        ik_override_target[axis] = pole[axis];
+}
 // Viewport modal pelvis move (G on the pelvis bone): observable like the limb.
 std::uint32_t ik_pelvis_override_sets = 0;
 float ik_pelvis_override_z = 0.0f;
@@ -1445,6 +1474,16 @@ void clear_ik_drag_override() noexcept {
     ik_override_uid = 0;
     ik_override_limb = -1;
     ++ik_override_clears;
+}
+std::uint32_t face_override_uid = 0, face_override_sets = 0, face_override_clears = 0;
+void set_face_drag_override(std::uint32_t uid,
+                            const std::array<std::int8_t, rig::kDetailCount>&) noexcept {
+    face_override_uid = uid;
+    ++face_override_sets;
+}
+void clear_face_drag_override() noexcept {
+    face_override_uid = 0;
+    ++face_override_clears;
 }
 // Live skeleton of a spawned character (none unless a test sets it).
 SceneSandboxRuntimeStatus status() noexcept { return {}; }

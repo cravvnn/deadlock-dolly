@@ -397,8 +397,10 @@ static void stage_ui_captures(const char* output) {
             "Stage UI: the Record button still reads Record POV on a stage");
     require(sent(activate(4, "Record video"), dolly::EditorAction::StartVideo),
             "Stage UI: Record video stopped working on a stage");
-    require(sent(activate(4, "Screenshot (hero + plate)"), dolly::EditorAction::TakeScreenshot),
-            "Stage UI: Screenshot (hero + plate) stopped working on a stage");
+    require(sent(activate(4, "Hero + plate"), dolly::EditorAction::TakeScreenshot),
+            "Stage UI: Hero + plate stopped working on a stage");
+    require(sent(activate(4, "Screenshot"), dolly::EditorAction::TakeScreenshot),
+            "Stage UI: Screenshot stopped working on a stage");
     // A Blender export running on a stage keeps its Cancel live outside busy dimming.
     snapshot.busy = snapshot.blender_exporting = true;
     settle(4);

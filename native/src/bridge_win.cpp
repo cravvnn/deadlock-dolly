@@ -23,6 +23,8 @@
 #include <vector>
 #include "MinHook.h"
 #include "dolly_follow_anchor.hpp"
+#include "dolly_light_mount.hpp"
+#include "dolly_optical_sampler.hpp"
 #include "dolly_capabilities.hpp"
 #include "dolly_runtime_generated.hpp"
 #include "dolly_optional_hooks.hpp"
@@ -1478,8 +1480,11 @@ static void publish_weather_clock(const DemoState& demo, const confetti::Camera&
     std::uint32_t slots[kEditorRosterPlayers];
     std::uint32_t count = 0;
     const auto w2c_heroes = editor_wave2_camera();
+    const auto sb_heroes = editor_scene_sandbox_snapshot();
+    const bool need_light_mount_heroes =
+        sb_heroes && light_mount::has_dynamic_mounts(*sb_heroes);
     if (weather_runtime::wants_heroes() || weather_runtime::hero_pick_active() ||
-        (w2c_heroes && w2c_heroes->collision_guard())) {
+        need_light_mount_heroes || (w2c_heroes && w2c_heroes->collision_guard())) {
         if (const auto nodes = std::atomic_load(&gHeroNodes)) {
             for (std::uint32_t i = 0; i < nodes->count; ++i) {
                 const auto& hero = nodes->heroes[i];
@@ -2190,9 +2195,41 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             }
         }
     };
+    // C2-1/C2-2: Thin-lens optical aperture origin shift + conservative FOV overscan.
+    // Shared across Manual (paused Replay/Stage), Play/Hold, and Release spectator views
+    // without mutating authored manual_pose.
+    const auto apply_optical_camera_offset = [](float xyz[3], const float angles[3],
+                                                double& fov_live, double aspect_live) noexcept -> bool {
+        const auto opt_cfg = optical_sampler::current_config();
+        if (!opt_cfg.active())
+            return false;
+        const float asp = aspect_live > 0.1 ? float(aspect_live) : (16.0f / 9.0f);
+        optical_sampler::set_runtime_sample(opt_cfg.sample_index, float(fov_live), asp);
+        const auto opt = optical_sampler::active_frame_params();
+        bool modified = false;
+        if (std::abs(opt.origin_right_shift) > 1e-6f ||
+            std::abs(opt.origin_up_shift) > 1e-6f) {
+            constexpr float kRad = 0.017453292519943295f;
+            const float sp = std::sin(angles[0] * kRad), cp = std::cos(angles[0] * kRad);
+            const float sy = std::sin(angles[1] * kRad), cy = std::cos(angles[1] * kRad);
+            const float sr = std::sin(angles[2] * kRad), cr = std::cos(angles[2] * kRad);
+            const float right[3] = {-sr * sp * cy + cr * sy, -sr * sp * sy - cr * cy,
+                                    -sr * cp};
+            const float up[3] = {cr * sp * cy + sr * sy, cr * sp * sy - sr * cy, cr * cp};
+            for (int i = 0; i < 3; ++i)
+                xyz[i] += right[i] * opt.origin_right_shift + up[i] * opt.origin_up_shift;
+            modified = true;
+        }
+        if (opt.fov_overscan > 1.0001f) {
+            fov_live = std::clamp(fov_live * double(opt.fov_overscan), 5.0, 170.0);
+            modified = true;
+        }
+        return modified;
+    };
     // In Game Follow mode (stock hero rig / PlayerView), the game owns pose
     // and movement offsets; apply an optional FOV override cleanly on view + 0x498
-    // before projection matrices are built.
+    // before projection matrices are built, and optionally run Follow-only
+    // Projectile Follow (C3-4) when armed in DLYKFD01.
     const auto apply_follow_fov_override = [&]() noexcept -> float {
         float effective_fov = original_fov;
         if (!stage_session && view_ok && !(flags & 2) && width > 0 && height > 0 &&
@@ -2206,6 +2243,187 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             }
         }
         return effective_fov;
+    };
+    const auto apply_follow_projectile_override = [&]() noexcept {
+        struct ProjectileTracker {
+            bool active = false;
+            bool returning = false;
+            bool holding = false;
+            attach_runtime::SceneEntity ent{};
+            float last_origin[3]{};
+            float velocity[3]{};
+            float hold_pos[3]{};
+            float hold_ang[3]{};
+            float return_elapsed = 0.0f;
+            float hold_elapsed = 0.0f;
+            int rescan_cooldown = 0;
+            void reset() noexcept {
+                active = false;
+                returning = false;
+                holding = false;
+                return_elapsed = 0.0f;
+                hold_elapsed = 0.0f;
+                rescan_cooldown = 0;
+            }
+        };
+        static ProjectileTracker tracker;
+        const auto ed = editor_snapshot();
+        const auto kf = editor_killfeed_config();
+        const bool base_ok = !stage_session && view_ok && !(flags & 2) && width > 0 && height > 0 &&
+                             demo_ok && !demo.seeking && ed.follow_active &&
+                             kf.projectile_follow() && gCameraCache.basis != nullptr &&
+                             gClient != 0;
+        if (!base_ok) {
+            tracker.reset();
+            return;
+        }
+        // Preserve a held impact frame while paused so users can inspect/screenshot impacts.
+        if (!demo.playing) {
+            if (tracker.holding) {
+                camera_view::apply(gCameraCache, view, tracker.hold_pos, tracker.hold_ang);
+                for (int i = 0; i < 3; ++i) {
+                    status.applied_pose[i] = tracker.hold_pos[i];
+                    status.applied_pose[i + 3] = tracker.hold_ang[i];
+                }
+            }
+            return;
+        }
+        EditorAttachConfig attach_cfg{};
+        if (!editor_attach_config(attach_cfg))
+            return;
+        const auto offsets = attach_runtime::offsets_from(attach_cfg);
+        const float dt = float(std::clamp(real_delta, 1.0 / 240.0, 0.1));
+        constexpr float kRadToDeg = 180.0f / 3.14159265358979323846f;
+        auto compute_cam_from_proj = [&](const float origin[3], const float vel[3],
+                                         float out_pos[3], float out_ang[3]) noexcept {
+            const float horiz = std::hypot(vel[0], vel[1]);
+            const float speed = std::hypot(horiz, vel[2]);
+            float fwd[3]{1.0f, 0.0f, 0.0f};
+            if (speed > 20.0f) {
+                fwd[0] = vel[0] / speed;
+                fwd[1] = vel[1] / speed;
+                fwd[2] = vel[2] / speed;
+                out_ang[0] = std::clamp(std::atan2(-vel[2], horiz) * kRadToDeg, -70.0f, 70.0f);
+                out_ang[1] = std::atan2(vel[1], vel[0]) * kRadToDeg;
+                out_ang[2] = 0.0f;
+            } else {
+                const float yaw_r = original_angles[1] * (3.14159265358979323846f / 180.0f);
+                fwd[0] = std::cos(yaw_r);
+                fwd[1] = std::sin(yaw_r);
+                fwd[2] = 0.0f;
+                out_ang[0] = std::clamp(original_angles[0], -70.0f, 70.0f);
+                out_ang[1] = original_angles[1];
+                out_ang[2] = 0.0f;
+            }
+            out_pos[0] = origin[0] - fwd[0] * kf.proj_behind;
+            out_pos[1] = origin[1] - fwd[1] * kf.proj_behind;
+            out_pos[2] = origin[2] - fwd[2] * kf.proj_behind + kf.proj_height;
+        };
+
+        if (tracker.active) {
+            float origin[3]{}, ang[3]{};
+            if (attach_runtime::sample_projectile_entity(offsets, tracker.ent, origin, ang)) {
+                const float raw_v[3]{(origin[0] - tracker.last_origin[0]) / dt,
+                                     (origin[1] - tracker.last_origin[1]) / dt,
+                                     (origin[2] - tracker.last_origin[2]) / dt};
+                const float alpha = 1.0f - std::exp(-dt / 0.05f);
+                for (int i = 0; i < 3; ++i) {
+                    tracker.velocity[i] += (raw_v[i] - tracker.velocity[i]) * alpha;
+                    tracker.last_origin[i] = origin[i];
+                }
+                compute_cam_from_proj(origin, tracker.velocity, tracker.hold_pos, tracker.hold_ang);
+                camera_view::apply(gCameraCache, view, tracker.hold_pos, tracker.hold_ang);
+                for (int i = 0; i < 3; ++i) {
+                    status.applied_pose[i] = tracker.hold_pos[i];
+                    status.applied_pose[i + 3] = tracker.hold_ang[i];
+                }
+                return;
+            }
+            // Projectile detonated or despawned: hand off smoothly per mode.
+            tracker.active = false;
+            tracker.hold_elapsed = 0.0f;
+            tracker.return_elapsed = 0.0f;
+            if (kf.projectile_return_hero()) {
+                tracker.returning = true;
+                tracker.holding = false;
+            } else {
+                tracker.holding = true;
+                tracker.returning = false;
+            }
+        }
+
+        // Scan for a newly launched projectile when idle (do not abandon Hold impact).
+        const bool can_scan = !tracker.returning && !tracker.holding &&
+                              tracker.rescan_cooldown <= 0;
+        if (can_scan) {
+            tracker.rescan_cooldown = 4;
+            std::uintptr_t entity_system = 0;
+            if (attach_runtime::locate_entity_system(reinterpret_cast<HMODULE>(gClient),
+                                                     entity_system)) {
+                std::vector<attach_runtime::SceneEntity> projs;
+                if (attach_runtime::walk_projectile_entities(entity_system, offsets, projs, 64)) {
+                    const attach_runtime::SceneEntity* best = nullptr;
+                    float best_d2 = 1e18f;
+                    for (const auto& p : projs) {
+                        if (kf.proj_target != 0 && p.entity_index == kf.proj_target) {
+                            best = &p;
+                            break;
+                        }
+                        if (kf.proj_target == 0) {
+                            const float dx = p.origin[0] - original_xyz[0];
+                            const float dy = p.origin[1] - original_xyz[1];
+                            const float dz = p.origin[2] - original_xyz[2];
+                            const float d2 = dx * dx + dy * dy + dz * dz;
+                            if (d2 < 650.0f * 650.0f && d2 < best_d2) {
+                                best_d2 = d2;
+                                best = &p;
+                            }
+                        }
+                    }
+                    if (best) {
+                        tracker.ent = *best;
+                        for (int i = 0; i < 3; ++i) {
+                            tracker.last_origin[i] = best->origin[i];
+                            tracker.velocity[i] = 0.0f;
+                        }
+                        const float pitch_r = best->angles[0] * (3.14159265358979323846f / 180.0f);
+                        const float yaw_r = best->angles[1] * (3.14159265358979323846f / 180.0f);
+                        tracker.velocity[0] = std::cos(pitch_r) * std::cos(yaw_r) * 600.0f;
+                        tracker.velocity[1] = std::cos(pitch_r) * std::sin(yaw_r) * 600.0f;
+                        tracker.velocity[2] = -std::sin(pitch_r) * 600.0f;
+                        tracker.active = true;
+                        tracker.holding = false;
+                        tracker.returning = false;
+                        compute_cam_from_proj(best->origin, tracker.velocity, tracker.hold_pos,
+                                              tracker.hold_ang);
+                        camera_view::apply(gCameraCache, view, tracker.hold_pos, tracker.hold_ang);
+                        return;
+                    }
+                }
+            }
+        } else if (tracker.rescan_cooldown > 0) {
+            --tracker.rescan_cooldown;
+        }
+
+        if (tracker.holding) {
+            tracker.hold_elapsed += dt;
+            camera_view::apply(gCameraCache, view, tracker.hold_pos, tracker.hold_ang);
+        } else if (tracker.returning) {
+            tracker.return_elapsed += dt;
+            const float dur = std::max(0.05f, kf.proj_return_s);
+            const float u = std::clamp(tracker.return_elapsed / dur, 0.0f, 1.0f);
+            const float t = u * u * (3.0f - 2.0f * u);
+            float pos[3]{}, ang[3]{};
+            for (int i = 0; i < 3; ++i) {
+                pos[i] = tracker.hold_pos[i] + (original_xyz[i] - tracker.hold_pos[i]) * t;
+                const float delta =
+                    float(std::remainder(double(original_angles[i] - tracker.hold_ang[i]), 360.0));
+                ang[i] = tracker.hold_ang[i] + delta * t;
+            }
+            camera_view::apply(gCameraCache, view, pos, ang);
+            if (u >= 1.0f)
+                tracker.returning = false;
+        }
     };
     // With the game's replay UI (F9) or Stage hero view in charge, the classic
     // particles follow its camera.
@@ -2229,6 +2447,7 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     };
     if (!command) {
         (void)apply_follow_fov_override();
+        apply_follow_projectile_override();
         keep_particles = game_ui_particles();
         if (!keep_particles)
             confetti::disable();
@@ -2304,6 +2523,21 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
                           confetti_intensity, confetti_preset};
     if (c.mode == std::uint32_t(Mode::Release)) {
         (void)apply_follow_fov_override();
+        apply_follow_projectile_override();
+        if (view_ok && gCameraCache.basis && !(flags & 2) &&
+            optical_sampler::current_config().active()) {
+            float opt_xyz[3] = {original_xyz[0], original_xyz[1], original_xyz[2]};
+            const float opt_ang[3] = {original_angles[0], original_angles[1], original_angles[2]};
+            double opt_fov = original_fov > 1.0 ? double(original_fov) : 90.0;
+            const double opt_asp = original_aspect > 0.1 ? double(original_aspect) : (16.0 / 9.0);
+            if (apply_optical_camera_offset(opt_xyz, opt_ang, opt_fov, opt_asp)) {
+                camera_view::apply(gCameraCache, view, opt_xyz, opt_ang);
+                if (std::abs(opt_fov - double(original_fov)) > 1e-4) {
+                    const float value = float(opt_fov);
+                    std::memcpy(reinterpret_cast<void*>(view + 0x498), &value, 4);
+                }
+            }
+        }
         keep_particles = game_ui_particles();
         finish(State::Stopped, 0, "Native camera released; the game owns the view.");
         return;
@@ -2818,12 +3052,21 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             }
             camera_pip::publish_rendered_fov(pip_fov);
         } else {
+            double applied_fov_manual = fov;
+            const double asp_manual = (c.flags & kAspect) && manual_pose[6] > 0.1
+                                          ? manual_pose[6]
+                                          : (original_aspect > 0.1 ? double(original_aspect)
+                                                                   : (16.0 / 9.0));
+            apply_optical_camera_offset(xyz, angles, applied_fov_manual, asp_manual);
             camera_view::apply(gCameraCache, view, xyz, angles);
             if (c.flags & kAspect) {
-                float value = float(fov), aspect = float(manual_pose[6]);
+                float value = float(applied_fov_manual), aspect = float(manual_pose[6]);
                 std::memcpy(reinterpret_cast<void*>(view + 0x498), &value, 4);
                 std::memcpy(reinterpret_cast<void*>(view + gCameraCache.view_layout.aspect),
                             &aspect, 4);
+            } else if (std::abs(applied_fov_manual - fov) > 1e-4) {
+                float value = float(applied_fov_manual);
+                std::memcpy(reinterpret_cast<void*>(view + 0x498), &value, 4);
             }
         }
         camera_pip::note_view(pip_frame, pip_target.burst_id);
@@ -2934,6 +3177,7 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     }
     if (c.flags & kGamePov) {
         const float pov_fov = apply_follow_fov_override();
+        apply_follow_projectile_override();
         confetti::Camera camera{{original_xyz[0], original_xyz[1], original_xyz[2]},
                                 {original_angles[0], original_angles[1], original_angles[2]},
                                 pov_fov};
@@ -3186,10 +3430,19 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         xyz[i] = float(applied[i]);
         angles[i] = float(std::remainder(applied[i + 3], 360.0));
     }
+    // C2-1/C2-2: Thin-lens optical aperture origin shift + conservative FOV overscan.
+    double applied_fov_live = fov;
+    {
+        const double asp_live = (c.flags & kAspect) && applied[6] > 0.1
+                                    ? applied[6]
+                                    : (original_aspect > 0.1 ? double(original_aspect)
+                                                             : (16.0 / 9.0));
+        apply_optical_camera_offset(xyz, angles, applied_fov_live, asp_live);
+    }
     // The verified callback owns this live main-view object at this point.
     camera_view::apply(gCameraCache, view, xyz, angles);
     if (c.flags & kAspect) {
-        float value = float(fov), aspect = float(applied[6]);
+        float value = float(applied_fov_live), aspect = float(applied[6]);
         std::memcpy(reinterpret_cast<void*>(view + 0x498), &value, 4);
         std::memcpy(reinterpret_cast<void*>(view + gCameraCache.view_layout.aspect), &aspect, 4);
     }

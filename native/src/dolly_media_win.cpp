@@ -10,6 +10,8 @@
 #include "dolly_media.hpp"
 #include "dolly_editor.hpp"
 #include "dolly_hdr_tap.hpp"
+#include "dolly_optical_sampler.hpp"
+#include "dolly_optical_still_wire.hpp"
 #include "dolly_player_capture.hpp"
 #include "dolly_video.hpp"
 #include "dolly_reshade.hpp"
@@ -26,7 +28,7 @@ HANDLE mapping = nullptr;
 unsigned char* memory = nullptr;
 std::wstring mapping_name;
 ULONGLONG next_open = 0, next_status = 0;
-std::uint32_t accepted = 0, publication = 0, command_error = 0;
+std::uint32_t accepted = 0, publication = 0, command_error = 0, optical_accepted = 0;
 wchar_t command_message[384]{};
 constexpr unsigned kUiSilenceWindowMs = 250;
 bool video_active() noexcept {
@@ -247,6 +249,25 @@ void consume() noexcept {
         break;
     }
 }
+void consume_optical_still() noexcept {
+    if (!memory)
+        return;
+    const std::size_t off = optical_still_wire::kOffset;
+    const auto first = sequence(off + 8);
+    if ((first & 1u) != 0u || first == 0u || first == optical_accepted)
+        return;
+    optical_still_wire::Wire w{};
+    std::memcpy(&w, memory + off, sizeof(w));
+    MemoryBarrier();
+    if (first != sequence(off + 8))
+        return;
+    optical_accepted = first;
+    if (auto cfg = optical_still_wire::decode(w))
+        optical_sampler::publish_config(*cfg);
+    else
+        optical_sampler::clear_config();
+}
+
 void publish() noexcept {
     const auto video_state = video::status();
     const auto reshade = reshade_status();
@@ -316,6 +337,9 @@ void publish() noexcept {
     aov_status.reserved[0] = crypto_ids;
     aov_status.reserved[1] = crypto_overflow ? 1u : 0u;
     aov_status.reserved[2] = video::shutter_linear_active() ? 1u : 0u;
+    const auto opt_patched = optical_sampler::patched_cbv_count();
+    aov_status.reserved[3] =
+        static_cast<std::uint32_t>(opt_patched > 0xFFFFFFFFull ? 0xFFFFFFFFull : opt_patched);
     wchar_t aov_msg[192]{};
     MultiByteToWideChar(CP_UTF8, 0, tap.message, -1, aov_msg, 191);
     copy_text(aov_status.status_message, aov_msg);
@@ -347,6 +371,8 @@ void media_worker_tick(const wchar_t* session_name, bool connected) noexcept {
             disconnected_since.store(0, std::memory_order_release);
             session_seen.store(0, std::memory_order_release);
             hdr_tap::set_probe_armed(false, 0, true);
+            optical_sampler::clear_config();
+            optical_accepted = 0;
             video::stop(false);
             sound_capture_stop();
             reshade_set_enabled(false);
@@ -363,6 +389,8 @@ void media_worker_tick(const wchar_t* session_name, bool connected) noexcept {
             disconnected_since.store(0, std::memory_order_release);
             session_seen.store(0, std::memory_order_release);
             hdr_tap::set_probe_armed(false, 0, true);
+            optical_sampler::clear_config();
+            optical_accepted = 0;
             video::stop(false);
             sound_capture_stop();
             reshade_set_enabled(false);
@@ -391,6 +419,7 @@ void media_worker_tick(const wchar_t* session_name, bool connected) noexcept {
         }
         const auto previous = accepted;
         consume();
+        consume_optical_still();
         sound_capture_worker_tick();
         if (previous != accepted || now >= next_status) {
             next_status = now + 50;
@@ -399,6 +428,8 @@ void media_worker_tick(const wchar_t* session_name, bool connected) noexcept {
     } catch (...) {
         session_seen.store(0, std::memory_order_release);
         hdr_tap::set_probe_armed(false, 0, true);
+        optical_sampler::clear_config();
+        optical_accepted = 0;
         video::stop(false);
         sound_capture_stop();
         reshade_set_enabled(false);

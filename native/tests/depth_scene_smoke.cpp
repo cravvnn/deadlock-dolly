@@ -576,9 +576,96 @@ void check(D3D_DRIVER_TYPE driver) {
     require(t.tracker->consume(t.context.p).result == SceneResult::untracked_commands,
             "Prior session command metadata reused");
 }
+void bench_scene_tracker(D3D_DRIVER_TYPE driver) {
+    Test t(driver);
+    const char* scene_name = "scratchrendertarget_1118301577_17x3_17_1.vtex";
+    Surface scene(t.device.p, scene_name), shadow(t.device.p, "shadow_atlas_depth"),
+        ui(t.device.p, "ui_depth");
+    Com<ID3D11Buffer> cb_alt;
+    D3D11_BUFFER_DESC cbd{};
+    cbd.ByteWidth = 480;
+    cbd.Usage = D3D11_USAGE_DEFAULT;
+    cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    require(SUCCEEDED(t.device.p->CreateBuffer(&cbd, nullptr, &cb_alt.p)), "Create alt CB");
+
+    constexpr int kFrames = 10;
+    constexpr int kSceneDraws = 3500;
+    constexpr int kRejectedDraws = 1500;
+    t.calibration(7.0f);
+
+    // 1. Active SceneTracker: 3500 scene draws (alternating CB layout) + 1500 rejected draws
+    auto t0 = std::chrono::steady_clock::now();
+    for (int f = 0; f < kFrames; ++f) {
+        t.bind(t.context.p, scene.view.p, 0);
+        t.context.p->ClearDepthStencilView(scene.view.p, D3D11_CLEAR_DEPTH, 0.0f, 0);
+        ID3D11Buffer* pair_a[2] = {t.cb.p, cb_alt.p};
+        ID3D11Buffer* pair_b[2] = {cb_alt.p, t.cb.p};
+        t.context.p->VSSetConstantBuffers(0, 2, pair_a);
+        for (int i = 0; i < kSceneDraws; ++i) {
+            if ((i & 31) == 16)
+                t.context.p->VSSetConstantBuffers(0, 2, pair_b);
+            else if ((i & 31) == 0)
+                t.context.p->VSSetConstantBuffers(0, 2, pair_a);
+            t.context.p->Draw(3, 0);
+        }
+        t.bind(t.context.p, shadow.view.p, 0);
+        for (int i = 0; i < kRejectedDraws; ++i)
+            t.context.p->Draw(3, 0);
+        auto res = t.tracker->consume(t.context.p);
+        require(res.result == SceneResult::ready, "bench scene consume not ready");
+    }
+    auto t1 = std::chrono::steady_clock::now();
+    const double active_ms =
+        std::chrono::duration<double, std::milli>(t1 - t0).count() / kFrames;
+
+    // 2. Idle hook path (tracker == nullptr): 5000 draws/frame
+    set_scene_tracker(nullptr);
+    auto t2 = std::chrono::steady_clock::now();
+    for (int f = 0; f < kFrames; ++f) {
+        t.bind(t.context.p, scene.view.p, 0);
+        for (int i = 0; i < kSceneDraws + kRejectedDraws; ++i)
+            t.context.p->Draw(3, 0);
+    }
+    auto t3 = std::chrono::steady_clock::now();
+    const double idle_ms =
+        std::chrono::duration<double, std::milli>(t3 - t2).count() / kFrames;
+
+    // 3. Multi-deferred-context batch (4 deferred contexts x 875 draws/frame)
+    set_scene_tracker(t.tracker);
+    std::array<Com<ID3D11DeviceContext>, 4> defs;
+    for (auto& d : defs)
+        require(SUCCEEDED(t.device.p->CreateDeferredContext(0, &d.p)), "CreateDeferredContext");
+    auto t4 = std::chrono::steady_clock::now();
+    for (int f = 0; f < kFrames; ++f) {
+        for (int c = 0; c < 4; ++c) {
+            t.bind(defs[c].p, scene.view.p, 0);
+            for (int i = 0; i < 875; ++i)
+                defs[c].p->Draw(3, 0);
+            Com<ID3D11CommandList> cl;
+            require(SUCCEEDED(defs[c].p->FinishCommandList(FALSE, &cl.p)), "Finish");
+            t.context.p->ExecuteCommandList(cl.p, TRUE);
+        }
+        auto res = t.tracker->consume(t.context.p);
+        require(res.result == SceneResult::ready, "bench deferred consume not ready");
+    }
+    auto t5 = std::chrono::steady_clock::now();
+    const double deferred_ms =
+        std::chrono::duration<double, std::milli>(t5 - t4).count() / kFrames;
+
+    std::printf("BENCH_SCENE_TRACKER driver=%s active_ms=%.3f idle_ms=%.3f deferred4_ms=%.3f\n",
+                driver == D3D_DRIVER_TYPE_HARDWARE ? "HW" : "WARP", active_ms, idle_ms,
+                deferred_ms);
 }
-int main(int argc, char**) {
+}
+int main(int argc, char** argv) {
     try {
+        if (argc > 1 && std::strcmp(argv[1], "--bench") == 0) {
+            const D3D_DRIVER_TYPE drv = (argc > 2 && std::strcmp(argv[2], "hw") == 0)
+                                            ? D3D_DRIVER_TYPE_HARDWARE
+                                            : D3D_DRIVER_TYPE_WARP;
+            bench_scene_tracker(drv);
+            return 0;
+        }
         check_early_shader_metadata(argc > 1 ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP);
         check(argc > 1 ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP);
         std::puts(

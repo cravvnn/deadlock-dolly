@@ -537,6 +537,22 @@ void set_status(const char* text) noexcept {
     }
 }
 
+std::filesystem::path overlay_maps_directory() {
+    HMODULE mod = nullptr;
+    if (!GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&overlay_maps_directory), &mod) ||
+        !mod) {
+        return {};
+    }
+    wchar_t dll[MAX_PATH]{};
+    const DWORD n = GetModuleFileNameW(mod, dll, MAX_PATH);
+    if (!n || n >= MAX_PATH)
+        return {};
+    // <overlay>/cvar_unlocker/bin/win64/server.dll -> <overlay>/cvar_unlocker/maps
+    return std::filesystem::path(dll).parent_path().parent_path().parent_path() / L"maps";
+}
+
 std::filesystem::path game_directory() {
     wchar_t exe[MAX_PATH]{};
     const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
@@ -559,12 +575,25 @@ std::shared_ptr<map_grid::MapGrid> bake_grid(std::string map) {
     const auto cache = cache_directory();
     if (game.empty() || cache.empty())
         throw std::runtime_error("no game or cache folder");
-    const auto maps = game / L"citadel" / L"maps";
+    const auto overlay_maps = overlay_maps_directory();
+    const auto stock_maps = game / L"citadel" / L"maps";
+    const bool allow_midtown_fallback =
+        map.empty() || map == "dl_midtown" || map == "dl_hideout";
+    std::vector<std::pair<std::string, std::filesystem::path>> candidates;
+    if (!map.empty()) {
+        if (!overlay_maps.empty())
+            candidates.emplace_back(map, overlay_maps / (map + ".vpk"));
+        candidates.emplace_back(map, stock_maps / (map + ".vpk"));
+    }
+    if (allow_midtown_fallback && map != "dl_midtown") {
+        if (!overlay_maps.empty())
+            candidates.emplace_back("dl_midtown", overlay_maps / L"dl_midtown.vpk");
+        candidates.emplace_back("dl_midtown", stock_maps / L"dl_midtown.vpk");
+    }
     map_grid::BakeOptions options;
     options.grid_n = 1024;
     std::string error;
-    for (const std::string& name : {map, std::string("dl_midtown")}) {
-        const auto vpk = maps / (name + ".vpk");
+    for (const auto& [name, vpk] : candidates) {
         std::error_code ec;
         if (!std::filesystem::is_regular_file(vpk, ec))
             continue;
@@ -576,10 +605,12 @@ std::shared_ptr<map_grid::MapGrid> bake_grid(std::string map) {
             return grid;
         }
         error += (error.empty() ? "" : "; ") + name + ": " + attempt;
-        if (name == "dl_midtown")
-            break;
     }
-    throw std::runtime_error(error.empty() ? "no map VPK found" : error);
+    if (!error.empty())
+        throw std::runtime_error(error);
+    throw std::runtime_error(allow_midtown_fallback
+                                 ? "no map VPK found"
+                                 : ("custom map VPK not found for weather grid: " + map));
 }
 
 // Weather preparation that is not per device: every weather-stack shader's bytecode
@@ -2155,6 +2186,17 @@ uint32_t take_fog_scatter_lights(
     std::copy_n(gFogScatterLights.begin(), count, out.begin());
     return count;
 }
+
+uint32_t beam_haze_light_count() noexcept {
+    std::lock_guard<std::mutex> lock(gFogVolumesMutex);
+    const uint32_t count = std::min<uint32_t>(
+        gFogScatterLightCount.load(std::memory_order_relaxed), fog::kMaxFogScatterLights);
+    uint32_t beam = 0;
+    for (uint32_t i = 0; i < count; ++i)
+        if (gFogScatterLights[i].beam_haze && gFogScatterLights[i].beam_haze_intensity > 1e-4f)
+            ++beam;
+    return beam;
+}
 }
 
 namespace {
@@ -2184,7 +2226,7 @@ uint32_t take_emitters(std::array<env::DirectionalEmitter, env::kMaxFluidEmitter
 bool wants_scene_depth() noexcept {
     if (wants_surface_probe())
         return true;
-    if (emitter_count() > 0 || fog_volume_count() > 0)
+    if (emitter_count() > 0 || fog_volume_count() > 0 || beam_haze_light_count() > 0)
         return true;
     if (surface_snapshot_pending())
         return true;
@@ -2290,7 +2332,8 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
         const bool wet_on = wet_amount > 0.0f;
         const bool weather_on = settings && settings->enabled();
         const bool atmo_on = atmo && atmo->active();
-        const bool plumes_on = emitter_count() > 0 || fog_volume_count() > 0;
+        const bool plumes_on =
+            emitter_count() > 0 || fog_volume_count() > 0 || beam_haze_light_count() > 0;
         if (!pip && gGpu && !gGpu->sky_key.empty() && (!atmo || !atmo->sky_on())) {
             gGpu->atmo.clear_sky();
             gGpu->sky_key.clear();
@@ -2460,7 +2503,9 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
         std::array<fog::StageLightScatter, fog::kMaxFogScatterLights> fog_lights{};
         const uint32_t fog_vol_count = draw_plumes ? take_fog_volumes(fog_volumes) : 0u;
         const uint32_t fog_light_count =
-            (draw_plumes && fog_vol_count > 0) ? take_fog_scatter_lights(fog_lights) : 0u;
+            (draw_plumes && (fog_vol_count > 0 || beam_haze_light_count() > 0))
+                ? take_fog_scatter_lights(fog_lights)
+                : 0u;
         gpu.env.set_fog_volumes(fog_vol_count ? fog_volumes.data() : nullptr, fog_vol_count);
         gpu.env.set_fog_scatter_lights(fog_light_count ? fog_lights.data() : nullptr,
                                        fog_light_count);

@@ -119,6 +119,10 @@ bool derived_fog_volume(const SceneSandboxWireRow& row) noexcept {
     return row.library_index == kFogVolumeIndex;
 }
 
+bool derived_custom_mesh(const SceneSandboxWireRow& row) noexcept {
+    return row.library_index == kCustomMeshIndex || row.library_index == kText3dIndex;
+}
+
 bool accept_model(const SceneSandboxWireRow& row, Item& out, const char** error) noexcept {
     if (!std::memchr(row.model, 0, sizeof(row.model))) {
         if (error)
@@ -128,7 +132,8 @@ bool accept_model(const SceneSandboxWireRow& row, Item& out, const char** error)
     const std::size_t length = std::strlen(row.model);
     if (!length)
         return true;
-    if (derived_light(row) || derived_plume(row) || derived_fog_volume(row))
+    if (derived_light(row) || derived_plume(row) || derived_fog_volume(row) ||
+        derived_custom_mesh(row))
         return true;
     if (!normalize_vmdl_source_path(std::string_view(row.model, length), out.model)) {
         if (error)
@@ -258,6 +263,17 @@ bool decode_row(const SceneSandboxWireRow& row, Item& out, const char** error) n
     if (fog_vol && (row.flags & kRowRig)) {
         if (error)
             *error = "a fog volume row cannot be a rig";
+        return false;
+    }
+    const bool custom_mesh = derived_custom_mesh(row);
+    if (((row.flags & kRowCustomMesh) != 0) != custom_mesh) {
+        if (error)
+            *error = "row custom mesh bit does not match its library entry";
+        return false;
+    }
+    if (custom_mesh && (row.flags & kRowRig)) {
+        if (error)
+            *error = "a custom mesh row cannot be a rig";
         return false;
     }
     if (!light && (row.flags & (kRowVolumetricFog | kRowAttachCamera | kRowNaturalFalloff))) {
@@ -1154,7 +1170,7 @@ bool build_barn_light(const Item& item, BarnLight& out) noexcept {
 }
 
 std::uint32_t light_shadow_maps(const Item& item) noexcept {
-    if (!item.is_light || !item.visible() || !item.cast_shadows())
+    if (!item.is_light || !item.visible() || !item.cast_shadows() || item.hero_isolation())
         return 0;
     if (uses_barn_light(item.light_type)) {
         BarnLight light{};
@@ -1380,7 +1396,7 @@ bool set_inline_int_attribute(unsigned char* table, std::uint32_t key,
 }
 
 bool spawnable(const Item& item) noexcept {
-    if (item.plume() || item.fog_volume())
+    if (item.plume() || item.fog_volume() || item.custom_mesh() || item.hero_isolation())
         return false;
     return item.is_light || item.has_model();
 }
@@ -1490,19 +1506,49 @@ std::uint32_t collect_fog_scatter_lights(const Config& config, fog::StageLightSc
         return 0;
     capacity = std::min<std::uint32_t>(capacity, fog::kMaxFogScatterLights);
     std::uint32_t count = 0;
-    for (std::uint32_t index = 0;
-         index < std::min<std::uint32_t>(config.count, kMaxItems) && count < capacity; ++index) {
-        const Item& item = config.items[index];
-        if (!item.is_light || !item.visible() || !(item.intensity > 0.001f))
-            continue;
-        fog::StageLightScatter light{};
-        for (int axis = 0; axis < 3; ++axis) {
-            light.position[axis] = item.position[axis];
-            light.color[axis] = std::clamp(item.color[axis], 0.0f, 1.0f);
+    const std::uint32_t total = std::min<std::uint32_t>(config.count, kMaxItems);
+    // Two-pass collection: prioritize beam_haze lights first, and exclude
+    // hero-only isolation lights from illuminating world fog volumes.
+    for (int pass = 0; pass < 2 && count < capacity; ++pass) {
+        const bool want_haze = (pass == 0);
+        for (std::uint32_t index = 0; index < total && count < capacity; ++index) {
+            const Item& item = config.items[index];
+            if (!item.is_light || !item.visible() || !(item.intensity > 0.001f) ||
+                item.hero_isolation())
+                continue;
+            if (item.beam_haze() != want_haze)
+                continue;
+            fog::StageLightScatter light{};
+            for (int axis = 0; axis < 3; ++axis) {
+                light.position[axis] = item.position[axis];
+                light.color[axis] = std::clamp(item.color[axis], 0.0f, 1.0f);
+            }
+            light.radius = std::clamp(item.radius, kRadiusMin, kRadiusMax);
+            light.intensity = std::clamp(item.intensity, 0.0f, kIntensityMax);
+            {
+                constexpr float kD2R = 3.14159265358979323846f / 180.0f;
+                const float pr = item.angles[0] * kD2R;
+                const float yr = item.angles[1] * kD2R;
+                const float cp = std::cos(pr);
+                light.direction[0] = cp * std::cos(yr);
+                light.direction[1] = cp * std::sin(yr);
+                light.direction[2] = -std::sin(pr);
+                if (item.light_type == kWireSpot || item.light_type == kWireBarn) {
+                    const float outer_deg = std::clamp(item.outer_cone, 1.0f, 89.5f);
+                    const float inner_deg = std::clamp(item.inner_cone, 0.0f, outer_deg);
+                    light.cos_outer = std::cos(outer_deg * kD2R);
+                    light.cos_inner = std::cos(inner_deg * kD2R);
+                } else {
+                    light.cos_outer = -1.0f;
+                    light.cos_inner = -1.0f;
+                }
+                light.beam_haze = item.beam_haze();
+                light.beam_haze_intensity = item.beam_haze() ? item.haze_intensity : 0.0f;
+                light.beam_haze_g = item.haze_scatter_g;
+                light.beam_haze_falloff = item.haze_falloff;
+            }
+            out[count++] = light;
         }
-        light.radius = std::clamp(item.radius, kRadiusMin, kRadiusMax);
-        light.intensity = std::clamp(item.intensity, 0.0f, kIntensityMax);
-        out[count++] = light;
     }
     return count;
 }

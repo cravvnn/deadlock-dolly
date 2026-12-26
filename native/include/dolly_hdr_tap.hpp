@@ -88,10 +88,11 @@ bool probe_armed() noexcept;
 std::uint32_t probe_tap_mode() noexcept;
 bool probe_require_hdr_proof() noexcept;
 
-// Called from dolly_depth_hooks_win.cpp (decoupled from gWhiteTarget!) on draw
-// and BEFORE ClearRenderTargetView.
+// Called from dolly_depth_hooks_win.cpp (decoupled from gWhiteTarget!) on draw,
+// BEFORE ClearRenderTargetView, and on ExecuteCommandList.
 void observe_scene_draw(ID3D11DeviceContext* context) noexcept;
 void observe_clear_rt(ID3D11DeviceContext* context, ID3D11RenderTargetView* view) noexcept;
+void observe_execute_command_list() noexcept;
 
 // Zero-copy GPU view of this frame's pre-tonemap RGBA16F HDR tap (valid on the
 // Present thread until end_frame() or begin_resize()). Does NOT clear gFrame,

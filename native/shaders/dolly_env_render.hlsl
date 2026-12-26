@@ -60,6 +60,8 @@ struct FogVolumeGPU {
 struct FogLightGPU {
     float4 posRadius;
     float4 colorIntensity;
+    float4 dirCosOuter;
+    float4 hazeParams; // x=cosInner, y=beamHazeIntensity, z=hazeG, w=hazeFalloff
 };
 
 cbuffer EnvConstants : register(b0) {
@@ -90,6 +92,7 @@ cbuffer EnvConstants : register(b0) {
     float4 fogInfo;
     FogVolumeGPU fogVolumes[FOG_VOLUMES];
     FogLightGPU fogLights[FOG_LIGHTS];
+    float4 tileGlobalInfo; // xy = tileOriginPx, zw = fullSizePx (0 when untiled)
 };
 
 Texture2D<float4> sceneColor : register(t0);
@@ -924,7 +927,8 @@ float3 ApplyWetGround(float3 baseColor, float3 p, float3 n, float3 viewDir, floa
     float puddle = smoothstep(0.0, 0.3, saturate((basin - threshold) / 0.22)) * flat *
                    lerp(1.0, 0.22, snowGround);
 
-    float footprint = hitDist * 2.0 * screenInfo.w;
+    float invFullH = tileGlobalInfo.w > 0.5 ? (1.0 / tileGlobalInfo.w) : screenInfo.w;
+    float footprint = hitDist * 2.0 * invFullH;
     float resolve = 1.0 - smoothstep(1.5, 6.0, footprint);
     float water = saturate(puddle + 0.4 * wet) * resolve;
     float ring = 0.0;
@@ -964,7 +968,8 @@ float3 ApplySurfaceCoating(float3 baseColor, float3 surfPos, float3 surfNormal, 
 
     float2 uv = MapUV(surfPos.xy);
     float open = (preset == 5) ? SkyOpenAt(uv, surfPos.z) : CoverOpenAt(surfPos);
-    float footprint = hitDist * 2.0 * screenInfo.w;
+    float invFullH = tileGlobalInfo.w > 0.5 ? (1.0 / tileGlobalInfo.w) : screenInfo.w;
+    float footprint = hitDist * 2.0 * invFullH;
 #if ENV_COAT_WET
     if (preset == 5)
         return lerp(ApplyWetness(baseColor, surfPos, surfNormal, viewDir, coat, open, cavity,
@@ -1653,10 +1658,40 @@ float4 MarchRay(float2 px, float3 rayDir, float hitDist, float stepScale) {
         float3 albedo;
         float load;
         float sigma = SampleVolumeAt(q, floorHere, true, albedo, load);
-        if (sigma <= 1e-5) continue;
-
         float distFade = 1.0 - smoothstep(maxDist * 0.85, maxDist, t);
         sigma *= distFade;
+#if ENV_PLUMES
+        float3 beamScatter = float3(0.0, 0.0, 0.0);
+        if (fogInfo.z > 0.5) {
+            int bhCount = min(int(fogInfo.y + 0.5), FOG_LIGHTS);
+            [loop] for (int bi = 0; bi < bhCount; ++bi) {
+                float bhInt = fogLights[bi].hazeParams.y;
+                if (bhInt <= 1e-4) continue;
+                float3 fromL = q - fogLights[bi].posRadius.xyz;
+                float lDist = length(fromL);
+                float lRad = max(fogLights[bi].posRadius.w, 16.0);
+                if (lDist >= lRad || lDist < 4.0) continue;
+                float3 lToQ = fromL / lDist;
+                float coneMask = 1.0;
+                if (fogLights[bi].dirCosOuter.w > -0.99) {
+                    float cAng = dot(lToQ, normalize(fogLights[bi].dirCosOuter.xyz));
+                    float cOut = fogLights[bi].dirCosOuter.w;
+                    float cIn = max(fogLights[bi].hazeParams.x, cOut + 1e-4);
+                    coneMask = smoothstep(cOut, cIn, cAng);
+                }
+                if (coneMask <= 1e-4) continue;
+                float fallExp = max(fogLights[bi].hazeParams.w, 0.2);
+                float radial = pow(saturate(1.0 - lDist / lRad), fallExp);
+                float phaseB = 0.25 + 0.75 * saturate(PhaseHG(dot(rayDir, -lToQ), fogLights[bi].hazeParams.z) * 2.2);
+                float beamSigma = bhInt * 0.0022 * coneMask * radial * distFade;
+                beamScatter += fogLights[bi].colorIntensity.rgb * fogLights[bi].colorIntensity.w *
+                               beamSigma * phaseB * dt;
+            }
+            if (max(beamScatter.r, max(beamScatter.g, beamScatter.b)) > 1e-6) {
+                scatter += trans * beamScatter;
+            }
+        }
+#endif
         if (sigma <= 1e-5) continue;
 
         float2 quv = MapUV(q.xy);
@@ -1695,7 +1730,7 @@ float4 MarchRay(float2 px, float3 rayDir, float hitDist, float stepScale) {
 
 bool PlumesOn() {
 #if ENV_PLUMES
-    return (sunColor.w > 0.5 && styleB.w > 0.5) || (fogInfo.x > 0.5);
+    return (sunColor.w > 0.5 && styleB.w > 0.5) || (fogInfo.x > 0.5) || (fogInfo.z > 0.5);
 #else
     return false;
 #endif

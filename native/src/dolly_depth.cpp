@@ -1,4 +1,5 @@
 #include "dolly_depth.hpp"
+#include "dolly_optical_sampler.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -103,9 +104,14 @@ bool read_per_view_projection(const void* bytes, std::size_t size,
             return false;
     const double w_scale = std::abs(at(248));
     constexpr double jitter_rounding = 1 + 4 * std::numeric_limits<float>::epsilon();
+    const bool allow_off_axis = optical_sampler::off_axis_shear_active();
+    const double shear_limit_x = allow_off_axis ? (32.0 * w_scale * viewport.vp_w)
+                                                : (2.0 * w_scale * jitter_rounding);
+    const double shear_limit_y = allow_off_axis ? (32.0 * w_scale * viewport.vp_h)
+                                                : (2.0 * w_scale * jitter_rounding);
     if (!std::isfinite(w_scale) || !std::isfinite(at(200)) || !std::isfinite(at(216)) ||
-        std::abs(at(200)) * viewport.vp_w > 2 * w_scale * jitter_rounding ||
-        std::abs(at(216)) * viewport.vp_h > 2 * w_scale * jitter_rounding)
+        std::abs(at(200)) * viewport.vp_w > shear_limit_x ||
+        std::abs(at(216)) * viewport.vp_h > shear_limit_y)
         return false;
     const double scale_x = at(192), scale_y = at(212);
     if (!std::isfinite(scale_x) || scale_x == 0 || !std::isfinite(scale_y) || scale_y == 0)

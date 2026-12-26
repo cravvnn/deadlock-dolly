@@ -117,7 +117,8 @@ struct EnvShaderSelection {
 };
 EnvShaderSelection select_env_shaders(const EnvRenderParams& params, uint32_t emitter_count,
                                       bool has_trails_gpu,
-                                      uint32_t fog_volume_count = 0) noexcept;
+                                      uint32_t fog_volume_count = 0,
+                                      uint32_t beam_haze_count = 0) noexcept;
 constexpr EnvShaderSelection kEnvSupersetSelection{8, 3, 1, true};
 
 class EnvRendererDX11 {

@@ -2069,12 +2069,56 @@ def _upgrade_source2_materials(
                     cut_tex = _find_color_tex_node()
                     a_boost = float(float_params.get("g_flAlphaBoostStrength1") or 0.0)
                     a_ref = max(0.05, min(0.95, float(float_params.get("g_flAlphaTestReference1") or 0.5)))
+                    eff_alpha_sock = None
                     if alpha_in is not None and cut_tex is not None:
+                        # Camera-distance alpha coverage boost keeps distant foliage silhouettes lush.
+                        cam_data = b.node("ShaderNodeCameraData", (-460, -260))
+                        dist_boost = b.map_range(
+                            cam_data.outputs["View Z Depth"], 6.0, 60.0, 1.0, 1.65,
+                            (-280, -260), clamp=True,
+                        )
+                        boosted_a = b.m("MULTIPLY", cut_tex.outputs["Alpha"], dist_boost, loc=(-160, -240), clamp=True)
                         if a_boost >= 5.0:
-                            b.link(b.map_range(cut_tex.outputs["Alpha"], a_ref * 0.25, a_ref * 0.80, 0.0, 1.0, (-120, -180)), alpha_in)
-                        elif not alpha_in.is_linked:
-                            b.link(cut_tex.outputs["Alpha"], alpha_in)
+                            eff_alpha_sock = b.map_range(boosted_a, a_ref * 0.25, a_ref * 0.80, 0.0, 1.0, (-20, -180))
+                            b.link(eff_alpha_sock, alpha_in)
+                        else:
+                            eff_alpha_sock = boosted_a
+                            b.link(eff_alpha_sock, alpha_in)
+                    elif alpha_in is not None and alpha_in.is_linked:
+                        eff_alpha_sock = alpha_in.links[0].from_socket
                     _enable_dithered_alpha()
+                    is_foliage_leaf = bool(int_params.get("F_TRANSMISSIVE_BACKFACE_NDOTL")) or any(
+                        tok in mat_low for tok in ("foliage", "leaf", "leaves", "vine", "ivy", "bush", "shrub", "tree")
+                    )
+                    if is_foliage_leaf:
+                        out_f = next((n for n in nt.nodes if n.type == "OUTPUT_MATERIAL" and n.is_active_output), None)
+                        if out_f is not None and out_f.inputs["Surface"].is_linked:
+                            orig_surf_f = out_f.inputs["Surface"].links[0].from_socket
+                            trans_bsdf = b.node("ShaderNodeBsdfTranslucent", (160, -260))
+                            if base_socket is not None:
+                                b.link(base_socket, trans_bsdf.inputs["Color"])
+                            elif bc is not None:
+                                trans_bsdf.inputs["Color"].default_value = tuple(bc.default_value)
+                            nrm_in_f = bsdf.inputs.get("Normal")
+                            if nrm_in_f is not None and nrm_in_f.is_linked:
+                                b.link(nrm_in_f.links[0].from_socket, trans_bsdf.inputs["Normal"])
+                            trans_str = max(
+                                0.08,
+                                min(0.45, float(float_params.get("g_flTransmissiveStrength") or 0.22)),
+                            )
+                            # ShaderNodeBsdfTranslucent has no Alpha input (100% opaque); mask its mix
+                            # factor by the effective alpha so cutout transparent pixels stay 0% translucent.
+                            eff_trans_fac = (
+                                b.m("MULTIPLY", eff_alpha_sock, trans_str, loc=(220, -140), clamp=True)
+                                if eff_alpha_sock is not None
+                                else trans_str
+                            )
+                            mix_f = b.node(
+                                "ShaderNodeMixShader", (360, -120), label="Foliage Backlight Mix",
+                                inputs={"Fac": eff_trans_fac, 1: orig_surf_f, 2: trans_bsdf.outputs["BSDF"]},
+                            )
+                            b.link(mix_f.outputs["Shader"], out_f.inputs["Surface"])
+                            stats["foliage_wired"] = stats.get("foliage_wired", 0) + 1
                 elif is_glass and not is_parallax and not bool(int_params.get("F_ADDITIVE_BLEND")):
                     glass_mask_png = _find_vtex_png(world_dir, str(tex_params.get("g_tGlass") or ""), map_texture_max_size, vtex_index)
                     if glass_mask_png is not None and alpha_in is not None:
@@ -2188,8 +2232,30 @@ def _externalize_map_assets(world_dir: Path, output_blend: Path, map_slug: str, 
                 rel = Path(src.name)
             dst = assets_dir / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
-            if not dst.is_file() or dst.stat().st_size != src.stat().st_size:
-                shutil.copy2(src, dst)
+            need_link = True
+            if dst.is_file():
+                try:
+                    if os.path.samefile(src, dst):
+                        need_link = False
+                except OSError:
+                    pass
+                if need_link and dst.stat().st_size == src.stat().st_size:
+                    need_link = False
+            if need_link:
+                try:
+                    os.chmod(src, 0o444)
+                except OSError:
+                    pass
+                if dst.exists():
+                    try:
+                        os.chmod(dst, 0o666)
+                    except OSError:
+                        pass
+                    dst.unlink(missing_ok=True)
+                try:
+                    os.link(src, dst)
+                except OSError:
+                    shutil.copy2(src, dst)
                 copied += 1
             if img.packed_file is not None:
                 try:
@@ -3166,9 +3232,11 @@ def _apply_source2_baked_lightmaps(
             continue
         lm_uv_name = obj.data.uv_layers[2].name
         mesh_wired = False
+        all_foliage_slots = bool(obj.material_slots)
         for slot in obj.material_slots:
             mat = slot.material
             if mat is None or not mat.use_nodes or not mat.node_tree:
+                all_foliage_slots = False
                 continue
             mat_low = mat.name.casefold()
             vd_lm = _read_vmat_dict(mat)
@@ -3177,7 +3245,14 @@ def _apply_source2_baked_lightmaps(
             if any(tok in mat_low for tok in ("overlay", "decal", "glass", "parallax", "sky")) or any(
                 tok in sh_low for tok in ("overlay", "decal", "parallax", "cosmic_veil", "sky")
             ):
+                all_foliage_slots = False
                 continue
+            is_alpha_tested = bool(ip_lm.get("F_ALPHA_TEST"))
+            is_foliage_mat = is_alpha_tested or any(
+                tok in mat_low for tok in ("foliage", "leaf", "leaves", "fir_", "mistletoe", "stringlight", "berry", "berries")
+            )
+            if not is_foliage_mat:
+                all_foliage_slots = False
             key = (mat.as_pointer(), lm_uv_name)
             if key in lm_mat_cache:
                 slot.material = lm_mat_cache[key]
@@ -3191,12 +3266,8 @@ def _apply_source2_baked_lightmaps(
                 continue
             alpha_in = bsdf_src.inputs.get("Alpha")
             has_alpha = alpha_in is not None and (alpha_in.is_linked or float(alpha_in.default_value) < 0.99)
-            is_alpha_tested = bool(ip_lm.get("F_ALPHA_TEST"))
             if has_alpha and not is_alpha_tested:
                 continue
-            is_foliage_mat = is_alpha_tested or any(
-                tok in mat_low for tok in ("foliage", "leaf", "leaves", "fir_", "mistletoe", "stringlight", "berry", "berries")
-            )
 
             lm_mat = mat.copy()
             lm_mat.name = mat.name + " | BakedSH2"
@@ -3268,6 +3339,10 @@ def _apply_source2_baked_lightmaps(
             mesh_wired = True
         if mesh_wired:
             applied_meshes += 1
+            if all_foliage_slots:
+                # BakedSH2 foliage crowns already bake canopy occlusion into the lightmap;
+                # disabling cast shadows prevents dark double-shadows on lightmapped streets.
+                obj.visible_shadow = False
 
     if default_snow > 0.01:
         unlm_visited = set()
@@ -4438,14 +4513,270 @@ def _import_hero_rig_module():
         return blender_hero_rig
 
 
-def _build_heroes(scene, heroes: list[dict], heroes_col, *, map_col=None, lightmap_dc_exr: str = "") -> tuple[int, dict]:
+def _load_scene_bake(bake_path: str | Path | None):
+    if not bake_path:
+        return None
+    p = Path(bake_path)
+    if not p.is_file():
+        return None
+    import importlib.util
+
+    sb_py = Path(__file__).resolve().with_name("scene_bake.py")
+    spec = importlib.util.spec_from_file_location("dolly_scene_bake", str(sb_py))
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["dolly_scene_bake"] = mod
+    spec.loader.exec_module(mod)
+    return mod.load_bake(p)
+
+
+def _create_tapered_capsule_mesh(name: str, p0, p1, r0: float, r1: float, segs: int = 12):
+    import bmesh
+    import bpy
+    from mathutils import Vector
+
+    v0 = Vector((float(p0[0]), float(p0[1]), float(p0[2])))
+    v1 = Vector((float(p1[0]), float(p1[1]), float(p1[2])))
+    rad0 = max(0.01, float(r0))
+    rad1 = max(0.01, float(r1))
+    axis = v1 - v0
+    length = axis.length
+
+    bm = bmesh.new()
+    if length < 1e-4:
+        bmesh.ops.create_uvsphere(bm, u_segments=segs, v_segments=max(6, segs // 2), radius=max(rad0, rad1))
+        bmesh.ops.translate(bm, verts=bm.verts, vec=v0)
+    else:
+        z_dir = axis.normalized()
+        rot = Vector((0.0, 0.0, 1.0)).rotation_difference(z_dir).to_matrix().to_4x4()
+        ring0 = []
+        ring1 = []
+        for i in range(segs):
+            ang = (2.0 * math.pi * i) / segs
+            ca, sa = math.cos(ang), math.sin(ang)
+            pt0 = v0 + (rot @ Vector((ca * rad0, sa * rad0, 0.0)))
+            pt1 = v1 + (rot @ Vector((ca * rad1, sa * rad1, 0.0)))
+            ring0.append(bm.verts.new(pt0))
+            ring1.append(bm.verts.new(pt1))
+        cap0 = bm.verts.new(v0 - z_dir * rad0)
+        cap1 = bm.verts.new(v1 + z_dir * rad1)
+        for i in range(segs):
+            j = (i + 1) % segs
+            bm.faces.new((ring0[i], ring0[j], ring1[j], ring1[i]))
+            bm.faces.new((cap0, ring0[j], ring0[i]))
+            bm.faces.new((cap1, ring1[i], ring1[j]))
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    mesh = bpy.data.meshes.new(name)
+    bm.to_mesh(mesh)
+    bm.free()
+    return mesh
+
+
+def _apply_actor_bake_to_hero(
+    scene,
+    armature_obj,
+    mesh_objs: list,
+    actor_bake,
+    hero_name: str,
+    *,
+    fps: float = 60.0,
+    bake_fps: float = 60.0,
+) -> dict:
+    """Apply DLYBAK01 baked bone F-curves, .vmorf_c shape-key F-curves, and PHYS cloth colliders."""
+    import bpy
+    from mathutils import Matrix, Quaternion, Vector
+
+    stats = {"baked_bones": 0, "baked_morphs": 0, "cloth_colliders": 0}
+    if actor_bake is None:
+        return stats
+
+    n_frames = len(getattr(actor_bake, "joint_samples", ()) or ())
+    if n_frames == 0:
+        return stats
+
+    ratio = float(fps) / max(1e-3, float(bake_fps))
+    frame_nums = [int(round(fi * ratio)) for fi in range(n_frames)]
+
+    # 1. Batched bone F-curves on deform pose bones (foreach_set via _write_fcurve)
+    if armature_obj is not None and armature_obj.pose is not None:
+        pb_lookup = {}
+        for pb in armature_obj.pose.bones:
+            pb_lookup[pb.name.casefold()] = pb
+            pb_lookup[_fnv1a_bone_key_hex(pb.name)] = pb
+
+        arm_fcurves = None
+        joint_names = list(actor_bake.joint_names)
+        rest_mats = list(actor_bake.rest_matrices)
+        for ji, jname in enumerate(joint_names):
+            pb = pb_lookup.get(jname.casefold())
+            if pb is None:
+                continue
+            pb.rotation_mode = "QUATERNION"
+            rm = rest_mats[ji] if ji < len(rest_mats) else None
+            if rm is not None and len(rm) == 16:
+                rest_pos = Vector((float(rm[12]), float(rm[13]), float(rm[14])))
+                rest_rot = Matrix((
+                    (float(rm[0]), float(rm[4]), float(rm[8])),
+                    (float(rm[1]), float(rm[5]), float(rm[9])),
+                    (float(rm[2]), float(rm[6]), float(rm[10])),
+                )).to_quaternion()
+                rest_rot.normalize()
+                inv_rest_rot = rest_rot.conjugated()
+            else:
+                rest_pos = Vector((0.0, 0.0, 0.0))
+                inv_rest_rot = Quaternion((1.0, 0.0, 0.0, 0.0))
+
+            qw_l: list[float] = []
+            qx_l: list[float] = []
+            qy_l: list[float] = []
+            qz_l: list[float] = []
+            lx_l: list[float] = []
+            ly_l: list[float] = []
+            lz_l: list[float] = []
+            prev_q = None
+            has_pos_delta = False
+            for fi in range(n_frames):
+                tx, ty, tz, qx, qy, qz, qw = actor_bake.joint_samples[fi][ji]
+                q_baked = Quaternion((float(qw), float(qx), float(qy), float(qz)))
+                if q_baked.magnitude > 1e-6:
+                    q_baked.normalize()
+                else:
+                    q_baked = Quaternion((1.0, 0.0, 0.0, 0.0))
+                q_delta = inv_rest_rot @ q_baked
+                q_delta.normalize()
+                if prev_q is not None:
+                    q_delta.make_compatible(prev_q)
+                prev_q = q_delta.copy()
+                qw_l.append(float(q_delta.w))
+                qx_l.append(float(q_delta.x))
+                qy_l.append(float(q_delta.y))
+                qz_l.append(float(q_delta.z))
+
+                dp = (inv_rest_rot @ Vector((float(tx) - rest_pos.x, float(ty) - rest_pos.y, float(tz) - rest_pos.z))) * SOURCE_METRES
+                if dp.length > 1e-5:
+                    has_pos_delta = True
+                lx_l.append(float(dp.x))
+                ly_l.append(float(dp.y))
+                lz_l.append(float(dp.z))
+
+            if arm_fcurves is None:
+                arm_fcurves = _ensure_fcurves(armature_obj, "OBJECT", f"DollyBakeRig_{hero_name}")
+            escaped = pb.name.replace("\\", "\\\\").replace('"', '\\"')
+            pb.rotation_quaternion = (qw_l[0], qx_l[0], qy_l[0], qz_l[0])
+            rpath = f'pose.bones["{escaped}"].rotation_quaternion'
+            for idx_c, vals in enumerate((qw_l, qx_l, qy_l, qz_l)):
+                _write_fcurve(arm_fcurves, rpath, idx_c, frame_nums, vals)
+            if has_pos_delta:
+                pb.location = Vector((lx_l[0], ly_l[0], lz_l[0]))
+                lpath = f'pose.bones["{escaped}"].location'
+                for idx_c, vals in enumerate((lx_l, ly_l, lz_l)):
+                    _write_fcurve(arm_fcurves, lpath, idx_c, frame_nums, vals)
+            stats["baked_bones"] += 1
+
+    # 2. Drive .vmorf_c / glTF shape_keys.key_blocks directly via F-curves (zero Python drivers!)
+    morph_names = list(getattr(actor_bake, "morph_names", ()) or ())
+    morph_weights = list(getattr(actor_bake, "morph_weights", ()) or ())
+    if morph_names and len(morph_weights) == n_frames:
+        morph_idx_by_low = {m.casefold(): i for i, m in enumerate(morph_names)}
+        for mobj in mesh_objs:
+            if mobj.type != "MESH" or not mobj.data:
+                continue
+            sk = getattr(mobj.data, "shape_keys", None)
+            if sk is None or not sk.key_blocks:
+                continue
+            sk_fcurves = None
+            for kb in sk.key_blocks[1:]:
+                mi = morph_idx_by_low.get(kb.name.casefold())
+                if mi is None:
+                    continue
+                vals = [float(morph_weights[fi][mi]) for fi in range(n_frames)]
+                kb.value = vals[0]
+                if sk_fcurves is None:
+                    sk_fcurves = _ensure_fcurves(sk, "KEY", f"DollyBakeMorphs_{hero_name}_{mobj.name}")
+                esc_kb = kb.name.replace("\\", "\\\\").replace('"', '\\"')
+                _write_fcurve(sk_fcurves, f'key_blocks["{esc_kb}"].value', 0, frame_nums, vals)
+                stats["baked_morphs"] += 1
+
+    # 3. Build hidden COLLISION proxy capsules in DollyClothColliders parented to deform bones
+    colliders = list(getattr(actor_bake, "colliders", ()) or ())
+    if colliders and armature_obj is not None:
+        col_group = _ensure_collection(scene, "DollyClothColliders")
+        joint_names = list(actor_bake.joint_names)
+        bone_by_low = {b.name.casefold(): b for b in armature_obj.data.bones}
+        for ci, col in enumerate(colliders):
+            bi = int(col.bone_index)
+            if bi < 0 or bi >= len(joint_names):
+                continue
+            bone = bone_by_low.get(joint_names[bi].casefold())
+            if bone is None:
+                continue
+            bname = bone.name
+            p0_m = (
+                float(col.p0[0]) * SOURCE_METRES,
+                float(col.p0[1]) * SOURCE_METRES,
+                float(col.p0[2]) * SOURCE_METRES,
+            )
+            p1_m = (
+                float(col.p1[0]) * SOURCE_METRES,
+                float(col.p1[1]) * SOURCE_METRES,
+                float(col.p1[2]) * SOURCE_METRES,
+            )
+            r0_m = float(col.r0) * SOURCE_METRES
+            r1_m = float(col.r1) * SOURCE_METRES
+            cname = f"DollyCollider | {hero_name}_{bname}_{ci}"
+            cmesh = _create_tapered_capsule_mesh(cname, p0_m, p1_m, r0_m, r1_m)
+            cobj = bpy.data.objects.new(cname, cmesh)
+            cobj.parent = armature_obj
+            cobj.parent_type = "BONE"
+            cobj.parent_bone = bname
+            # Blender BONE parenting attaches at the bone tail; offset back to the bone head.
+            cobj.matrix_parent_inverse = Matrix.Translation((0.0, -float(bone.length), 0.0))
+            cobj.hide_viewport = True
+            cobj.hide_render = True
+            cobj.display_type = "WIRE"
+            try:
+                cobj.modifiers.new("Collision", "COLLISION")
+            except Exception:
+                pass
+            col_group.objects.link(cobj)
+            stats["cloth_colliders"] += 1
+
+    return stats
+
+
+def _build_heroes(
+    scene,
+    heroes: list[dict],
+    heroes_col,
+    *,
+    map_col=None,
+    lightmap_dc_exr: str = "",
+    scene_bake=None,
+    fps: float = 60.0,
+) -> tuple[int, dict]:
     import bpy
     from mathutils import Quaternion, Vector
 
     built = 0
-    npr_totals = {"hero_npr_cycles": 0, "hero_npr_eevee53": 0, "hero_hidden_bodygroups": 0, "hero_rigs": 0}
+    npr_totals = {
+        "hero_npr_cycles": 0,
+        "hero_npr_eevee53": 0,
+        "hero_hidden_bodygroups": 0,
+        "hero_rigs": 0,
+        "baked_bones": 0,
+        "baked_morphs": 0,
+        "cloth_colliders": 0,
+    }
+    baked_actors = getattr(scene_bake, "actors", {}) or {} if scene_bake is not None else {}
+    baked_xforms = getattr(scene_bake, "xforms", {}) or {} if scene_bake is not None else {}
+    bake_fps = float(getattr(scene_bake, "fps", fps) or fps) if scene_bake is not None else float(fps)
+
     for hero in heroes:
         name = str(hero.get("name") or f"Hero_{built + 1}")
+        hero_uid = int(hero.get("uid") or 0)
+        actor_bake = baked_actors.get(hero_uid) if hero_uid else None
+        xform_bake = baked_xforms.get(hero_uid) if hero_uid else None
         glb = hero.get("glb_path")
         root = bpy.data.objects.new(f"Dolly | {name}", None)
         root.empty_display_type = "ARROWS"
@@ -4454,6 +4785,17 @@ def _build_heroes(scene, heroes: list[dict], heroes_col, *, map_col=None, lightm
 
         root.rotation_mode = "QUATERNION"
         root_keys = hero.get("root_keyframes") or []
+        if xform_bake is not None and xform_bake.samples:
+            ratio = float(fps) / max(1e-3, bake_fps)
+            root_keys = [
+                {
+                    "frame": int(round(fi * ratio)),
+                    "position": [float(s[0]), float(s[1]), float(s[2])],
+                    "angles": [float(s[3]), float(s[4]), float(s[5])],
+                    "scale": [float(s[6]), float(s[6]), float(s[6])],
+                }
+                for fi, s in enumerate(xform_bake.samples)
+            ]
         if root_keys:
             first_mat = None
             rk_frames: list[int] = []
@@ -4518,6 +4860,7 @@ def _build_heroes(scene, heroes: list[dict], heroes_col, *, map_col=None, lightm
         env_tint = _sample_hero_sh2_env_tint(scene, map_col, hero_pos_native, lightmap_dc_exr=lightmap_dc_exr)
 
         armature_obj = None
+        hero_meshes: list = []
         if glb and Path(glb).is_file():
             before = set(bpy.data.objects)
             bpy.ops.import_scene.gltf(filepath=str(glb))
@@ -4539,6 +4882,7 @@ def _build_heroes(scene, heroes: list[dict], heroes_col, *, map_col=None, lightm
                 if obj.parent is None:
                     obj.parent = root
                 if obj.type == "MESH":
+                    hero_meshes.append(obj)
                     if not obj.hide_render:
                         obj.visible_shadow = True
                     if ".vmdl_c." in obj.name:
@@ -4550,8 +4894,19 @@ def _build_heroes(scene, heroes: list[dict], heroes_col, *, map_col=None, lightm
                     if armature_obj.data is not None:
                         armature_obj.data.name = f"DollyRig | {name}"
 
+        has_baked_anim = False
+        if actor_bake is not None and armature_obj is not None:
+            bst = _apply_actor_bake_to_hero(
+                scene, armature_obj, hero_meshes, actor_bake, name,
+                fps=fps, bake_fps=bake_fps,
+            )
+            npr_totals["baked_bones"] += bst["baked_bones"]
+            npr_totals["baked_morphs"] += bst["baked_morphs"]
+            npr_totals["cloth_colliders"] += bst["cloth_colliders"]
+            has_baked_anim = bst["baked_bones"] > 0
+
         bone_tracks = hero.get("bone_keyframes") or {}
-        if armature_obj is not None and bone_tracks:
+        if not has_baked_anim and armature_obj is not None and bone_tracks:
             lookup = {}
             for pb in armature_obj.pose.bones:
                 lookup[pb.name.casefold()] = pb
@@ -4577,7 +4932,7 @@ def _build_heroes(scene, heroes: list[dict], heroes_col, *, map_col=None, lightm
                     quat = bk.get("quat_wxyz")
                     if quat and len(quat) == 4:
                         q = Quaternion((float(quat[0]), float(quat[1]), float(quat[2]), float(quat[3])))
-                        if q.length > 1e-6:
+                        if q.magnitude > 1e-6:
                             q.normalize()
                             if prev_q is not None:
                                 q.make_compatible(prev_q)
@@ -4607,6 +4962,7 @@ def _build_heroes(scene, heroes: list[dict], heroes_col, *, map_col=None, lightm
                         lpath = f'pose.bones["{escaped}"].location'
                         for idx_c, vals in enumerate((px, py, pz)):
                             _write_fcurve(arm_fcurves, lpath, idx_c, p_frames, vals)
+            has_baked_anim = True
 
         if armature_obj is not None:
             try:
@@ -4615,7 +4971,7 @@ def _build_heroes(scene, heroes: list[dict], heroes_col, *, map_col=None, lightm
                     scene,
                     armature_obj,
                     hero_name=name,
-                    has_baked_animation=bool(bone_tracks),
+                    has_baked_animation=has_baked_anim,
                 )
                 if rig_st.get("rigged"):
                     npr_totals["hero_rigs"] += 1
@@ -4626,21 +4982,81 @@ def _build_heroes(scene, heroes: list[dict], heroes_col, *, map_col=None, lightm
     return built, npr_totals
 
 
-def _build_stage_props(props: list[dict], props_col) -> int:
+def _build_stage_props(props: list[dict], props_col, *, scene_bake=None, fps: float = 60.0) -> int:
     import bpy
 
+    baked_xforms = getattr(scene_bake, "xforms", {}) or {} if scene_bake is not None else {}
+    bake_fps = float(getattr(scene_bake, "fps", fps) or fps) if scene_bake is not None else float(fps)
     built = 0
     for idx, prop in enumerate(props):
         glb = prop.get("glb_path")
         if not glb or not Path(glb).is_file():
             continue
         name = str(prop.get("name") or f"Prop_{idx + 1}")
+        prop_uid = int(prop.get("uid") or 0)
+        xf = baked_xforms.get(prop_uid) if prop_uid else None
         root = bpy.data.objects.new(f"DollyProp | {name}", None)
-        root.matrix_world = _source_object_matrix_native(
-            prop.get("position", [0.0, 0.0, 0.0]),
-            prop.get("angles", [0.0, 0.0, 0.0]),
-            prop.get("scale", [1.0, 1.0, 1.0]),
-        )
+        root.rotation_mode = "QUATERNION"
+        moves = list(prop.get("moves") or [])
+        if xf is not None and xf.samples:
+            ratio = float(fps) / max(1e-3, bake_fps)
+            moves = [
+                {
+                    "frame": int(round(fi * ratio)),
+                    "position": [float(s[0]), float(s[1]), float(s[2])],
+                    "angles": [float(s[3]), float(s[4]), float(s[5])],
+                    "scale": [float(s[6]), float(s[6]), float(s[6])],
+                    "visible": bool(xf.visible[fi]) if fi < len(xf.visible) else True,
+                }
+                for fi, s in enumerate(xf.samples)
+            ]
+        if moves:
+            m_frames: list[int] = []
+            lx, ly, lz, rw, rx, ry, rz, sx, sy, sz, hid = [], [], [], [], [], [], [], [], [], [], []
+            prev_rot = None
+            for mk in moves:
+                mat = _source_object_matrix_native(
+                    mk["position"],
+                    mk.get("angles", [0.0, 0.0, 0.0]),
+                    mk.get("scale", [1.0, 1.0, 1.0]),
+                )
+                loc, rot, scl = mat.decompose()
+                if prev_rot is not None:
+                    rot.make_compatible(prev_rot)
+                prev_rot = rot.copy()
+                m_frames.append(int(mk.get("frame", 0)))
+                lx.append(float(loc.x)); ly.append(float(loc.y)); lz.append(float(loc.z))
+                rw.append(float(rot.w)); rx.append(float(rot.x)); ry.append(float(rot.y)); rz.append(float(rot.z))
+                sx.append(float(scl.x)); sy.append(float(scl.y)); sz.append(float(scl.z))
+                hid.append(0.0 if mk.get("visible", True) else 1.0)
+            root.location = (lx[0], ly[0], lz[0])
+            root.rotation_quaternion = (rw[0], rx[0], ry[0], rz[0])
+            root.scale = (sx[0], sy[0], sz[0])
+            pf = _ensure_fcurves(root, "OBJECT", f"DollyProp_{name}")
+            for c_i, vals in enumerate((lx, ly, lz)):
+                _write_fcurve(pf, "location", c_i, m_frames, vals)
+            for c_i, vals in enumerate((rw, rx, ry, rz)):
+                _write_fcurve(pf, "rotation_quaternion", c_i, m_frames, vals)
+            for c_i, vals in enumerate((sx, sy, sz)):
+                _write_fcurve(pf, "scale", c_i, m_frames, vals)
+            if any(h > 0.5 for h in hid):
+                root.hide_render = hid[0] > 0.5
+                root.hide_viewport = hid[0] > 0.5
+                _write_fcurve(pf, "hide_render", 0, m_frames, hid, hold_frames=set(m_frames))
+                _write_fcurve(pf, "hide_viewport", 0, m_frames, hid, hold_frames=set(m_frames))
+        else:
+            mat = _source_object_matrix_native(
+                prop.get("position", [0.0, 0.0, 0.0]),
+                prop.get("angles", [0.0, 0.0, 0.0]),
+                prop.get("scale", [1.0, 1.0, 1.0]),
+            )
+            loc, rot, scl = mat.decompose()
+            root.location = loc
+            root.rotation_quaternion = rot
+            root.scale = scl
+            if not bool(prop.get("visible", True)):
+                root.hide_viewport = True
+                root.hide_render = True
         props_col.objects.link(root)
         before = set(bpy.data.objects)
         bpy.ops.import_scene.gltf(filepath=str(glb))
@@ -4949,32 +5365,306 @@ def _setup_actor_shadow_casting(
     }
 
 
-def _build_stage_lights(lights: list[dict], lights_col) -> int:
+def _update_eevee_volumetric_end(scene, env: dict, cam_spec: dict | None = None) -> float:
+    """Dynamically scale EEVEE ``volumetric_end`` from active fog volumes / shot far distance."""
+    eevee = getattr(scene, "eevee", None)
+    if eevee is None or not hasattr(eevee, "volumetric_end"):
+        return 150.0
+
+    cam_samples = (cam_spec or {}).get("samples") or []
+    cam_pts = [
+        _source_pos_to_native_m(s["position"])
+        for s in cam_samples
+        if isinstance(s, dict) and s.get("position")
+    ]
+    far_candidates: list[float] = []
+    fvs = (env or {}).get("active_fog_volumes") or []
+    for fv in fvs:
+        org = fv.get("origin") or [0.0, 0.0, 0.0]
+        bmin = fv.get("box_mins") or [-256.0, -256.0, -256.0]
+        bmax = fv.get("box_maxs") or [256.0, 256.0, 256.0]
+        c_nat = _source_pos_to_native_m((
+            float(org[0]) + 0.5 * (float(bmin[0]) + float(bmax[0])),
+            float(org[1]) + 0.5 * (float(bmin[1]) + float(bmax[1])),
+            float(org[2]) + 0.5 * (float(bmin[2]) + float(bmax[2])),
+        ))
+        rad_m = 0.5 * math.sqrt(
+            (float(bmax[0]) - float(bmin[0])) ** 2
+            + (float(bmax[1]) - float(bmin[1])) ** 2
+            + (float(bmax[2]) - float(bmin[2])) ** 2
+        ) * SOURCE_METRES
+        if cam_pts:
+            for cp in cam_pts:
+                d = math.sqrt((c_nat[0] - cp[0]) ** 2 + (c_nat[1] - cp[1]) ** 2 + (c_nat[2] - cp[2]) ** 2)
+                far_candidates.append(d + rad_m + 12.0)
+        else:
+            far_candidates.append(rad_m * 2.0 + 32.0)
+
+    fog_end_u = float((env or {}).get("fog_end_u") or 0.0)
+    if fog_end_u > 0.0:
+        far_candidates.append(fog_end_u * SOURCE_METRES)
+
+    if far_candidates:
+        vol_end = max(40.0, min(600.0, max(far_candidates)))
+    else:
+        vol_end = 150.0
+    try:
+        eevee.volumetric_end = float(vol_end)
+    except Exception:
+        pass
+    return float(vol_end)
+
+
+def _wire_stage_light_cycles_nodes(ldata, color_rgb, range_m: float) -> None:
+    """Wire direct-only (Diffuse Depth < 0.5) + SMOOTHSTEP range cutoff on Cycles Stage lights."""
+    try:
+        ldata.use_nodes = True
+        nt = ldata.node_tree
+        if nt is None:
+            return
+        nt.nodes.clear()
+        b = _NB(nt)
+        lp = b.node("ShaderNodeLightPath", (-520, 120))
+        direct_only = b.m("LESS_THAN", lp.outputs["Diffuse Depth"], 0.5, loc=(-300, 180))
+        fade_start = max(0.5, float(range_m) * 0.72)
+        fade_end = max(fade_start + 0.5, float(range_m))
+        range_fade = b.map_range(
+            lp.outputs["Ray Length"], fade_start, fade_end, 1.0, 0.0,
+            (-300, -40), interp="SMOOTHSTEP", clamp=True,
+        )
+        eff_str = b.m("MULTIPLY", direct_only, range_fade, loc=(-80, 60))
+        em = b.node(
+            "ShaderNodeEmission", (120, 60),
+            inputs={"Color": (1.0, 1.0, 1.0, 1.0), "Strength": eff_str},
+        )
+        out = b.node("ShaderNodeOutputLight", (340, 60))
+        b.link(em.outputs["Emission"], out.inputs["Surface"])
+    except Exception:
+        pass
+
+
+def _build_stage_lights(
+    lights: list[dict],
+    lights_col,
+    *,
+    scene=None,
+    scene_bake=None,
+    fps: float = 60.0,
+) -> int:
     import bpy
 
+    baked_xforms = getattr(scene_bake, "xforms", {}) or {} if scene_bake is not None else {}
+    bake_fps = float(getattr(scene_bake, "fps", fps) or fps) if scene_bake is not None else float(fps)
     built = 0
     for idx, lspec in enumerate(lights):
         kind = str(lspec.get("kind", "POINT")).upper()
         if kind not in {"POINT", "SPOT", "AREA", "SUN"}:
             kind = "POINT"
         name = str(lspec.get("name") or f"Light_{idx + 1}")
+        l_uid = int(lspec.get("uid") or 0)
         ldata = bpy.data.lights.new(f"DollyLight | {name}", type=kind)
         col = lspec.get("color", [1.0, 1.0, 1.0])
         ldata.color = (float(col[0]), float(col[1]), float(col[2]))
         ldata.energy = max(0.0, float(lspec.get("energy", 100.0)))
+        radius_u = max(16.0, float(lspec.get("radius", 512.0) or 512.0))
+        range_m = max(1.0, radius_u * SOURCE_METRES)
+        softness = max(0.0, min(1.0, float(lspec.get("softness", 0.0) or 0.0)))
+        lum_scale = max(0.1, float(lspec.get("luminaire_scale", 1.0) or 1.0))
+        cast_shadows = bool(lspec.get("cast_shadows", True))
+
+        if hasattr(ldata, "use_shadow"):
+            ldata.use_shadow = cast_shadows
+        if hasattr(ldata, "shadow_soft_size"):
+            ldata.shadow_soft_size = max(0.04, (0.12 + softness * 0.65) * lum_scale)
+        if hasattr(ldata, "volume_factor"):
+            ldata.volume_factor = 0.0
+        if hasattr(ldata, "use_custom_distance") and kind != "SUN":
+            ldata.use_custom_distance = True
+            ldata.cutoff_distance = range_m
+
         if kind == "SPOT":
-            ldata.spot_size = math.radians(max(5.0, min(175.0, float(lspec.get("spot_angle_deg", 60.0)))))
-            ldata.spot_blend = max(0.0, min(1.0, float(lspec.get("spot_blend", 0.25))))
+            outer_deg = float(lspec.get("outer_cone") or (float(lspec.get("spot_angle_deg", 60.0)) * 0.5))
+            inner_deg = float(lspec.get("inner_cone", 0.0) or 0.0)
+            ldata.spot_size = math.radians(max(5.0, min(175.0, outer_deg * 2.0)))
+            cone_ratio = max(0.0, min(1.0, (outer_deg - inner_deg) / max(1e-3, outer_deg))) if outer_deg > 0.0 else 0.25
+            ldata.spot_blend = max(0.0, min(1.0, max(softness, cone_ratio)))
+        elif kind == "AREA":
+            ldata.size = max(0.15, 0.8 * lum_scale)
+
+        if kind != "SUN":
+            _wire_stage_light_cycles_nodes(ldata, col, range_m)
+
         lobj = bpy.data.objects.new(f"DollyLight | {name}", ldata)
-        lobj.matrix_world = _camera_matrix_native(
-            lspec.get("position", [0.0, 0.0, 80.0]),
-            float(lspec.get("pitch", 0.0)),
-            float(lspec.get("yaw", 0.0)),
-            float(lspec.get("roll", 0.0)),
-        )
+        lobj.rotation_mode = "QUATERNION"
+        if hasattr(lobj, "visible_volume_scatter"):
+            lobj.visible_volume_scatter = False
+
+        xf = baked_xforms.get(l_uid) if l_uid else None
+        moves = list(lspec.get("moves") or [])
+        if xf is not None and xf.samples:
+            ratio = float(fps) / max(1e-3, bake_fps)
+            base_by_frame = {int(m.get("frame", 0)): m for m in moves}
+            merged_moves = []
+            for fi, s in enumerate(xf.samples):
+                fr = int(round(fi * ratio))
+                entry = dict(base_by_frame.get(fr, {}))
+                entry["frame"] = fr
+                entry["position"] = [float(s[0]), float(s[1]), float(s[2])]
+                entry["angles"] = [float(s[3]), float(s[4]), float(s[5])]
+                entry["visible"] = bool(xf.visible[fi]) if fi < len(xf.visible) else True
+                merged_moves.append(entry)
+            moves = merged_moves
+
+        m_frames: list[int] = []
+        hid: list[float] = []
+        e_frames: list[int] = []
+        e_vals: list[float] = []
+        if moves:
+            lx, ly, lz, rw, rx, ry, rz = [], [], [], [], [], [], []
+            prev_rot = None
+            for mk in moves:
+                fr = int(mk.get("frame", 0))
+                ang = mk.get("angles") or [float(lspec.get("pitch", 0.0)), float(lspec.get("yaw", 0.0)), float(lspec.get("roll", 0.0))]
+                mat = _camera_matrix_native(mk["position"], float(ang[0]), float(ang[1]), float(ang[2]))
+                loc, rot, _scl = mat.decompose()
+                if prev_rot is not None:
+                    rot.make_compatible(prev_rot)
+                prev_rot = rot.copy()
+                m_frames.append(fr)
+                lx.append(float(loc.x)); ly.append(float(loc.y)); lz.append(float(loc.z))
+                rw.append(float(rot.w)); rx.append(float(rot.x)); ry.append(float(rot.y)); rz.append(float(rot.z))
+                hid.append(0.0 if mk.get("visible", True) else 1.0)
+                if "energy" in mk:
+                    e_frames.append(fr)
+                    e_vals.append(max(0.0, float(mk["energy"])))
+            lobj.location = (lx[0], ly[0], lz[0])
+            lobj.rotation_quaternion = (rw[0], rx[0], ry[0], rz[0])
+            lf = _ensure_fcurves(lobj, "OBJECT", f"DollyLight_{name}")
+            for c_i, vals in enumerate((lx, ly, lz)):
+                _write_fcurve(lf, "location", c_i, m_frames, vals)
+            for c_i, vals in enumerate((rw, rx, ry, rz)):
+                _write_fcurve(lf, "rotation_quaternion", c_i, m_frames, vals)
+            if any(h > 0.5 for h in hid):
+                lobj.hide_render = hid[0] > 0.5
+                lobj.hide_viewport = hid[0] > 0.5
+                _write_fcurve(lf, "hide_render", 0, m_frames, hid, hold_frames=set(m_frames))
+                _write_fcurve(lf, "hide_viewport", 0, m_frames, hid, hold_frames=set(m_frames))
+            if e_frames:
+                ldata.energy = e_vals[0]
+                df = _ensure_fcurves(ldata, "LIGHT", f"DollyLightData_{name}")
+                _write_fcurve(df, "energy", 0, e_frames, e_vals)
+        else:
+            mat = _camera_matrix_native(
+                lspec.get("position", [0.0, 0.0, 80.0]),
+                float(lspec.get("pitch", 0.0)),
+                float(lspec.get("yaw", 0.0)),
+                float(lspec.get("roll", 0.0)),
+            )
+            loc, rot, _scl = mat.decompose()
+            lobj.location = loc
+            lobj.rotation_quaternion = rot
+            if not bool(lspec.get("visible", True)):
+                lobj.hide_viewport = True
+                lobj.hide_render = True
+
         lights_col.objects.link(lobj)
+
+        # When volumetric_fog is enabled on a Stage light, spawn a dedicated volume-twin light
+        # linked strictly to DollyVolumetricFog so surface lights stay fog-isolated.
+        if bool(lspec.get("volumetric_fog", False)):
+            vdata = bpy.data.lights.new(f"DollyLightVol | {name}", type=kind)
+            vdata.color = ldata.color
+            vdata.energy = ldata.energy * 0.35
+            if kind == "SPOT":
+                vdata.spot_size = ldata.spot_size
+                vdata.spot_blend = max(0.5, ldata.spot_blend)
+            for attr, val in (
+                ("diffuse_factor", 0.0),
+                ("specular_factor", 0.0),
+                ("transmission_factor", 0.0),
+                ("volume_factor", 1.0),
+                ("use_shadow", False),
+                ("shadow_soft_size", max(0.5, getattr(ldata, "shadow_soft_size", 0.5))),
+            ):
+                if hasattr(vdata, attr):
+                    setattr(vdata, attr, val)
+            vobj = bpy.data.objects.new(f"DollyLightVol | {name}", vdata)
+            vobj.rotation_mode = "QUATERNION"
+            vobj.parent = lobj
+            vobj.location = (0.0, 0.0, 0.0)
+            vobj.rotation_quaternion = (1.0, 0.0, 0.0, 0.0)
+            vobj.hide_viewport = lobj.hide_viewport
+            vobj.hide_render = lobj.hide_render
+            if moves:
+                if any(h > 0.5 for h in hid):
+                    vf = _ensure_fcurves(vobj, "OBJECT", f"DollyLightVol_{name}")
+                    _write_fcurve(vf, "hide_render", 0, m_frames, hid, hold_frames=set(m_frames))
+                    _write_fcurve(vf, "hide_viewport", 0, m_frames, hid, hold_frames=set(m_frames))
+                if e_frames:
+                    vdf = _ensure_fcurves(vdata, "LIGHT", f"DollyLightVolData_{name}")
+                    _write_fcurve(vdf, "energy", 0, e_frames, [ev * 0.35 for ev in e_vals])
+            vobj.visible_camera = False
+            vobj.visible_diffuse = False
+            vobj.visible_glossy = False
+            vobj.visible_transmission = False
+            if hasattr(vobj, "visible_volume_scatter"):
+                vobj.visible_volume_scatter = True
+            if scene is not None:
+                fog_col = _ensure_collection(scene, "DollyVolumetricFog")
+                if hasattr(vobj, "light_linking"):
+                    vobj.light_linking.receiver_collection = fog_col
+                fog_col.objects.link(vobj)
+            else:
+                lights_col.objects.link(vobj)
+
         built += 1
     return built
+
+
+def _decimate_keep_centers(keep_centers: list, cell_m: float) -> list:
+    """Spatially decimate ``keep_centers`` on a voxel grid so replay occlusion culling stays O(N)."""
+    if len(keep_centers) <= 1 or cell_m <= 0.0:
+        return list(keep_centers)
+    inv = 1.0 / float(cell_m)
+    seen: set[tuple[int, int, int]] = set()
+    out = []
+    for pt in keep_centers:
+        key = (
+            int(math.floor(float(pt[0]) * inv)),
+            int(math.floor(float(pt[1]) * inv)),
+            int(math.floor(float(pt[2]) * inv)),
+        )
+        if key not in seen:
+            seen.add(key)
+            out.append(pt)
+    return out
+
+
+def _build_map_bvh(map_objs: list):
+    """Build a combined world-space BVHTree over visible map meshes for fast raycasting."""
+    from mathutils.bvhtree import BVHTree
+
+    verts = []
+    polys = []
+    v_off = 0
+    for o in map_objs:
+        if o.hide_viewport or not o.data or len(o.data.polygons) == 0:
+            continue
+        mw = o.matrix_world
+        me = o.data
+        nv = len(me.vertices)
+        verts.extend(mw @ v.co for v in me.vertices)
+        for p in me.polygons:
+            if len(p.vertices) == 3:
+                polys.append((p.vertices[0] + v_off, p.vertices[1] + v_off, p.vertices[2] + v_off))
+            elif len(p.vertices) > 3:
+                v0 = p.vertices[0] + v_off
+                for i in range(1, len(p.vertices) - 1):
+                    polys.append((v0, p.vertices[i] + v_off, p.vertices[i + 1] + v_off))
+        v_off += nv
+    if not polys:
+        return None
+    return BVHTree.FromPolygons(verts, polys)
 
 
 def _occlusion_cull_map(
@@ -5035,9 +5725,15 @@ def _occlusion_cull_map(
     inv_vox = 1.0 / float(voxel_m)
     inv_shd = 1.0 / float(shadow_voxel_m)
 
+    bvh = None
+    try:
+        bvh = _build_map_bvh(map_objs)
+    except Exception:
+        bvh = None
+
     for fi, frame_idx in enumerate(sample_frames):
         scene.frame_set(frame_idx)
-        depsgraph = bpy.context.evaluated_depsgraph_get()
+        depsgraph = None if bvh is not None else bpy.context.evaluated_depsgraph_get()
         cmat = cam_obj.matrix_world
         cpos = cmat.translation
         cam_points.append(np.array([cpos.x, cpos.y, cpos.z], dtype=np.float32))
@@ -5066,8 +5762,13 @@ def _occlusion_cull_map(
                     u = (x + 0.5) / w
                     pt = left_p.lerp(right_p, u) + off
                     direction = (pt - o_pos).normalized()
-                    ok, loc, nrm, _fidx, hit_obj, _mat = scene.ray_cast(depsgraph, o_pos, direction, distance=far_m)
-                    if ok and hit_obj is not None:
+                    if bvh is not None:
+                        loc, nrm, _fidx, _dist = bvh.ray_cast(o_pos, direction, far_m)
+                        ok = loc is not None
+                    else:
+                        ok, loc, nrm, _fidx, hit_obj, _mat = scene.ray_cast(depsgraph, o_pos, direction, distance=far_m)
+                        ok = ok and hit_obj is not None
+                    if ok:
                         hit_voxels.add((
                             int(math.floor(loc.x * inv_vox)),
                             int(math.floor(loc.y * inv_vox)),
@@ -5075,15 +5776,21 @@ def _occlusion_cull_map(
                         ))
                         if trace_sun and sun_dir is not None and (x % 3 == 0) and (y % 3 == 0):
                             s_orig = loc + nrm * 0.12
-                            s_ok, s_loc, _sn, _sf, s_obj, _sm = scene.ray_cast(
-                                depsgraph, s_orig, sun_dir, distance=220.0
-                            )
-                            if s_ok and s_obj is not None:
+                            if bvh is not None:
+                                s_loc, _sn, _sf, _sd = bvh.ray_cast(s_orig, sun_dir, 220.0)
+                                s_ok = s_loc is not None
+                            else:
+                                s_ok, s_loc, _sn, _sf, s_obj, _sm = scene.ray_cast(
+                                    depsgraph, s_orig, sun_dir, distance=220.0
+                                )
+                                s_ok = s_ok and s_obj is not None
+                            if s_ok:
                                 shadow_voxels.add((
                                     int(math.floor(s_loc.x * inv_shd)),
                                     int(math.floor(s_loc.y * inv_shd)),
                                     int(math.floor(s_loc.z * inv_shd)),
                                 ))
+    del bvh
 
     for o in temp_hidden:
         o.hide_viewport = False
@@ -5115,6 +5822,8 @@ def _occlusion_cull_map(
     for ap in actor_positions_source or []:
         if len(ap) >= 3:
             keep_centers.append(np.array(_source_pos_to_native_m(ap), dtype=np.float32))
+    # Spatially decimate keep_centers so long replay captures stay O(verts * unique cells).
+    keep_centers = _decimate_keep_centers(keep_centers, max(2.0, 0.25 * float(near_keep_m)))
     near_r2 = float(near_keep_m) ** 2
 
     polys_before = 0
@@ -5343,6 +6052,7 @@ def assemble_scene(manifest_path: Path) -> dict:
     )
 
     atmo_stats = _setup_volumetric_atmosphere(scene, env_cfg, scene.camera, map_col) if ring1_meshes > 0 else {}
+    _update_eevee_volumetric_end(scene, env_cfg, cam_spec)
 
     map_images = list(bpy.data.images)
     copied_assets = 0
@@ -5351,15 +6061,22 @@ def assemble_scene(manifest_path: Path) -> dict:
             world_dir_path, output_blend, str(manifest.get("map_slug") or "map"), map_images
         )
 
+    loaded_bake = _load_scene_bake(manifest.get("scene_bake_bin"))
     heroes_built, hero_npr_stats = _build_heroes(
         scene,
         manifest.get("heroes") or [],
         heroes_col,
         map_col=map_col,
         lightmap_dc_exr=str(env_cfg.get("lightmap_dc_exr") or ""),
+        scene_bake=loaded_bake,
+        fps=fps,
     )
-    props_built = _build_stage_props(manifest.get("props") or [], props_col)
-    stage_lights_built = _build_stage_lights(manifest.get("lights") or [], lights_col)
+    props_built = _build_stage_props(
+        manifest.get("props") or [], props_col, scene_bake=loaded_bake, fps=fps
+    )
+    stage_lights_built = _build_stage_lights(
+        manifest.get("lights") or [], lights_col, scene=scene, scene_bake=loaded_bake, fps=fps
+    )
     actor_shadow_stats = _setup_actor_shadow_casting(
         scene,
         env_cfg,

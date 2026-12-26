@@ -16,6 +16,9 @@
 #include "dolly_media.hpp"
 #include "dolly_reshade.hpp"
 #include "dolly_weather_runtime.hpp"
+#include "dolly_hero_relight_dx11.hpp"
+#include "dolly_custom_mesh_dx11.hpp"
+#include "dolly_optical_sampler.hpp"
 #include "dolly_lens_rain_runtime.hpp"
 #include "dolly_post_fx_runtime.hpp"
 #include "dolly_camera_pip.hpp"
@@ -463,6 +466,10 @@ void release_device() noexcept {
     hdr_tap::set_live_fx_armed(false);
     hdr_tap::reset_resources();
     player_capture::crypto_reset_resources();
+    player_capture::hero_matte_reset_resources();
+    hero_relight::release_gpu();
+    custom_mesh_dx11::release_gpu();
+    optical_sampler::clear_config();
     video::reset_resources();
     reshade_release_device();
     weather_runtime::release();
@@ -1023,6 +1030,10 @@ void suspend_media(IDXGISwapChain* chain) {
     hdr_tap::set_live_fx_armed(false);
     hdr_tap::reset_resources();
     player_capture::crypto_reset_resources();
+    player_capture::hero_matte_reset_resources();
+    hero_relight::release_gpu();
+    custom_mesh_dx11::release_gpu();
+    optical_sampler::clear_config();
     video::reset_resources();
     pip_abort_burst(true);
     panel_ui.set_pip_frame(0, 0, 0, false, 0);
@@ -1134,6 +1145,13 @@ void render_overlay(IDXGISwapChain* chain) {
             if (latched) player_capture::crypto_end_frame();
         }
     } crypto_frame_guard{crypto_frame_latched};
+    bool hero_matte_latched = false;
+    struct HeroMatteFrameGuard {
+        bool& latched;
+        ~HeroMatteFrameGuard() {
+            if (latched) player_capture::hero_matte_end_frame();
+        }
+    } hero_matte_frame_guard{hero_matte_latched};
     {
         const auto editor = editor_snapshot();
         const auto snapshot = video::status();
@@ -1145,10 +1163,17 @@ void render_overlay(IDXGISwapChain* chain) {
         const bool crypto_recording = video::wants_crypto();
         if (crypto_recording)
             crypto_frame_latched = true;
+        const bool hero_relight_on = hero_relight::wants_render();
+        const bool custom_mesh_on = custom_mesh_dx11::wants_render();
+        const auto opt_params = optical_sampler::active_frame_params();
+        player_capture::hero_matte_set_armed(media_session_active() && hero_relight_on);
+        if (media_session_active() && hero_relight_on)
+            hero_matte_latched = true;
         const bool shutter_linear = video::shutter_linear_active();
         const bool shutter_active = video::shutter_accumulating();
         if (media_session_active() &&
-            (hdr_recording || hdr_probing || hdr_live_fx || crypto_recording)) {
+            (hdr_recording || hdr_probing || hdr_live_fx || crypto_recording || hero_relight_on ||
+             opt_params.active)) {
             depth::install_scene_hooks(device, immediate);
             depth::install_crypto_multidraw_hooks();
             if (hdr_tap::install_hooks(device, immediate)) {
@@ -1185,7 +1210,8 @@ void render_overlay(IDXGISwapChain* chain) {
         if (media_session_active() && (snapshot.state == video::State::starting ||
                                        snapshot.state == video::State::recording ||
                                        editor.focused || weather_runtime::wants_scene_depth() ||
-                                       post_fx_runtime::wants_scene_depth())) {
+                                       post_fx_runtime::wants_scene_depth() ||
+                                       hero_relight_on || custom_mesh_on)) {
             UINT depth_width = snapshot.width, depth_height = snapshot.height;
             if ((!depth_width || !depth_height) && chain) {
                 ID3D11Texture2D* buffer = nullptr;
@@ -1204,7 +1230,8 @@ void render_overlay(IDXGISwapChain* chain) {
                                    depth_height);
                 depth_live.request(video::wants_depth() || reshade_available() ||
                                    weather_runtime::wants_scene_depth() ||
-                                   post_fx_runtime::wants_scene_depth());
+                                   post_fx_runtime::wants_scene_depth() ||
+                                   hero_relight_on || custom_mesh_on);
                 depth::set_white_clear(video::wants_white_clear());
                 const bool matte_hooks =
                     (video::wants_white_clear() || video::wants_shot_only()) && !depth_live.hooks();
@@ -1352,9 +1379,10 @@ void render_overlay(IDXGISwapChain* chain) {
     const bool suppress_pre_tm_for_ui =
         !recording_now &&
         (state.owner == EditorOwner::GameUI || state.replay_show_hud || game_overlay_ui);
+    const auto opt_present = optical_sampler::active_frame_params();
     ID3D11ShaderResourceView* dof_hdr_srv = nullptr;
-    if (!pip_skip_effects && !suppress_pre_tm_for_ui && post_fx_runtime::wants_optical_dof() &&
-        hdr_gpu.valid() && scene_sample) {
+    if (!pip_skip_effects && !suppress_pre_tm_for_ui && !opt_present.suppress_post_dof &&
+        post_fx_runtime::wants_optical_dof() && hdr_gpu.valid() && scene_sample) {
         DeviceStateScope odof_scope;
         dof_hdr_srv = post_fx_runtime::render_optical_dof(device, immediate, hdr_gpu.srv,
                                                           hdr_gpu.width, hdr_gpu.height,
@@ -1363,7 +1391,7 @@ void render_overlay(IDXGISwapChain* chain) {
             hdr_gpu.srv = dof_hdr_srv;
     }
     bool pre_tonemap_rendered = false;
-    if (!pip_skip_effects && !suppress_pre_tm_for_ui &&
+    if (!pip_skip_effects && !suppress_pre_tm_for_ui && !opt_present.suppress_post_fx &&
         (post_fx_runtime::wants_pre_tonemap() || dof_hdr_srv != nullptr) && hdr_gpu.valid() &&
         !video::shutter_linear_active()) {
         const auto ed = editor_snapshot();
@@ -1383,6 +1411,30 @@ void render_overlay(IDXGISwapChain* chain) {
             pip_capture ? float(rendered_fov > 0.0 ? rendered_fov : pip_req.fov) : 0.0f,
             dof_hdr_srv != nullptr);
     }
+    const auto plate = video::current_plate();
+    depth::SceneFrame custom_mesh_depth_frame{};
+    if (!pip_skip_effects && !suppress_pre_tm_for_ui && hero_relight::wants_render() &&
+        scene_sample) {
+        DeviceStateScope relight_scope;
+        hero_relight::render(device, immediate, target, scene_sample);
+    }
+    if (!pip_skip_effects && !suppress_pre_tm_for_ui && custom_mesh_dx11::wants_render() &&
+        scene_sample && plate != video::Plate::EffectsBlack &&
+        plate != video::Plate::EffectsWhite &&
+        !(plate == video::Plate::World && video::clean_world_plate())) {
+        atmosphere::Settings atmo_cfg{};
+        const bool has_atmo = weather_runtime::panel_atmosphere(atmo_cfg);
+        DeviceStateScope mesh_scope;
+        const bool players_only = (plate == video::Plate::Players);
+        ID3D11Texture2D* effective_depth = custom_mesh_dx11::render(
+            device, immediate, target, scene_sample, players_only, has_atmo ? &atmo_cfg : nullptr);
+        if (effective_depth) {
+            custom_mesh_depth_frame = *scene_sample;
+            custom_mesh_depth_frame.depth_override = effective_depth;
+            scene_sample = &custom_mesh_depth_frame;
+            reshade_set_scene_depth(effective_depth, custom_mesh_depth_frame.viewport);
+        }
+    }
     if (!pip_skip_effects && weather_runtime::wants_scene_depth()) {
         const auto ed = editor_snapshot();
         if (ed.citadel_dof_available && ed.citadel_dof_enabled && ed.citadel_dof_focus > 10.0) {
@@ -1394,14 +1446,15 @@ void render_overlay(IDXGISwapChain* chain) {
         }
         DeviceStateScope weather_scope;
         weather_runtime::RenderOptions weather_options{};
-        weather_options.freeze_simulation = pip_capture;
+        weather_options.freeze_simulation = pip_capture || opt_present.freeze_weather;
         weather_runtime::render(device, immediate, chain, target, scene_sample, weather_options);
     }
-    if (!pip_skip_effects && lens_rain_runtime::wants_render()) {
+    if (!pip_skip_effects && !opt_present.suppress_post_fx && lens_rain_runtime::wants_render()) {
         DeviceStateScope lens_scope;
         lens_rain_runtime::render(device, immediate, target, pip_capture);
     }
-    if (!pip_skip_effects && !game_overlay_ui && post_fx_runtime::wants_render()) {
+    if (!pip_skip_effects && !opt_present.suppress_post_fx && !game_overlay_ui &&
+        post_fx_runtime::wants_render()) {
         const auto ed = editor_snapshot();
         const auto recording = video::current_state();
         const bool layered_export =
@@ -1420,6 +1473,51 @@ void render_overlay(IDXGISwapChain* chain) {
                                 scene_sample,
                                 pre_tonemap_rendered || video::shutter_linear_active());
     }
+    bool killfeed_baked = false;
+    // C3-4: Bake Clean Kill-Feed onto the backbuffer strictly BEFORE clean_frame
+    // so recorded Color frames capture it cleanly (and never double-draw post-capture).
+    // When NOT recording and the Kara rail panel is open, defer to the panel ImGui
+    // frame so the killfeed shifts cleanly below the top-right pills.
+    const bool panel_open_live = editor_panel_visible() && state.focused;
+    if (!pip_skip_effects && !game_overlay_ui && imgui && target_width > 0 && target_height > 0 &&
+        (plate == video::Plate::Unspecified || plate == video::Plate::Color) &&
+        (recording_now || !panel_open_live) && panel_ui.native_killfeed_visible(state)) {
+        GuiContextScope kf_gui(imgui);
+        if (!rail_background_attempted) {
+            rail_background_attempted = true;
+            rail_background_view = load_rail_background(device);
+            help_card_backdrop_view = load_help_card_backdrop(device);
+            help_card_emblem_view = load_help_card_emblem(device);
+            rail_kit::SetHelpCardArt(reinterpret_cast<ImTextureID>(help_card_backdrop_view),
+                                     reinterpret_cast<ImTextureID>(help_card_emblem_view));
+            rail_kit::SetHeroPortraitProvider(lookup_hero_portrait);
+        }
+        auto& kf_io = ImGui::GetIO();
+        if (!kf_io.Fonts->TexID)
+            ImGui_ImplDX11_CreateDeviceObjects();
+        if (kf_io.DisplaySize.x <= 0.f || kf_io.DisplaySize.y <= 0.f)
+            kf_io.DisplaySize = ImVec2(float(target_width), float(target_height));
+        ImDrawList kf_dl(ImGui::GetDrawListSharedData());
+        kf_dl._ResetForNewFrame();
+        kf_dl.PushTextureID(kf_io.Fonts->TexID);
+        kf_dl.PushClipRect(ImVec2(0.f, 0.f), kf_io.DisplaySize, false);
+        panel_ui.draw_native_killfeed(state, &kf_dl);
+        kf_dl.PopClipRect();
+        kf_dl.PopTextureID();
+        if (!kf_dl.CmdBuffer.empty() && !kf_dl.VtxBuffer.empty()) {
+            ImDrawData dd;
+            dd.Valid = true;
+            dd.DisplayPos = ImVec2(0.f, 0.f);
+            dd.DisplaySize = kf_io.DisplaySize;
+            dd.FramebufferScale = ImVec2(float(target_width) / kf_io.DisplaySize.x,
+                                         float(target_height) / kf_io.DisplaySize.y);
+            dd.AddDrawList(&kf_dl);
+            DeviceStateScope kf_scope;
+            immediate->OMSetRenderTargets(1, &target, nullptr);
+            ImGui_ImplDX11_RenderDrawData(&dd);
+        }
+        killfeed_baked = true;
+    }
     CleanUser clean_user{};
     clean_user.sample = scene_sample;
     clean_user.hdr = hdr_sample;
@@ -1430,7 +1528,6 @@ void render_overlay(IDXGISwapChain* chain) {
     clean_user.pip_width = pip_req.image_width;
     auto* frame_user = &clean_user;
     bool effects_handled = false;
-    const auto plate = video::current_plate();
     if (plate == video::Plate::EffectsBlack || plate == video::Plate::EffectsWhite ||
         (plate == video::Plate::World && video::clean_world_plate())) {
     } else if (pip_skip_effects) {
@@ -1519,7 +1616,7 @@ void render_overlay(IDXGISwapChain* chain) {
         use_preview ? preview->path : visualization_snapshot() : nullptr;
     const bool draw_guides = guides && guides->enabled();
     const bool draw_grid = panel_ui.framing_grid_visible(state);
-    const bool draw_killfeed = panel_ui.native_killfeed_visible(state);
+    const bool draw_killfeed = !killfeed_baked && panel_ui.native_killfeed_visible(state);
     if (!panel) panel_ui.cancel_position_graph();
     if (!panel || state.bone_picker || state.playing || recording_now)
         panel_ui.clear_fx_hover_blink(state);

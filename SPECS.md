@@ -1353,3 +1353,36 @@ commits once. Object identity abstracts the shape+transform comparison. Bounds:
 CommitInSession. Liveness: DragCommits. Mutants: no session reset, no target
 check, no commit. Excludes ImGui hit testing, gizmo math, the editor queue and
 Python.
+
+## Tier-1 models (StageLightMount, RenderQueue, TiledStillTransaction, OpticalAccumulation, CustomMapMount, GizmoDragOverride, IkSpaceSwitchDag)
+
+The Tier-1 sweep adds 7 bounded models (7 configs, 37 expected failing mutants):
+
+- `dolly/StageLightMount.tla`: Stage/Replay light mounts (`dolly/light_mount_wire.py`,
+  `native/src/dolly_light_mount.cpp`). Bounds: 2 actors, 1 light. Invariants:
+  `NoSelfTarget`, `DeletedTargetCleared`, `IsolationSuppressesEngineAndShadows`,
+  `TypeSwitchPreservesKeys`. 5 mutants killed.
+- `dolly/RenderQueue.tla` (refines `dolly/RenderQueueApi.tla`): WAL-journaled batch
+  render queue (`dolly/render_queue.py`). Bounds: 2 shots + 1 stitch, max retries.
+  Invariants: `RecorderOwnedByActiveJob`, `SingleActiveJob`, `StitchRespectsDeps`,
+  `CrashRecoverySafe`, `IdleClean`, `AttemptsBounded`. 7 mutants killed.
+- `dolly/TiledStillTransaction.tla`: zero-relaunch MxN tiled still transaction
+  (`dolly/tiled_still.py`). Invariants: `ExposurePinnedAcrossAllTiles`,
+  `NoStuckOffCenterProjection`, `AtomicStitchedPublish`, `CleanupReturns`. 6 mutants
+  killed.
+- `native/src/OpticalAccumulation.tla`: N-sample HDR linear optical still
+  accumulation (`native/src/dolly_media_win.cpp`). Invariants:
+  `ExactSampleWeightSum`, `SharpSubframeMetadataPairing`, `NoPartialFramePublished`,
+  `CryptoRankConsistency`. 5 mutants killed.
+- `dolly/CustomMapMount.tla`: read-only custom `.vpk` map staging and session
+  cleanup (`dolly/custom_maps.py`, `dolly/launcher.py`, `dolly/session_cleanup.py`).
+  Invariants: `ContiguousPakChain`, `ModPolicyScreened`, `CleanupWhitelistComplete`,
+  `NeverMutatesSourceVpk`, `GameinfoByteIdentical`. 5 mutants killed.
+- `dolly/GizmoDragOverride.tla`: 14-pin 3D viewport facial gizmo live drag override
+  (`native/src/dolly_rig_face_pins.cpp`, `native/src/dolly_sandbox_scene_ui.cpp`).
+  Invariants: `OverrideClearedOnExit`, `OneActionPerGesture`, `OverrideNotSticky`,
+  `NoGhostPin`. 4 mutants killed.
+- `dolly/IkSpaceSwitchDag.tla`: unified IK-space and Stage constraint DAG
+  (`dolly/stage_constraints.py`, `dolly/collab_session.py`, `native/src/dolly_rig_ik.cpp`).
+  Invariants: `AcyclicGraph`, `EvalOrderValid`, `DeletedTargetFallback`,
+  `ZeroPopSwitch`. 5 mutants killed.

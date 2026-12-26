@@ -20,6 +20,7 @@ cbuffer PrecipConstants : register(b0) {
     float4 lookFog;
     float4 lookB;
     float4 qualityInfo;
+    float4 tileGlobalInfo; // xy = tileOriginPx, zw = fullSizePx (0 when untiled)
 };
 
 Texture2D<float> sceneDepth : register(t0);
@@ -287,6 +288,7 @@ VSOut PrecipVS(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     float2 ndcCurr = centre.xy / centre.w;
     if (abs(ndcCurr.x) > 1.35 || abs(ndcCurr.y) > 1.35) return o;
     float screenW = screenInfo.x, screenH = screenInfo.y;
+    float tileScaleH = tileGlobalInfo.w > 0.5 ? (tileGlobalInfo.w / max(screenH, 1.0)) : 1.0;
     float pxPerUnit = abs(mul(gViewProj, float4(gUp, 0.0)).y) / centre.w * 0.5 * screenH;
     if (styled) {
         fogT = exp(-dist * lookA.x);
@@ -311,7 +313,7 @@ VSOut PrecipVS(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     float2 s1 = (c1.xy / max(c1.w, 0.25)) * float2(screenW * 0.5, screenH * 0.5);
     float2 sDelta = s1 - s0;
     float rawStreakPx = length(sDelta);
-    float maxStreakPx = styled ? min(screenH * 0.16, radius * pxPerUnit * lookA.z) : (screenH * 0.22);
+    float maxStreakPx = styled ? min((screenH * tileScaleH) * 0.16, radius * pxPerUnit * lookA.z) : ((screenH * tileScaleH) * 0.22);
     float streakPx = min(rawStreakPx, max(maxStreakPx, 1.0));
     float2 streakDir = rawStreakPx > 0.25 ? (sDelta / rawStreakPx) : float2(0.0, 1.0);
     float2 perpDir = float2(-streakDir.y, streakDir.x);

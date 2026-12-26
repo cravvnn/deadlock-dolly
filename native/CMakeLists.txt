@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.21)
 project(DollyNative VERSION 0.5.3 LANGUAGES C CXX)
+if(POLICY CMP0141)
+    cmake_policy(SET CMP0141 NEW)
+endif()
 
 # Native interpolation tests also build on Linux/macOS. The game bridge is an
 # x64 Windows DLL and is deliberately absent from non-Windows targets.
@@ -20,8 +23,11 @@ target_include_directories(dolly_path PUBLIC include)
 if(WIN32)
     target_link_libraries(dolly_path PUBLIC windowscodecs ole32)
 endif()
+add_library(dolly_optical_sampler STATIC src/dolly_optical_sampler.cpp)
+target_include_directories(dolly_optical_sampler PUBLIC include)
 add_library(dolly_depth STATIC src/dolly_depth.cpp)
 target_include_directories(dolly_depth PUBLIC include)
+target_link_libraries(dolly_depth PUBLIC dolly_optical_sampler)
 
 # Vendored pure-C libdeflate (MIT) and OpenEXRCore (BSD-3-Clause) under third_party/
 # for scene-linear HDR RGBA16F, multi-part AOV, ZIP16/PIZ, and tiled EXR output.
@@ -330,6 +336,40 @@ if(WIN32)
         set_tests_properties(native_cryptomatte_warp_tests PROPERTIES TIMEOUT 30)
     endif()
 
+    add_library(dolly_hero_relight_dx11 STATIC src/dolly_hero_relight_dx11.cpp)
+    target_include_directories(dolly_hero_relight_dx11 PUBLIC include src)
+    target_link_libraries(dolly_hero_relight_dx11 PUBLIC dolly_scene_sandbox dolly_depth_scene d3d11 d3dcompiler)
+    if(MSVC)
+        target_compile_options(dolly_hero_relight_dx11 PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    if(BUILD_TESTING)
+        add_executable(hero_relight_warp_tests tests/hero_relight_warp_tests.cpp)
+        target_link_libraries(hero_relight_warp_tests PRIVATE dolly_hero_relight_dx11)
+        target_compile_definitions(hero_relight_warp_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        if(MSVC)
+            target_compile_options(hero_relight_warp_tests PRIVATE /W4 /EHsc /permissive-)
+        endif()
+        add_test(NAME native_hero_relight_warp_tests COMMAND hero_relight_warp_tests)
+        set_tests_properties(native_hero_relight_warp_tests PROPERTIES TIMEOUT 60)
+    endif()
+
+    add_library(dolly_custom_mesh_dx11 STATIC src/dolly_custom_mesh_dx11.cpp)
+    target_include_directories(dolly_custom_mesh_dx11 PUBLIC include src)
+    target_link_libraries(dolly_custom_mesh_dx11 PUBLIC dolly_scene_sandbox dolly_depth_scene dolly_env_dx11 d3d11 d3dcompiler windowscodecs ole32)
+    if(MSVC)
+        target_compile_options(dolly_custom_mesh_dx11 PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    if(BUILD_TESTING)
+        add_executable(custom_mesh_warp_tests tests/custom_mesh_warp_tests.cpp)
+        target_link_libraries(custom_mesh_warp_tests PRIVATE dolly_custom_mesh_dx11)
+        target_compile_definitions(custom_mesh_warp_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        if(MSVC)
+            target_compile_options(custom_mesh_warp_tests PRIVATE /W4 /EHsc /permissive-)
+        endif()
+        add_test(NAME native_custom_mesh_warp_tests COMMAND custom_mesh_warp_tests)
+        set_tests_properties(native_custom_mesh_warp_tests PROPERTIES TIMEOUT 60)
+    endif()
+
     # Pinned, unmodified Dear ImGui core and official backends. No game assets,
     # online dependency fetches or third-party installer are needed to build.
     add_library(dolly_overlay STATIC
@@ -363,7 +403,7 @@ if(WIN32)
     target_compile_definitions(dolly_overlay PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
         IMGUI_IMPL_WIN32_DISABLE_GAMEPAD)
     target_link_libraries(dolly_overlay PUBLIC dolly_path dolly_depth_scene minhook d3d11 dxgi d3dcompiler dwmapi gdi32 mfuuid ole32 shell32 bcrypt
-        dolly_env_dx11 dolly_weather dolly_atmosphere_dx11 dolly_lens_rain_dx11 dolly_post_fx_dx11 dolly_shutter_dx11 dolly_linear_accum_dx11 dolly_optical_dof_dx11 dolly_camera_pip_dx11 dolly_sandbox_catalog dolly_sandbox_catalog_dx11 dolly_scene_sandbox)
+        dolly_env_dx11 dolly_weather dolly_atmosphere_dx11 dolly_lens_rain_dx11 dolly_post_fx_dx11 dolly_shutter_dx11 dolly_linear_accum_dx11 dolly_optical_dof_dx11 dolly_hero_relight_dx11 dolly_custom_mesh_dx11 dolly_camera_pip_dx11 dolly_sandbox_catalog dolly_sandbox_catalog_dx11 dolly_scene_sandbox)
 
     add_library(DollyNative SHARED src/bridge_win.cpp src/dolly_editor_win.cpp
         src/dolly_confetti.cpp
@@ -375,7 +415,7 @@ if(WIN32)
     configure_file(src/dolly_overlay_assets.rc.in "${CMAKE_CURRENT_BINARY_DIR}/dolly_overlay_assets.rc" @ONLY)
     target_sources(DollyNative PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/dolly_overlay_assets.rc")
     target_include_directories(DollyNative PRIVATE include)
-    target_link_libraries(DollyNative PRIVATE dolly_path dolly_scene_sandbox dolly_clip_service dolly_vmdl_thumb dolly_overlay minhook bcrypt shell32)
+    target_link_libraries(DollyNative PRIVATE dolly_path dolly_scene_sandbox dolly_clip_service dolly_vmdl_thumb dolly_pose_bake dolly_overlay minhook bcrypt shell32)
     if(MSVC)
         # The renderer lives in a static library; force its C ABI into the DLL.
         target_link_options(DollyNative PRIVATE
@@ -385,7 +425,8 @@ if(WIN32)
             "/INCLUDE:dolly_decode_vtex_mip"
             "/INCLUDE:dolly_render_vmdl_thumbnail_textured"
             "/INCLUDE:dolly_render_vtex_card"
-            "/INCLUDE:dolly_resource_kv3_json")
+            "/INCLUDE:dolly_resource_kv3_json"
+            "/INCLUDE:dolly_bake_scene")
     endif()
     target_compile_definitions(DollyNative PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     set_target_properties(DollyNative PROPERTIES
@@ -426,12 +467,12 @@ if(WIN32)
         endif()
         add_test(NAME native_dx11_overlay_smoke COMMAND overlay_smoke)
         add_test(NAME native_dx11_rail COMMAND overlay_smoke --rail-check)
-        set_tests_properties(native_dx11_rail PROPERTIES TIMEOUT 30 RESOURCE_LOCK overlay_smoke)
+        set_tests_properties(native_dx11_rail PROPERTIES TIMEOUT 30 RESOURCE_LOCK overlay_smoke COST 50)
         add_test(NAME native_dx11_rail_hook COMMAND overlay_smoke --rail-hook-check)
         add_test(NAME native_dx11_collab COMMAND overlay_smoke --collab-check)
         set_tests_properties(native_dx11_collab PROPERTIES TIMEOUT 30 RESOURCE_LOCK overlay_smoke)
         set_tests_properties(native_dx11_rail_hook PROPERTIES TIMEOUT 15 RESOURCE_LOCK overlay_smoke)
-        set_tests_properties(native_dx11_overlay_smoke PROPERTIES TIMEOUT 45 RESOURCE_LOCK overlay_smoke)
+        set_tests_properties(native_dx11_overlay_smoke PROPERTIES TIMEOUT 45 RESOURCE_LOCK overlay_smoke COST 40)
         # CI runners lack the GPU/Media Foundation hardware to encode MP4s.
         # Skip this test in CI, but keep it registered for local development.
         # Quote the expansion: an undefined $ENV{CI} must stay a valid argument.
@@ -508,6 +549,7 @@ endif()
 if(WIN32 AND BUILD_TESTING)
     add_executable(media_disconnect_tests tests/media_disconnect_tests.cpp)
     target_include_directories(media_disconnect_tests PRIVATE include)
+    target_link_libraries(media_disconnect_tests PRIVATE dolly_optical_sampler)
     add_test(NAME native_media_disconnect_tests COMMAND media_disconnect_tests)
     set_tests_properties(native_media_disconnect_tests PROPERTIES TIMEOUT 10)
 endif()
@@ -611,8 +653,10 @@ if(MSVC)
     target_compile_options(dolly_fog_volume PRIVATE /W4 /EHsc /permissive-)
 endif()
 
-add_library(dolly_scene_sandbox STATIC src/dolly_scene_sandbox.cpp src/dolly_rig_pose.cpp
-    src/dolly_clip_browse.cpp src/dolly_rig_expressions.cpp src/dolly_rig_ik.cpp
+add_library(dolly_scene_sandbox STATIC src/dolly_scene_sandbox.cpp src/dolly_light_mount.cpp
+    src/dolly_rig_pose.cpp
+    src/dolly_clip_browse.cpp src/dolly_rig_expressions.cpp src/dolly_rig_face_pins.cpp
+    src/dolly_rig_ik.cpp
     src/dolly_rig_appearance.cpp src/dolly_anim_timeline.cpp src/dolly_stage_fx.cpp
     src/dolly_stage_constraints.cpp src/dolly_rig_morphs.cpp)
 target_include_directories(dolly_scene_sandbox PUBLIC include)
@@ -628,6 +672,34 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME native_scene_sandbox_tests COMMAND scene_sandbox_tests)
     set_tests_properties(native_scene_sandbox_tests PROPERTIES TIMEOUT 15)
+    add_executable(light_mount_tests tests/light_mount_tests.cpp)
+    target_link_libraries(light_mount_tests PRIVATE dolly_scene_sandbox)
+    if(MSVC)
+        target_compile_options(light_mount_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_light_mount_tests COMMAND light_mount_tests)
+    set_tests_properties(native_light_mount_tests PROPERTIES TIMEOUT 15)
+    add_executable(killfeed_wire_tests tests/killfeed_wire_tests.cpp)
+    target_include_directories(killfeed_wire_tests PRIVATE include)
+    if(MSVC)
+        target_compile_options(killfeed_wire_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_killfeed_wire_tests COMMAND killfeed_wire_tests)
+    set_tests_properties(native_killfeed_wire_tests PROPERTIES TIMEOUT 15)
+    add_executable(render_queue_wire_tests tests/render_queue_wire_tests.cpp)
+    target_include_directories(render_queue_wire_tests PRIVATE include)
+    if(MSVC)
+        target_compile_options(render_queue_wire_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_render_queue_wire_tests COMMAND render_queue_wire_tests)
+    set_tests_properties(native_render_queue_wire_tests PROPERTIES TIMEOUT 15)
+    add_executable(optical_sampler_tests tests/optical_sampler_tests.cpp)
+    target_link_libraries(optical_sampler_tests PRIVATE dolly_optical_sampler dolly_depth)
+    if(MSVC)
+        target_compile_options(optical_sampler_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_optical_sampler_tests COMMAND optical_sampler_tests)
+    set_tests_properties(native_optical_sampler_tests PROPERTIES TIMEOUT 15)
     add_executable(rig_pose_tests tests/rig_pose_tests.cpp)
     target_link_libraries(rig_pose_tests PRIVATE dolly_scene_sandbox)
     if(MSVC)
@@ -745,6 +817,24 @@ if(BUILD_TESTING)
     add_test(NAME native_rig_cloth_tests COMMAND rig_cloth_tests)
     set_tests_properties(native_rig_cloth_tests PROPERTIES TIMEOUT 120)
 endif()
+# Engine-free offline scene/pose baker (C7-1): DLYSCN01/DLYRIG01/DLYANM01/DLYCON01 -> DLYBAK01.
+add_library(dolly_pose_bake STATIC src/dolly_pose_bake.cpp)
+target_include_directories(dolly_pose_bake PUBLIC include PRIVATE src)
+target_link_libraries(dolly_pose_bake PUBLIC dolly_scene_sandbox dolly_vnmclip
+                      dolly_rig_constraints dolly_rig_cloth)
+if(MSVC)
+    target_compile_options(dolly_pose_bake PRIVATE /W4 /EHsc /permissive-)
+endif()
+if(BUILD_TESTING)
+    add_executable(pose_bake_tests tests/pose_bake_tests.cpp)
+    target_include_directories(pose_bake_tests PRIVATE src)
+    target_link_libraries(pose_bake_tests PRIVATE dolly_pose_bake)
+    if(MSVC)
+        target_compile_options(pose_bake_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_pose_bake_tests COMMAND pose_bake_tests)
+    set_tests_properties(native_pose_bake_tests PROPERTIES TIMEOUT 60)
+endif()
 # Hands, face and hero extras: finger, face, wing, tail and rider mapping,
 # palm-side curl on both hands, Look at camera and the DLYRIG01 detail rows.
 # Its CTest maps every installed character when the game is present.
@@ -770,6 +860,24 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME native_rig_ik_tests COMMAND rig_ik_tests)
     set_tests_properties(native_rig_ik_tests PROPERTIES TIMEOUT 120)
+
+    add_executable(face_pins_tests tests/face_pins_tests.cpp)
+    target_include_directories(face_pins_tests PRIVATE src)
+    target_link_libraries(face_pins_tests PRIVATE dolly_rig_constraints)
+    if(MSVC)
+        target_compile_options(face_pins_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_face_pins_tests COMMAND face_pins_tests)
+    set_tests_properties(native_face_pins_tests PROPERTIES TIMEOUT 60)
+
+    add_executable(rig_ik_pole_space_tests tests/rig_ik_pole_space_tests.cpp)
+    target_include_directories(rig_ik_pole_space_tests PRIVATE src)
+    target_link_libraries(rig_ik_pole_space_tests PRIVATE dolly_rig_constraints)
+    if(MSVC)
+        target_compile_options(rig_ik_pole_space_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_rig_ik_pole_space_tests COMMAND rig_ik_pole_space_tests)
+    set_tests_properties(native_rig_ik_pole_space_tests PROPERTIES TIMEOUT 60)
 endif()
 # Appearance: bodygroup mask rows, the bone-parented prop rows and transform,
 # the curated hero extra props. With the game installed it reads every bundled
@@ -905,6 +1013,8 @@ if(WIN32)
     option(DOLLY_EMBED_WEATHER_SHADERS "Precompile weather HLSL shaders at build time" ON)
     find_package(Python3 3.8 COMPONENTS Interpreter REQUIRED)
     set(DOLLY_WEATHER_SHADER_GEN "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    set(DOLLY_WEATHER_SHADER_OBJ "${CMAKE_CURRENT_BINARY_DIR}/shader_obj" CACHE PATH
+        "Cache directory for compiled weather shader .cso objects")
     set(DOLLY_WEATHER_HLSL
         "${CMAKE_CURRENT_SOURCE_DIR}/shaders/dolly_env_render.hlsl"
         "${CMAKE_CURRENT_SOURCE_DIR}/shaders/dolly_wind_fluid.hlsl"
@@ -927,7 +1037,7 @@ if(WIN32)
         COMMAND "${Python3_EXECUTABLE}" "${DOLLY_WEATHER_SHADER_TOOL}"
                 --shaders "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
                 --out "${DOLLY_WEATHER_SHADER_GEN}"
-                --obj "${CMAKE_CURRENT_BINARY_DIR}/shader_obj"
+                --obj "${DOLLY_WEATHER_SHADER_OBJ}"
                 ${DOLLY_WEATHER_SHADER_ARGS}
         DEPENDS ${DOLLY_WEATHER_HLSL} "${DOLLY_WEATHER_SHADER_TOOL}" "${DOLLY_WEATHER_EMBED_STAMP}"
         COMMENT "Compiling the weather shaders"
@@ -946,7 +1056,7 @@ if(WIN32)
     add_library(dolly_env_dx11 STATIC src/dolly_wind_fluid_dx11.cpp src/dolly_env_render_dx11.cpp
                                src/dolly_precip_dx11.cpp src/dolly_weather_view_dx11.cpp)
     target_include_directories(dolly_env_dx11 PUBLIC include)
-    target_link_libraries(dolly_env_dx11 PUBLIC dolly_fog_volume dolly_map_grid dolly_shader_cache d3d11 d3dcompiler
+    target_link_libraries(dolly_env_dx11 PUBLIC dolly_fog_volume dolly_map_grid dolly_optical_sampler dolly_shader_cache d3d11 d3dcompiler
                           bcrypt)
     if(MSVC)
         target_compile_options(dolly_env_dx11 PRIVATE /W4 /EHsc /permissive-)
@@ -958,7 +1068,7 @@ if(WIN32)
             target_compile_options(wind_fluid_warp_tests PRIVATE /W4 /EHsc /permissive-)
         endif()
         add_test(NAME native_wind_fluid_warp_tests COMMAND wind_fluid_warp_tests)
-        set_tests_properties(native_wind_fluid_warp_tests PROPERTIES TIMEOUT 300)
+        set_tests_properties(native_wind_fluid_warp_tests PROPERTIES TIMEOUT 300 COST 200)
         add_executable(fog_volume_tests tests/fog_volume_tests.cpp)
         target_link_libraries(fog_volume_tests PRIVATE dolly_env_dx11 dolly_scene_sandbox dolly_fog_volume)
         if(MSVC)

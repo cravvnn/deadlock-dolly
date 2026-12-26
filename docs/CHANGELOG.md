@@ -1,3 +1,91 @@
+### Deadlock Dolly v0.9.28-beta
+
+**0.9.28-beta**
+
+- **Custom `.glb` & `.obj` 3D Meshes With Hardware 8x MSAA & Zero-Stall Import.**
+  **Before:** Scene and Stage authoring was limited to stock Deadlock props, characters, lights, and audio assets, with no way to bring in external 3D models.
+  **After:** a new **Custom** tab in both the in-game Kara Library and desktop Scene page imports `.glb` and `.obj` meshes on a non-blocking background picker (automatically staging long file paths and generating fast preview thumbnails), renders them with zero-stall GPU view selection and hardware 8x/4x MSAA anti-aliasing against real scene depth, and supports Lit NPR, Lit PBR, Unlit/Emissive glow, tint, roughness, metallic, and smooth ink outlines.
+
+- **Extruded DirectWrite 3D Text In-Game & On Desktop.**
+  **Before:** placing 3D titles or world-space callouts inside a shot required compositing outside Deadlock.
+  **After:** **+ 3D Text** generates smooth 8-step beveled extruded typography from installed Windows fonts (`Segoe UI`, `Arial`, `Impact`, `Georgia`, `Consolas`, `Bahnschrift`, `Times New Roman`, `Verdana`) on a background worker thread with Enter/Set commits, full gizmo placement, depth occlusion, and hardware MSAA edges at full framerate.
+
+- **Engine-Free C++ DollyBake & Stage USD Real Skeleton / BlendShape Export.**
+  **Before:** exporting posed or animated Stage heroes to USD lacked real skeletal rigs, facial FACS blendShapes, and cloth collider data.
+  **After:** a new engine-free C++ `DollyBake` solver exports real `.vnmskel_c` joint hierarchies (`UsdSkel`), 46-channel FACS facial morphs, 1.5s cloth prewarm, and `PHYS` tapered capsule colliders directly into Stage `.usda` exports.
+
+- **Blender 5.2 & 5.3 Exporter Upgrades (Foliage, Cycles Lighting, Fog & Spatial Speed).**
+  **Before:** exported foliage lost edge density at distance, Stage lights in Cycles could blow out world volume fog, EEVEE volumetric bounds stayed fixed, and dense map scenes took longer to build and navigate.
+  **After:** the Blender exporter preserves alpha coverage when downscaling foliage with translucent leaf backlighting, isolates Stage lights from Cycles world fog via linked volume twins, auto-scales EEVEE volumetric end to camera distance, indexes world chunks spatially with decimated occlusion geometry, and preserves facial shape-key F-curves.
+
+### Deadlock Dolly v0.9.27-beta
+
+**0.9.27-beta**
+
+- **Faster Multi-Pass OpenEXR, 8-Thread Native EXR Writing & Wind Fluid Rewinds.**
+  **Before:** assembling multi-pass OpenEXR sequences decompressed and recompressed every frame in Python, native EXR encoding ran single-threaded, and scrubbing backward or looping weather wind shots replayed up to 7,200 fluid steps from scratch.
+  **After:** matching multi-pass OpenEXR assembly streams validated compressed chunks directly (hundreds of times faster with byte-identical output), native EXR writing parallelizes scanline chunks across up to 8 threads with SSE2 ZIP16 encoding, and `WindFluidSolverDX11` restores backward scrubs from a 16-slot GPU checkpoint ring.
+
+- **Lower DX11 Viewport Overhead Across HDR Tap, Optical DOF & Hero Isolation.**
+  **Before:** per-draw COM queries, repeated pixel-shader SRV scans, and linear `ProducerTable` lookups added CPU/DX11 overhead whenever Optical DOF, HDR/AOV taps, or Hero-Only Isolation Lights were active.
+  **After:** DX11 hooks use lock-free atomics, a 64-bit SRV bitmask, SSE2 float16 HDR proof analysis, and open-addressed hash tables for player/producer tracking, cutting hook and scene-tracker overhead 4x–10x while keeping bit-exact output.
+
+- **Faster Replay Track Extraction, Fast Replay Seeks, Demo Startup & VPK Browsing.**
+  **Before:** extracting replay hero tracks scanned `.dem` files single-threaded across all 8,192 entity slots, reading demo metadata scanned full files, multi-CVAR startup/profile queries ran serially, and VPK catalogs rebuilt paths on every open.
+  **After:** `DollyReplayTracks` decodes DEM segments in parallel (~65x faster), `DollyReplayServer` cuts `Live.Seek` allocations 4x and speeds `Live.Snapshot` 10x, demo tick metadata reads in O(1), console queries batch into single roundtrips, and VPK model/sound browsers plus particle thumbnails load and search in milliseconds.
+
+- **Smoother 50 Hz Stage Editing, Faster USD Exports & Snappier Stage Collab.**
+  **Before:** idle 50 Hz editor ticks re-validated full projects and probed disk repeatedly, dragging objects triggered uncoalesced SHM/Undo churn, dense multi-hero Stage USD exports ran quadratic keyframe lookups, and Stage Collab edits sent extra socket writes and full-state deepcopies.
+  **After:** idle ticks skip unchanged SHM blocks, drag bursts coalesce cleanly, Stage USD export sweeps keyframes in linear time with precomputed quaternion slerps (~9x faster), and Stage Collab adds `TCP_NODELAY`, coalesced frames, dead-socket heartbeat abort, and O(1) Undo rebase checks.
+
+### Deadlock Dolly v0.9.26-beta
+
+**0.9.26-beta**
+
+- **Zero-Dependency Clean Screenshots, 4K–16K Tiled Stills & True-Lens Optical Stills.**
+  **Before:** clicking **Screenshot** or capturing **4K / 8K / 16K Tiled Stills** and **True-Lens Optical Stills** crashed in the packaged Windows app with `ModuleNotFoundError: No module named 'PIL'` (leaving empty output folders behind) and could abort mid-tile on high-FPS paused scenes if FFmpeg cold-start triggered real-time frame-drop protection.
+  **After:** tile and clean screenshot decoding runs directly on NumPy + FFmpeg PPM pipes with zero Pillow dependency, uses deterministic fixed-step backpressure so tiles never drop frames, and cleans up empty output folders if a capture is cancelled or fails.
+
+- **Render Queue Playable-Shot Validation & Startup Race Fix.**
+  **Before:** **+ Add current shot** allowed queuing shots without a valid playable camera path (failing immediately after 0 frames), and `RecordingSession` could misread the initial `"recording"` state as finished playback before the replay began rolling.
+  **After:** **+ Add current shot** validates that the active shot has at least 2 keyframes and a non-zero duration with a clear error message, and `RecordingSession` waits for actual playback start (`playing_now=True`) and verifies the final encoder state before marking a queued item complete.
+
+### Deadlock Dolly v0.9.25-beta
+
+**0.9.25-beta**
+
+- **Replay F9 / True POV Preserves Your Followed Hero & Toggles Cleanly.**
+  **Before:** pressing F9 in Replay while already following a hero jumped onto the first hero in the roster (`players[0]`) instead of keeping your selected hero or returning to Free cam, because `_selected_follow_hero` was never saved on Follow selection.
+  **After:** picking a hero in Follow remembers that hero for Replay F9 / True POV, pressing F9 while already following cleanly returns to Free cam, and re-entering True POV restores your remembered hero (falling back safely if the replay changed).
+
+- **Export Follow-to-POV Guard Styled to Kara Standards.**
+  **Before:** clicking **Record video** while actively following a hero in Replay silently tore down Follow and played any leftover Camera path or Bone Attach keyframes if **Camera source** was still on `Camera path`.
+  **After:** when Follow is active and **Camera source** is still `Camera path`, **Export → Capture** surfaces a Kara notice right above **Record video** with a one-click **Switch to Player POV** button so you can record the live followed hero without digging into collapsed sections.
+
+- **Always-Reachable Stop / Restore & Locked Timeline Scrubbing Hint.**
+  **Before:** the **Stop / restore** button vanished once playback paused or during **Bone Attach preview**, and hovering a locked timeline ruler gave no explanation for why scrubbing was disabled.
+  **After:** **Stop / restore** remains visible in the Camera drawer throughout playback, recording, and Bone Attach preview, and hovering a locked timeline ruler displays a clear Kara tooltip naming the active lock and your **Stop / restore** hotkey.
+
+### Deadlock Dolly v0.9.24-beta
+
+**0.9.24-beta**
+
+- **Hero-Only Isolation Lights, Soft Reflection Toggle & Stage/Replay Light Rigging.**
+  **Before:** Stage and Replay lights always spilled across background walls and props, lacked per-light hero isolation, and used a full-width Soft reflection button in the light drawer.
+  **After:** lights add per-light **Hero-only isolation** (lighting all heroes or a single target hero through a dedicated DX11 matte pass with zero world spill), parented **Light mounts** across Stage and Replay with bone-socket presets and aim targets, a compact **Soft reflection** checkbox beside **Cast shadows**, and native **Projectile follow** in Replay.
+
+- **Clean Killfeed, True POV HUD & Replay Timeline Polish.**
+  **Before:** capturing POV gameplay or match highlights required toggling raw Deadlock F9 HUD overlays, the killfeed could not be styled or baked cleanly into exports, and the Replay timeline had a fixed height.
+  **After:** Replay adds a native **Clean killfeed** (baked into exports when enabled) and **True POV HUD** with individual HUD toggles replacing the legacy F9 overlay workflow, plus vertical top-edge timeline resizing and unwarped top-anchored eye watermark framing.
+
+- **Render Queue, Multi-Pass Optical Stills, 4K–16K Tiled Stills & Split Screenshot Controls.**
+  **Before:** batching multiple shots required manual exports one by one, stills were capped to monitor window resolution without multi-sample optical DOF accumulation, and there was no separate quick full-frame screenshot button beside Hero + plate.
+  **After:** Dolly adds an in-game and desktop **Render Queue** (with dependency ordering, pause/resume, retry, CLI manifest support, and optional timing sidecars), **4K/8K/16K Tiled Stills** and **True-Lens Optical HDR Stills** with camera-relative CBV jitter, and separate **Hero + plate** and lossless full-frame **Screenshot** buttons styled to the Kara UI standard.
+
+- **Custom Community VPK Maps, 14-Pin Face Gizmos & Limb IK Pole / Space Switching.**
+  **Before:** Stage was restricted to stock Deadlock maps, facial posing relied only on slider lists, and Limb IK chains lacked world/pelvis/chest space switching and pole-vector gizmos.
+  **After:** Stage adds a **Custom Maps** picker for local `.vpk` maps with clean unmount/restore on exit, face-rigged heroes gain **14-pin on-face viewport gizmos** with sticky Mirror/Poses controls, and **Limb IK** adds per-limb space switching (`World`, `Pelvis`, `Chest`, `Parent`) and interactive pole-vector handles in both Stage and Replay.
+
 ### Deadlock Dolly v0.9.23-beta
 
 **0.9.23-beta**

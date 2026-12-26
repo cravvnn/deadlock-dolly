@@ -102,8 +102,10 @@ void BuildViewCS() {
         float4x4 P = LoadMatrix(b + 192);
         float4x4 Vt = transpose(V);
         float4x4 steady = P;
-        steady[0][2] = 0.0;
-        steady[1][2] = 0.0;
+        if (pad0 == 0u) {
+            steady[0][2] = 0.0;
+            steady[1][2] = 0.0;
+        }
         o.viewProj = mul(steady, Vt);
         o.invViewProj = Inverse(mul(P, Vt));
         o.cameraPos = float4(At(b, 416), At(b, 420), At(b, 424), 1.0);

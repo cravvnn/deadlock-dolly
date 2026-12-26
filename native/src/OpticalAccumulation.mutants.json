@@ -1,0 +1,52 @@
+[
+  {
+    "name": "M1_PublishAtNMinus1",
+    "replace": [
+      [
+        "/\\ accumSamples = SampleCount\n    /\\ cryptoSamples = SampleCount\n    /\\ weightSum = SampleCount",
+        "/\\ accumSamples >= SampleCount - 1\n    /\\ cryptoSamples >= SampleCount - 1\n    /\\ weightSum >= SampleCount - 1"
+      ]
+    ],
+    "expect": "ExactSampleWeightSum"
+  },
+  {
+    "name": "M2_PairDepthWithJittered",
+    "replace": [
+      [
+        "/\\ depthPaired' = IF isSharp THEN TRUE ELSE depthPaired\n       /\\ depthWasSharp' = IF isSharp THEN TRUE ELSE depthWasSharp",
+        "/\\ depthPaired' = TRUE\n       /\\ depthWasSharp' = IF depthPaired THEN depthWasSharp ELSE isSharp"
+      ]
+    ],
+    "expect": "SharpSubframeMetadataPairing"
+  },
+  {
+    "name": "M3_StaleAccumAfterCancel",
+    "replace": [
+      [
+        "/\\ accumSamples' = 0\n    /\\ cryptoSamples' = 0",
+        "/\\ UNCHANGED <<accumSamples, cryptoSamples>>"
+      ]
+    ],
+    "expect": "NoPartialFramePublished"
+  },
+  {
+    "name": "M4_CryptoBeautyMismatch",
+    "replace": [
+      [
+        "/\\ cryptoSamples' = cryptoSamples + 1",
+        "/\\ UNCHANGED cryptoSamples"
+      ]
+    ],
+    "expect": "CryptoRankConsistency"
+  },
+  {
+    "name": "M5_PublishWithoutKept",
+    "replace": [
+      [
+        "/\\ published' = TRUE\n    /\\ kept' = TRUE",
+        "/\\ published' = TRUE\n    /\\ UNCHANGED kept"
+      ]
+    ],
+    "expect": "NoPartialFramePublished"
+  }
+]

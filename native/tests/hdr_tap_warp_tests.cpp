@@ -13,6 +13,7 @@
 #include <d3dcompiler.h>
 #include <dxgi.h>
 
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -126,11 +127,15 @@ float4 main(float4 pos : SV_Position) : SV_Target0 {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    const bool bench_mode = (argc > 1 && std::strcmp(argv[1], "--bench") == 0);
+    const D3D_DRIVER_TYPE drv = (argc > 2 && std::strcmp(argv[2], "hw") == 0)
+                                    ? D3D_DRIVER_TYPE_HARDWARE
+                                    : D3D_DRIVER_TYPE_WARP;
     Com<ID3D11Device> device;
     Com<ID3D11DeviceContext> ctx;
     D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
-    const HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+    const HRESULT hr = D3D11CreateDevice(nullptr, drv, nullptr, 0, nullptr, 0,
                                          D3D11_SDK_VERSION, device.put(), &fl, ctx.put());
     if (FAILED(hr) || !device.p || !ctx.p) {
         return fail("D3D11CreateDevice(WARP) failed");
@@ -201,6 +206,138 @@ int main() {
         FAILED(device.p->CreateShaderResourceView(taa_hdr.p, &hdr_srv_desc, taa_srv.put())) ||
         FAILED(device.p->CreateDepthStencilView(depth_tex.p, nullptr, scene_dsv.put()))) {
         return fail("Create views failed");
+    }
+
+    if (bench_mode) {
+        // Create 4 dummy material textures/SRVs bound during scene draws (mirrors real Deadlock PS SRVs).
+        Com<ID3D11Texture2D> mat_tex[4];
+        Com<ID3D11ShaderResourceView> mat_srv[4];
+        ID3D11ShaderResourceView* mat_ptrs[4]{};
+        for (int i = 0; i < 4; ++i) {
+            if (!create_tex2d(device.p, 16, 16, DXGI_FORMAT_R8G8B8A8_UNORM,
+                              D3D11_BIND_SHADER_RESOURCE, "mat_albedo.vtex", mat_tex[i]) ||
+                FAILED(device.p->CreateShaderResourceView(mat_tex[i].p, nullptr,
+                                                          mat_srv[i].put()))) {
+                return fail("bench mat SRV create failed");
+            }
+            mat_ptrs[i] = mat_srv[i].p;
+        }
+        Com<ID3D11Texture2D> shadow_tex;
+        Com<ID3D11DepthStencilView> shadow_dsv;
+        if (!create_tex2d(device.p, W, H, DXGI_FORMAT_D32_FLOAT, D3D11_BIND_DEPTH_STENCIL,
+                          "shadow_map.vtex", shadow_tex) ||
+            FAILED(device.p->CreateDepthStencilView(shadow_tex.p, nullptr, shadow_dsv.put()))) {
+            return fail("bench shadow DSV create failed");
+        }
+
+        dolly::hdr_tap::set_live_fx_armed(true);
+        constexpr int kFrames = 10;
+        constexpr int kSceneDraws = 3500;
+        constexpr int kShadowDraws = 1000;
+        const FLOAT zero[4] = {0, 0, 0, 0};
+        D3D11_VIEWPORT full_vp{0.0f, 0.0f, float(W), float(H), 0.0f, 1.0f};
+        ctx.p->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx.p->VSSetShader(vs.p, nullptr, 0);
+
+        auto t0 = std::chrono::steady_clock::now();
+        for (int f = 0; f < kFrames; ++f) {
+            ctx.p->ClearRenderTargetView(scene_rtv.p, zero);
+            ctx.p->ClearDepthStencilView(scene_dsv.p, D3D11_CLEAR_DEPTH, 1.0f, 0);
+            ctx.p->RSSetViewports(1, &full_vp);
+            ctx.p->PSSetShader(ps_scene.p, nullptr, 0);
+            ID3D11RenderTargetView* rt0 = scene_rtv.p;
+            ctx.p->OMSetRenderTargets(1, &rt0, scene_dsv.p);
+            for (int i = 0; i < kSceneDraws; ++i) {
+                // Real Source 2 binds 3 PS SRV ranges per draw (~10,500 PSSetShaderResources/frame).
+                ctx.p->PSSetShaderResources(0, 4, mat_ptrs);
+                ctx.p->PSSetShaderResources(4, 4, mat_ptrs);
+                ctx.p->PSSetShaderResources(8, 4, mat_ptrs);
+                ctx.p->Draw(3, 0);
+            }
+            // Non-scene shadow/UI draws
+            ID3D11RenderTargetView* sdr0 = sdr_rtv.p;
+            ctx.p->OMSetRenderTargets(1, &sdr0, shadow_dsv.p);
+            for (int i = 0; i < kShadowDraws; ++i) {
+                ctx.p->PSSetShaderResources(0, 4, mat_ptrs);
+                ctx.p->Draw(3, 0);
+            }
+            // TAA + Tonemap
+            ID3D11RenderTargetView* taa_rt = taa_rtv.p;
+            ctx.p->OMSetRenderTargets(1, &taa_rt, nullptr);
+            ctx.p->PSSetShader(ps_taa.p, nullptr, 0);
+            ID3D11ShaderResourceView* sr_scene = scene_srv.p;
+            ctx.p->PSSetShaderResources(0, 1, &sr_scene);
+            ctx.p->Draw(3, 0);
+            ID3D11ShaderResourceView* null_srv = nullptr;
+            ctx.p->PSSetShaderResources(0, 1, &null_srv);
+            ID3D11RenderTargetView* tm_rt = sdr_rtv.p;
+            ctx.p->OMSetRenderTargets(1, &tm_rt, nullptr);
+            ctx.p->PSSetShader(ps_tm.p, nullptr, 0);
+            ID3D11ShaderResourceView* sr_taa = taa_srv.p;
+            ctx.p->PSSetShaderResources(0, 1, &sr_taa);
+            ctx.p->Draw(3, 0);
+            ctx.p->PSSetShaderResources(0, 1, &null_srv);
+
+            dolly::hdr_tap::GpuTapView gv{};
+            if (!dolly::hdr_tap::acquire_gpu_tap(device.p, ctx.p, dolly::aov::kTapModeAuto, gv,
+                                                 false) ||
+                !gv.valid() || gv.tap_point != dolly::hdr_tap::TapPoint::TapB) {
+                return fail("bench acquire_gpu_tap did not capture TapB");
+            }
+            dolly::hdr_tap::end_frame();
+        }
+        auto t1 = std::chrono::steady_clock::now();
+        const double frame_ms =
+            std::chrono::duration<double, std::milli>(t1 - t0).count() / kFrames;
+
+        // Also measure unarmed DX11 call floor for the exact same frame workload.
+        dolly::hdr_tap::set_live_fx_armed(false);
+        auto u0 = std::chrono::steady_clock::now();
+        for (int f = 0; f < kFrames; ++f) {
+            ctx.p->ClearRenderTargetView(scene_rtv.p, zero);
+            ctx.p->ClearDepthStencilView(scene_dsv.p, D3D11_CLEAR_DEPTH, 1.0f, 0);
+            ctx.p->RSSetViewports(1, &full_vp);
+            ctx.p->PSSetShader(ps_scene.p, nullptr, 0);
+            ID3D11RenderTargetView* rt0 = scene_rtv.p;
+            ctx.p->OMSetRenderTargets(1, &rt0, scene_dsv.p);
+            for (int i = 0; i < kSceneDraws; ++i) {
+                ctx.p->PSSetShaderResources(0, 4, mat_ptrs);
+                ctx.p->PSSetShaderResources(4, 4, mat_ptrs);
+                ctx.p->PSSetShaderResources(8, 4, mat_ptrs);
+                ctx.p->Draw(3, 0);
+            }
+            ID3D11RenderTargetView* sdr0 = sdr_rtv.p;
+            ctx.p->OMSetRenderTargets(1, &sdr0, shadow_dsv.p);
+            for (int i = 0; i < kShadowDraws; ++i) {
+                ctx.p->PSSetShaderResources(0, 4, mat_ptrs);
+                ctx.p->Draw(3, 0);
+            }
+        }
+        auto u1 = std::chrono::steady_clock::now();
+        const double unarmed_ms =
+            std::chrono::duration<double, std::milli>(u1 - u0).count() / kFrames;
+
+        // 4K analyze_rgba16f_proof benchmark (3840x2160 = 8,294,400 pixels)
+        constexpr std::uint32_t k4kW = 3840, k4kH = 2160;
+        std::vector<std::uint16_t> buf4k(std::size_t(k4kW) * k4kH * 4u, 0x3800u);
+        buf4k[1000] = dolly::exr::float_to_half(14.5f);
+        buf4k[2000] = dolly::exr::float_to_half(2.25f);
+        auto p0 = std::chrono::steady_clock::now();
+        dolly::hdr_tap::ProofStats pstats{};
+        for (int i = 0; i < 10; ++i)
+            pstats = dolly::hdr_tap::analyze_rgba16f_proof(buf4k.data(), k4kW, k4kH, false);
+        auto p1 = std::chrono::steady_clock::now();
+        const double proof4k_ms =
+            std::chrono::duration<double, std::milli>(p1 - p0).count() / 10.0;
+        if (!pstats.proven_hdr || !near_f(pstats.max_luminance, 14.5f))
+            return fail("bench 4k proof mismatch");
+
+        std::printf(
+            "BENCH_HDR_TAP driver=%s frame_ms=%.3f unarmed_ms=%.3f overhead_ms=%.3f proof4k_ms=%.3f max_lum=%.2f\n",
+            drv == D3D_DRIVER_TYPE_HARDWARE ? "HW" : "WARP", frame_ms, unarmed_ms,
+            frame_ms - unarmed_ms, proof4k_ms, pstats.max_luminance);
+        dolly::hdr_tap::reset_resources();
+        return 0;
     }
 
     dolly::hdr_tap::set_recording_armed(true);
@@ -400,6 +537,19 @@ int main() {
         const auto proof = dolly::hdr_tap::analyze_rgba16f_proof(bad_pixels.data(), 2, 2, true);
         if (!proof.has_non_finite || proof.proven_hdr) {
             return fail("Case 4: analyze_rgba16f_proof must flag non-finite pixels and reject proven_hdr");
+        }
+        // SSE2 edge-case matrix: odd pixel count (5), alpha=NaN ignored, negative half ignored,
+        // 0x3C01 (1.00098 <= 1.001) vs 0x3C02 (1.00195 > 1.001) exact threshold!
+        std::vector<std::uint16_t> edge(5u * 4u, 0x3C00u);
+        edge[0 * 4 + 3] = 0x7E00u;  // NaN in alpha must be ignored
+        edge[1 * 4 + 0] = 0xBC00u;  // -1.0f negative half
+        edge[2 * 4 + 1] = 0x3C01u;  // 1.0009765625f (must NOT count as > 1.001f)
+        edge[3 * 4 + 2] = 0x3C02u;  // 1.001953125f (MUST count as > 1.001f)
+        edge[4 * 4 + 0] = dolly::exr::float_to_half(8.0f);  // odd tail pixel
+        const auto ep = dolly::hdr_tap::analyze_rgba16f_proof(edge.data(), 5, 1, false);
+        if (ep.has_non_finite || !ep.proven_hdr || !near_f(ep.max_luminance, 8.0f) ||
+            !near_f(ep.fraction_gt_one, 2.0f / 5.0f)) {
+            return fail("Case 4: analyze_rgba16f_proof SSE2 edge-case parity failed");
         }
     }
 

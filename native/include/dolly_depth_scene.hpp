@@ -21,6 +21,7 @@ struct SceneFrame {
     std::shared_ptr<SceneResources> resources;
     std::uint32_t width = 0, height = 0;
     DepthViewportRect viewport{};
+    ID3D11Texture2D* depth_override = nullptr;
     ID3D11Texture2D* texture() const noexcept;
     std::size_t calibration(ProjectionBuffer* output, std::size_t capacity) const noexcept;
 };
@@ -57,6 +58,7 @@ void set_white_clear(bool enabled) noexcept;
 // recent rejected texture name. Diagnostic only; never changes behavior.
 const char* scene_diagnostic() noexcept;
 void scene_note_hooks(bool installed) noexcept;
+void scene_note_buffer_upload() noexcept;
 
 bool scene_target_name(const char* name, std::uint32_t width, std::uint32_t height) noexcept;
 }

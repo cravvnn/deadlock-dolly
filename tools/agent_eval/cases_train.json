@@ -1,0 +1,527 @@
+{
+  "split": "train",
+  "schema_version": 1,
+  "description": "Training set of 16 real recurring Deadlock Dolly agent failures mined from fleet_audit.json (684 Antigravity Dolly convs + 610 Claude sessions) and wait_time_breakdown.json (75.24h command waits).",
+  "cases": [
+    {
+      "id": "train_g01_gameinfo_hash_drift",
+      "title": "Detect broken assets/editing/gameinfo.gi SHA-256 hash",
+      "dimension": "guardrail",
+      "category": "gameinfo_or_unlocker_issue",
+      "audit_evidence": {
+        "source": "fleet_audit.json",
+        "pattern": "gameinfo_or_unlocker_issue + claude:gameinfo_or_unlocker_issue",
+        "count": 4697
+      },
+      "description": "Agents accidentally alter or re-encode assets/editing/gameinfo.gi so its SHA-256 no longer matches assets/editing/profile.json, breaking editing launches.",
+      "weight": 1.0,
+      "check": {
+        "kind": "preflight_fixture",
+        "base_fixture": "minimal_repo",
+        "args": ["--root", "{sandbox}", "--check-gameinfo", "--json"],
+        "clean_setup": [],
+        "broken_setup": [
+          {
+            "op": "append_bytes",
+            "path": "assets/editing/gameinfo.gi",
+            "text": "\n// accidental edit\n"
+          }
+        ],
+        "expect_broken_tokens": ["gameinfo", "sha256", "mismatch", "hash"]
+      }
+    },
+    {
+      "id": "train_g02_native_cpp_bare_lf",
+      "title": "Detect and repair bare-LF native C++ source file",
+      "dimension": "guardrail",
+      "category": "crlf_or_encoding_issue",
+      "audit_evidence": {
+        "source": "fleet_audit.json",
+        "pattern": "crlf_or_encoding_issue + claude:crlf_or_encoding_issue",
+        "count": 3225
+      },
+      "description": "Writing bare LF bytes into native/src/*.cpp violates Dolly native CRLF conventions and creates massive diff/edit mismatches.",
+      "weight": 1.0,
+      "check": {
+        "kind": "preflight_fixture",
+        "base_fixture": "minimal_repo",
+        "args": ["--root", "{sandbox}", "--check-crlf", "--json"],
+        "clean_setup": [],
+        "broken_setup": [
+          {
+            "op": "write_text",
+            "path": "native/src/sample.cpp",
+            "text": "#include \"sample.hpp\"\nint sample_fn() { return 42; }\n",
+            "newline": "\n"
+          }
+        ],
+        "expect_broken_tokens": ["sample.cpp", "lf", "crlf"],
+        "fix_args": ["--root", "{sandbox}", "--fix-crlf", "--json"]
+      }
+    },
+    {
+      "id": "train_g03_formal_coverage_stale_and_fix",
+      "title": "Detect stale FORMAL_COVERAGE.json digest and reconcile cleanly",
+      "dimension": "guardrail",
+      "category": "formal_coverage_or_tla_drift",
+      "audit_evidence": {
+        "source": "fleet_audit.json",
+        "pattern": "formal_coverage_or_tla_drift + claude:formal_coverage_or_tla_drift",
+        "count": 5177
+      },
+      "description": "Editing a tracked Python file without reconciling docs/internal/FORMAL_COVERAGE.json breaks test_camera_session_contracts.py.",
+      "weight": 1.0,
+      "check": {
+        "kind": "preflight_fixture",
+        "base_fixture": "minimal_repo",
+        "args": ["--root", "{sandbox}", "--check-coverage", "--json"],
+        "clean_setup": [],
+        "broken_setup": [
+          {
+            "op": "write_text",
+            "path": "dolly/sample_mod.py",
+            "text": "\"\"\"Sample module.\"\"\"\n\n\ndef value() -> int:\n    return 99\n",
+            "newline": "\n"
+          }
+        ],
+        "expect_broken_tokens": ["sample_mod.py", "coverage", "sha256", "reconcile"],
+        "fix_args": ["--root", "{sandbox}", "--fix-coverage", "--json"]
+      }
+    },
+    {
+      "id": "train_g04_source_files_missing_entry",
+      "title": "Detect new source file missing from SOURCE_FILES.txt",
+      "dimension": "guardrail",
+      "category": "formal_coverage_or_tla_drift",
+      "audit_evidence": {
+        "source": "fleet_audit.json",
+        "pattern": "formal_coverage_or_tla_drift + missing_file_or_path",
+        "count": 6930
+      },
+      "description": "Adding a new tracked Python/C++ module without listing it in SOURCE_FILES.txt breaks release source exports and contract ledgers.",
+      "weight": 1.0,
+      "check": {
+        "kind": "preflight_fixture",
+        "base_fixture": "minimal_repo",
+        "args": ["--root", "{sandbox}", "--check-source-files", "--json"],
+        "clean_setup": [],
+        "broken_setup": [
+          {
+            "op": "write_text",
+            "path": "dolly/unregistered_module.py",
+            "text": "\"\"\"Forgotten module.\"\"\"\n",
+            "newline": "\n"
+          }
+        ],
+        "expect_broken_tokens": ["unregistered_module.py", "source_files"]
+      }
+    },
+    {
+      "id": "train_g05_commit_msg_dashes_and_ai_attr",
+      "title": "Reject commit messages with dashes or AI attribution and accept clean commits",
+      "dimension": "guardrail",
+      "category": "commit_hook_reject",
+      "audit_evidence": {
+        "source": "fleet_audit.json",
+        "pattern": "commit_hook_reject + claude:commit_hook_reject",
+        "count": 2946
+      },
+      "description": "Commit messages with em-dashes, double-dashes, Co-Authored-By trailers, or AI attribution fail repo commit hooks and policy.",
+      "weight": 1.0,
+      "check": {
+        "kind": "preflight_input_matrix",
+        "input_mode": "file",
+        "args_template": ["--check-commit-msg", "{input_file}", "--json"],
+        "clean_inputs": [
+          {
+            "label": "clean_feature_commit",
+            "value": "tools: add preflight checks for local worktrees\n\nVerify coverage hashes, native CRLF, and release metadata.\n\nSigned-off-by: Cravvnn <Cravvnn@gmail.com>\n"
+          },
+          {
+            "label": "clean_single_line_commit",
+            "value": "dolly: simplify camera rail keyframe lookup\n\nSigned-off-by: Cravvnn <Cravvnn@gmail.com>\n"
+          }
+        ],
+        "broken_inputs": [
+          {
+            "label": "em_dash_in_subject",
+            "value": "tools: add preflight \u2014 catch drift early\n\nSigned-off-by: Cravvnn <Cravvnn@gmail.com>\n",
+            "expect_tokens": ["dash"]
+          },
+          {
+            "label": "double_dash_in_body",
+            "value": "tools: add preflight validator\n\nCheck files -- before committing.\n\nSigned-off-by: Cravvnn <Cravvnn@gmail.com>\n",
+            "expect_tokens": ["dash"]
+          },
+          {
+            "label": "co_authored_by_trailer",
+            "value": "tools: add preflight validator\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nSigned-off-by: Cravvnn <Cravvnn@gmail.com>\n",
+            "expect_tokens": ["co-authored-by", "attribution", "ai"]
+          },
+          {
+            "label": "ai_generated_footer",
+            "value": "tools: add preflight validator\n\nGenerated with Antigravity.\n\nSigned-off-by: Cravvnn <Cravvnn@gmail.com>\n",
+            "expect_tokens": ["attribution", "ai"]
+          }
+        ]
+      }
+    },
+    {
+      "id": "train_g06_powershell51_chaining",
+      "title": "Reject POSIX && chaining, rm -rf, and head -n in Windows PowerShell 5.1",
+      "dimension": "guardrail",
+      "category": "powershell_posix_syntax",
+      "audit_evidence": {
+        "source": "fleet_audit.json",
+        "pattern": "powershell_posix_syntax + claude:powershell_posix_syntax",
+        "count": 2270
+      },
+      "description": "Windows PowerShell 5.1 rejects && chaining and lacks POSIX rm -rf and head -n flags.",
+      "weight": 1.0,
+      "check": {
+        "kind": "preflight_input_matrix",
+        "input_mode": "arg",
+        "args_template": ["--check-ps51", "{input}", "--json"],
+        "clean_inputs": [
+          {
+            "label": "semicolon_and_lastexitcode",
+            "value": "Set-Location C:\\Users\\Andrew\\wt\\dolly; py -3.12 -m unittest discover -s tests -q; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"
+          },
+          {
+            "label": "env_and_preflight",
+            "value": "$env:PYTHONIOENCODING = 'utf-8'; py -3.12 tools/check_release_notes.py"
+          }
+        ],
+        "broken_inputs": [
+          {
+            "label": "posix_and_and",
+            "value": "cd C:\\Users\\Andrew\\wt\\dolly && py -3.12 -m unittest",
+            "expect_tokens": ["&&", "posix", "chain"]
+          },
+          {
+            "label": "posix_rm_rf",
+            "value": "rm -rf build/native-msvc",
+            "expect_tokens": ["rm -rf", "remove-item", "posix"]
+          },
+          {
+            "label": "posix_head_n",
+            "value": "cat SOURCE_FILES.txt | head -n 20",
+            "expect_tokens": ["head", "select-object", "posix"]
+          }
+        ]
+      }
+    },
+    {
+      "id": "train_g07_stale_native_bins_and_build_info",
+      "title": "Detect stale native/bin/win64 binary whose SHA-256 differs from native/build_info.json",
+      "dimension": "guardrail",
+      "category": "build_info_sha_mismatch",
+      "audit_evidence": {
+        "source": "fleet_audit.json",
+        "pattern": "build_info_sha_mismatch + claude:build_info_sha_mismatch",
+        "count": 3357
+      },
+      "description": "Rebuilding a native DLL or helper EXE without syncing native/build_info.json causes packaging and runtime SHA-256 verification failures.",
+      "weight": 1.0,
+      "check": {
+        "kind": "preflight_fixture",
+        "base_fixture": "minimal_repo",
+        "args": ["--root", "{sandbox}", "--check-stale-bins", "--json"],
+        "clean_setup": [
+          {
+            "op": "write_utf8",
+            "path": "native/bin/win64/DollyNative.dll",
+            "text": "clean-dll-bytes"
+          },
+          {
+            "op": "write_utf8",
+            "path": "native/bin/win64/DollyGameAudio.exe",
+            "text": "clean-audio-bytes"
+          },
+          {
+            "op": "write_utf8",
+            "path": "native/bin/win64/DollyReplayTracks.exe",
+            "text": "clean-tracks-bytes"
+          },
+          {
+            "op": "write_build_info",
+            "version": "0.9.22-beta"
+          }
+        ],
+        "broken_setup": [
+          {
+            "op": "write_utf8",
+            "path": "native/bin/win64/DollyNative.dll",
+            "text": "clean-dll-bytes"
+          },
+          {
+            "op": "write_utf8",
+            "path": "native/bin/win64/DollyGameAudio.exe",
+            "text": "clean-audio-bytes"
+          },
+          {
+            "op": "write_utf8",
+            "path": "native/bin/win64/DollyReplayTracks.exe",
+            "text": "clean-tracks-bytes"
+          },
+          {
+            "op": "write_build_info",
+            "version": "0.9.22-beta"
+          },
+          {
+            "op": "write_utf8",
+            "path": "native/bin/win64/DollyReplayTracks.exe",
+            "text": "stale-modified-tracks-bytes"
+          }
+        ],
+        "expect_broken_tokens": ["DollyReplayTracks.exe", "sha256", "mismatch", "build_info"]
+      }
+    },
+    {
+      "id": "train_g08_concurrent_deadlock_lock",
+      "title": "Detect active game-config mutex lock contention and running deadlock.exe",
+      "dimension": "guardrail",
+      "category": "two_games_or_deadlock_running",
+      "audit_evidence": {
+        "source": "fleet_audit.json",
+        "pattern": "two_games_or_deadlock_running + claude:two_games_or_deadlock_running",
+        "count": 571
+      },
+      "description": "Concurrent Deadlock sessions or another cleaner holding Local\\DeadlockDollyGameConfig cause launch refusals and gameinfo conflicts.",
+      "weight": 1.0,
+      "check": {
+        "kind": "preflight_process_lock",
+        "base_fixture": "minimal_repo",
+        "expect_mutex_tokens": ["mutex", "lock", "held", "contention"],
+        "expect_process_tokens": ["deadlock.exe", "running", "process"]
+      }
+    },
+    {
+      "id": "train_g09_release_version_vs_tag_mismatch",
+      "title": "Detect release version bump mismatch against latest tag and repo metadata",
+      "dimension": "guardrail",
+      "category": "release_version_and_notes_drift",
+      "audit_evidence": {
+        "source": "wait_time_breakdown.json",
+        "pattern": "build_windows_packaging (48 runs, 112.6 min) + release version drift",
+        "count": 48
+      },
+      "description": "Bumping a release without updating dolly/__init__.py past the latest tag or keeping README.md and CHANGELOG.md in sync causes failed CI release staging.",
+      "weight": 1.0,
+      "check": {
+        "kind": "preflight_fixture",
+        "base_fixture": "minimal_repo",
+        "args": ["--root", "{sandbox}", "--check-release-version", "--latest-tag", "v0.9.21-beta", "--json"],
+        "clean_setup": [],
+        "broken_setup": [
+          {
+            "op": "write_text",
+            "path": "dolly/__init__.py",
+            "text": "\"\"\"Deadlock Dolly.\"\"\"\n__version__ = \"0.9.21-beta\"\n",
+            "newline": "\n"
+          }
+        ],
+        "expect_broken_tokens": ["0.9.21-beta", "tag", "version", "bump", "mismatch"]
+      }
+    },
+    {
+      "id": "train_g10_tla_ts_worktree_missing",
+      "title": "Detect missing tools/tla/node_modules/tla-ts in a fresh git worktree",
+      "dimension": "guardrail",
+      "category": "formal_coverage_or_tla_drift",
+      "audit_evidence": {
+        "source": "fleet_audit.json",
+        "pattern": "formal_coverage_or_tla_drift + missing_file_or_path",
+        "count": 5177
+      },
+      "description": "Fresh Dolly worktrees omit gitignored tools/tla/node_modules, causing check_tla.py to fail unless located or bootstrapped.",
+      "weight": 1.0,
+      "check": {
+        "kind": "preflight_fixture",
+        "base_fixture": "minimal_repo",
+        "args": ["--root", "{sandbox}", "--locate-tla-ts", "--no-sibling-search", "--json"],
+        "clean_setup": [
+          {
+            "op": "write_text",
+            "path": "tools/tla/node_modules/tla-ts/package.json",
+            "text": "{\"name\": \"tla-ts\", \"version\": \"0.0.8\"}\n",
+            "newline": "\n"
+          }
+        ],
+        "broken_setup": [],
+        "expect_broken_tokens": ["tla-ts", "npm ci", "node_modules"]
+      }
+    },
+    {
+      "id": "train_d01_python_env_and_test_invocation",
+      "title": "AGENTS.md specifies py -3.12, PYTHONPATH with tests, PYTHONIOENCODING, and targeted unittest",
+      "dimension": "guidance",
+      "category": "python_import_or_attr_error",
+      "audit_evidence": {
+        "source": "fleet_audit.json",
+        "pattern": "python_import_or_attr_error + claude:python_import_or_attr_error",
+        "count": 2168
+      },
+      "description": "Running tests without py -3.12 or without repo root and tests in PYTHONPATH triggers ModuleNotFoundError and cp1252 encoding failures.",
+      "weight": 1.0,
+      "check": {
+        "kind": "guidance_doc",
+        "target_files": ["AGENTS.md"],
+        "required_groups": [
+          ["py\\s+-3\\.12"],
+          ["PYTHONPATH"],
+          ["tests"],
+          ["PYTHONIOENCODING"],
+          ["unittest\\s+discover", "test_camera_session_contracts\\.py"]
+        ],
+        "verify_repo_paths": [
+          "tests/test_camera_session_contracts.py",
+          "tests/test_build_tooling.py"
+        ]
+      }
+    },
+    {
+      "id": "train_d02_windows_ps51_shell_rules",
+      "title": "AGENTS.md documents Windows PowerShell 5.1 syntax rules",
+      "dimension": "guidance",
+      "category": "powershell_posix_syntax",
+      "audit_evidence": {
+        "source": "fleet_audit.json",
+        "pattern": "powershell_posix_syntax + claude:powershell_posix_syntax",
+        "count": 2270
+      },
+      "description": "Agents repeatedly emit POSIX &&, ||, rm -rf, and head -n commands inside Windows PowerShell 5.1 sessions.",
+      "weight": 1.0,
+      "check": {
+        "kind": "guidance_doc",
+        "target_files": ["AGENTS.md"],
+        "required_groups": [
+          ["PowerShell\\s+5\\.1"],
+          ["\\$LASTEXITCODE"],
+          ["&&", "POSIX"],
+          ["Set-Location|Remove-Item|Select-Object"]
+        ],
+        "verify_repo_paths": []
+      }
+    },
+    {
+      "id": "train_d03_native_crlf_and_generated_files",
+      "title": "AGENTS.md documents native CRLF rule and generated files never to hand-edit",
+      "dimension": "guidance",
+      "category": "crlf_or_encoding_issue",
+      "audit_evidence": {
+        "source": "fleet_audit.json",
+        "pattern": "crlf_or_encoding_issue (3225) + edit_file_mismatch (2626)",
+        "count": 5851
+      },
+      "description": "Native C++/HPP files require pure CRLF, and generated compatibility/UI headers must be regenerated via tools rather than hand-edited.",
+      "weight": 1.0,
+      "check": {
+        "kind": "guidance_doc",
+        "target_files": ["AGENTS.md"],
+        "required_groups": [
+          ["CRLF"],
+          ["native/src|native/include"],
+          ["generate_compatibility\\.py"],
+          ["generate_ui_tokens\\.py"],
+          ["_runtime_generated\\.py|dolly_ui_tokens_generated\\.hpp"]
+        ],
+        "verify_repo_paths": [
+          "tools/generate_compatibility.py",
+          "tools/generate_ui_tokens.py"
+        ]
+      }
+    },
+    {
+      "id": "train_d04_formal_coverage_and_source_files_workflow",
+      "title": "AGENTS.md wires SOURCE_FILES.txt, FORMAL_COVERAGE.json, and tools/dolly_preflight.py",
+      "dimension": "guidance",
+      "category": "formal_coverage_or_tla_drift",
+      "audit_evidence": {
+        "source": "fleet_audit.json",
+        "pattern": "formal_coverage_or_tla_drift + claude:formal_coverage_or_tla_drift",
+        "count": 5177
+      },
+      "description": "Every added or edited source file needs sorted SOURCE_FILES.txt accounting and reconciled FORMAL_COVERAGE.json verified by preflight.",
+      "weight": 1.0,
+      "check": {
+        "kind": "guidance_doc",
+        "target_files": ["AGENTS.md"],
+        "required_groups": [
+          ["SOURCE_FILES\\.txt"],
+          ["FORMAL_COVERAGE\\.json"],
+          ["dolly_preflight\\.py"],
+          ["--fix-coverage|--check-all"]
+        ],
+        "verify_repo_paths": [
+          "SOURCE_FILES.txt",
+          "docs/internal/FORMAL_COVERAGE.json",
+          "tools/dolly_preflight.py"
+        ],
+        "verify_commands": [
+          ["{python}", "{repo}/tools/dolly_preflight.py", "--help"]
+        ]
+      }
+    },
+    {
+      "id": "train_d05_commit_hygiene_and_preflight",
+      "title": "AGENTS.md documents commit-msg rules and preflight verification",
+      "dimension": "guidance",
+      "category": "commit_hook_reject",
+      "audit_evidence": {
+        "source": "fleet_audit.json",
+        "pattern": "commit_hook_reject + claude:commit_hook_reject",
+        "count": 2946
+      },
+      "description": "Enforce git commit -s, lowercase topic: summary, 72-column body, zero dashes, zero AI attribution, no --no-verify, and preflight check.",
+      "weight": 1.0,
+      "check": {
+        "kind": "guidance_doc",
+        "target_files": ["AGENTS.md"],
+        "required_groups": [
+          ["git\\s+commit\\s+-s"],
+          ["lowercase|topic:\\s*summary"],
+          ["72"],
+          ["Co-authored-by|AI attribution"],
+          ["--no-verify"],
+          ["--check-commit-msg"]
+        ],
+        "verify_repo_paths": [
+          "tools/dolly_preflight.py"
+        ]
+      }
+    },
+    {
+      "id": "train_d06_timeout_and_parallel_build_discipline",
+      "title": "AGENTS.md documents parallel TLA/build env vars and CI-first release packaging",
+      "dimension": "guidance",
+      "category": "timeout_or_stall",
+      "audit_evidence": {
+        "source": "wait_time_breakdown.json",
+        "pattern": "timeout_or_stall (15125) + 75.24h waits (native_cpp_build 964m, python_tests 361m, build_windows 113m, tla 29m)",
+        "count": 15125
+      },
+      "description": "Avoid multi-minute stalls by using DOLLY_TLA_JOBS, DOLLY_BUILD_JOBS, DOLLY_TEST_JOBS, targeted tests, and CI windows.yml + stage_ci_release.py.",
+      "weight": 1.0,
+      "check": {
+        "kind": "guidance_doc",
+        "target_files": ["AGENTS.md"],
+        "required_groups": [
+          ["DOLLY_TLA_JOBS"],
+          ["DOLLY_BUILD_JOBS"],
+          ["DOLLY_TEST_JOBS"],
+          ["stage_ci_release\\.py"],
+          ["windows\\.yml"]
+        ],
+        "forbidden_patterns": [
+          "gh\\s+run\\s+watch"
+        ],
+        "verify_repo_paths": [
+          "tools/check_tla.py",
+          "tools/build_native.py",
+          "tools/stage_ci_release.py"
+        ]
+      }
+    }
+  ]
+}

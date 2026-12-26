@@ -1,5 +1,6 @@
 #include "dolly_depth_scene.hpp"
 #include "dolly_hdr_tap.hpp"
+#include "dolly_optical_sampler.hpp"
 #include "dolly_render_class.hpp"
 #include "dolly_player_capture.hpp"
 #include <d3d11.h>
@@ -12,11 +13,13 @@
 namespace dolly::depth {
 namespace {
 std::shared_ptr<SceneTracker> active;
+std::atomic<bool> gHasActiveTracker{false};
 std::mutex install_mutex;
 // Public ID3D11DeviceContext ABI, shared by Context1/2/3/4. Both immediate
 // and deferred implementations are installed; their entry points may differ.
-constexpr std::array<unsigned, 13> slots{12, 13, 20, 21, 38, 39, 40, 50, 53, 58, 114, 14, 48};
-std::array<std::array<void*, 13>, 2> originals{}, targets{};
+// Slot 14 = Map, Slot 15 = Unmap (C2-1/C2-2 shadow-buffer CBV shear), Slot 48 = UpdateSubresource.
+constexpr std::array<unsigned, 14> slots{12, 13, 20, 21, 38, 39, 40, 50, 53, 58, 114, 14, 48, 15};
+std::array<std::array<void*, 14>, 2> originals{}, targets{};
 bool installed = false;
 bool vendor_multidraw_installed = false;
 std::atomic<bool> gWhiteClear{false};
@@ -150,6 +153,8 @@ void select_white_target() noexcept {
     gRememberedTarget.compare_exchange_strong(expected, chosen, std::memory_order_relaxed);
 }
 void observe_draw(ID3D11DeviceContext* context) noexcept {
+    if (player_capture::crypto_in_draw())
+        return;
     // Track pre-tonemap scene-linear RGBA16F independently of gWhiteTarget so
     // gWhiteTarget latching on frame 1 never starves HDR capture.
     if (hdr_tap::is_armed())
@@ -158,8 +163,10 @@ void observe_draw(ID3D11DeviceContext* context) noexcept {
         note_scene_color_target(context);
         select_white_target();
     }
-    if (auto tracker = std::atomic_load(&active))
-        tracker->draw(context);
+    if (gHasActiveTracker.load(std::memory_order_acquire)) {
+        if (auto tracker = std::atomic_load(&active))
+            tracker->draw(context);
+    }
 }
 template <unsigned I>
 void STDMETHODCALLTYPE indexed(ID3D11DeviceContext* c, UINT n, UINT start, INT base) {
@@ -206,7 +213,8 @@ void STDMETHODCALLTYPE indexed_instanced(ID3D11DeviceContext* c, UINT n, UINT in
         classify::draw(c, 2);
     player_capture::redirect_indexed(c, n, instances, start, base, first,
                                      reinterpret_cast<Fn>(originals[I][2]));
-    if (n && instances && player_capture::crypto_is_armed())
+    if (n && instances &&
+        (player_capture::crypto_is_armed() || player_capture::hero_matte_is_armed()))
         player_capture::crypto_after_draw_indexed_instanced(
             c, n, instances, start, base, first, reinterpret_cast<Fn>(originals[I][2]));
     if (n && instances)
@@ -463,8 +471,10 @@ void STDMETHODCALLTYPE clear(ID3D11DeviceContext* c, ID3D11DepthStencilView* dsv
     using Fn =
         void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11DepthStencilView*, UINT, FLOAT, UINT8);
     reinterpret_cast<Fn>(originals[I][8])(c, dsv, flags, depth, stencil);
-    if (auto tracker = std::atomic_load(&active))
-        tracker->clear(c, dsv, flags);
+    if (gHasActiveTracker.load(std::memory_order_acquire)) {
+        if (auto tracker = std::atomic_load(&active))
+            tracker->clear(c, dsv, flags);
+    }
 }
 template <unsigned I>
 void STDMETHODCALLTYPE execute(ID3D11DeviceContext* c, ID3D11CommandList* list, BOOL restore) {
@@ -472,8 +482,12 @@ void STDMETHODCALLTYPE execute(ID3D11DeviceContext* c, ID3D11CommandList* list, 
     player_capture::command(c, list, 4);
     reinterpret_cast<Fn>(originals[I][9])(c, list, restore);
     player_capture::command(c, list, 5);
-    if (auto tracker = std::atomic_load(&active))
-        tracker->execute(c, list);
+    if (hdr_tap::is_armed())
+        hdr_tap::observe_execute_command_list();
+    if (gHasActiveTracker.load(std::memory_order_acquire)) {
+        if (auto tracker = std::atomic_load(&active))
+            tracker->execute(c, list);
+    }
 }
 template <unsigned I>
 HRESULT STDMETHODCALLTYPE finish(ID3D11DeviceContext* c, BOOL restore, ID3D11CommandList** list) {
@@ -481,9 +495,10 @@ HRESULT STDMETHODCALLTYPE finish(ID3D11DeviceContext* c, BOOL restore, ID3D11Com
     const auto result = reinterpret_cast<Fn>(originals[I][10])(c, restore, list);
     if (SUCCEEDED(result) && list && *list)
         player_capture::command(c, *list, 3);
-    if (SUCCEEDED(result) && list && *list)
+    if (SUCCEEDED(result) && list && *list && gHasActiveTracker.load(std::memory_order_acquire)) {
         if (auto tracker = std::atomic_load(&active))
             tracker->finish(c, *list);
+    }
     return result;
 }
 template <unsigned I>
@@ -492,18 +507,68 @@ HRESULT STDMETHODCALLTYPE map_upload(ID3D11DeviceContext* c, ID3D11Resource* res
     using Fn = HRESULT(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11Resource*, UINT, D3D11_MAP,
                                            UINT, D3D11_MAPPED_SUBRESOURCE*);
     const auto hr = reinterpret_cast<Fn>(originals[I][11])(c, resource, sub, kind, flags, result);
-    if (SUCCEEDED(hr) && result)
+    if (SUCCEEDED(hr) && result) {
+        if (gHasActiveTracker.load(std::memory_order_relaxed) && kind != D3D11_MAP_READ)
+            scene_note_buffer_upload();
         player_capture::mapped_upload(c, resource, sub, kind, result->pData);
+        if (kind == D3D11_MAP_WRITE_DISCARD && sub == 0u && optical_sampler::cbv_patch_armed() &&
+            resource && result->pData) {
+            ID3D11Buffer* buf = nullptr;
+            if (SUCCEEDED(resource->QueryInterface(__uuidof(ID3D11Buffer),
+                                                   reinterpret_cast<void**>(&buf))) &&
+                buf) {
+                D3D11_BUFFER_DESC bd{};
+                buf->GetDesc(&bd);
+                buf->Release();
+                if ((bd.BindFlags & D3D11_BIND_CONSTANT_BUFFER) != 0u && bd.ByteWidth >= 464u &&
+                    bd.ByteWidth <= 4u * 1024u * 1024u) {
+                    result->pData = optical_sampler::on_map_discard(c, resource, sub,
+                                                                    result->pData,
+                                                                    bd.ByteWidth);
+                }
+            }
+        }
+    }
     return hr;
+}
+template <unsigned I>
+void STDMETHODCALLTYPE unmap_upload(ID3D11DeviceContext* c, ID3D11Resource* resource, UINT sub) {
+    using Fn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11Resource*, UINT);
+    if (sub == 0u && resource)
+        optical_sampler::on_unmap(c, resource, sub);
+    reinterpret_cast<Fn>(originals[I][13])(c, resource, sub);
 }
 template <unsigned I>
 void STDMETHODCALLTYPE update_upload(ID3D11DeviceContext* c, ID3D11Resource* resource, UINT sub,
                                      const D3D11_BOX* box, const void* source, UINT row,
                                      UINT depth) {
-    player_capture::update(c, resource, sub, box, source, row, depth,
+    if (gHasActiveTracker.load(std::memory_order_relaxed))
+        scene_note_buffer_upload();
+    const void* use_source = source;
+    alignas(16) unsigned char scratch[16384];
+    if (sub == 0u && source && resource && optical_sampler::cbv_patch_armed()) {
+        ID3D11Buffer* buf = nullptr;
+        if (SUCCEEDED(resource->QueryInterface(__uuidof(ID3D11Buffer),
+                                               reinterpret_cast<void**>(&buf))) &&
+            buf) {
+            D3D11_BUFFER_DESC bd{};
+            buf->GetDesc(&bd);
+            buf->Release();
+            if ((bd.BindFlags & D3D11_BIND_CONSTANT_BUFFER) != 0u) {
+                const std::size_t upload_bytes =
+                    box ? (box->right > box->left ? std::size_t(box->right - box->left) : 0u)
+                        : std::size_t(bd.ByteWidth);
+                if (upload_bytes >= 464u && upload_bytes <= sizeof(scratch)) {
+                    use_source = optical_sampler::on_update_subresource(
+                        resource, source, upload_bytes, scratch, sizeof(scratch));
+                }
+            }
+        }
+    }
+    player_capture::update(c, resource, sub, box, use_source, row, depth,
                            reinterpret_cast<player_capture::UpdateOriginal>(originals[I][12]));
 }
-template <unsigned I> std::array<void*, 13> detours() {
+template <unsigned I> std::array<void*, 14> detours() {
     return {reinterpret_cast<void*>(&indexed<I>),
             reinterpret_cast<void*>(&draw<I>),
             reinterpret_cast<void*>(&indexed_instanced<I>),
@@ -516,8 +581,8 @@ template <unsigned I> std::array<void*, 13> detours() {
             reinterpret_cast<void*>(&execute<I>),
             reinterpret_cast<void*>(&finish<I>),
             reinterpret_cast<void*>(&map_upload<I>),
-
-            reinterpret_cast<void*>(&update_upload<I>)};
+            reinterpret_cast<void*>(&update_upload<I>),
+            reinterpret_cast<void*>(&unmap_upload<I>)};
 }
 }
 void set_white_clear(bool enabled) noexcept {
@@ -535,7 +600,9 @@ void set_white_clear(bool enabled) noexcept {
     }
 }
 void set_scene_tracker(std::shared_ptr<SceneTracker> tracker) noexcept {
+    const bool has = tracker != nullptr;
     std::atomic_store(&active, std::move(tracker));
+    gHasActiveTracker.store(has, std::memory_order_release);
 }
 bool install_scene_hooks(ID3D11Device* device, ID3D11DeviceContext* immediate) noexcept {
     if (!device || !immediate || immediate->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE)
@@ -550,7 +617,7 @@ bool install_scene_hooks(ID3D11Device* device, ID3D11DeviceContext* immediate) n
     ID3D11DeviceContext* deferred = nullptr;
     if (FAILED(device->CreateDeferredContext(0, &deferred)))
         return false;
-    std::array<std::array<void*, 13>, 2> found{};
+    std::array<std::array<void*, 14>, 2> found{};
     auto** a = *reinterpret_cast<void***>(immediate);
     auto** b = *reinterpret_cast<void***>(deferred);
     for (unsigned m = 0; m < slots.size(); ++m) {
@@ -565,9 +632,9 @@ bool install_scene_hooks(ID3D11Device* device, ID3D11DeviceContext* immediate) n
         const auto init = MH_Initialize();
         if (init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED)
             return false;
-        const std::array<std::array<void*, 13>, 2> callbacks{detours<0>(), detours<1>()};
+        const std::array<std::array<void*, 14>, 2> callbacks{detours<0>(), detours<1>()};
         std::vector<void*> created;
-        created.reserve(26);
+        created.reserve(28);
         const auto rollback = [&created]() {
             for (auto* target : created) {
                 MH_DisableHook(target);

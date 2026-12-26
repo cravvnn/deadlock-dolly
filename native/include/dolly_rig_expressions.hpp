@@ -207,6 +207,9 @@ bool palm_normal(const std::vector<BoneTransform>& model, const HandRig& hand, i
 bool head_frame(const std::vector<BoneTransform>& model, const Skeleton& skeleton,
                 const FaceRig& face, float forward[3], float up[3],
                 const Quat* carry = nullptr) noexcept;
+bool face_head_axes(const std::vector<BoneTransform>& rest, const Skeleton& base,
+                    const FaceRig& face, float forward[3], float left[3], float up[3],
+                    float& scale, const Quat* carry = nullptr) noexcept;
 
 struct EyeAim {
     float yaw = 0.0f;

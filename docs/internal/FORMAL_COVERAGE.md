@@ -63,3 +63,11 @@ An in-flight store may extend close beyond its timed join. Normal model deadlock
 checks/terminal stuttering remain enabled. Fairness of returning abstract steps
 does not prove real callback/I/O termination. Held/user/live obligations and
 disabled Object Picker work remain separate from this accounting.
+
+The 2026-12-24 Tier-1 sweep accounts for 630 implementation/tool units across
+2,103 exported source files and adds 7 bounded models (111 total specs, 130
+checked configs, 403 expected failing mutants): `StageLightMount`, `RenderQueue`
+(with `RenderQueueApi`), `TiledStillTransaction`, `OpticalAccumulation`,
+`CustomMapMount`, `GizmoDragOverride`, and `IkSpaceSwitchDag`. All 7 are
+registered in `tools/check_tla.py` and linked to their semantic owners in
+`FORMAL_COVERAGE.json`.

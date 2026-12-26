@@ -196,8 +196,17 @@ void report_limbs(const IkRig& rig, const ModelSolve& solve, IkReport& report) {
         const V3 c = position(solve.posed[std::size_t(chain.end)]);
         store(c, report.fk_end[limb]);
         store(c, report.end[limb]);
+        store(b, report.elbow[limb]);
+        const double l1 = length(b - a), l2 = length(c - b);
+        report.limb_length[limb] = float(l1 + l2);
+        const V3 axis = unit(c - a);
+        const Q frame = chain_frame(chain, solve.posed);
+        const V3 nat = pole_side(chain, frame, length(axis) > 0.5 ? axis : V3{1.0, 0.0, 0.0});
+        const V3 bend = (b - a) - axis * dot(b - a, axis);
+        const V3 pdir = (length(axis) > 0.5 && length(bend) > 1e-4 * (l1 + l2)) ? unit(bend) : nat;
+        store(pdir, report.pole_dir[limb]);
         report.natural_roll[limb] =
-            float(natural_roll(chain, chain_frame(chain, solve.posed), a, b, c));
+            float(natural_roll(chain, frame, a, b, c));
         report.mapped |= 1u << limb;
     }
 }
@@ -378,8 +387,33 @@ bool apply_limb_ik(const Skeleton& shown, const std::vector<Attachment>& attach,
                     double(soft_reach(float(length(target - a)), float(l1), float(l2), hold[limb]));
                 const Q frame = chain_frame(chain, solve.posed);
                 V3 side = pole_side(chain, frame, axis);
-                const double roll = double(quantize_ik_roll(want.roll)) * kDegToRad;
-                side = unit(side * std::cos(roll) + cross(axis, side) * std::sin(roll));
+                if (want.pole_mode == PoleMode::Position) {
+                    const V3 p = from(want.pole);
+                    if (finite3(p)) {
+                        const V3 rel = p - a;
+                        const double rel_len = length(rel);
+                        const V3 s_raw = rel - axis * dot(rel, axis);
+                        const double s_len = length(s_raw);
+                        if (rel_len > 1e-4 && s_len > 1e-5) {
+                            const V3 s_pos = s_raw * (1.0 / s_len);
+                            const double sin_ang = s_len / rel_len;
+                            constexpr double kLo = 0.002;
+                            constexpr double kHi = 0.0349; // sin(2 deg)
+                            if (sin_ang >= kHi) {
+                                side = s_pos;
+                            } else if (sin_ang > kLo) {
+                                const double t = (sin_ang - kLo) / (kHi - kLo);
+                                const double w = t * t * (3.0 - 2.0 * t);
+                                const V3 blended = side * (1.0 - w) + s_pos * w;
+                                if (length(blended) > 1e-5)
+                                    side = unit(blended);
+                            }
+                        }
+                    }
+                } else {
+                    const double roll = double(quantize_ik_roll(want.roll)) * kDegToRad;
+                    side = unit(side * std::cos(roll) + cross(axis, side) * std::sin(roll));
+                }
                 const double cosine =
                     std::clamp((l1 * l1 + reach * reach - l2 * l2) / (2.0 * l1 * reach), -1.0, 1.0);
                 const double sine = std::sqrt(std::max(0.0, 1.0 - cosine * cosine));
@@ -398,6 +432,9 @@ bool apply_limb_ik(const Skeleton& shown, const std::vector<Attachment>& attach,
                      norm(mul(conj(turn_upper), mul(turn_lower, turn_upper))));
                 fold(next, chain.end, end_frame, conj(both));
                 store(tip, local.end[limb]);
+                store(elbow, local.elbow[limb]);
+                store(side, local.pole_dir[limb]);
+                local.limb_length[limb] = float(l1 + l2);
                 local.solved |= 1u << limb;
                 moved = true;
             }
@@ -447,6 +484,37 @@ std::vector<BoneOverride> bake_limb(const Skeleton& skeleton, const IkRig& rig, 
         out.push_back({key, angles});
     }
     return out;
+}
+
+void promote_roll_to_pole(const float elbow[3], const float pole_dir[3], float limb_length,
+                          float out_pole[3]) noexcept {
+    if (!elbow || !pole_dir || !out_pole)
+        return;
+    const float span =
+        (std::isfinite(limb_length) && limb_length > 1.0f) ? (0.45f * limb_length) : 18.0f;
+    for (int axis = 0; axis < 3; ++axis) {
+        const float v = elbow[axis] + span * pole_dir[axis];
+        out_pole[axis] = std::isfinite(v) ? v : elbow[axis];
+    }
+}
+
+bool ik_space_convert_point(const BoneTransform& from_frame, const BoneTransform& to_frame,
+                            const float in_pt[3], float out_pt[3]) noexcept {
+    if (!in_pt || !out_pt)
+        return false;
+    const V3 p = from(in_pt);
+    if (!finite3(p) || !std::isfinite(from_frame.scale) || !std::isfinite(to_frame.scale) ||
+        !(to_frame.scale > 1e-5f))
+        return false;
+    const Q q_from = norm(toq(from_frame.rotation));
+    const V3 p_world = from(from_frame.position) + rotate(q_from, p * double(from_frame.scale));
+    const Q q_to = norm(toq(to_frame.rotation));
+    const V3 p_out = rotate(conj(q_to), p_world - from(to_frame.position)) *
+                     (1.0 / double(to_frame.scale));
+    if (!finite3(p_out))
+        return false;
+    store(p_out, out_pt);
+    return true;
 }
 
 }

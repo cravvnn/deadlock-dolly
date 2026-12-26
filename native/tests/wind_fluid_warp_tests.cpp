@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -550,9 +551,147 @@ double mean_abs_diff_rgb(const std::vector<uint8_t>& a, const std::vector<uint8_
     return sum / static_cast<double>(px * 3);
 }
 
+int run_fluid_benchmarks() {
+    using Clock = std::chrono::steady_clock;
+    auto ms_since = [](Clock::time_point t0) {
+        return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    };
+    auto fnv_srv_rgba16f = [](ID3D11Device* dev, ID3D11DeviceContext* ctx,
+                              ID3D11ShaderResourceView* srv) -> std::uint64_t {
+        CHECK(srv != nullptr);
+        ComPtr<ID3D11Resource> res;
+        srv->GetResource(&res);
+        ComPtr<ID3D11Texture2D> tex;
+        CHECK(SUCCEEDED(res.As(&tex)));
+        D3D11_TEXTURE2D_DESC td{};
+        tex->GetDesc(&td);
+        td.Usage = D3D11_USAGE_STAGING;
+        td.BindFlags = 0;
+        td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> stg;
+        CHECK(SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &stg)));
+        ctx->CopyResource(stg.Get(), tex.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        CHECK(SUCCEEDED(ctx->Map(stg.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
+        std::uint64_t h = 14695981039346656037ULL;
+        const size_t row_bytes = static_cast<size_t>(td.Width) * 8u;
+        for (UINT y = 0; y < td.Height; ++y) {
+            const auto* row = static_cast<const uint8_t*>(mapped.pData) +
+                              static_cast<size_t>(y) * mapped.RowPitch;
+            for (size_t i = 0; i < row_bytes; ++i) {
+                h ^= row[i];
+                h *= 1099511628211ULL;
+            }
+        }
+        ctx->Unmap(stg.Get(), 0);
+        return h;
+    };
+
+    auto bench_driver = [&](D3D_DRIVER_TYPE drv, const char* label, uint32_t sim_res,
+                            double end_time) {
+        ComPtr<ID3D11Device> dev;
+        ComPtr<ID3D11DeviceContext> ctx;
+        D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+        if (FAILED(D3D11CreateDevice(nullptr, drv, nullptr, 0, &fl, 1, D3D11_SDK_VERSION,
+                                     &dev, nullptr, &ctx))) {
+            std::printf("BENCH wind_%s: SKIPPED (device unavailable)\n", label);
+            return;
+        }
+        ComPtr<ID3D11Query> ev;
+        D3D11_QUERY_DESC qd{};
+        qd.Query = D3D11_QUERY_EVENT;
+        CHECK(SUCCEEDED(dev->CreateQuery(&qd, &ev)));
+        auto gpu_sync = [&]() {
+            ctx->End(ev.Get());
+            ctx->Flush();
+            BOOL done = FALSE;
+            while (ctx->GetData(ev.Get(), &done, sizeof(done), 0) == S_FALSE) {
+            }
+        };
+
+        auto grid = make_synthetic_city_grid(128);
+        dolly::env::WindFluidSolverDX11 solver;
+        std::string err;
+        CHECK(solver.initialize(dev.Get(), &err));
+        CHECK(solver.upload_map_grid(grid, sim_res, &err));
+
+        dolly::env::WindFluidParams fp{};
+        fp.wind_x = 420.0f;
+        fp.wind_y = 140.0f;
+        fp.gust_strength = 0.65f;
+        fp.swirl_strength = 1.6f;
+        fp.intensity = 1.0f;
+        fp.carry_decay_seconds = 3.0f;
+        fp.wind_relax_seconds = 1.1f;
+        fp.jacobi_iterations = 12;
+        fp.enable_hero_wakes = false;
+        fp.enable_world_collision = true;
+
+        dolly::env::DirectionalEmitter em{};
+        em.world_pos[0] = 0.0f;
+        em.world_pos[1] = -200.0f;
+        em.world_pos[2] = 160.0f;
+        em.radius = 180.0f;
+        em.dir_norm[0] = 0.0f;
+        em.dir_norm[1] = 1.0f;
+        em.dir_norm[2] = 0.0f;
+        em.jet_speed = 650.0f;
+        em.color[0] = 0.8f;
+        em.color[1] = 0.7f;
+        em.color[2] = 0.5f;
+        em.density = 1.0f;
+        em.cone_cos = 0.7f;
+        em.height_min = 0.0f;
+        em.height_max = 600.0f;
+        em.active_weight = 1.0f;
+
+        // Play forward in 0.5s increments from anchor=0.0 to end_time
+        for (double t = 0.0; t <= end_time + 1e-6; t += 0.5)
+            solver.step_replay_time(ctx.Get(), t, fp, nullptr, 0, &em, 1, 0.0);
+        gpu_sync();
+
+        // Scenario A: 1-frame backward scrub (end_time -> end_time - 1/60)
+        const double t_back1 = end_time - (1.0 / 60.0);
+        const auto t0 = Clock::now();
+        const int steps_back1 = solver.step_replay_time(ctx.Get(), t_back1, fp, nullptr, 0, &em, 1, 0.0);
+        gpu_sync();
+        const double ms_back1 = ms_since(t0);
+        const std::uint64_t h_back1 = fnv_srv_rgba16f(dev.Get(), ctx.Get(), solver.fluid_srv());
+        std::printf("BENCH wind_%s_scrub_1frame_at_%.0fs: ms=%.3f stepped=%d hash=%016llx\n",
+                    label, end_time, ms_back1, steps_back1, static_cast<unsigned long long>(h_back1));
+
+        // Scenario B: mid-timeline backward scrub (end_time -> end_time * 0.5)
+        const double t_mid = end_time * 0.5;
+        const auto t1 = Clock::now();
+        const int steps_mid = solver.step_replay_time(ctx.Get(), t_mid, fp, nullptr, 0, &em, 1, 0.0);
+        gpu_sync();
+        const double ms_mid = ms_since(t1);
+        const std::uint64_t h_mid = fnv_srv_rgba16f(dev.Get(), ctx.Get(), solver.fluid_srv());
+        std::printf("BENCH wind_%s_scrub_mid_to_%.0fs: ms=%.3f stepped=%d hash=%016llx\n",
+                    label, t_mid, ms_mid, steps_mid, static_cast<unsigned long long>(h_mid));
+
+        // Scenario C: shot loop rewind to anchor (0.0s)
+        const auto t2 = Clock::now();
+        const int steps_loop = solver.step_replay_time(ctx.Get(), 0.0, fp, nullptr, 0, &em, 1, 0.0);
+        gpu_sync();
+        const double ms_loop = ms_since(t2);
+        const std::uint64_t h_loop = fnv_srv_rgba16f(dev.Get(), ctx.Get(), solver.fluid_srv());
+        std::printf("BENCH wind_%s_loop_rewind_0s: ms=%.3f stepped=%d hash=%016llx\n",
+                    label, ms_loop, steps_loop, static_cast<unsigned long long>(h_loop));
+    };
+
+    bench_driver(D3D_DRIVER_TYPE_HARDWARE, "hw256", 256, 60.0);
+    bench_driver(D3D_DRIVER_TYPE_WARP, "warp128", 128, 15.0);
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--bench") == 0)
+            return run_fluid_benchmarks();
+    }
     std::filesystem::path grid_cache_path;
     std::filesystem::path vpk_path;
     std::filesystem::path out_dir;
@@ -2052,6 +2191,25 @@ int main(int argc, char** argv) {
         std::printf("WARP Stage clock: wall 45 s -> Play 0 s resets (%d ticks) and is %s\n",
                     handed.first, handed.second == fresh.second ? "identical" : "DIFFERENT");
         CHECK(handed.first > 0 && handed.second == fresh.second);
+
+        // Changing wind params must invalidate cached checkpoints so scrubbing back
+        // computes the new canonical trajectory rather than restoring stale wind.
+        dolly::env::WindFluidParams alt_fp = fluid_params;
+        alt_fp.wind_x = -fluid_params.wind_x;
+        alt_fp.wind_y = -fluid_params.wind_y;
+        solver.step_replay_time(ctx.Get(), 10.0, alt_fp, nullptr, 0, emitters, 2, 0.0);
+        const int alt_steps =
+            solver.step_replay_time(ctx.Get(), 0.0, alt_fp, nullptr, 0, emitters, 2, 0.0);
+        CHECK(alt_steps > 0);
+        dolly::env::WindFluidSolverDX11 fresh_alt;
+        CHECK(fresh_alt.initialize(device.Get(), &err));
+        CHECK(fresh_alt.upload_map_grid(map_grid, sim_res, &err));
+        fresh_alt.step_replay_time(ctx.Get(), 0.0, alt_fp, nullptr, 0, emitters, 2, 0.0);
+        dolly::env::FluidDiagnostics d_cached{}, d_fresh{};
+        CHECK(solver.readback_diagnostics(ctx.Get(), d_cached));
+        CHECK(fresh_alt.readback_diagnostics(ctx.Get(), d_fresh));
+        CHECK(std::abs(d_cached.mean_open_speed - d_fresh.mean_open_speed) < 1e-4f &&
+              std::abs(d_cached.mean_open_density - d_fresh.mean_open_density) < 1e-4f);
     }
 
     // 7i) Half-resolution air (live above 1080p): forced on here at the test size. The

@@ -6,6 +6,7 @@
 #include "dolly_rail_icons.h"
 #include "dolly_rail_kit.hpp"
 #include "dolly_rail_theme.hpp"
+#include "dolly_rig_ik.hpp"
 #include "dolly_rig_pose.hpp"
 #include "dolly_scene_sandbox.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
@@ -357,10 +358,13 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
     scene_key_text(SceneKey::Whisper, whisper_key, sizeof(whisper_key));
     scene_key_text(SceneKey::Drop, drop_key, sizeof(drop_key));
     scene_key_text(SceneKey::Settings, settings_key, sizeof(settings_key));
+    const auto pal_scene = editor_scene_sandbox_snapshot();
+    const bool sandbox_ui_open =
+        state.stage || rail_mode_ == 1 || (pal_scene && pal_scene->count > 0);
     push(Ico::Camera, "Camera", "Stage and shot, cinematography, free camera", 0, 0);
     if (!state.stage)
         push(Ico::Look, "Look", "Depth of field, scene appearance, post-processing", 0, 3);
-    if (state.stage) {
+    if (sandbox_ui_open) {
         push(Ico::Plume, "FX", "Live FX filter, ambient particles, Stage FX", 0, int(kRailTabFx));
         push(Ico::Weather, "Weather", "Wind, precipitation, ground and haze, sky, lens", 0,
              int(kRailTabWeather));
@@ -372,13 +376,13 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
         push(Ico::Follow, "Follow", "Follow a player (Replay)", 0, 1);
         push(Ico::Campaths, "Campaths", "Saved camera keyframes (Replay)", 0, 5);
     }
-    if (state.stage) {
+    if (sandbox_ui_open) {
         push(Ico::Outliner, "Scene", "Open or close the Scene drawer", 1, 0, outliner_key);
         push(Ico::Library, "Library", "Open or close the Asset browser", 1, 1);
     }
     push(Ico::Dock, "Collapse timeline", "Collapse the timeline bar to its tabs, or expand it", 1,
          2, whisper_key);
-    if (state.stage) {
+    if (sandbox_ui_open) {
         push(Ico::Focus, "Anim focus", "Show only the selected object's timeline lanes, or all", 1,
              3);
         push(Ico::Drop, "Drop to surface", "Land the selected objects on what is below them", 1, 4,
@@ -386,7 +390,7 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
     }
     push(Ico::Save, "Save shot", "Cameras, scene, rig poses and the Anim timeline", 1, 5,
          "Ctrl+S");
-    if (state.stage)
+    if (sandbox_ui_open)
         push(Ico::Deselect, "Clear selection", "Deselect and free the right edge", 1, 6);
     push(Ico::Settings, "Settings",
          "Gizmo size, constant screen-space gizmos, viewport preferences", 1, 8, settings_key);
@@ -1269,23 +1273,18 @@ void OverlayPanel::draw_live_fx_filter(const EditorSnapshot& state, bool locked,
             if (state.stage) {
                 editor_set_fx_hover_blink(hovered_blink_hash, hovered_blink_path);
             } else {
+                // In Replay, passive row hover must never seek or unpause the demo server.
                 editor_set_fx_hover_blink(0, nullptr);
-                CameraPose pose{};
-                pose[2] = 1.0; // hover-blink sentinel
-                if (hovered_blink_hash != 0) {
-                    pose[0] = double(std::uint32_t(hovered_blink_hash));
-                    pose[1] = double(std::uint32_t(hovered_blink_hash >> 32));
-                    d.send(EditorAction::SetFxSolo, 1.0, &pose);
-                } else {
-                    d.send(EditorAction::SetFxSolo, 0.0, &pose);
-                }
             }
         }
     }
 
     k::VGap(10);
-    k::Text(view_only ? "Viewers browse the list; the host sets the filter."
-                      : "Hover a row to blink it in-world. Applies to live view and exports.",
+    k::Text(view_only
+                ? "Viewers browse the list; the host sets the filter."
+                : (state.stage
+                       ? "Hover a row to blink it in-world. Applies to live view and exports."
+                       : "Click Solo or the eye to hide FX. Applies to live view and exports."),
             t::text_dim, k::Role::Small, 16);
 }
 
@@ -1486,7 +1485,8 @@ void OverlayPanel::draw_replay_lift_modal(const EditorSnapshot& state) {
 }
 
 void OverlayPanel::draw_stage_bone_picker_popover(const EditorSnapshot& state) {
-    if (!rail_design_ || !state.stage)
+    (void)state;
+    if (!rail_design_)
         return;
     auto& d = *rail_design_;
     auto& sandbox = d.sandbox;
@@ -1515,6 +1515,114 @@ void OverlayPanel::draw_stage_bone_picker_popover(const EditorSnapshot& state) {
             sandbox.stage_cam_bone_key = key;
             std::snprintf(sandbox.stage_cam_bone_name, sizeof(sandbox.stage_cam_bone_name), "%s",
                           bname ? bname : "");
+        } else if (bp.mode == SandboxUiState::BonePickerMode::IkSpaceBone) {
+            // Zero-pop switch of the selected limb target or pole into target_uid + bone key.
+            const auto scene_snap = editor_scene_sandbox_snapshot();
+            const auto rig_poses = editor_scene_rig_snapshot();
+            if (scene_snap && bp.slave_scene_idx < scene_snap->count) {
+                const auto& slave_item = scene_snap->items[bp.slave_scene_idx];
+                const auto slave_info = sr::rig_info(slave_item.uid);
+                const std::size_t limb_i =
+                    std::size_t(std::clamp(bp.ik_limb, 0, int(rig::kLimbCount) - 1));
+                rig::BoneTransform dst_frame{};
+                bool dst_ok = false;
+                for (std::size_t bi = 0; bi < info->names.size() && bi < info->bone_frames.size();
+                     ++bi) {
+                    if (rig::bone_key(info->names[bi]) == key) {
+                        dst_frame = info->bone_frames[bi];
+                        dst_ok = true;
+                        break;
+                    }
+                }
+                if (slave_info && dst_ok) {
+                    rig::BoneTransform model_frame{};
+                    for (int a = 0; a < 3; ++a)
+                        model_frame.position[a] = slave_info->root_position[a];
+                    model_frame.rotation = slave_info->root_rotation;
+                    model_frame.scale = slave_info->root_scale;
+                    rig::BoneTransform src_frame = model_frame;
+                    float cur_pt[3]{};
+                    const auto* pub_pose = rig_poses ? rig_poses->find(slave_item.uid) : nullptr;
+                    const auto& lt =
+                        pub_pose ? pub_pose->ik.limbs[limb_i] : sandbox.ik_edit.value.limbs[limb_i];
+                    if (bp.ik_for_pole) {
+                        if (lt.pole_mode == rig::PoleMode::Position) {
+                            for (int a = 0; a < 3; ++a)
+                                cur_pt[a] = lt.pole[a];
+                            if (lt.pole_space == rig::IkSpace::World) {
+                                src_frame = rig::BoneTransform{};
+                            } else if (lt.pole_space == rig::IkSpace::Pelvis) {
+                                const std::size_t n = std::min(slave_info->classes.size(),
+                                                               slave_info->bone_frames.size());
+                                for (std::size_t b = 0; b < n; ++b) {
+                                    if (slave_info->classes[b].role == rig::Role::Pelvis) {
+                                        src_frame = slave_info->bone_frames[b];
+                                        break;
+                                    }
+                                }
+                            } else if (lt.pole_space == rig::IkSpace::Object &&
+                                       lt.pole_space_uid != 0) {
+                                bool found = false;
+                                if (lt.pole_space_bone != 0) {
+                                    if (const auto tinfo = sr::rig_info(lt.pole_space_uid)) {
+                                        const std::size_t n = std::min(tinfo->names.size(),
+                                                                       tinfo->bone_frames.size());
+                                        for (std::size_t b = 0; b < n; ++b) {
+                                            if (rig::bone_key(tinfo->names[b]) ==
+                                                lt.pole_space_bone) {
+                                                src_frame = tinfo->bone_frames[b];
+                                                found = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                if (!found) {
+                                    const unsigned sn = std::min<unsigned>(
+                                        scene_snap->count, unsigned(ss::kMaxItems));
+                                    for (unsigned oi = 0; oi < sn; ++oi) {
+                                        if (scene_snap->items[oi].uid == lt.pole_space_uid) {
+                                            ss::Transform stf{};
+                                            if (ss::build_transform(scene_snap->items[oi], stf)) {
+                                                src_frame = rig::BoneTransform{};
+                                                for (int a = 0; a < 3; ++a)
+                                                    src_frame.position[a] = stf.position[a];
+                                                src_frame.rotation = {stf.quat[0], stf.quat[1],
+                                                                      stf.quat[2], stf.quat[3]};
+                                                src_frame.scale = stf.scale;
+                                            }
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            rig::promote_roll_to_pole(slave_info->ik_elbow[limb_i],
+                                                      slave_info->ik_pole_dir[limb_i],
+                                                      slave_info->ik_limb_length[limb_i], cur_pt);
+                        }
+                    } else {
+                        for (int a = 0; a < 3; ++a)
+                            cur_pt[a] = slave_info->ik_end[limb_i][a];
+                    }
+                    float converted[3]{};
+                    if (rig::ik_space_convert_point(src_frame, dst_frame, cur_pt, converted)) {
+                        const std::uint32_t op = bp.ik_for_pole ? 3u : 2u;
+                        const std::uint32_t hdr = op | (std::uint32_t(limb_i) << 4) |
+                                                  (std::uint32_t(rig::IkSpace::Object) << 8);
+                        CameraPose p{};
+                        p[0] = double(hdr);
+                        p[1] = double(rig::quantize_ik_target(converted[0]));
+                        p[2] = double(rig::quantize_ik_target(converted[1]));
+                        p[3] = double(rig::quantize_ik_target(converted[2]));
+                        p[4] = double(bp.target_uid);
+                        p[5] = double(key);
+                        p[6] = 0.0;
+                        d.send(EditorAction::SceneSandboxRigIkSpace, double(bp.slave_scene_idx),
+                               &p);
+                    }
+                }
+            }
         }
         bp.close();
     };
@@ -1547,6 +1655,7 @@ void OverlayPanel::draw_stage_bone_picker_popover(const EditorSnapshot& state) {
         bp.mode == SandboxUiState::BonePickerMode::RigPose            ? "Pose"
         : bp.mode == SandboxUiState::BonePickerMode::ConstraintAnchor ? "Constraint"
         : bp.mode == SandboxUiState::BonePickerMode::StageBoneCamera  ? "Bone camera"
+        : bp.mode == SandboxUiState::BonePickerMode::IkSpaceBone      ? "IK space"
                                                                       : "Attach";
 
     static constexpr const char* kRegionLabels[5] = {"All", "Head", "Torso", "Arms", "Legs"};

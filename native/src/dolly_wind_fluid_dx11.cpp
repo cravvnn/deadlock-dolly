@@ -138,6 +138,66 @@ constexpr const char* kEntryNames[kEntryCount] = {"Curl",   "Force",   "Advect",
 constexpr double kTickRate = 60.0;
 constexpr int64_t kPrewarmTicks = 120;
 constexpr int64_t kMaxCatchupTicks = 7200;
+constexpr int kMaxCheckpoints = 16;
+constexpr int kSparseCheckpointStart = 1;
+constexpr int kSparseCheckpointCount = 8;
+constexpr int64_t kInitialSparseStride = 150; // 2.5 s -> doubles to 5 s, 10 s, 20 s
+constexpr int64_t kDenseCheckpointStride = 30; // 0.5 s recent scrub granularity
+
+inline uint64_t fnv1a_bytes(uint64_t h, const void* data, size_t len) noexcept {
+    const auto* p = static_cast<const uint8_t*>(data);
+    for (size_t i = 0; i < len; ++i) {
+        h ^= p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+inline uint64_t hash_canonical_state(const FluidGridInfo& grid, const WindFluidParams& params,
+                                     const DirectionalEmitter* emitters,
+                                     uint32_t emitter_count) noexcept {
+    uint64_t h = 14695981039346656037ULL;
+    h = fnv1a_bytes(h, &grid.width, sizeof(grid.width));
+    h = fnv1a_bytes(h, &grid.height, sizeof(grid.height));
+    h = fnv1a_bytes(h, &grid.origin_x, sizeof(grid.origin_x));
+    h = fnv1a_bytes(h, &grid.origin_y, sizeof(grid.origin_y));
+    h = fnv1a_bytes(h, &grid.cell_units, sizeof(grid.cell_units));
+    const float pf[] = {params.wind_x,          params.wind_y,
+                        params.swirl_strength,  params.wind_relax_seconds,
+                        params.carry_decay_seconds, params.gust_strength,
+                        params.intensity};
+    h = fnv1a_bytes(h, pf, sizeof(pf));
+    const int ji = params.jacobi_iterations;
+    const uint8_t wc = params.enable_world_collision ? 1u : 0u;
+    h = fnv1a_bytes(h, &ji, sizeof(ji));
+    h = fnv1a_bytes(h, &wc, sizeof(wc));
+    const uint32_t n = emitters ? std::min(emitter_count, kMaxFluidEmitters) : 0u;
+    h = fnv1a_bytes(h, &n, sizeof(n));
+    for (uint32_t i = 0; i < n; ++i) {
+        const auto& e = emitters[i];
+        const float ef[] = {e.world_pos[0], e.world_pos[1], e.world_pos[2], e.radius,
+                            e.dir_norm[0],  e.dir_norm[1],  e.dir_norm[2],  e.jet_speed,
+                            e.color[0],     e.color[1],     e.color[2],     e.density,
+                            e.cone_cos,     e.height_min,   e.height_max,   e.active_weight};
+        h = fnv1a_bytes(h, ef, sizeof(ef));
+    }
+    return h;
+}
+
+struct FluidCheckpoint {
+    ComPtr<ID3D11Texture2D> fluid;
+    ComPtr<ID3D11Texture2D> pressure;
+    int64_t tick = 0;
+    int64_t reset_tick = 0;
+    uint64_t state_hash = 0;
+    bool valid = false;
+
+    void reset() {
+        fluid.Reset();
+        pressure.Reset();
+        valid = false;
+    }
+};
 
 struct ComputeSurface {
     ComPtr<ID3D11Texture2D> texture;
@@ -391,6 +451,139 @@ struct WindFluidSolverDX11::Impl {
     int64_t anchor_tick = -1;
     bool re_anchored = false;
     ReplayFluidClock clock;
+
+    FluidCheckpoint checkpoints[kMaxCheckpoints];
+    int checkpoint_limit = kMaxCheckpoints;
+    int64_t sparse_stride = kInitialSparseStride;
+    int dense_cursor = 0;
+    uint64_t checkpoint_hash = 0;
+    bool checkpoint_trajectory_clean = false;
+
+    void invalidate_checkpoints() noexcept {
+        for (auto& cp : checkpoints)
+            cp.valid = false;
+        sparse_stride = kInitialSparseStride;
+        dense_cursor = 0;
+        checkpoint_trajectory_clean = false;
+    }
+
+    void release_checkpoints() noexcept {
+        for (auto& cp : checkpoints)
+            cp.reset();
+        sparse_stride = kInitialSparseStride;
+        dense_cursor = 0;
+        checkpoint_trajectory_clean = false;
+    }
+
+    bool ensure_checkpoint_textures(FluidCheckpoint& cp) {
+        if (cp.fluid && cp.pressure)
+            return true;
+        D3D11_TEXTURE2D_DESC fd{};
+        fd.Width = sim_grid.width;
+        fd.Height = sim_grid.height;
+        fd.MipLevels = 1;
+        fd.ArraySize = 1;
+        fd.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        fd.SampleDesc.Count = 1;
+        fd.Usage = D3D11_USAGE_DEFAULT;
+        D3D11_TEXTURE2D_DESC pd = fd;
+        pd.Format = DXGI_FORMAT_R32_FLOAT;
+        if (FAILED(device->CreateTexture2D(&fd, nullptr, &cp.fluid)) ||
+            FAILED(device->CreateTexture2D(&pd, nullptr, &cp.pressure))) {
+            cp.reset();
+            return false;
+        }
+        return true;
+    }
+
+    void save_checkpoint(ID3D11DeviceContext* ctx, int slot, int64_t t, int64_t rtick,
+                         uint64_t state_hash) {
+        if (slot < 0 || slot >= checkpoint_limit)
+            return;
+        auto& cp = checkpoints[slot];
+        if (!ensure_checkpoint_textures(cp))
+            return;
+        ctx->CopyResource(cp.fluid.Get(), fluid[current_fluid].texture.Get());
+        ctx->CopyResource(cp.pressure.Get(), pressure[current_pressure].texture.Get());
+        cp.tick = t;
+        cp.reset_tick = rtick;
+        cp.state_hash = state_hash;
+        cp.valid = true;
+    }
+
+    int find_best_checkpoint(int64_t target_max_tick, int64_t rtick,
+                             uint64_t state_hash) const noexcept {
+        int best = -1;
+        int64_t best_tick = -1;
+        for (int i = 0; i < checkpoint_limit; ++i) {
+            const auto& cp = checkpoints[i];
+            if (!cp.valid || cp.reset_tick != rtick || cp.state_hash != state_hash ||
+                cp.tick > target_max_tick)
+                continue;
+            if (best < 0 || cp.tick > best_tick) {
+                best = i;
+                best_tick = cp.tick;
+            }
+        }
+        return best;
+    }
+
+    bool has_checkpoint_at(int64_t t, int64_t rtick, uint64_t state_hash) const noexcept {
+        for (int i = 0; i < checkpoint_limit; ++i) {
+            const auto& cp = checkpoints[i];
+            if (cp.valid && cp.tick == t && cp.reset_tick == rtick && cp.state_hash == state_hash)
+                return true;
+        }
+        return false;
+    }
+
+    void maybe_record_checkpoint(ID3D11DeviceContext* ctx, int64_t base_tick, int64_t rtick,
+                                 uint64_t state_hash) {
+        if (tick < base_tick || has_checkpoint_at(tick, rtick, state_hash))
+            return;
+        const int64_t rel = tick - base_tick;
+        if (rel == 0) {
+            save_checkpoint(ctx, 0, tick, rtick, state_hash);
+            return;
+        }
+        const int sparse_count = std::min(kSparseCheckpointCount, std::max(0, checkpoint_limit - 1));
+        if (sparse_count > 0 && (rel % sparse_stride) == 0) {
+            // Find a free sparse slot; if full, double the sparse stride and evict
+            // odd-aligned milestones so sparse coverage stays uniform across long shots.
+            int free_slot = -1;
+            for (int i = 0; i < sparse_count; ++i) {
+                const int s = kSparseCheckpointStart + i;
+                if (!checkpoints[s].valid || checkpoints[s].reset_tick != rtick ||
+                    checkpoints[s].state_hash != state_hash) {
+                    free_slot = s;
+                    break;
+                }
+            }
+            if (free_slot < 0) {
+                sparse_stride *= 2;
+                for (int i = 0; i < sparse_count; ++i) {
+                    const int s = kSparseCheckpointStart + i;
+                    const int64_t cp_rel = checkpoints[s].tick - base_tick;
+                    if (cp_rel <= 0 || (cp_rel % sparse_stride) != 0) {
+                        checkpoints[s].valid = false;
+                        if (free_slot < 0)
+                            free_slot = s;
+                    }
+                }
+            }
+            if (free_slot >= 0 && (rel % sparse_stride) == 0) {
+                save_checkpoint(ctx, free_slot, tick, rtick, state_hash);
+                return;
+            }
+        }
+        const int dense_start = kSparseCheckpointStart + sparse_count;
+        const int dense_count = std::max(0, checkpoint_limit - dense_start);
+        if (dense_count > 0 && (rel % kDenseCheckpointStride) == 0) {
+            const int slot = dense_start + (dense_cursor % dense_count);
+            ++dense_cursor;
+            save_checkpoint(ctx, slot, tick, rtick, state_hash);
+        }
+    }
 
     bool make_surface(uint32_t w, uint32_t h, DXGI_FORMAT fmt, ComputeSurface& out) {
         D3D11_TEXTURE2D_DESC d{};
@@ -719,6 +912,8 @@ bool WindFluidSolverDX11::upload_map_grid(const map_grid::MapGrid& grid, uint32_
     impl_->scalar.reset();
     impl_->previous.reset();
     impl_->blended.reset();
+    impl_->release_checkpoints();
+    impl_->checkpoint_limit = (sw <= 256u && sh <= 256u) ? kMaxCheckpoints : 8;
 
     if (!impl_->make_surface(sw, sh, DXGI_FORMAT_R16G16B16A16_FLOAT, impl_->fluid[0]) ||
         !impl_->make_surface(sw, sh, DXGI_FORMAT_R16G16B16A16_FLOAT, impl_->fluid[1]) ||
@@ -767,6 +962,7 @@ void WindFluidSolverDX11::reset_and_prewarm(ID3D11DeviceContext* ctx, double rep
     impl_->blend_valid = false;
     impl_->tick = static_cast<int64_t>(std::floor(replay_time * kTickRate + 1e-9));
     impl_->reset_tick = impl_->tick;
+    impl_->invalidate_checkpoints();
 
     const int n_steps = std::max(0, prewarm_steps);
     if (n_steps == 0 || prewarm_seconds <= 0.0f)
@@ -789,6 +985,7 @@ void WindFluidSolverDX11::step_dt(ID3D11DeviceContext* ctx, float dt, double sim
                                   uint32_t emitter_count) {
     if (!ctx || !impl_->initialized || !impl_->sim_grid.valid() || dt <= 0.0f)
         return;
+    impl_->invalidate_checkpoints();
     if (!impl_->fluid_valid) {
         const float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         for (auto& s : impl_->fluid)
@@ -821,6 +1018,11 @@ int WindFluidSolverDX11::step_replay_time(ID3D11DeviceContext* ctx, double repla
         m.anchor_tick = anchor_tick;
         m.re_anchored = false;
     }
+    const uint64_t state_hash = hash_canonical_state(m.sim_grid, params, emitters, emitter_count);
+    if (state_hash != m.checkpoint_hash) {
+        m.invalidate_checkpoints();
+        m.checkpoint_hash = state_hash;
+    }
     const bool canonical = anchored && target >= anchor_tick;
     int64_t reset = (canonical ? anchor_tick : target) - kPrewarmTicks;
     const int64_t forward_limit = canonical ? kMaxCatchupTicks : 90;
@@ -837,27 +1039,48 @@ int WindFluidSolverDX11::step_replay_time(ID3D11DeviceContext* ctx, double repla
 
     int stepped = 0;
     if (must_reset) {
-        const float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-        for (auto& f : m.fluid)
-            ctx->ClearUnorderedAccessViewFloat(f.uav.Get(), zero);
-        for (auto& pr : m.pressure)
-            ctx->ClearUnorderedAccessViewFloat(pr.uav.Get(), zero);
-        ctx->ClearUnorderedAccessViewFloat(m.scalar.uav.Get(), zero);
-        m.current_fluid = 0;
-        m.current_pressure = 0;
-        m.fluid_valid = true;
-        m.tick = reset;
-        m.reset_tick = reset;
+        const int best_cp = canonical ? m.find_best_checkpoint(target, reset, state_hash) : -1;
+        if (best_cp >= 0) {
+            const auto& cp = m.checkpoints[best_cp];
+            ctx->CopyResource(m.fluid[0].texture.Get(), cp.fluid.Get());
+            ctx->CopyResource(m.pressure[0].texture.Get(), cp.pressure.Get());
+            m.current_fluid = 0;
+            m.current_pressure = 0;
+            m.fluid_valid = true;
+            m.tick = cp.tick;
+            m.reset_tick = reset;
+            m.checkpoint_trajectory_clean = true;
+        } else {
+            const float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            for (auto& f : m.fluid)
+                ctx->ClearUnorderedAccessViewFloat(f.uav.Get(), zero);
+            for (auto& pr : m.pressure)
+                ctx->ClearUnorderedAccessViewFloat(pr.uav.Get(), zero);
+            ctx->ClearUnorderedAccessViewFloat(m.scalar.uav.Get(), zero);
+            m.current_fluid = 0;
+            m.current_pressure = 0;
+            m.fluid_valid = true;
+            m.tick = reset;
+            m.reset_tick = reset;
+            m.checkpoint_trajectory_clean = true;
+        }
     }
     const float dt = static_cast<float>(1.0 / kTickRate);
+    WindStepConstants step_cb{};
     while (m.tick < target + 1) {
+        if (canonical && m.checkpoint_trajectory_clean)
+            m.maybe_record_checkpoint(ctx, anchor_tick, m.reset_tick, state_hash);
         if (m.tick == target)
             ctx->CopyResource(m.previous.texture.Get(), m.fluid[m.current_fluid].texture.Get());
         const double t = static_cast<double>(m.tick + 1) / kTickRate;
-        step_dt(ctx, dt, t, params, nullptr, 0, emitters, emitter_count);
+        m.fill_constants(step_cb, dt, t, params, nullptr, 0, emitters, emitter_count);
+        ctx->UpdateSubresource(m.constants.Get(), 0, nullptr, &step_cb, 0, 0);
+        m.run_one_step(ctx, params.jacobi_iterations);
         ++m.tick;
         ++stepped;
     }
+    if (canonical && m.checkpoint_trajectory_clean)
+        m.maybe_record_checkpoint(ctx, anchor_tick, m.reset_tick, state_hash);
 
     WindStepConstants cb{};
     m.fill_constants(cb, dt, replay_time, params, bodies, body_count, nullptr, 0);
