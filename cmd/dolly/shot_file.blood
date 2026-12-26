@@ -145,12 +145,40 @@ priv fn read_key(value: std.json.Value) -> dolly_core.CameraKey fails { ShotErro
     let roll = read_opt_f64(value, "roll") ?? 0.0
     let fov = read_opt_f64(value, "fov") ?? 90.0
 
-    // Read optional lens and attachment values.
+    // Read optional lens, attachment, and easing values.
     let aspect_ratio = read_opt_f64(value, "aspect_ratio") ?? dolly_core.STANDARD_ASPECT
     let lens_scale = read_opt_f64(value, "lens_scale")
     let is_attached = read_opt_bool(value, "is_attached") ?? false
     let source_blend = read_opt_f64(value, "source_blend") ?? 0.0
-    dolly_core.CameraKey { time, position, pitch, yaw, roll, fov, aspect_ratio, lens_scale, is_attached, source_blend }
+    let ease = read_key_ease(value)?
+    dolly_core.CameraKey { time, position, pitch, yaw, roll, fov, aspect_ratio, lens_scale, is_attached, source_blend, ease }
+}
+
+/// read_key_ease parses optional ease and ease_bezier fields on a keyframe.
+priv fn read_key_ease(value: std.json.Value) -> Option<dolly_core.KeyEase> fails { ShotError } {
+    // Prefer explicit cubic bezier handles when provided.
+    if value.get_view("ease_bezier") is .Some(raw) {
+        if raw is .List { items } && items.len() == 4 {
+            let .Some(x1) = json_f64(items[0]) else { fail shot_err("ease_bezier handle must be numeric.") }
+            let .Some(y1) = json_f64(items[1]) else { fail shot_err("ease_bezier handle must be numeric.") }
+            let .Some(x2) = json_f64(items[2]) else { fail shot_err("ease_bezier handle must be numeric.") }
+            let .Some(y2) = json_f64(items[3]) else { fail shot_err("ease_bezier handle must be numeric.") }
+            let handles = try { dolly_core.EaseHandles.of([x1, y1, x2, y2])? } catch {
+                dolly_core.PathError { message, .. } => fail shot_err(message.clone()),
+            }
+            return .Some(dolly_core.KeyEase.Custom(handles))
+        }
+        fail shot_err("ease_bezier must be a 4-element numeric array.")
+    }
+
+    // Parse named ease presets when present.
+    let .Some(name) = read_opt_text(value, "ease") else { return .None }
+    match std.text.lower(std.text.trim(name)) {
+        "linear" => .Some(dolly_core.KeyEase.Linear),
+        "smooth" => .Some(dolly_core.KeyEase.Smooth),
+        "step" | "hold" => .Some(dolly_core.KeyEase.Step),
+        _ => .None,
+    }
 }
 
 /// read_position reads a keyframe position from a position array/object or x/y/z fields.
@@ -207,9 +235,22 @@ priv fn read_cuts(doc: std.json.Value) -> Vec<dolly_core.PathCut> fails { ShotEr
         let len_opt = if dur_s is .Some(_) { dur_s } else { read_opt_f64(item, "length") }
         let .Some(length) = len_opt else { fail shot_err("Camera cut is missing length.") }
         let blend = if read_opt_f64(item, "blend_s") is .Some(v) { v } else { read_opt_f64(item, "blend") ?? 0.0 }
-        cuts.push(dolly_core.PathCut { camera, start, length, blend })
+        let ease = read_cut_ease(item)
+        cuts.push(dolly_core.PathCut { camera, start, length, blend, ease })
     }
     cuts
+}
+
+/// read_cut_ease parses optional blend_ease on a camera cut strip.
+priv fn read_cut_ease(item: std.json.Value) -> dolly_core.CutEase {
+    let ease_a = read_opt_text(item, "blend_ease")
+    let raw = if ease_a is .Some(v) { v } else { read_opt_text(item, "ease") ?? "smooth" }
+    match std.text.lower(std.text.trim(raw)) {
+        "linear" => dolly_core.CutEase.Linear,
+        "ease_in" | "ease-in" => dolly_core.CutEase.EaseIn,
+        "ease_out" | "ease-out" => dolly_core.CutEase.EaseOut,
+        _ => dolly_core.CutEase.Smooth,
+    }
 }
 
 /// read_style parses optional interpolation and rotation mode settings.

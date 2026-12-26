@@ -676,7 +676,7 @@ def _load_blood_wire_specs(blood_root: Path) -> dict[str, tuple[int | None, int 
         "DLYODOF1": places.get("DLYODOF1", (const_u64(odof_rel, "OPTICAL_DOF_OFFSET"), const_u64(odof_rel, "OPTICAL_DOF_WIRE_SIZE"))),
         "DLYAOV01": (const_u64(media_rel, "AOV_OFFSET"), const_u64(media_rel, "AOV_COMMAND_SIZE")),
         "DLYFXF01": places.get("DLYFXF01", (const_u64(fx_rel, "FX_WIRE_OFFSET"), const_u64(fx_rel, "FX_BLOCK_BYTES"))),
-        "DLYATT01": (None, None),
+        "DLYATT01": (None, const_u64("bridge/publication/wire/native_effects.blood", "ATTACH_HEADER_SIZE")),
         "DLYOBS01": (const_u64(obj_rel, "OBJECT_CONFIG_OFFSET") + 2600 if const_u64(obj_rel, "OBJECT_CONFIG_OFFSET") is not None and has_obs else None, const_u64(obj_rel, "OBJECT_STATUS_SIZE")),
         "DLYSCN01": places.get("DLYSCN01", (const_u64(obj_rel, "SCENE_SANDBOX_OFFSET"), const_u64(obj_rel, "SCENE_SANDBOX_SIZE"))),
         "DLYLGT01": places.get("DLYLGT01", (const_u64(obj_rel, "SCENE_LIGHT_EXT_OFFSET"), const_u64(obj_rel, "SCENE_LIGHT_EXT_SIZE"))),
