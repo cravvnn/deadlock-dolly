@@ -102,6 +102,8 @@ pub enum DollyMsg {
     LibraryLiftSelected,
     /// LibraryRepairSelected flags the chosen replay for repair.
     LibraryRepairSelected,
+    /// LibraryInspectSelected queues inspecting the selected replay via OsRepairHost.
+    LibraryInspectSelected,
     /// LibraryOpenMatchFetch opens the Match Fetch modal dialog.
     LibraryOpenMatchFetch,
     /// LibraryOpenSeasonal opens the Seasonal Map modal dialog.
@@ -232,8 +234,22 @@ pub enum DollyMsg {
     ExportToggleUsd,
     /// ExportToggleAe toggles After Effects camera export (.jsx).
     ExportToggleAe,
+    /// ExportCameraUsd queues writing a `.usda` camera export via dolly_camera.
+    ExportCameraUsd,
+    /// ExportCameraAe queues writing a `.jsx` After Effects camera script via dolly_camera.
+    ExportCameraAe,
+    /// ExportCameraTrack queues writing a `.camera-track.json` track via dolly_camera.
+    ExportCameraTrack,
+    /// ExportStageUsd queues writing a stage `.usda` scene via OsStageExportFs.
+    ExportStageUsd,
     /// ExportPackShot triggers packaging the active shot bundle.
     ExportPackShot,
+    /// ExportUnpackShot triggers reading a shot bundle file via OsBundleFs.
+    ExportUnpackShot,
+    /// BridgePoll queues a shared-memory bridge poll.
+    BridgePoll,
+    /// BridgeRecover queues a LauncherHost recovery scan.
+    BridgeRecover,
     /// ExportStart validates and starts video recording.
     ExportStart,
     /// ExportFinish finishes an active recording.
@@ -306,6 +322,8 @@ pub enum DollyMsg {
     DialogScreenshotCapture,
     /// DismissToast removes a transient toast notification by id.
     DismissToast(u64),
+    /// HostResult applies the outcome of an executed HostCommand into state.
+    HostResult(HostResult),
 }
 
 /// DollyAppState holds the complete studio desktop state wrapped around dolly_ui reducers.
@@ -402,6 +420,16 @@ pub struct DollyAppState {
     pub session_running: bool = false,
     /// toast_clock_ms advances on UI events to assign monotonic toast deadlines.
     pub toast_clock_ms: i64 = 1000,
+    /// host_cfg stores OS host paths and tool binaries used when building HostCommands.
+    pub host_cfg: dolly_host.HostConfig = dolly_host.HostConfig {},
+    /// pending_host_cmds holds queued HostCommands awaiting execution by drain_host_commands.
+    pub pending_host_cmds: Vec<HostCommand> = [],
+    /// last_host_result records the most recent completed HostResult.
+    pub last_host_result: Option<HostResult> = .None,
+    /// bridge_status displays the latest live bridge poll or recovery status.
+    pub bridge_status: str = "Offline",
+    /// replay_info displays the latest replay inspection or repair summary.
+    pub replay_info: str = "",
 }
 
 /// seeded_state constructs DollyAppState populated with realistic studio sample data.

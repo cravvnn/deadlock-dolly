@@ -33,6 +33,12 @@ pub fn draw_library_page(s: DollyAppState, mut v: ui.View<DollyMsg>) {
             }
             dolly_kv(mut v, "sel_lbl", if s.library.mode == .Replay { "Selected replay" } else { "Selected map" },
                 if s.library.mode == .Replay { s.library.selected_replay_text() } else { s.library.stage_map_label() })
+            v.row("bridge_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                dolly_kv(mut v, "br_lbl", "Bridge", s.bridge_status)
+                v.space()
+                dolly_btn_sm(mut v, "br_poll", "Poll bridge", false, .BridgePoll)
+                dolly_btn_sm(mut v, "br_recover", "Bridge recover", false, .BridgeRecover)
+            }
         }
 
         // Replay Library card (or Stage map summary when Stage mode is selected).
@@ -88,8 +94,10 @@ priv fn draw_replay_library_card(s: DollyAppState, card_st: ui.StyleId, mut v: u
             }
         }
         v.row("rep_actions", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
-            hint_line(mut v, "ws_sum", ws_strip.summary)
+            // Workspace summary or latest replay inspect status beside row action buttons.
+            hint_line(mut v, "ws_sum", if s.replay_info.is_empty() { ws_strip.summary } else { s.replay_info.clone() })
             v.space()
+            dolly_btn_sm(mut v, "inspect_btn", "Inspect replay", false, .LibraryInspectSelected)
             dolly_btn_sm(mut v, "lift_btn", "Lift to Stage", false, .LibraryLiftSelected)
             dolly_btn_sm(mut v, "repair_btn", "Repair header", false, .LibraryRepairSelected)
         }

@@ -1,0 +1,701 @@
+/// Live host command queue, execution dispatcher, and result reducer for dolly_app.
+namespace dolly_app
+
+/// CameraExportFormat selects which companion camera file format ExportCamera writes.
+@derive(Copy, Eq)
+pub enum CameraExportFormat {
+    /// Usd writes a `.usda` OpenUSD camera script via dolly_camera.usd_export.
+    Usd,
+    /// AfterEffects writes a `.jsx` After Effects camera script via dolly_camera.ae_export.
+    AfterEffects,
+    /// TrackJson writes a `.camera-track.json` track via dolly_camera.track_export.
+    TrackJson,
+}
+
+/// HostCommand describes one asynchronous or OS-backed side effect queued by on_app.
+@derive(Eq)
+pub enum HostCommand {
+    /// LoadShot reads a shot file from disk via std.sys.Fs.
+    LoadShot { path: str },
+    /// SaveShot writes the active shot payload atomically to disk via std.sys.Fs.
+    SaveShot { path: str, payload: str },
+    /// ExportCamera writes a USD, After Effects, or Track JSON camera file via dolly_camera.
+    ExportCamera {
+        /// format selects USD, After Effects, or Track JSON output.
+        format: CameraExportFormat,
+        /// path is the destination file path.
+        path: str,
+        /// name is the shot name embedded in the exported file.
+        name: str,
+        /// fps is the export frame rate.
+        fps: f64,
+        /// width is the export frame width in pixels.
+        width: i64,
+        /// height is the export frame height in pixels.
+        height: i64,
+        /// frames holds sampled TakeFrame records from the active shot.
+        frames: Vec<dolly_camera.TakeFrame>,
+    },
+    /// ExportStageUsd writes a stage `.usda` document atomically via OsStageExportFs.
+    ExportStageUsd { path: str, scene_name: str, object_count: u64, map_id: str },
+    /// PackShot writes a shot bundle manifest atomically via OsBundleFs.
+    PackShot { out_path: str, shot_name: str, payload: str },
+    /// UnpackShot validates and reads a shot bundle file via OsBundleFs.
+    UnpackShot { in_path: str },
+    /// StartRender inspects the shot via OsRenderFiles and probes ffmpeg via ProcessRunner.
+    StartRender { output_path: str, codec: str, fps: f64, width: u32, height: u32, shot_path: str },
+    /// BridgePoll opens the shared-memory bridge block via dolly_host.bridge.open_shm_block.
+    BridgePoll { shm_path: str, byte_len: u64 },
+    /// BridgeLaunch checks game installation readiness and active sessions via LauncherHost.
+    BridgeLaunch { game_dir: str, replay_path: str },
+    /// BridgeRecover runs LauncherHost recovery discovery over session journals.
+    BridgeRecover { game_dir: str },
+    /// CollabConnect opens a live WebSocket client via dolly_host.collab.connect_ws.
+    CollabConnect { relay_url: str, room_code: str },
+    /// ReplayInspect reads replay file stamp and metadata via OsRepairHost and OsLiftHost.
+    ReplayInspect { dem_path: str },
+    /// ReplayRepair validates replay bytes and header readiness via OsRepairHost.
+    ReplayRepair { dem_path: str },
+}
+
+/// HostResultKind identifies which HostCommand produced a HostResult.
+@derive(Copy, Eq)
+pub enum HostResultKind {
+    /// LoadShot reports completion of a shot load.
+    LoadShot,
+    /// SaveShot reports completion of a shot save.
+    SaveShot,
+    /// ExportCamera reports completion of a camera export.
+    ExportCamera,
+    /// ExportStageUsd reports completion of a stage USD export.
+    ExportStageUsd,
+    /// PackShot reports completion of shot bundle staging.
+    PackShot,
+    /// UnpackShot reports completion of shot bundle inspection or unpack.
+    UnpackShot,
+    /// StartRender reports completion of render preflight and ffmpeg probe.
+    StartRender,
+    /// BridgePoll reports completion of a shared-memory bridge poll.
+    BridgePoll,
+    /// BridgeLaunch reports completion of a bridge launch check.
+    BridgeLaunch,
+    /// BridgeRecover reports completion of a LauncherHost recovery scan.
+    BridgeRecover,
+    /// CollabConnect reports completion of a Stage Collab connection attempt.
+    CollabConnect,
+    /// ReplayInspect reports completion of a replay file inspection.
+    ReplayInspect,
+    /// ReplayRepair reports completion of a replay repair check.
+    ReplayRepair,
+}
+
+/// HostResult carries the structured outcome of one executed HostCommand back into on_app.
+@derive(Eq)
+pub struct HostResult {
+    /// kind identifies the completed HostCommand variant.
+    pub kind: HostResultKind,
+    /// ok is true when the OS operation succeeded.
+    pub ok: bool,
+    /// summary is a short user-facing status sentence.
+    pub summary: str,
+    /// detail carries payload text, metadata, or error context.
+    pub detail: str = "",
+    /// path names the primary file or endpoint associated with the command.
+    pub path: str = "",
+}
+
+/// show_err formats any Show-implementing error into a concise string.
+priv fn show_err<E: std.Show>(err: E) -> str {
+    let out = ""
+    std.Show.show(err, mut out)
+    out
+}
+
+/// label returns the display name of a CameraExportFormat.
+pub fn CameraExportFormat.label(format: CameraExportFormat) -> str {
+    match format {
+        .Usd => "USD",
+        .AfterEffects => "After Effects",
+        .TrackJson => "Track JSON",
+    }
+}
+
+/// ext returns the file extension for a CameraExportFormat.
+pub fn CameraExportFormat.ext(format: CameraExportFormat) -> str {
+    match format {
+        .Usd => ".usda",
+        .AfterEffects => ".jsx",
+        .TrackJson => ".camera-track.json",
+    }
+}
+
+/// queue_host_cmd appends cmd onto DollyAppState.pending_host_cmds in FIFO order.
+pub fn queue_host_cmd(mut s: DollyAppState, move cmd: HostCommand) {
+    s.pending_host_cmds.push(move cmd)
+}
+
+/// base_without_ext strips the final file extension from path when present.
+priv fn base_without_ext(path: str) -> str {
+    let last_dot = (try path.rfind(".")).ok()
+    let last_sep = (try path.rfind("/")).ok()
+    match last_dot {
+        .Some(dot) => {
+            let after_sep = match last_sep {
+                .Some(sep) => dot > sep,
+                .None => true,
+            }
+            if after_sep && dot > 0 { path[0..dot].clone() } else { path.clone() }
+        },
+        .None => path.clone(),
+    }
+}
+
+/// default_shot_save_path returns the active shot path or a fallback path under cfg.app_dir.
+pub fn default_shot_save_path(s: DollyAppState, cfg: dolly_host.HostConfig) -> str {
+    // Return the active path immediately when already set.
+    if !s.shot_path.is_empty() { return s.shot_path.clone() }
+    let base = if cfg.app_dir.is_empty() { ".dolly" } else { cfg.app_dir.clone() }
+    let slug = std.text.lower(std.text.trim(s.shell.project_name)).replace(" ", "_")
+    let file = if slug.is_empty() { "shot.dolly.json" } else { "$slug.dolly.json" }
+    std.path.join(base, file)
+}
+
+/// default_camera_export_path derives a companion camera export path next to ExportPage.output_path.
+pub fn default_camera_export_path(s: DollyAppState, format: CameraExportFormat) -> str {
+    let raw = std.text.trim(s.export.output_path)
+    let stem = if raw.is_empty() { "shot_camera" } else { base_without_ext(raw) }
+    "$stem${format.ext()}"
+}
+
+/// parse_export_fps parses ExportPage.fps_text into a positive frame rate defaulting to 60.0.
+priv fn parse_export_fps(text: str) -> f64 {
+    let parsed = (try std.num.parse_f64(std.text.trim(text))).ok() ?? 60.0
+    if parsed > 0.0 { parsed } else { 60.0 }
+}
+
+/// build_take_frames builds a sampled dolly_camera.TakeFrame list from the active shot state.
+pub fn build_take_frames(s: DollyAppState) -> Vec<dolly_camera.TakeFrame> {
+    // Emit one TakeFrame per authored camera keyframe using paired curve coordinates.
+    let frames: Vec<dolly_camera.TakeFrame> = []
+    let shot = s.curve.shot()
+    let count = s.camera.keyframes.len()
+    for i in 0..count {
+        let kf = s.camera.keyframes[i].clone()
+        let x = if i < shot.keys.len() { shot.keys[i].values[0] } else { i.to_f64() * 120.0 }
+        let y = if i < shot.keys.len() { shot.keys[i].values[1] } else { 0.0 }
+        let z = if i < shot.keys.len() { shot.keys[i].values[2] } else { 180.0 }
+        let pitch = if i < shot.keys.len() { shot.keys[i].values[3] } else { 0.0 }
+        let yaw = if i < shot.keys.len() { shot.keys[i].values[4] } else { 0.0 }
+        let roll = if i < shot.keys.len() { shot.keys[i].values[5] } else { kf.roll_deg }
+        frames.push(dolly_camera.TakeFrame {
+            frame: i,
+            time: kf.time_s,
+            position: dolly_camera.Vec3 { x, y, z },
+            angles: dolly_camera.Angles { pitch, yaw, roll },
+            fov: kf.fov_deg,
+            phase: kf.time_s,
+        })
+    }
+
+    // Guarantee at least one frame so dolly_camera exporters always receive a valid take.
+    if frames.is_empty() {
+        frames.push(dolly_camera.TakeFrame {
+            frame: 0,
+            time: 0.0,
+            position: dolly_camera.Vec3 { x: 0.0, y: 0.0, z: 180.0 },
+            angles: dolly_camera.Angles { pitch: 0.0, yaw: 0.0, roll: 0.0 },
+            fov: 90.0,
+            phase: 0.0,
+        })
+    }
+    frames
+}
+
+/// build_export_camera_cmd snapshots active camera/export state into a HostCommand.ExportCamera.
+pub fn build_export_camera_cmd(s: DollyAppState, format: CameraExportFormat) -> HostCommand {
+    HostCommand.ExportCamera {
+        format,
+        path: default_camera_export_path(s, format),
+        name: s.shell.project_name.clone(),
+        fps: parse_export_fps(s.export.fps_text),
+        width: s.export.width.to_i64(),
+        height: s.export.height.to_i64(),
+        frames: build_take_frames(s),
+    }
+}
+
+/// build_stage_usd_text formats a minimal valid OpenUSD stage scene document.
+priv fn build_stage_usd_text(scene_name: str, map_id: str, object_count: u64) -> str {
+    let lines: Vec<str> = [
+        "#usda 1.0",
+        "(",
+        "    defaultPrim = \"Stage\"",
+        "    doc = \"Deadlock Dolly Stage\"",
+        "    customLayerData = {",
+        "        string scene = \"$scene_name\"",
+        "        string map = \"$map_id\"",
+        "        int objectCount = $object_count",
+        "    }",
+        "    metersPerUnit = 0.0254",
+        "    upAxis = \"Z\"",
+        ")",
+        "",
+        "def Xform \"Stage\"",
+        "{",
+        "}",
+        "",
+    ]
+    std.text.join(lines, "\n")
+}
+
+/// exec_load_shot reads a shot file from disk via std.sys.Fs.
+priv fn exec_load_shot(path: str) -> HostResult needs { std.sys.Fs } {
+    if path.is_empty() {
+        return HostResult { kind: .LoadShot, ok: false, summary: "No shot path selected.", path: path.clone() }
+    }
+    let loaded: Option<str> = try std.sys.Fs.read_text(path)
+    match move loaded {
+        .Some(text) => HostResult { kind: .LoadShot, ok: true, summary: "Loaded $path.", detail: text, path: path.clone() },
+        .None => HostResult { kind: .LoadShot, ok: false, summary: "Could not open $path.", path: path.clone() },
+    }
+}
+
+/// exec_save_shot writes the active shot payload atomically via std.sys.Fs.
+priv fn exec_save_shot(path: str, payload: str) -> HostResult needs { std.sys.Fs } {
+    // Reject empty targets before touching the filesystem.
+    if path.is_empty() {
+        return HostResult { kind: .SaveShot, ok: false, summary: "No shot save path specified.", path: path.clone() }
+    }
+
+    // Create parent folders and write the shot JSON payload atomically.
+    let bytes = std.bytes.of_str(payload)
+    let saved = try {
+        dolly_host.media.media_write_atomic(path, bytes)?
+    } catch {
+        err => return HostResult { kind: .SaveShot, ok: false, summary: "Failed to save $path.", detail: show_err(err), path: path.clone() },
+    }
+    let _ = saved
+    HostResult { kind: .SaveShot, ok: true, summary: "Saved $path.", detail: payload.clone(), path: path.clone() }
+}
+
+/// exec_export_camera renders USD, After Effects, or Track JSON via dolly_camera and writes it atomically.
+priv fn exec_export_camera(
+    format: CameraExportFormat,
+    path: str,
+    name: str,
+    fps: f64,
+    width: i64,
+    height: i64,
+    frames: Vec<dolly_camera.TakeFrame>,
+) -> HostResult needs { std.sys.Fs } {
+    // Build the CameraTake and ExportOptions payloads expected by dolly_camera.
+    let take = dolly_camera.CameraTake { frames: frames.clone(), video_frames: frames.len() }
+    let opts = dolly_camera.ExportOptions { name: name.clone(), fps, width: .Some(width), height: .Some(height) }
+    let dof = dolly_camera.DepthOfField {}
+
+    // Render the requested companion camera script text.
+    let rendered: Result<str, str> = match format {
+        .Usd => match (try dolly_camera.usd_export(take, opts, dof)) {
+            .Ok(exp) => .Ok(exp.text),
+            .Err(err) => .Err(err.message),
+        },
+        .AfterEffects => match (try dolly_camera.ae_export(take, opts, dof, .None)) {
+            .Ok(exp) => .Ok(exp.text),
+            .Err(err) => .Err(err.message),
+        },
+        .TrackJson => match (try dolly_camera.track_export(take, opts, .None)) {
+            .Ok(text) => .Ok(text),
+            .Err(err) => .Err(err.message),
+        },
+    }
+
+    // Write the rendered document atomically via dolly_host.media.
+    let text = match rendered {
+        .Ok(doc) => doc,
+        .Err(err) => return HostResult { kind: .ExportCamera, ok: false, summary: "${format.label()} export failed.", detail: err, path: path.clone() },
+    }
+    match (try dolly_host.media.media_write_atomic(path, std.bytes.of_str(text))) {
+        .Ok(_) => HostResult {
+            kind: .ExportCamera,
+            ok: true,
+            summary: "Exported ${format.label()} camera to $path.",
+            detail: "${frames.len()} frames",
+            path: path.clone(),
+        },
+        .Err(err) => HostResult { kind: .ExportCamera, ok: false, summary: "Could not write $path.", detail: show_err(err), path: path.clone() },
+    }
+}
+
+/// exec_export_stage_usd writes a stage `.usda` document via OsStageExportFs.
+priv fn exec_export_stage_usd(path: str, scene_name: str, object_count: u64, map_id: str) -> HostResult needs { std.sys.Fs } {
+    let text = build_stage_usd_text(scene_name, map_id, object_count)
+    let fs = dolly_host.media.OsStageExportFs {}
+    match (try fs.stage_exp_write_atomic(path, text, true)) {
+        .Ok(_) => HostResult { kind: .ExportStageUsd, ok: true, summary: "Exported Stage USD to $path.", detail: "$object_count objects", path: path.clone() },
+        .Err(err) => HostResult { kind: .ExportStageUsd, ok: false, summary: "Stage USD export failed.", detail: err.message, path: path.clone() },
+    }
+}
+
+/// exec_pack_shot writes a shot bundle manifest via OsBundleFs.
+priv fn exec_pack_shot(out_path: str, shot_name: str, payload: str) -> HostResult needs { std.sys.Fs } {
+    // Encode a compact bundle manifest carrying shot metadata and payload.
+    let obj = std.json.object()
+    obj.push("format", std.json.Value.Str { value: "dolly-shot-pack" })
+    obj.push("shot_name", std.json.Value.Str { value: shot_name.clone() })
+    obj.push("payload", std.json.Value.Str { value: payload.clone() })
+    let body = std.json.encode_pretty(obj.finish())
+    let fs = dolly_host.media.OsBundleFs {}
+    match (try fs.bundle_exp_write_atomic(out_path, std.bytes.of_str(body))) {
+        .Ok(_) => HostResult { kind: .PackShot, ok: true, summary: "Packed shot bundle to $out_path.", path: out_path.clone() },
+        .Err(err) => HostResult { kind: .PackShot, ok: false, summary: "Shot pack failed.", detail: err.message, path: out_path.clone() },
+    }
+}
+
+/// exec_unpack_shot checks and reads a shot bundle file via OsBundleFs.
+priv fn exec_unpack_shot(in_path: str) -> HostResult needs { std.sys.Fs } {
+    // Verify the bundle is a regular file before querying its byte size.
+    let fs = dolly_host.media.OsBundleFs {}
+    if !fs.bundle_exp_is_plain_file(in_path) {
+        return HostResult { kind: .UnpackShot, ok: false, summary: "Shot bundle not found: $in_path.", path: in_path.clone() }
+    }
+
+    // Read bundle size and bytes within a 40 MiB cap.
+    let size = match (try fs.bundle_exp_archive_size(in_path)) {
+        .Ok(n) => n,
+        .Err(err) => return HostResult {
+            kind: .UnpackShot,
+            ok: false,
+            summary: "Shot bundle unreadable.",
+            detail: err.message,
+            path: in_path.clone(),
+        },
+    }
+    match (try fs.bundle_exp_read_plain_file(in_path, 41_943_040, "shot bundle")) {
+        .Ok(bytes) => HostResult {
+            kind: .UnpackShot,
+            ok: true,
+            summary: "Loaded shot bundle ($size bytes).",
+            detail: "${bytes.len()} bytes read",
+            path: in_path.clone(),
+        },
+        .Err(err) => HostResult { kind: .UnpackShot, ok: false, summary: "Shot unpack failed.", detail: err.message, path: in_path.clone() },
+    }
+}
+
+/// exec_start_render checks the shot via OsRenderFiles and probes ffmpeg via ProcessRunner.
+priv fn exec_start_render(
+    output_path: str,
+    codec: str,
+    fps: f64,
+    width: u32,
+    height: u32,
+    shot_path: str,
+    cfg: dolly_host.HostConfig,
+) -> HostResult needs { std.sys.Fs, std.sys.Process } {
+    // Inspect any configured shot file with OsRenderFiles.
+    let files = dolly_host.core.OsRenderFiles { home: cfg.app_dir.clone(), cwd: "", stop_file: "" }
+    let kind_label = if shot_path.is_empty() {
+        "unsaved shot"
+    } else {
+        match files.path_kind(shot_path) {
+            .File => "shot file present",
+            .Folder => "shot path is a folder",
+            .Other => "shot path is special",
+            .Missing => "shot file missing",
+        }
+    }
+
+    // Probe ffmpeg availability via ProcessRunner without blocking on encoding.
+    let runner = dolly_host.media.ProcessRunner {
+        ffmpeg_bin: cfg.ffmpeg_bin.clone(),
+        ffprobe_bin: cfg.ffprobe_bin.clone(),
+        blender_bin: cfg.blender_bin.clone(),
+        s2v_bin: cfg.s2v_bin.clone(),
+    }
+    match (try runner.run_ffmpeg(["-version"])) {
+        .Ok(res) => {
+            if res.ok {
+                HostResult {
+                    kind: .StartRender,
+                    ok: true,
+                    summary: "Render ready ($codec ${width}x$height @ $fps fps).",
+                    detail: "$kind_label; ffmpeg ok",
+                    path: output_path.clone(),
+                }
+            } else {
+                HostResult {
+                    kind: .StartRender,
+                    ok: false,
+                    summary: "ffmpeg exited with code ${res.exit_code}.",
+                    detail: res.stderr,
+                    path: output_path.clone(),
+                }
+            }
+        },
+        .Err(err) => HostResult {
+            kind: .StartRender,
+            ok: false,
+            summary: "ffmpeg unavailable (${cfg.ffmpeg_bin}).",
+            detail: show_err(err),
+            path: output_path.clone(),
+        },
+    }
+}
+
+/// exec_bridge_poll opens the shared-memory block, reads header word 0, and closes ShmOwner.
+priv fn exec_bridge_poll(shm_path: str, byte_len: u64) -> HostResult needs { std.sys.Fs } {
+    // Reject empty paths or tiny regions before opening the backing file.
+    if shm_path.is_empty() || byte_len < 64 {
+        return HostResult { kind: .BridgePoll, ok: false, summary: "Bridge offline (invalid shm config).", path: shm_path.clone() }
+    }
+
+    // Open, sample the header word, and release the linear ShmOwner immediately.
+    match (try dolly_host.bridge.open_shm_block(shm_path, byte_len)) {
+        .Ok(owner) => {
+            let mode = if owner.memory.is_fallback { "fallback" } else { "mmap" }
+            let magic = owner.memory.atomic_word(0)
+            let close_err = match (try dolly_host.bridge.ShmOwner.close(move owner)) {
+                .Ok(_) => "",
+                .Err(errno) => show_err(errno),
+            }
+            if !close_err.is_empty() {
+                return HostResult { kind: .BridgePoll, ok: false, summary: "Bridge close failed.", detail: close_err, path: shm_path.clone() }
+            }
+            HostResult {
+                kind: .BridgePoll,
+                ok: true,
+                summary: "Bridge polled ($mode, header=$magic).",
+                detail: "$byte_len bytes",
+                path: shm_path.clone(),
+            }
+        },
+        .Err(err) => HostResult { kind: .BridgePoll, ok: false, summary: "Bridge poll failed.", detail: show_err(err), path: shm_path.clone() },
+    }
+}
+
+/// exec_bridge_launch checks game folder presence and active journals via LauncherHost.
+priv fn exec_bridge_launch(game_dir: str, replay_path: str, cfg: dolly_host.HostConfig) -> HostResult needs { std.sys.Fs } {
+    let host = dolly_host.bridge.new_launcher_host(cfg.app_dir, game_dir)
+    let has_game = match host.handle_recovery(.Exists(game_dir.clone())) {
+        .Flag(flag) => flag,
+        _ => false,
+    }
+    let detail = if has_game { "game dir found; replay=$replay_path" } else { "game dir missing: $game_dir" }
+    HostResult {
+        kind: .BridgeLaunch,
+        ok: has_game,
+        summary: if has_game { "Bridge launch ready." } else { "Deadlock directory not found." },
+        detail,
+        path: game_dir.clone(),
+    }
+}
+
+/// exec_bridge_recover scans session journals and checks game_dir via LauncherHost.
+priv fn exec_bridge_recover(game_dir: str, cfg: dolly_host.HostConfig) -> HostResult needs { std.sys.Fs } {
+    // Run LauncherHost recovery discovery without modifying game files.
+    let host = dolly_host.bridge.new_launcher_host(cfg.app_dir, game_dir)
+    let sessions = match host.handle_recovery(.ListSessions) {
+        .Paths(paths) => paths,
+        _ => [],
+    }
+    let game_ok = if game_dir.is_empty() {
+        false
+    } else {
+        match host.handle_recovery(.Exists(game_dir.clone())) {
+            .Flag(flag) => flag,
+            _ => false,
+        }
+    }
+    let count = sessions.len()
+    let summary = if count == 0 { "Recovery clean (0 pending sessions)." } else { "Recovery found $count session(s)." }
+    let detail = "game_dir_ok=$game_ok"
+    HostResult { kind: .BridgeRecover, ok: true, summary, detail, path: host.logs_dir }
+}
+
+/// exec_collab_connect opens a live WebSocket client via dolly_host.collab.connect_ws and closes cleanly.
+priv fn exec_collab_connect(relay_url: str, room_code: str) -> HostResult needs { std.sys.Net, std.sys.Clock } {
+    if relay_url.is_empty() {
+        return HostResult { kind: .CollabConnect, ok: false, summary: "No collab relay URL configured.", path: room_code.clone() }
+    }
+    try {
+        let transport = dolly_host.collab.connect_ws(relay_url)?
+        dolly_host.collab.WsClientTransport.close(move transport)
+        HostResult { kind: .CollabConnect, ok: true, summary: "Connected to collab room $room_code.", detail: relay_url.clone(), path: room_code.clone() }
+    } catch {
+        dolly_collab.HandshakeError { message } => HostResult {
+            kind: .CollabConnect,
+            ok: false,
+            summary: "Collab handshake failed.",
+            detail: message,
+            path: relay_url.clone(),
+        },
+        std.sys.IoError { kind, path } => HostResult {
+            kind: .CollabConnect,
+            ok: false,
+            summary: "Collab connect failed.",
+            detail: show_err(std.sys.io(kind, path)),
+            path: relay_url.clone(),
+        },
+    }
+}
+
+/// exec_replay_inspect queries replay file metadata via OsRepairHost and OsLiftHost.
+priv fn exec_replay_inspect(dem_path: str, cfg: dolly_host.HostConfig) -> HostResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    // Reject empty paths before calling stat.
+    if dem_path.is_empty() {
+        return HostResult { kind: .ReplayInspect, ok: false, summary: "No replay selected.", path: dem_path.clone() }
+    }
+
+    // Stamp the replay file and read current lift clock metadata.
+    let repair_host = dolly_host.replay.OsRepairHost {}
+    let lift_host = dolly_host.replay.OsLiftHost { base_dir: cfg.app_dir.clone() }
+    let home = lift_host.lift_home_dir()
+    let now_ms = lift_host.lift_now_ms()
+    match (try repair_host.repair_file_stamp(dem_path)) {
+        .Ok(stamp) => HostResult {
+            kind: .ReplayInspect,
+            ok: true,
+            summary: "${stamp.size} bytes (ino ${stamp.ino})",
+            detail: "home=$home at=${now_ms}ms",
+            path: dem_path.clone(),
+        },
+        .Err(err) => HostResult { kind: .ReplayInspect, ok: false, summary: "Replay not found.", detail: err.message, path: dem_path.clone() },
+    }
+}
+
+/// exec_replay_repair reads replay bytes via OsRepairHost and verifies non-empty header presence.
+priv fn exec_replay_repair(dem_path: str) -> HostResult needs { std.sys.Fs } {
+    // Validate the replay exists before reading its bytes.
+    if dem_path.is_empty() {
+        return HostResult { kind: .ReplayRepair, ok: false, summary: "No replay selected for repair.", path: dem_path.clone() }
+    }
+    let host = dolly_host.replay.OsRepairHost {}
+    match (try host.repair_read_all(dem_path)) {
+        .Ok(bytes) => {
+            let n = bytes.len()
+            let ok = n >= 16
+            let summary = if ok { "Replay header readable ($n bytes)." } else { "Replay file too short ($n bytes)." }
+            HostResult { kind: .ReplayRepair, ok, summary, path: dem_path.clone() }
+        },
+        .Err(err) => HostResult { kind: .ReplayRepair, ok: false, summary: "Replay repair check failed.", detail: err.message, path: dem_path.clone() },
+    }
+}
+
+/// execute_host_core runs every non-network HostCommand against real OS adapters.
+priv fn execute_host_core(
+    cmd: HostCommand,
+    cfg: dolly_host.HostConfig,
+) -> DollyMsg needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let result = match cmd {
+        .LoadShot { path } => exec_load_shot(path),
+        .SaveShot { path, payload } => exec_save_shot(path, payload),
+        .ExportCamera { format, path, name, fps, width, height, frames } => exec_export_camera(format, path, name, fps, width, height, frames),
+        .ExportStageUsd { path, scene_name, object_count, map_id } => exec_export_stage_usd(path, scene_name, object_count, map_id),
+        .PackShot { out_path, shot_name, payload } => exec_pack_shot(out_path, shot_name, payload),
+        .UnpackShot { in_path } => exec_unpack_shot(in_path),
+        .StartRender { output_path, codec, fps, width, height, shot_path } => exec_start_render(output_path, codec, fps, width, height, shot_path, cfg),
+        .BridgePoll { shm_path, byte_len } => exec_bridge_poll(shm_path, byte_len),
+        .BridgeLaunch { game_dir, replay_path } => exec_bridge_launch(game_dir, replay_path, cfg),
+        .BridgeRecover { game_dir } => exec_bridge_recover(game_dir, cfg),
+        .CollabConnect { relay_url, room_code } => HostResult {
+            kind: .CollabConnect,
+            ok: false,
+            summary: "Network capability unavailable for $room_code.",
+            detail: relay_url.clone(),
+            path: room_code.clone(),
+        },
+        .ReplayInspect { dem_path } => exec_replay_inspect(dem_path, cfg),
+        .ReplayRepair { dem_path } => exec_replay_repair(dem_path),
+    }
+    DollyMsg.HostResult(result)
+}
+
+/// execute_host_command runs cmd against live dolly_host adapters including std.sys.Net.
+pub fn execute_host_command(
+    cmd: HostCommand,
+    cfg: dolly_host.HostConfig,
+) -> DollyMsg needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } {
+    if cmd is .CollabConnect { relay_url, room_code } {
+        return DollyMsg.HostResult(exec_collab_connect(relay_url, room_code))
+    }
+    execute_host_core(cmd, cfg)
+}
+
+/// execute_local_host_command runs non-network HostCommands without requiring std.sys.Net.
+pub fn execute_local_host_command(
+    cmd: HostCommand,
+    cfg: dolly_host.HostConfig,
+) -> DollyMsg needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    execute_host_core(cmd, cfg)
+}
+
+/// apply_host_result merges one completed HostResult into DollyAppState.
+pub fn apply_host_result(mut s: DollyAppState, res: HostResult) {
+    // Store the most recent result and update status bar plus toast notification.
+    s.last_host_result = .Some(res.clone())
+    s.shell.status_text = res.summary.clone()
+    let kind = if res.ok { dolly_ui.app.ToastKind.Info } else { dolly_ui.app.ToastKind.Error }
+    push_toast(mut s, kind, res.summary.clone())
+
+    // Update page-specific readouts matching the completed command kind.
+    match res.kind {
+        .LoadShot => {
+            if res.ok {
+                s.shot_path = res.path.clone()
+                let _ = s.shell.dispatch(.MarkSaved(res.detail.clone()))
+            }
+        },
+        .SaveShot => {
+            if res.ok {
+                s.shot_path = res.path.clone()
+                s.shell.is_dirty = false
+            }
+        },
+        .ExportCamera | .ExportStageUsd | .PackShot | .UnpackShot | .StartRender => {
+            s.export_last_status = res.summary.clone()
+            s.export.status_text = res.summary.clone()
+        },
+        .BridgePoll | .BridgeLaunch | .BridgeRecover => {
+            s.bridge_status = res.summary.clone()
+        },
+        .CollabConnect => {
+            s.stage.collab.is_connected = res.ok
+            if res.ok { s.stage.collab.room_code = res.path.clone() }
+        },
+        .ReplayInspect | .ReplayRepair => {
+            s.replay_info = res.summary.clone()
+        },
+    }
+}
+
+/// drain_host_commands executes all queued HostCommands with full OS capabilities and feeds results into on_app.
+pub fn drain_host_commands(
+    mut s: DollyAppState,
+    cfg: dolly_host.HostConfig,
+) -> u64 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } {
+    // Detach the pending queue before executing so re-entrant commands cannot loop infinitely.
+    let queued = std.mem.take(mut s.pending_host_cmds)
+    let count: u64 = 0
+    for cmd in queued {
+        let msg = execute_host_command(cmd, cfg)
+        let _ = on_app(mut s, move msg, ui.Cmds.new())
+        count += 1
+    }
+    count
+}
+
+/// drain_local_host_commands executes queued HostCommands without requiring std.sys.Net.
+pub fn drain_local_host_commands(
+    mut s: DollyAppState,
+    cfg: dolly_host.HostConfig,
+) -> u64 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    // Detach the pending queue before executing so re-entrant commands cannot loop infinitely.
+    let queued = std.mem.take(mut s.pending_host_cmds)
+    let count: u64 = 0
+    for cmd in queued {
+        let msg = execute_local_host_command(cmd, cfg)
+        let _ = on_app(mut s, move msg, ui.Cmds.new())
+        count += 1
+    }
+    count
+}

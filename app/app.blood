@@ -83,14 +83,18 @@ pub fn on_app(mut s: DollyAppState, move msg: DollyMsg, move cmds: ui.Cmds<Dolly
     match msg {
         .Navigate(page) => { let _ = s.shell.dispatch(.Navigate(page)) },
         .OpenProject => {
-            s.shell.status_text = if s.shot_path == "" { "Select a shot file to open." } else { "Opened ${s.shot_path}." }
+            s.shell.status_text = if s.shot_path == "" { "Select a shot file to open." } else { "Loading ${s.shot_path}..." }
+            if s.shot_path != "" { queue_host_cmd(mut s, .LoadShot { path: s.shot_path.clone() }) }
             push_toast(mut s, .Info, s.shell.status_text.clone())
         },
         .SaveProject => {
             let payload = s.shell.history.current().payload.clone()
-            let _ = s.shell.dispatch(.MarkSaved(payload))
-            s.shell.status_text = "Shot saved."
-            push_toast(mut s, .Info, "Saved ${s.shell.project_name}.")
+            let target = default_shot_save_path(s, s.host_cfg)
+            let _ = s.shell.dispatch(.MarkSaved(payload.clone()))
+            s.shot_path = target.clone()
+            queue_host_cmd(mut s, .SaveShot { path: target.clone(), payload })
+            s.shell.status_text = "Saving $target..."
+            push_toast(mut s, .Info, "Queued save for ${s.shell.project_name}.")
         },
         .Undo => { let _ = s.shell.dispatch(.UndoShot) },
         .Redo => { let _ = s.shell.dispatch(.RedoShot) },
@@ -111,6 +115,12 @@ pub fn on_app(mut s: DollyAppState, move msg: DollyMsg, move cmds: ui.Cmds<Dolly
             s.session_running = !s.session_running
             s.library.set_startup_phase(if s.session_running { .Running } else { .Idle })
             s.shell.status_text = if s.session_running { "Session running." } else { "Session stopped." }
+            if s.session_running {
+                queue_host_cmd(mut s, .BridgeLaunch {
+                    game_dir: s.settings.game_path.clone(),
+                    replay_path: s.library.demo_path.clone(),
+                })
+            }
         },
         .CancelSession => {
             s.session_running = false
@@ -161,7 +171,14 @@ priv fn apply_page_msg(mut s: DollyAppState, move msg: DollyMsg) {
             let _ = s.shell.dispatch(.Navigate(.Scene))
             push_toast(mut s, .Info, "Opened Lift-to-Stage for ${s.library.selected_replay_text()}.")
         },
-        .LibraryRepairSelected => push_toast(mut s, .Info, "Queued replay header repair check."),
+        .LibraryRepairSelected => {
+            queue_host_cmd(mut s, .ReplayRepair { dem_path: s.library.demo_path.clone() })
+            push_toast(mut s, .Info, "Queued replay header repair check.")
+        },
+        .LibraryInspectSelected => {
+            queue_host_cmd(mut s, .ReplayInspect { dem_path: s.library.demo_path.clone() })
+            push_toast(mut s, .Info, "Queued replay inspect for ${s.library.selected_replay_text()}.")
+        },
         .LibraryOpenMatchFetch => { s.active_dialog = .MatchFetch(dolly_ui.app.dialogs.MatchFetchDialogState {}) },
         .LibraryOpenSeasonal => { s.active_dialog = .Seasonal(dolly_ui.app.dialogs.SeasonalMapDialogState {}) },
         _ => apply_studio_msg(mut s, move msg),
@@ -293,10 +310,15 @@ priv fn apply_look_scene_msg(mut s: DollyAppState, move msg: DollyMsg) {
         },
         .CollabSetRoom(code) => { s.collab_room_input = code.clone() },
         .CollabToggleConnect => {
-            let connected = !s.stage.collab.is_connected
-            let code = if connected && s.collab_room_input != "" { s.collab_room_input.clone() } else if connected { "DOLLY-LOCAL" } else { "" }
-            s.stage.collab.is_connected = connected
-            s.stage.collab.room_code = code
+            let connecting = !s.stage.collab.is_connected
+            if connecting {
+                let code = if s.collab_room_input != "" { s.collab_room_input.clone() } else { "DOLLY-LOCAL" }
+                s.stage.collab.room_code = code.clone()
+                queue_host_cmd(mut s, .CollabConnect { relay_url: "ws://127.0.0.1:29091/collab", room_code: code })
+            } else {
+                s.stage.collab.is_connected = false
+                s.stage.collab.room_code = ""
+            }
         },
         _ => apply_export_tools_msg(mut s, move msg),
     }
@@ -319,11 +341,62 @@ priv fn apply_export_tools_msg(mut s: DollyAppState, move msg: DollyMsg) {
         .ExportToggleLayer(name) => toggle_export_layer(mut s, name),
         .ExportToggleUsd => { let _ = s.export.dispatch(.SetUsdCamera(!s.export.usd_camera)) },
         .ExportToggleAe => { let _ = s.export.dispatch(.SetAeCamera(!s.export.ae_camera)) },
+        .ExportCameraUsd => {
+            let cmd = build_export_camera_cmd(s, .Usd)
+            queue_host_cmd(mut s, cmd)
+            s.export_last_status = "Queued USD camera export."
+        },
+        .ExportCameraAe => {
+            let cmd = build_export_camera_cmd(s, .AfterEffects)
+            queue_host_cmd(mut s, cmd)
+            s.export_last_status = "Queued After Effects camera export."
+        },
+        .ExportCameraTrack => {
+            let cmd = build_export_camera_cmd(s, .TrackJson)
+            queue_host_cmd(mut s, cmd)
+            s.export_last_status = "Queued camera track JSON export."
+        },
+        .ExportStageUsd => {
+            let path = "${base_without_ext(if s.export.output_path.is_empty() { "stage" } else { s.export.output_path.clone() })}_stage.usda"
+            queue_host_cmd(mut s, .ExportStageUsd {
+                path,
+                scene_name: s.shell.project_name.clone(),
+                object_count: s.scene.objects.len(),
+                map_id: s.stage.setup.map_id.clone(),
+            })
+            s.export_last_status = "Queued Stage USD export."
+        },
         .ExportPackShot => {
-            s.export_last_status = "Packed shot bundle ready."
+            let out_path = "${base_without_ext(if s.export.output_path.is_empty() { "shot" } else { s.export.output_path.clone() })}.dlypack"
+            let payload = s.shell.history.current().payload.clone()
+            queue_host_cmd(mut s, .PackShot { out_path, shot_name: s.shell.project_name.clone(), payload })
+            s.export_last_status = "Packed shot bundle queued."
             push_toast(mut s, .Info, "Shot bundle staged for packaging.")
         },
-        .ExportStart => { let _ = s.export.dispatch(.StartRecording) },
+        .ExportUnpackShot => {
+            let in_path = "${base_without_ext(if s.export.output_path.is_empty() { "shot" } else { s.export.output_path.clone() })}.dlypack"
+            queue_host_cmd(mut s, .UnpackShot { in_path })
+        },
+        .BridgePoll => {
+            let base = if s.host_cfg.app_dir.is_empty() { ".dolly" } else { s.host_cfg.app_dir.clone() }
+            queue_host_cmd(mut s, .BridgePoll { shm_path: std.path.join(base, "dolly_bridge.shm"), byte_len: 4096 })
+        },
+        .BridgeRecover => {
+            queue_host_cmd(mut s, .BridgeRecover { game_dir: s.settings.game_path.clone() })
+        },
+        .ExportStart => {
+            let _ = s.export.dispatch(.StartRecording)
+            if s.export.is_recording() {
+                queue_host_cmd(mut s, .StartRender {
+                    output_path: s.export.output_path.clone(),
+                    codec: s.export.codec.clone(),
+                    fps: parse_export_fps(s.export.fps_text),
+                    width: s.export.width,
+                    height: s.export.height,
+                    shot_path: s.shot_path.clone(),
+                })
+            }
+        },
         .ExportFinish => { let _ = s.export.dispatch(.FinishRecording) },
         .ExportDiscard => { let _ = s.export.dispatch(.DiscardRecording) },
         .ExportOpenScreenshot => { s.active_dialog = .Screenshot },
@@ -413,6 +486,7 @@ priv fn apply_export_tools_msg(mut s: DollyAppState, move msg: DollyMsg) {
             }
         },
         .DismissToast(id) => { let _ = s.shell.dispatch(.DismissToast(id)) },
+        .HostResult(res) => apply_host_result(mut s, res),
         _ => {},
     }
 }
@@ -460,8 +534,68 @@ pub fn save_shot_to_fs(s: DollyAppState, path: str) -> Result<(), str> needs { s
     }
 }
 
-/// run_desktop opens the native GPU desktop window and runs the interactive event loop.
-pub fn run_desktop(opts: AppLaunchOptions) -> u8 needs { ui.WindowHost } {
+/// run_desktop opens the native GPU desktop window and drains local HostCommands each frame.
+pub fn run_desktop(
+    opts: AppLaunchOptions,
+) -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    // Seed application state and configure host paths from launch options.
     let state = seeded_state(opts.initial_shot)
-    ui.run(WINDOW_TITLE, opts.width, opts.height, move state, draw_app, on_app)
+    state.host_cfg = opts.host.clone()
+    if !opts.initial_shot.is_empty() { load_startup_shot(mut state, opts.initial_shot) }
+    let sh = ui.Window.open(opts.width, opts.height, WINDOW_TITLE, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return 2u8 }
+    defer sh.close()
+
+    // Drive the live window loop, draining queued local HostCommands before presenting.
+    let w = ui.Scene.open<DollyMsg>(256, opts.width, opts.height)
+    let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    let text = ui.OutlineText {}
+    let open = true
+    while open {
+        open = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 16u64)
+            sh.poll_inputs_with(12u64, mut into, mut w, mut state, text, draw_app, on_app)
+        }
+        if open {
+            let _ = drain_local_host_commands(mut state, opts.host)
+            let kind = w.step_with(state, mut sh, text, draw_app)
+            if !(kind is ui.engine.FrameKind.Idle) {
+                let _ = sh.present(mut w, kind, w.wants_frame())
+            }
+        }
+    }
+    0u8
+}
+
+/// run_desktop_live opens the desktop window and drains all HostCommands including std.sys.Net.
+pub fn run_desktop_live(
+    opts: AppLaunchOptions,
+) -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } {
+    // Seed application state and configure host paths from launch options.
+    let state = seeded_state(opts.initial_shot)
+    state.host_cfg = opts.host.clone()
+    if !opts.initial_shot.is_empty() { load_startup_shot(mut state, opts.initial_shot) }
+    let sh = ui.Window.open(opts.width, opts.height, WINDOW_TITLE, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return 2u8 }
+    defer sh.close()
+
+    // Drive the live window loop, draining full OS and network HostCommands before presenting.
+    let w = ui.Scene.open<DollyMsg>(256, opts.width, opts.height)
+    let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    let text = ui.OutlineText {}
+    let open = true
+    while open {
+        open = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 16u64)
+            sh.poll_inputs_with(12u64, mut into, mut w, mut state, text, draw_app, on_app)
+        }
+        if open {
+            let _ = drain_host_commands(mut state, opts.host)
+            let kind = w.step_with(state, mut sh, text, draw_app)
+            if !(kind is ui.engine.FrameKind.Idle) {
+                let _ = sh.present(mut w, kind, w.wants_frame())
+            }
+        }
+    }
+    0u8
 }

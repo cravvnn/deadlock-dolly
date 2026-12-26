@@ -109,6 +109,7 @@ priv fn draw_stage_rig_tab(s: DollyAppState, card_st: ui.StyleId, mut v: ui.View
             dolly_btn_sm(mut v, "stg_posek", "Add pose key", false, .StageAddPoseKey)
             let rag_lbl = if s.stage.ragdoll_status is .Settling { .. } { "Stop ragdoll" } else { "Settle ragdoll" }
             dolly_btn_sm(mut v, "stg_rag", rag_lbl, false, .StageToggleRagdoll)
+            dolly_btn_sm(mut v, "stg_usd", "Stage USD", false, .ExportStageUsd)
             v.space()
             v.text("counts", "Poses: ${s.stage.timeline.pose_key_count} · Constraints: ${s.stage.constraints.len()}", dim_st)
         }

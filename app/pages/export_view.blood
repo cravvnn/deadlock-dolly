@@ -89,13 +89,15 @@ pub fn draw_export_page(s: DollyAppState, mut v: ui.View<DollyMsg>) {
             hint_line(mut v, "rec_status", s.export.status_text)
             error_banner(mut v, "exp_err", s.export.last_error)
             v.row("rec_btns", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
-                // Recording lifecycle, shot packaging, and still capture actions.
+                // Recording lifecycle, companion camera export, packaging, and still capture actions.
                 dolly_btn(mut v, "btn_rec", "Start recording", true, .ExportStart)
                 if s.export.is_recording() {
                     dolly_btn(mut v, "btn_fin", "Finish", false, .ExportFinish)
                     dolly_btn_danger(mut v, "btn_disc", "Discard", .ExportDiscard)
                 }
                 v.space()
+                dolly_btn_sm(mut v, "btn_exp_usd", "Export USD", false, .ExportCameraUsd)
+                dolly_btn_sm(mut v, "btn_exp_ae", "Export AE", false, .ExportCameraAe)
                 dolly_btn_sm(mut v, "btn_pack", "Pack shot (.dlypack)", false, .ExportPackShot)
                 dolly_btn_sm(mut v, "btn_shot", "Screenshot still", false, .ExportOpenScreenshot)
             }

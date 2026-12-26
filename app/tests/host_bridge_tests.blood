@@ -1,0 +1,161 @@
+/// Integration tests verifying live dolly_host command queuing and OS execution from dolly_app.
+namespace dolly_app
+
+/// make_temp_dir creates a unique temp directory under TMPDIR or /tmp for host bridge tests.
+priv fn make_temp_dir(tag: str) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let base = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let stamp = std.sys.Clock.now()
+    let dir = std.path.join(base, "dolly_app_bridge_${tag}_$stamp")
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    dir
+}
+
+/// save_btn_id returns the scene id of the titlebar Save button.
+priv fn save_btn_id() -> ui.Id {
+    ui.key("root").child("shell").child("titlebar").child("tb_save")
+}
+
+/// export_btn_id returns the scene id of a button inside the Export page recording row.
+priv fn export_btn_id(key: str) -> ui.Id {
+    ui.key("root")
+        .child("shell")
+        .child("workspace")
+        .child("content")
+        .child("page_scroll")
+        .child("page_export")
+        .child("rec_card")
+        .child("rec_btns")
+        .child(key)
+}
+
+/// replay_inspect_id returns the scene id of the Inspect replay button on the Home page.
+priv fn replay_inspect_id() -> ui.Id {
+    ui.key("root")
+        .child("shell")
+        .child("workspace")
+        .child("content")
+        .child("page_scroll")
+        .child("page_home")
+        .child("replay_card")
+        .child("rep_actions")
+        .child("inspect_btn")
+}
+
+/// bridge_recover_id returns the scene id of the Bridge recover button on the Home page.
+priv fn bridge_recover_id() -> ui.Id {
+    ui.key("root")
+        .child("shell")
+        .child("workspace")
+        .child("content")
+        .child("page_scroll")
+        .child("page_home")
+        .child("launch_card")
+        .child("bridge_row")
+        .child("br_recover")
+}
+
+test "clicking save, export usd, export ae, inspect replay, and bridge recover queues exact host commands" {
+    let s = seeded_state("/work/opener.dolly.json")
+    s.export.output_path = "/work/opener.mp4"
+    s.library.demo_path = "/work/match_248912.dem"
+    let w = ui.Scene.open<DollyMsg>(256, DEFAULT_WIDTH, DEFAULT_HEIGHT)
+    let sh = ui.FakeShell {}
+
+    // Click Save, Inspect replay, and Bridge recover on the Home page.
+    let _ = w.step_with(s.clone(), mut sh, ui.OutlineText {}, draw_app)
+    w.input_with(mut s, .Activate { id: save_btn_id() }, draw_app, on_app)
+    w.input_with(mut s, .Activate { id: replay_inspect_id() }, draw_app, on_app)
+    w.input_with(mut s, .Activate { id: bridge_recover_id() }, draw_app, on_app)
+
+    // Switch to Export via the sidebar button and click Export USD and Export AE.
+    let export_nav = ui.key("root").child("shell").child("workspace").child("sidebar").child("nav_${dolly_ui.shell.Page.Export.icon()}").child("btn")
+    w.input_with(mut s, .Activate { id: export_nav }, draw_app, on_app)
+    let _ = w.step_with(s.clone(), mut sh, ui.OutlineText {}, draw_app)
+    w.input_with(mut s, .Activate { id: export_btn_id("btn_exp_usd") }, draw_app, on_app)
+    w.input_with(mut s, .Activate { id: export_btn_id("btn_exp_ae") }, draw_app, on_app)
+
+    // Verify all five HostCommands were queued in exact FIFO order.
+    assert s.pending_host_cmds.len() == 5
+    assert s.pending_host_cmds[0] is .SaveShot { path: "/work/opener.dolly.json", .. }
+    assert s.pending_host_cmds[1] is .ReplayInspect { dem_path: "/work/match_248912.dem" }
+    assert s.pending_host_cmds[2] is .BridgeRecover { .. }
+    assert s.pending_host_cmds[3] is .ExportCamera { format: .Usd, path: "/work/opener.usda", .. }
+    assert s.pending_host_cmds[4] is .ExportCamera { format: .AfterEffects, path: "/work/opener.jsx", .. }
+}
+
+test "drain_host_commands writes real shot, usda, jsx files and feeds results back into state" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.Net.Live, std.sys.SystemProcess, std.sys.SystemStdio } {
+        // Prepare an isolated temporary workspace with a sample replay file and journal dir.
+        let tmp = make_temp_dir("roundtrip")
+        defer { let _ = try std.sys.Fs.remove_tree(tmp) }
+        let cfg = dolly_host.HostConfig { app_dir: tmp.clone(), game_dir: tmp.clone() }
+        let shot_file = std.path.join(tmp, "opener.dolly.json")
+        let out_mp4 = std.path.join(tmp, "opener.mp4")
+        let dem_file = std.path.join(tmp, "sample.dem")
+        let sess_dir = std.path.join(std.path.join(tmp, "logs"), "sess_01")
+        let _ = try std.sys.Fs.make_dir_all(sess_dir)
+        let _ = try std.sys.Fs.write_atomic(dem_file, std.bytes.of_str("PBDEMS2_FAKE_REPLAY_BYTES_0123456789"))
+        let _ = try std.sys.Fs.write_atomic(std.path.join(sess_dir, "session.json"), std.bytes.of_str("{}"))
+
+        // Configure state and queue Save, USD, AE, Stage USD, Pack, ReplayInspect, and BridgeRecover.
+        let s = seeded_state(shot_file)
+        s.host_cfg = cfg.clone()
+        s.export.output_path = out_mp4.clone()
+        s.library.demo_path = dem_file.clone()
+        s.settings.game_path = tmp.clone()
+        let _ = on_app(mut s, .CameraCaptureHere, ui.Cmds.new())
+        assert s.shell.is_dirty
+        let _ = on_app(mut s, .SaveProject, ui.Cmds.new())
+        let _ = on_app(mut s, .ExportCameraUsd, ui.Cmds.new())
+        let _ = on_app(mut s, .ExportCameraAe, ui.Cmds.new())
+        let _ = on_app(mut s, .ExportStageUsd, ui.Cmds.new())
+        let _ = on_app(mut s, .ExportPackShot, ui.Cmds.new())
+        let _ = on_app(mut s, .LibraryInspectSelected, ui.Cmds.new())
+        let _ = on_app(mut s, .BridgeRecover, ui.Cmds.new())
+
+        // Drain every queued command against real std.sys.Fs and dolly_host adapters.
+        let ran = drain_host_commands(mut s, cfg)
+        assert ran == 7
+        assert s.pending_host_cmds.len() == 0
+        assert !s.shell.is_dirty
+
+        // Confirm real files were written with expected headers on disk.
+        let saved: Option<str> = try std.sys.Fs.read_text(shot_file)
+        assert saved is .Some(_)
+        let usda_path = std.path.join(tmp, "opener.usda")
+        let usda: Option<str> = try std.sys.Fs.read_text(usda_path)
+        assert usda is .Some(text) && text.starts_with("#usda 1.0")
+        let jsx_path = std.path.join(tmp, "opener.jsx")
+        let jsx: Option<str> = try std.sys.Fs.read_text(jsx_path)
+        assert jsx is .Some(text) && text.contains("After Effects")
+        let stage_path = std.path.join(tmp, "opener_stage.usda")
+        let stage_text: Option<str> = try std.sys.Fs.read_text(stage_path)
+        assert stage_text is .Some(text) && text.contains("defaultPrim = \"Stage\"")
+        let pack_path = std.path.join(tmp, "opener.dlypack")
+        let pack_text: Option<str> = try std.sys.Fs.read_text(pack_path)
+        assert pack_text is .Some(text) && text.contains("dolly-shot-pack")
+
+        // Verify HostResult messages updated status banners, replay_info, bridge_status, and toasts.
+        assert s.replay_info.contains("36 bytes")
+        assert s.bridge_status.contains("1 session")
+        assert s.shell.toasts.len() > 0
+        assert s.last_host_result is .Some(res) && res.ok && res.kind == .BridgeRecover
+    }
+}
+
+test "execute_host_command polls real shm block and unpacks shot bundle" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.Net.Live, std.sys.SystemProcess, std.sys.SystemStdio } {
+        let tmp = make_temp_dir("shm_pack")
+        defer { let _ = try std.sys.Fs.remove_tree(tmp) }
+        let cfg = dolly_host.HostConfig { app_dir: tmp.clone(), game_dir: tmp.clone() }
+        let shm_path = std.path.join(tmp, "bridge.shm")
+        let pack_path = std.path.join(tmp, "test.dlypack")
+
+        let poll_msg = execute_host_command(.BridgePoll { shm_path: shm_path.clone(), byte_len: 4096 }, cfg)
+        assert poll_msg is .HostResult(res) && res.ok && res.summary.contains("Bridge polled")
+        let pack_msg = execute_host_command(.PackShot { out_path: pack_path.clone(), shot_name: "Test", payload: "{}" }, cfg)
+        assert pack_msg is .HostResult(res) && res.ok
+        let unpack_msg = execute_host_command(.UnpackShot { in_path: pack_path.clone() }, cfg)
+        assert unpack_msg is .HostResult(res) && res.ok && res.summary.contains("Loaded shot bundle")
+    }
+}

@@ -110,6 +110,13 @@ test "scene tabs, look optics, tools tabs, and dialogs update state" {
     let _ = on_app(mut s, .SceneSelectTab(.Collab), ui.Cmds.new())
     let _ = on_app(mut s, .CollabSetRoom("ROOM42"), ui.Cmds.new())
     let _ = on_app(mut s, .CollabToggleConnect, ui.Cmds.new())
+    assert s.pending_host_cmds.len() == 1 && s.stage.collab.room_code == "ROOM42"
+    let _ = on_app(mut s, .HostResult(HostResult {
+        kind: .CollabConnect,
+        ok: true,
+        summary: "Connected to collab room ROOM42.",
+        path: "ROOM42",
+    }), ui.Cmds.new())
     assert s.stage.collab.is_connected && s.stage.collab.room_code == "ROOM42"
 
     let _ = on_app(mut s, .LookToggleDof5Stage, ui.Cmds.new())
