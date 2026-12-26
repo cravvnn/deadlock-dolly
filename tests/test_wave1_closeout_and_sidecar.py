@@ -266,7 +266,7 @@ class PovDurationTests(unittest.TestCase):
     def test_player_pov_reads_as_the_creator_f9_path(self):
         from dolly.ui import export_page
         self.assertEqual(export_page.SOURCES, ("Camera path", "Player POV"))
-        self.assertIn("F9 / normal replay", export_page.POV_HINT)
+        self.assertIn("Follow / True POV", export_page.POV_HINT)
         self.assertIn("without a camera path", export_page.POV_HINT)
 
 

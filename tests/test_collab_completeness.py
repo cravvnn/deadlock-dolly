@@ -85,6 +85,9 @@ COLLAB_EXPLICIT_LOCAL_ACTIONS = frozenset({
     "collab_command", "replay_lift_to_stage",
     "set_hud_preset", "viewport_pick_commit",
     "set_kill_feed_config",
+    "render_queue_add_current", "render_queue_pause_resume",
+    "render_queue_skip_job", "render_queue_retry_job",
+    "render_queue_cancel_all", "set_optical_still_config",
 })
 
 

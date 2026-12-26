@@ -355,9 +355,11 @@ class TestDrop3OpticalAndTiledStills(unittest.TestCase):
             self.assertTrue(kept.exists())
             self.assertEqual(kept.parent.name, "metadata")
 
-            # Clean screenshot PNG writer regression (must pass row iterator, not 1-tuple blob).
+            # Clean screenshot PNG writer regression (must pass row iterator, not 1-tuple blob,
+            # and preserve linear->sRGB uint8 values without double-scaling to white).
+            import struct
+            import zlib
             from unittest.mock import patch
-            from PIL import Image
             import numpy as np
             from dolly import tiled_still
 
@@ -369,11 +371,22 @@ class TestDrop3OpticalAndTiledStills(unittest.TestCase):
             self.assertEqual(res["width"], 16)
             self.assertEqual(res["height"], 12)
             self.assertTrue(out_png.is_file())
-            with Image.open(out_png) as im:
-                self.assertEqual(im.size, (16, 12))
-                self.assertEqual(im.mode, "RGB")
-                px = int(np.asarray(im)[0, 0, 0])
-                self.assertAlmostEqual(px, 137, delta=2)
+            raw_png = out_png.read_bytes()
+            self.assertEqual(raw_png[:8], b"\x89PNG\r\n\x1a\n")
+            ihdr_w, ihdr_h, depth, color_type = struct.unpack(">IIBB", raw_png[16:26])
+            self.assertEqual((ihdr_w, ihdr_h, depth, color_type), (16, 12, 8, 2))
+            pos = 8
+            idat = bytearray()
+            while pos < len(raw_png):
+                length, ctype = struct.unpack(">I4s", raw_png[pos:pos + 8])
+                if ctype == b"IDAT":
+                    idat.extend(raw_png[pos + 8:pos + 8 + length])
+                pos += 12 + length
+            rows = zlib.decompress(bytes(idat))
+            self.assertEqual(len(rows), 12 * (1 + 16 * 3))
+            # Filter byte 0, first pixel RGB ~137 (sRGB(0.25) * 255), never 255 white.
+            self.assertEqual(rows[0], 0)
+            self.assertAlmostEqual(rows[1], 137, delta=2)
 
 
 if __name__ == "__main__":

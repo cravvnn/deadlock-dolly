@@ -5268,7 +5268,7 @@ def _dispatch(app, event, bridge, *, publish):
                 app.project.kill_feed = cur.updated(true_pov_active=want_on)
                 editor_publication.publish_killfeed(app, bridge=bridge, force=True)
                 publish()
-            return
+            return "handled"
         updates = {}
         msg = "Updated clean killfeed."
         if op == 0:

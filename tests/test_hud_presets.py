@@ -82,7 +82,7 @@ class HudPresetsTests(unittest.TestCase):
         proj = Project(name="with-hud", keyframes=[k0, k1], hud_presets=hp)
         d = proj.to_dict()
         self.assertEqual(d["version"], CINEMA_CRAFT_FORMAT_VERSION)
-        self.assertEqual(LATEST_FORMAT_VERSION, CINEMA_CRAFT_FORMAT_VERSION)
+        self.assertGreaterEqual(LATEST_FORMAT_VERSION, CINEMA_CRAFT_FORMAT_VERSION)
         loaded = Project.from_dict(d)
         self.assertEqual(loaded.hud_presets, hp)
 

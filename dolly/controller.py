@@ -7021,7 +7021,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             demo_path=demo_path,
             include_dead=include_dead,
         )
-        staged_custom = getattr(self._session, "custom_map", None) or {}
+        staged_custom = getattr(getattr(self, "_session", None), "custom_map", None) or {}
         staged_map_name = staged_custom.get("map_name") if isinstance(staged_custom, dict) else None
         allow_custom = bool(
             staged_map_name and (stage_map == staged_map_name or (stage_map is None and snapshot.map_name == staged_map_name))
@@ -7182,7 +7182,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         if payload.get("error"):
             raise RuntimeError(str(payload["error"]))
 
-        staged_custom = getattr(self._session, "custom_map", None) or {}
+        staged_custom = getattr(getattr(self, "_session", None), "custom_map", None) or {}
         staged_map_name = staged_custom.get("map_name") if isinstance(staged_custom, dict) else None
         allow_custom = bool(staged_map_name and stage_map == staged_map_name)
         project = replay_lift.build_stage_project_from_lift(
@@ -7214,7 +7214,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             bridge = self._native_bridge()
             if bridge is None or not self._alive():
                 raise RuntimeError("Open in Stage requires an active Deadlock session.")
-            staged_custom = getattr(self._session, "custom_map", None) or {}
+            staged_custom = getattr(getattr(self, "_session", None), "custom_map", None) or {}
             staged_map_name = staged_custom.get("map_name") if isinstance(staged_custom, dict) else None
             resolved_map = stage_mode.validate_stage_map(
                 stage_map, allow_custom=bool(staged_map_name and stage_map == staged_map_name)
