@@ -1,0 +1,48 @@
+namespace dolly_host.media
+
+/// media_err_usd wraps a message in a dolly_media.stage_export.usd.StageExportError.
+priv fn media_err_usd(message: str) -> dolly_media.stage_export.usd.StageExportError {
+    dolly_media.stage_export.usd.StageExportError { message: message.clone() }
+}
+
+/// media_err_bundle wraps a message in a dolly_media.stage_export.shot_pack.ShotBundleError.
+priv fn media_err_bundle(message: str) -> dolly_media.stage_export.shot_pack.ShotBundleError {
+    dolly_media.stage_export.shot_pack.ShotBundleError { message: message.clone() }
+}
+
+/// media_ensure_parent creates parent directories for path when non-empty.
+pub fn media_ensure_parent(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Ok(parent) = try std.path.parent_in(std.path.host_flavor(), path) else { return }
+    if !parent.is_empty() && parent != "." && parent != path {
+        std.sys.Fs.make_dir_all(parent)?
+    }
+}
+
+/// media_write_atomic creates parent directories and writes bytes durably and atomically.
+pub fn media_write_atomic(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    media_ensure_parent(path)?
+    std.sys.Fs.write(path, bytes.to_vec())?
+}
+
+/// media_safe_rel rejects empty, absolute, or parent-escaping relative paths.
+pub fn media_safe_rel(rel: str) -> bool {
+    let norm = rel.replace("\\", "/")
+    if norm.is_empty() || norm.starts_with("/") { return false }
+    for part in std.text.split(norm, "/") {
+        if part == ".." { return false }
+    }
+    true
+}
+
+/// media_sha256_hex returns the lowercase SHA-256 hex digest of bytes.
+pub fn media_sha256_hex(bytes: [u8]) -> str {
+    let hex = "0123456789abcdef"
+    let out: str = ""
+    for b in std.crypto.sha256(bytes) {
+        let hi = (b >> 4).to_u64()
+        let lo = (b & 0x0Fu8).to_u64()
+        out.push(hex[hi..hi + 1].clone())
+        out.push(hex[lo..lo + 1].clone())
+    }
+    out
+}

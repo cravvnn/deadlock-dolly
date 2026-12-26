@@ -1,0 +1,42 @@
+namespace dolly_host.core
+
+/// OsSettingsStore persists settings.json and library.json atomically under app_dir.
+@derive(Eq)
+pub struct OsSettingsStore {
+/// app_dir is the Dolly configuration directory.
+pub app_dir: str,
+}
+
+/// cfg_read_settings reads settings.json when present.
+pub fn OsSettingsStore.cfg_read_settings(store: OsSettingsStore) -> Result<Option<str>, str> needs { std.sys.Fs } {
+    let path = core_join(store.app_dir, "settings.json")
+        try { .Ok(core_read_opt_text(path)?) } catch {
+        std.sys.IoError { path: p, .. } => .Err("Could not read settings: $p"),
+        std.Malformed { .. } => .Err("settings.json is not valid UTF-8"),
+    }
+}
+
+/// cfg_write_settings writes settings.json durably and atomically.
+pub fn OsSettingsStore.cfg_write_settings(mut store: OsSettingsStore, text: str) -> Result<bool, str> needs { std.sys.Fs } {
+    let path = core_join(store.app_dir, "settings.json")
+        try { core_write_atomic_text(path, text)?; .Ok(true) } catch {
+        std.sys.IoError { path: p, .. } => .Err("Could not write settings: $p"),
+    }
+}
+
+/// cfg_read_library reads library.json when present.
+pub fn OsSettingsStore.cfg_read_library(store: OsSettingsStore) -> Result<Option<str>, str> needs { std.sys.Fs } {
+    let path = core_join(store.app_dir, "library.json")
+        try { .Ok(core_read_opt_text(path)?) } catch {
+        std.sys.IoError { path: p, .. } => .Err("Could not read library: $p"),
+        std.Malformed { .. } => .Err("library.json is not valid UTF-8"),
+    }
+}
+
+/// cfg_write_library writes library.json durably and atomically.
+pub fn OsSettingsStore.cfg_write_library(mut store: OsSettingsStore, text: str) -> Result<bool, str> needs { std.sys.Fs } {
+    let path = core_join(store.app_dir, "library.json")
+        try { core_write_atomic_text(path, text)?; .Ok(true) } catch {
+        std.sys.IoError { path: p, .. } => .Err("Could not write library: $p"),
+    }
+}

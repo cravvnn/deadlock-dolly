@@ -1,0 +1,67 @@
+namespace dolly_host.core
+
+/// OsRenderFiles implements dolly_core.cli_render.RenderFiles over real std.sys.Fs.
+pub struct OsRenderFiles {
+/// home is the user home directory used for tilde expansion.
+pub home: str = "",
+/// cwd is the working directory used for relative paths.
+pub cwd: str = "",
+/// stop_file is an optional sentinel path whose presence stops queued rendering.
+pub stop_file: str = "",
+}
+
+/// whole_path expands tilde, joins relative paths, and canonicalizes via std.sys.Fs.resolve.
+pub fn OsRenderFiles.whole_path(mut files: OsRenderFiles, folder: str, path: str) -> str needs { std.sys.Fs } {
+    // Expand leading tilde or resolve relative to folder or cwd.
+    let trimmed = std.text.trim(path)
+    let joined = if trimmed == "~" && !files.home.is_empty() {
+        files.home.clone()
+    } else if trimmed.starts_with("~/") && !files.home.is_empty() {
+        std.path.join(files.home, trimmed[2..].clone())
+    } else if std.path.is_abs(trimmed) {
+        trimmed
+    } else {
+        let base = if folder.is_empty() { files.cwd.clone() } else { folder.clone() }
+        if base.is_empty() { trimmed } else { std.path.join(base, trimmed) }
+    }
+        if (try std.sys.Fs.resolve(joined)) is .Ok(real) { return real }
+    std.path.normalize(joined)
+}
+
+/// path_kind inspects path using std.sys.Fs.stat (lstat semantics).
+pub fn OsRenderFiles.path_kind(mut _files: OsRenderFiles, path: str) -> dolly_core.cli_render.PathKind needs { std.sys.Fs } {
+        let .Ok(st) = try std.sys.Fs.stat(path) else { return .Missing }
+    match st.kind {
+        .File => .File,
+        .Dir => .Folder,
+        _ => .Other,
+    }
+}
+
+/// read_start reads up to limit bytes from the beginning of path.
+pub fn OsRenderFiles.read_start(mut _files: OsRenderFiles, path: str, limit: u64) -> Vec<u8> needs { std.sys.Fs } fails { dolly_core.cli_render.FileFault } {
+        try { core_read_head(path, limit)? } catch {
+        std.sys.IoError { .. } => fail dolly_core.cli_render.FileFault { detail: "Could not read file: $path" },
+    }
+}
+
+/// shot_name reads a shot JSON file bounded by 40 MiB, validates it, and returns its name.
+pub fn OsRenderFiles.shot_name(mut _files: OsRenderFiles, path: str) -> str needs { std.sys.Fs } fails { dolly_core.cli_render.FileFault } {
+        // Enforce the 40 MiB shot.json sidecar read cap.
+    let raw = try { core_read_bounded(path, dolly_core.MAX_SHOT_SIDECAR_BYTES)? } catch {
+        std.sys.IoError { .. } => fail dolly_core.cli_render.FileFault { detail: "Could not read shot file: $path" },
+    }
+    let doc = try { std.json.decode_bytes<std.json.Value>(raw)? } catch {
+        std.json.Bad { .. } => fail dolly_core.cli_render.FileFault { detail: "Shot file is not valid JSON: $path" },
+    }
+    if !doc.is_object() { fail dolly_core.cli_render.FileFault { detail: "Shot file must be a JSON object: $path" } }
+    if doc.get_view("name") is .Some(.Str { value }) { return value.clone() }
+    if doc.get_view("shot_name") is .Some(.Str { value }) { return value.clone() }
+    ""
+}
+
+/// is_stopped checks whether stop_file exists on disk.
+pub fn OsRenderFiles.is_stopped(mut files: OsRenderFiles) -> bool needs { std.sys.Fs } {
+    if files.stop_file.is_empty() { return false }
+    core_is_plain_file(files.stop_file)
+}

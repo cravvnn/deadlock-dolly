@@ -1,0 +1,26 @@
+namespace dolly_host.core
+
+/// OsProvenanceHost performs stamped regular-file reads using std.sys.Fs.
+pub struct OsProvenanceHost {}
+
+/// rt_prov_stamp returns device, inode, size, and mtime nanoseconds from stat.
+pub fn OsProvenanceHost.rt_prov_stamp(
+    mut _host: OsProvenanceHost, path: str,
+) -> dolly_core.runtime.env.ProvenanceStamp needs { std.sys.Fs } fails { dolly_core.runtime.env.ProvenanceError } {
+        let st = try { std.sys.Fs.stat(path)? } catch {
+        std.sys.IoError { path: p, .. } => fail dolly_core.runtime.env.ProvenanceError { message: "Could not stat: $p" },
+    }
+    if st.kind != .File {
+        fail dolly_core.runtime.env.ProvenanceError { message: "Provenance path is not a regular file: $path" }
+    }
+    dolly_core.runtime.env.ProvenanceStamp { dev: st.dev, ino: st.inode, size: st.len, mtime_ns: st.modified.ns }
+}
+
+/// rt_prov_read reads at most limit bytes from a regular non-symlink file.
+pub fn OsProvenanceHost.rt_prov_read(
+    mut _host: OsProvenanceHost, path: str, limit: u64,
+) -> Vec<u8> needs { std.sys.Fs } fails { dolly_core.runtime.env.ProvenanceError } {
+        try { core_read_bounded(path, limit)? } catch {
+        std.sys.IoError { path: p, .. } => fail dolly_core.runtime.env.ProvenanceError { message: "Could not read: $p" },
+    }
+}

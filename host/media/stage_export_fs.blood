@@ -1,0 +1,17 @@
+namespace dolly_host.media
+
+/// OsStageExportFs writes USDA files atomically using std.sys.Fs.
+pub struct OsStageExportFs {}
+
+/// stage_exp_write_atomic publishes USDA text atomically, refusing overwrite when overwrite is false.
+pub fn OsStageExportFs.stage_exp_write_atomic(
+    mut _fs: OsStageExportFs, path: str, text: str, overwrite: bool,
+) needs { std.sys.Fs } fails { dolly_media.stage_export.usd.StageExportError } {
+        let exists = (try std.sys.Fs.exists(path)).ok() ?? false
+    if exists && !overwrite {
+        fail media_err_usd("Refusing to overwrite existing USD file: $path")
+    }
+    try { media_write_atomic(path, std.bytes.of_str(text))? } catch {
+        std.sys.IoError { path: p, .. } => fail media_err_usd("Could not write USD file: $p"),
+    }
+}

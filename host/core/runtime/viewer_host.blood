@@ -1,0 +1,29 @@
+namespace dolly_host.core
+
+/// OsViewerHost verifies and downloads Source2Viewer-CLI archives.
+pub struct OsViewerHost {}
+
+/// rt_s2v_exists reports whether path exists as a regular file.
+pub fn OsViewerHost.rt_s2v_exists(mut _host: OsViewerHost, path: str) -> bool needs { std.sys.Fs } {
+    core_is_plain_file(path)
+}
+
+/// rt_s2v_sha256 computes the lowercase SHA-256 hex digest of path.
+pub fn OsViewerHost.rt_s2v_sha256(mut _host: OsViewerHost, path: str) -> str needs { std.sys.Fs } fails { dolly_core.runtime.assets.AssetsError } {
+        try { core_sha256_file_hex(path, DEFAULT_HASH_MAX_BYTES)? } catch {
+        std.sys.IoError { path: p, .. } => fail dolly_core.runtime.assets.AssetsError { message: "Could not hash: $p" },
+    }
+}
+
+/// rt_s2v_download fetches url to archive_path using curl.
+pub fn OsViewerHost.rt_s2v_download(
+    mut _host: OsViewerHost, url: str, archive_path: str,
+) needs { std.sys.Fs, std.sys.Process } fails { dolly_core.runtime.assets.AssetsError } {
+        let _ = try core_ensure_parent(archive_path)
+        let .Ok((code, _, stderr)) = try core_run_argv("curl", ["-fsSL", "-o", archive_path.clone(), url.clone()]) else {
+        fail dolly_core.runtime.assets.AssetsError { message: "Failed to run curl" }
+    }
+    if code != 0 {
+        fail dolly_core.runtime.assets.AssetsError { message: std.text.trim(stderr) }
+    }
+}

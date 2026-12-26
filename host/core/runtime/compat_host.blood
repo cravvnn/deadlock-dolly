@@ -1,0 +1,23 @@
+namespace dolly_host.core
+
+/// OsCompatHost inspects installed game modules using std.sys.Fs and std.crypto.sha256.
+pub struct OsCompatHost {}
+
+/// rt_compat_exists reports whether path exists as a plain file.
+pub fn OsCompatHost.rt_compat_exists(mut _host: OsCompatHost, path: str) -> bool needs { std.sys.Fs } {
+    core_is_plain_file(path)
+}
+
+/// rt_compat_sha256 computes the lowercase SHA-256 hex digest of path.
+pub fn OsCompatHost.rt_compat_sha256(mut _host: OsCompatHost, path: str) -> str needs { std.sys.Fs } fails { dolly_core.runtime.env.CompatError } {
+        try { core_sha256_file_hex(path, DEFAULT_HASH_MAX_BYTES)? } catch {
+        std.sys.IoError { path: p, .. } => fail dolly_core.runtime.env.CompatError { message: "Could not hash: $p" },
+    }
+}
+
+/// rt_compat_pe_header reads up to the first 4096 bytes of path.
+pub fn OsCompatHost.rt_compat_pe_header(mut _host: OsCompatHost, path: str) -> Vec<u8> needs { std.sys.Fs } fails { dolly_core.runtime.env.CompatError } {
+        try { core_read_head(path, 4096)? } catch {
+        std.sys.IoError { path: p, .. } => fail dolly_core.runtime.env.CompatError { message: "Could not read header: $p" },
+    }
+}
