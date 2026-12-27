@@ -1,0 +1,105 @@
+namespace dolly_media.bloodshot
+
+/// sample_take_spec builds a valid plate.take/1 spec for manifest tests.
+priv fn sample_take_spec() -> BloodshotTakeSpec {
+    BloodshotTakeSpec {
+        width: 1920,
+        height: 1080,
+        rate_num: 60000,
+        rate_den: 1001,
+        first_frame: 10,
+        frame_count: 120,
+        passes: [
+            BloodshotPass {
+                id: "plate",
+                role: map_dolly_pass_role("world"),
+                form: .Sequence { pattern: "plate/frame_%04d.exr", count: 120, first_index: 10 },
+            },
+            BloodshotPass {
+                id: "beauty",
+                role: map_dolly_pass_role("color"),
+                form: .Movie { path: "beauty.mov", clock: .Pictures },
+            },
+        ],
+        camera: .Some(BloodshotCameraRef { path: "camera.json" }),
+        audio: [BloodshotAudioStem { id: "sfx", role: .Some("sfx"), path: "audio/sfx.wav", channels: 2 }],
+        events: [BloodshotEvent { id: "hit_01", kind: "impact", source_frame: 12, tags: ["shot"], world_pos_m: .Some([1.0, 2.0, 3.0]) }],
+    }
+}
+
+test "map_dolly_pass_role maps Dolly AOV names" {
+    assert map_dolly_pass_role("beauty") == .Some(.BeautyLinear)
+    assert map_dolly_pass_role("color") == .Some(.BeautyLinear)
+    assert map_dolly_pass_role("beauty_srgb") == .Some(.BeautySrgb)
+    assert map_dolly_pass_role("world") == .Some(.Plate)
+    assert map_dolly_pass_role("plate") == .Some(.Plate)
+    assert map_dolly_pass_role("shadow") == .Some(.ShadowMult)
+    assert map_dolly_pass_role("world_shadow") == .Some(.ShadowMult)
+    assert map_dolly_pass_role("indirect") == .Some(.IndirectAdd)
+    assert map_dolly_pass_role("emission") == .Some(.IndirectAdd)
+    assert map_dolly_pass_role("matte") == .Some(.Matte)
+    assert map_dolly_pass_role("alpha") == .Some(.Matte)
+    assert map_dolly_pass_role("depth") is .None
+}
+
+test "build_bloodshot_take_json emits only allowed plate.take/1 fields" {
+    let text = build_bloodshot_take_json(sample_take_spec())?
+    let doc = std.json.Value.parse(text)?
+    assert doc.get_view("schema") is .Some(.Str { value }) && value == "plate.take/1"
+    assert doc.get_view("rate") is .Some(.Str { value }) && value == "60000/1001"
+    assert doc.get_view("frame_origin") is .Some(v) && v.as_u64() == .Some(10)
+
+    let .Object { keys, .. } = doc else { assert false; return }
+    let allowed: Vec<str> = ["schema", "size", "rate", "available", "frame_origin", "passes", "camera", "audio", "events"]
+    for i in 0..keys.len() { assert allowed.contains(keys[i]) }
+}
+
+test "build_bloodshot_take_json rejects invalid sizes, paths, rates, and events" {
+    let odd = BloodshotTakeSpec { width: 1921, ..sample_take_spec() }
+    assert (try build_bloodshot_take_json(odd)).is_err()
+
+    let bad_rate = BloodshotTakeSpec { rate_num: 300, rate_den: 1, ..sample_take_spec() }
+    assert (try build_bloodshot_take_json(bad_rate)).is_err()
+
+    let bad_path = sample_take_spec()
+    bad_path.passes[1] = BloodshotPass { id: "beauty", form: .Movie { path: "../escape.mov" } }
+    assert (try build_bloodshot_take_json(bad_path)).is_err()
+
+    let bad_event = sample_take_spec()
+    bad_event.events = [BloodshotEvent { id: "late", kind: "impact", source_frame: 130 }]
+    assert (try build_bloodshot_take_json(bad_event)).is_err()
+}
+
+test "build_exr_sequence_manifest produces v1 manifest JSON" {
+    let digest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    let text = build_exr_sequence_manifest(ExrSequenceManifestSpec {
+        pattern: "plate/frame_####.exr",
+        first_index: 1,
+        frame_count: 24,
+        width: 1920,
+        height: 1080,
+        rate_num: 60,
+        rate_den: 1,
+        sha256_entries: [("frame_0001.exr", digest)],
+    })?
+    let doc = std.json.Value.parse(text)?
+    assert doc.get_view("version") is .Some(v) && v.as_u64() == .Some(1)
+    assert doc.get_view("rate") is .Some(.Str { value }) && value == "60"
+    assert doc.get_view("frames") is .Some(v) && v.as_u64() == .Some(24)
+}
+
+test "write_bloodshot_take writes camera.json and take.json with sha256" {
+    provide { std.sys.MemFs } {
+        let cam_text = "{\"schema\":\"bm.camera/1\",\"version\":1,\"frames\":[]}\n"
+        let written = write_bloodshot_take("/takes/shot1", sample_take_spec(), .Some(cam_text.clone()))?
+        assert written.take_json_path == "/takes/shot1/take.json"
+        assert written.camera_json_path == .Some("/takes/shot1/camera.json")
+        let expected_sha = sha256_hex_lower(std.bytes.of_str(cam_text))
+        assert written.camera_sha256 == .Some(expected_sha.clone())
+
+        let take_doc = std.json.Value.parse(std.sys.Fs.read_text(written.take_json_path)?)?
+        let .Some(cam_obj) = take_doc.get_view("camera") else { assert false; return }
+        assert cam_obj.get_view("sha256") is .Some(.Str { value }) && value == expected_sha
+        assert std.sys.Fs.read_text("/takes/shot1/camera.json")? == cam_text
+    }
+}

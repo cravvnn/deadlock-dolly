@@ -137,8 +137,8 @@ test "scene tabs, look optics, tools tabs, and dialogs update state" {
     assert s.active_dialog is .None
 }
 
-test "v0.9.28 version, render queue drawer, tiled optical preset, and scene custom controls work" {
-    assert APP_VERSION == "v0.9.28-beta"
+test "v0.9.29 version, render queue drawer, tiled optical preset, and scene custom controls work" {
+    assert APP_VERSION == "v0.9.29-beta"
     let s = seeded_state("/shots/demo.dolly.json")
     let _ = on_app(mut s, .RenderQueueToggleDrawer, ui.Cmds.new())
     assert s.render_queue.drawer_open
@@ -155,4 +155,25 @@ test "v0.9.28 version, render queue drawer, tiled optical preset, and scene cust
     assert s.scene.selected_object().is_some()
     let _ = on_app(mut s, .SceneResetFacePins, ui.Cmds.new())
     assert s.scene.face_pins.len() == 14
+}
+
+test "bloodshot toggle and export camera command execute cleanly" {
+    let s = seeded_state("")
+    assert !s.export.bloodshot_camera
+    let _ = on_app(mut s, .ExportToggleBloodshot, ui.Cmds.new())
+    assert s.export.bloodshot_camera
+    assert CameraExportFormat.Bloodshot.label() == "Bloodshot"
+    assert CameraExportFormat.Bloodshot.ext() == ".bloodshot.camera.json"
+
+    let _ = on_app(mut s, .ExportCameraBloodshot, ui.Cmds.new())
+    assert s.pending_host_cmds.len() == 1
+    provide { std.sys.MemFs } {
+        let cmd = std.mem.take(mut s.pending_host_cmds)[0]
+        let .ExportCamera { format, path, name, fps, width, height, frames } = cmd else { assert false; return }
+        assert format == .Bloodshot && path.ends_with(".bloodshot.camera.json")
+        let res = exec_export_camera(format, path, name, fps, width, height, frames)
+        assert res.ok
+        let text = std.sys.Fs.read_text(path)?
+        assert text.contains("bm.camera/1") && text.contains("blender-z-up-meters")
+    }
 }

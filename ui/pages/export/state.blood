@@ -97,6 +97,8 @@ pub enum ExportAction {
     SetAeCamera(bool),
     /// SetUsdCamera toggles USD camera export (.usda).
     SetUsdCamera(bool),
+    /// SetBloodshotCamera toggles Bloodshot bm.camera/1 export (.json).
+    SetBloodshotCamera(bool),
     /// SetSfxRef toggles reference SFX (.wav) export.
     SetSfxRef(bool),
     /// SetTimingSidecar toggles NLE timing sidecar output.
@@ -217,6 +219,8 @@ pub struct ExportPage {
     pub ae_camera: bool = false,
     /// usd_camera exports a USD .usda camera.
     pub usd_camera: bool = false,
+    /// bloodshot_camera exports a Bloodshot bm.camera/1 JSON camera.
+    pub bloodshot_camera: bool = false,
     /// sfx_ref exports reference SFX .wav.
     pub sfx_ref: bool = false,
     /// timing_sidecar writes NLE timing metadata.
@@ -352,6 +356,7 @@ pub fn ExportPage.dispatch(mut page: ExportPage, action: ExportAction) -> Export
         .SetReconstructedAudio(enabled) => { page.reconstructed_audio = enabled; .None },
         .SetAeCamera(enabled) => { page.ae_camera = enabled; .None },
         .SetUsdCamera(enabled) => { page.usd_camera = enabled; .None },
+        .SetBloodshotCamera(enabled) => { page.bloodshot_camera = enabled; .None },
         .SetSfxRef(enabled) => { page.sfx_ref = enabled; .None },
         .SetTimingSidecar(enabled) => { page.timing_sidecar = enabled; .None },
         .SetSaveProject(enabled) => { page.save_project = enabled; .None },

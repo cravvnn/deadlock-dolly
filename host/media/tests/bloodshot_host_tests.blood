@@ -1,0 +1,38 @@
+namespace dolly_host.media
+
+test "import_take_with_bloodshot passes expected arguments and captures output" {
+    provide { std.sys.SystemProcess } {
+        let outcome = import_take_with_bloodshot(
+            "/bin/echo", "/tmp/take.json", "/tmp/edit.json", "linear", false,
+        )
+        assert outcome.ok && outcome.exit_code == 0
+        assert outcome.out_edit_json == "/tmp/edit.json"
+        assert outcome.stdout.contains("project import-take /tmp/take.json -o /tmp/edit.json --engine linear --no-verify-hashes --json")
+
+        let verified = import_take_with_bloodshot(
+            "/bin/echo", "/tmp/take.json", "/tmp/edit.json", "metal", true,
+        )
+        assert verified.ok && !verified.stdout.contains("--no-verify-hashes")
+        assert verified.stdout.contains("--engine metal")
+    }
+}
+
+test "import_take_with_bloodshot reports missing executable cleanly" {
+    provide { std.sys.SystemProcess } {
+        let outcome = import_take_with_bloodshot(
+            "/nonexistent/dolly_missing_bloodshot", "/tmp/take.json", "/tmp/edit.json", "linear", true,
+        )
+        assert !outcome.ok && outcome.exit_code == -1
+        assert !outcome.stderr.is_empty()
+    }
+}
+
+test "find_bloodshot_binary runs cleanly with real env and fs" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let found = find_bloodshot_binary()
+        assert match found {
+            .Some(path) => !path.is_empty(),
+            .None => true,
+        }
+    }
+}

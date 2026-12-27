@@ -10,6 +10,8 @@ pub enum CameraExportFormat {
     AfterEffects,
     /// TrackJson writes a `.camera-track.json` track via dolly_camera.track_export.
     TrackJson,
+    /// Bloodshot writes a `.bloodshot.camera.json` bm.camera/1 file via dolly_camera.bloodshot_camera_export.
+    Bloodshot,
 }
 
 /// HostCommand describes one asynchronous or OS-backed side effect queued by on_app.
@@ -117,6 +119,7 @@ pub fn CameraExportFormat.label(format: CameraExportFormat) -> str {
         .Usd => "USD",
         .AfterEffects => "After Effects",
         .TrackJson => "Track JSON",
+        .Bloodshot => "Bloodshot",
     }
 }
 
@@ -126,6 +129,7 @@ pub fn CameraExportFormat.ext(format: CameraExportFormat) -> str {
         .Usd => ".usda",
         .AfterEffects => ".jsx",
         .TrackJson => ".camera-track.json",
+        .Bloodshot => ".bloodshot.camera.json",
     }
 }
 
@@ -305,6 +309,10 @@ priv fn exec_export_camera(
         },
         .TrackJson => match (try dolly_camera.track_export(take, opts, .None)) {
             .Ok(text) => .Ok(text),
+            .Err(err) => .Err(err.message),
+        },
+        .Bloodshot => match (try dolly_camera.bloodshot_camera_export(take, opts, dof)) {
+            .Ok(exp) => .Ok(exp.text),
             .Err(err) => .Err(err.message),
         },
     }

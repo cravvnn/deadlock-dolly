@@ -364,6 +364,7 @@ priv fn apply_export_tools_msg(mut s: DollyAppState, move msg: DollyMsg) {
         .ExportToggleLayer(name) => toggle_export_layer(mut s, name),
         .ExportToggleUsd => { let _ = s.export.dispatch(.SetUsdCamera(!s.export.usd_camera)) },
         .ExportToggleAe => { let _ = s.export.dispatch(.SetAeCamera(!s.export.ae_camera)) },
+        .ExportToggleBloodshot => { let _ = s.export.dispatch(.SetBloodshotCamera(!s.export.bloodshot_camera)) },
         .ExportCameraUsd => {
             let cmd = build_export_camera_cmd(s, .Usd)
             queue_host_cmd(mut s, cmd)
@@ -378,6 +379,11 @@ priv fn apply_export_tools_msg(mut s: DollyAppState, move msg: DollyMsg) {
             let cmd = build_export_camera_cmd(s, .TrackJson)
             queue_host_cmd(mut s, cmd)
             s.export_last_status = "Queued camera track JSON export."
+        },
+        .ExportCameraBloodshot => {
+            let cmd = build_export_camera_cmd(s, .Bloodshot)
+            queue_host_cmd(mut s, cmd)
+            s.export_last_status = "Queued Bloodshot camera export."
         },
         .ExportStageUsd => {
             let path = "${base_without_ext(if s.export.output_path.is_empty() { "stage" } else { s.export.output_path.clone() })}_stage.usda"

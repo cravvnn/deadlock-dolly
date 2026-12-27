@@ -12,6 +12,12 @@ pub fn format_doctor(env: [(str, str)], now: str) -> str needs { std.sys.Fs } {
     let cwd_line = if cwd.is_empty() { "unavailable" } else { cwd }
     let home_line = if home.is_empty() { "unset" } else { home }
 
+    // Check optional Bloodshot CLI availability.
+    let bloodshot_line = match find_bloodshot_in_env(env) {
+        .Some(path) => path,
+        .None => "not found (optional)",
+    }
+
     // Emit the diagnostic report.
     let lines: Vec<str> = [
         "dolly version $VERSION",
@@ -19,6 +25,7 @@ pub fn format_doctor(env: [(str, str)], now: str) -> str needs { std.sys.Fs } {
         "cwd: $cwd_line",
         "home: $home_line",
         "relay_default: ${dolly_collab.DEFAULT_RELAY_URL}",
+        "bloodshot: $bloodshot_line",
         "modules: $WIRED_MODULES",
         "caps: Clock, Env, Fs, Net, Process, Stdio",
         "render_mode: live (dolly_host.core, dolly_host.media, dolly_host.replay, dolly_host.bridge)",

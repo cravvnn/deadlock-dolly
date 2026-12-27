@@ -80,6 +80,7 @@ pub fn draw_export_page(s: DollyAppState, mut v: ui.View<DollyMsg>) {
                 dolly_toggle_chip(mut v, "c_mat", "Crypto Material", s.export.passes.aov_crypto_material, .ExportToggleLayer("crypto_material"))
                 dolly_toggle_chip(mut v, "c_usd", "USD (.usda)", s.export.usd_camera, .ExportToggleUsd)
                 dolly_toggle_chip(mut v, "c_ae", "AE (.jsx)", s.export.ae_camera, .ExportToggleAe)
+                dolly_toggle_chip(mut v, "c_bs", "Bloodshot (.json)", s.export.bloodshot_camera, .ExportToggleBloodshot)
             }
         }
 
@@ -108,6 +109,7 @@ pub fn draw_export_page(s: DollyAppState, mut v: ui.View<DollyMsg>) {
                 dolly_btn_sm(mut v, "btn_rq_tog", rq_btn_lbl, s.render_queue.drawer_open, .RenderQueueToggleDrawer)
                 dolly_btn_sm(mut v, "btn_exp_usd", "Export USD", false, .ExportCameraUsd)
                 dolly_btn_sm(mut v, "btn_exp_ae", "Export AE", false, .ExportCameraAe)
+                dolly_btn_sm(mut v, "btn_exp_bs", "Export Bloodshot", false, .ExportCameraBloodshot)
                 dolly_btn_sm(mut v, "btn_pack", "Pack shot (.dlypack)", false, .ExportPackShot)
                 dolly_btn_sm(mut v, "btn_shot", "Screenshot still", false, .ExportOpenScreenshot)
             }

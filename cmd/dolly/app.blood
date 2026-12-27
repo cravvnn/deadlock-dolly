@@ -1,7 +1,7 @@
 namespace dolly
 
 /// VERSION is the release this program belongs to.
-pub const VERSION: str = "0.9.28-beta"
+pub const VERSION: str = "0.9.29-beta"
 /// EXIT_USAGE is the exit code for a command line that cannot be understood.
 pub const EXIT_USAGE: u8 = 2
 /// EXIT_VALIDATION is the exit code for a value that was understood and refused.
@@ -22,8 +22,10 @@ pub enum Action {
     Render,
     /// Inspect validates and summarizes a Dolly shot file.
     Inspect,
-    /// ExportCamera converts a bundle, camera track, or shot to USD, AE JSX, or track JSON.
+    /// ExportCamera converts a bundle, camera track, or shot to USD, AE JSX, track JSON, or Bloodshot camera JSON.
     ExportCamera,
+    /// ExportBloodshot exports a shot into a Bloodshot bm.camera/1 and plate.take/1 folder.
+    ExportBloodshot,
     /// Gui opens the native GPU desktop studio window.
     Gui,
     /// ReplayInfo reads a Source 2 demo file and prints its header and packet index summary.
@@ -69,6 +71,7 @@ pub fn build_app() -> blood_cli.App<Action> {
     app.command(render_command())
     app.command(inspect_command())
     app.command(export_camera_command())
+    app.command(export_bloodshot_command())
     app.command(export_stage_command())
 
     // Register bundle and utility commands.
@@ -188,15 +191,38 @@ priv fn inspect_command() -> blood_cli.Command<Action> {
 priv fn export_camera_command() -> blood_cli.Command<Action> {
     .{
         name: "export-camera",
-        usage: "export a shot, camera track, or bundle to USD, AE JSX, or track JSON",
+        usage: "export a shot, camera track, or bundle to USD, AE JSX, track JSON, or Bloodshot JSON",
         args_usage: "INPUT.json",
         action: .Some(.ExportCamera),
         flags: [
-            .{ name: "format", aliases: ["f"], value: .String("usd"), usage: "output format: usd, ae, or track" },
+            .{ name: "format", aliases: ["f"], value: .String("usd"), usage: "output format: usd, ae, track, or bloodshot" },
             .{ name: "output", aliases: ["o"], value: .Path(""), usage: "output `FILE` (prints to stdout when omitted)" },
             .{ name: "fps", value: .Float64(60.0), usage: "frames per second" },
             .{ name: "name", value: .String(""), usage: "shot name written into the export" },
             .{ name: "video", value: .String(""), usage: "sibling video filename for After Effects JSX" },
+        ],
+    }
+}
+
+/// export_bloodshot_command describes the Bloodshot take export command.
+priv fn export_bloodshot_command() -> blood_cli.Command<Action> {
+    .{
+        name: "export-bloodshot",
+        usage: "export a shot into Bloodshot bm.camera/1 and plate.take/1 files",
+        args_usage: "SHOT.dolly.json",
+        action: .Some(.ExportBloodshot),
+        flags: [
+            .{ name: "output", aliases: ["o"], value: .Path(""), usage: "output `DIR`" },
+            .{ name: "fps", value: .Float64(60.0), usage: "frames per second" },
+            .{ name: "width", value: .Int64(1920), usage: "frame width in even pixels" },
+            .{ name: "height", value: .Int64(1080), usage: "frame height in even pixels" },
+            .{ name: "movie", value: .String(""), usage: "optional movie file path for a beauty pass" },
+            .{ name: "frames-dir", value: .String(""), usage: "optional EXR frames directory or pattern" },
+            .{ name: "audio", value: .String(""), usage: "optional 48 kHz WAV audio stem" },
+            .{ name: "engine", value: .String("linear"), usage: "Bloodshot compositing engine: linear or metal" },
+            .{ name: "init-project", value: .Bool(false), usage: "invoke bloodshot project import-take to create edit.json" },
+            .{ name: "bloodshot-bin", value: .String(""), usage: "explicit path to the bloodshot executable" },
+            .{ name: "json", value: .Bool(false), usage: "print JSON summary" },
         ],
     }
 }
@@ -303,13 +329,18 @@ priv fn perform_host(
             let args = take_two_args(context)?
             out.push(format_unpack(args.0, args.1)?)
         },
+        .ExportBloodshot => {
+            let req = bloodshot_export_request(context)?
+            let summary = try { export_bloodshot_host(req, env)? } catch { ShotError { message } => fail refused(message) }
+            out.push(format_bloodshot_summary(summary, req.as_json))
+        },
         _ => perform_fs(action, context, env, now, mut out)?,
     }
 }
 
-/// is_bundle_invocation reports whether argv targets pack or unpack.
+/// is_bundle_invocation reports whether argv targets a command requiring Process capability.
 priv fn is_bundle_invocation(argv: [str]) -> bool {
-    !argv.is_empty() && (argv[0] == "pack" || argv[0] == "unpack")
+    !argv.is_empty() && (argv[0] == "pack" || argv[0] == "unpack" || argv[0] == "export-bloodshot")
 }
 
 /// take_two_args requires exactly two positional arguments.
@@ -330,6 +361,11 @@ priv fn perform_fs(
     match action {
         .Inspect => run_inspect(context, mut out)?,
         .ExportCamera => run_export_camera_cmd(context, mut out)?,
+        .ExportBloodshot => {
+            let req = bloodshot_export_request(context)?
+            let summary = try { export_bloodshot_fs(req)? } catch { ShotError { message } => fail refused(message) }
+            out.push(format_bloodshot_summary(summary, req.as_json))
+        },
         .ReplayInfo => run_replay_info(context, mut out)?,
         .ReplayRepair => {
             let args = take_two_args(context)?

@@ -1,0 +1,499 @@
+namespace dolly_media.bloodshot
+
+/// map_dolly_pass_role maps Dolly pass and AOV names to plate.take/1 compositing roles.
+pub fn map_dolly_pass_role(pass_name: str) -> Option<BloodshotPassRole> {
+    match std.text.lower(std.text.trim(pass_name)) {
+        "beauty" | "color" | "beauty_linear" | "rgb" => .Some(.BeautyLinear),
+        "beauty_srgb" => .Some(.BeautySrgb),
+        "world" | "plate" | "background" | "clean_world" => .Some(.Plate),
+        "shadow" | "world_shadow" | "shadow_mult" | "shadow_catcher" => .Some(.ShadowMult),
+        "indirect" | "emission" | "indirect_add" => .Some(.IndirectAdd),
+        "matte" | "alpha" | "player_matte" => .Some(.Matte),
+        _ => .None,
+    }
+}
+
+/// gcd_pos returns the greatest common divisor of two positive integers.
+priv fn gcd_pos(a: i64, b: i64) -> i64 {
+    let x = a
+    let y = b
+    while y != 0 {
+        let t = x % y
+        x = y
+        y = t
+    }
+    x
+}
+
+/// rate_string reduces num/den and validates it lies within 1..240 fps.
+pub fn rate_string(num: i64, den: i64) -> str fails { BloodshotManifestError } {
+    // Require positive values within the denominator limit and reduce by GCD.
+    if num <= 0 || den <= 0 { fail manifest_err("rate", "expected a positive rational rate") }
+    if den > BLOODSHOT_MAX_RATE_DEN { fail manifest_err("rate", "denominator must be at most 1000000") }
+    let g = gcd_pos(num, den)
+    let rnum = num / g
+    let rden = den / g
+
+    // Check the 1..240 fps range and format without '/1'.
+    if rden > BLOODSHOT_MAX_RATE_DEN { fail manifest_err("rate", "denominator must be at most 1000000") }
+    if rnum < rden || rnum > 240 * rden {
+        fail manifest_err("rate", "expected 1..240 frames per second")
+    }
+    if rden == 1 { "$rnum" } else { "$rnum/$rden" }
+}
+
+/// is_ascii_alpha reports whether b is an ASCII letter.
+priv fn is_ascii_alpha(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+
+/// is_ascii_digit reports whether b is an ASCII digit.
+priv fn is_ascii_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// is_ident_byte reports whether b is allowed in a Bloodshot identifier.
+priv fn is_ident_byte(b: u8) -> bool {
+    is_ascii_alpha(b) || is_ascii_digit(b) || b == '.' || b == '-' || b == '_'
+}
+
+/// is_valid_ident reports whether id is 1..128 bytes of letters, digits, dots, dashes, or underscores.
+pub fn is_valid_ident(id: str) -> bool {
+    let bytes = std.bytes.of_str(id)
+    if bytes.is_empty() || bytes.len() > 128 { return false }
+    for b in bytes {
+        if !is_ident_byte(b) { return false }
+    }
+    true
+}
+
+/// is_printable_ascii reports whether s contains only bytes in 0x20..=0x7e.
+priv fn is_printable_ascii(s: str) -> bool {
+    for b in std.bytes.of_str(s) {
+        if b < 0x20u8 || b > 0x7eu8 { return false }
+    }
+    true
+}
+
+/// is_valid_sha256_hex reports whether s is a 64-character hexadecimal digest.
+pub fn is_valid_sha256_hex(s: str) -> bool {
+    let bytes = std.bytes.of_str(s)
+    if bytes.len() != 64 { return false }
+    for b in bytes {
+        let ok = is_ascii_digit(b) || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+        if !ok { return false }
+    }
+    true
+}
+
+/// is_safe_posix_rel enforces normalized relative POSIX paths without NUL, backslashes, or '..'.
+pub fn is_safe_posix_rel(rel: str) -> bool {
+    // Reject empty, rooted, or drive-prefixed paths.
+    let bytes = std.bytes.of_str(rel)
+    if bytes.is_empty() { return false }
+    if bytes[0] == '/' { return false }
+    if bytes.len() >= 2 && is_ascii_alpha(bytes[0]) && bytes[1] == ':' { return false }
+
+    // Reject control bytes, backslashes, empty segments, and parent traversal.
+    for b in bytes {
+        if b == 0u8 || b == '\\' { return false }
+    }
+    for part in std.text.split(rel, "/") {
+        if part.is_empty() || part == ".." { return false }
+    }
+    true
+}
+
+/// has_valid_percent_spec checks a basename for exactly one %d or %0Nd specifier.
+priv fn has_valid_percent_spec(fname: str) -> bool {
+    // Scan bytes and skip escaped '%%' pairs while validating one integer specifier.
+    let bytes = std.bytes.of_str(fname)
+    let found: u64 = 0
+    let i: u64 = 0
+    while i < bytes.len() {
+        if bytes[i] != '%' {
+            i += 1
+            continue
+        }
+        if i + 1 < bytes.len() && bytes[i + 1] == '%' {
+            i += 2
+            continue
+        }
+        let j = i + 1
+        while j < bytes.len() && is_ascii_digit(bytes[j]) { j += 1 }
+        if j >= bytes.len() || bytes[j] != 'd' { return false }
+        let digits_len = j - (i + 1)
+        if digits_len != 0 {
+            if digits_len != 2 && digits_len != 3 { return false }
+            if bytes[i + 1] != '0' || bytes[i + 2] < '1' || bytes[i + 2] > '9' { return false }
+        }
+        found += 1
+        i = j + 1
+    }
+    found == 1
+}
+
+/// is_valid_exr_pattern verifies a relative POSIX EXR pattern with one # run or %d/%0Nd in the basename.
+pub fn is_valid_exr_pattern(pattern: str) -> bool {
+    // Require a safe relative path and isolate the filename segment.
+    if !is_safe_posix_rel(pattern) { return false }
+    let slash = (try pattern.rfind("/")).ok()
+    let fname = match slash {
+        .Some(pos) => pattern[pos + 1..].clone(),
+        .None => pattern.clone(),
+    }
+
+    // Validate either one '#' run in the basename or one '%d'/'%0Nd' specifier.
+    let bytes = std.bytes.of_str(pattern)
+    let has_hash = pattern.contains("#")
+    if has_hash {
+        let runs: u64 = 0
+        let i: u64 = 0
+        while i < bytes.len() {
+            if bytes[i] == '#' {
+                let j = i
+                while j < bytes.len() && bytes[j] == '#' { j += 1 }
+                if j - i > 16 { return false }
+                runs += 1
+                i = j
+            } else {
+                if bytes[i] == '%' {
+                    if i + 1 < bytes.len() && bytes[i + 1] == '%' {
+                        i += 2
+                        continue
+                    }
+                    return false
+                }
+                i += 1
+            }
+        }
+        return runs == 1 && fname.contains("#")
+    }
+    has_valid_percent_spec(fname)
+}
+
+/// validate_size enforces even frame dimensions within 16..7680.
+priv fn validate_size(width: i64, height: i64) fails { BloodshotManifestError } {
+    if width < BLOODSHOT_MIN_SIZE || width > BLOODSHOT_MAX_SIZE || width % 2 != 0 {
+        fail manifest_err("size", "width must be an even integer in 16..7680")
+    }
+    if height < BLOODSHOT_MIN_SIZE || height > BLOODSHOT_MAX_SIZE || height % 2 != 0 {
+        fail manifest_err("size", "height must be an even integer in 16..7680")
+    }
+}
+
+/// validate_pass validates one pass entry against the take frame range.
+priv fn validate_pass(
+    pass: BloodshotPass, avail_first: i64, avail_last: i64, frame_count: i64,
+) fails { BloodshotManifestError } {
+    let field = "passes.${pass.id}"
+    if !is_valid_ident(pass.id) {
+        fail manifest_err("passes", "invalid pass ID: ${pass.id}")
+    }
+    match pass.form {
+        .Sequence { pattern, count, first_index, layer, manifest, sha256 } => {
+            if !is_valid_exr_pattern(pattern) {
+                fail manifest_err("$field.sequence.pattern", "expected a safe POSIX EXR frame pattern")
+            }
+            if count < 1 || count > BLOODSHOT_MAX_FRAMES {
+                fail manifest_err("$field.sequence.count", "expected 1..100000 frames")
+            }
+            if first_index > avail_first || first_index + count < avail_last {
+                fail manifest_err("$field.sequence", "sequence must cover the available frame range")
+            }
+            if layer is .Some(ly) && (ly.is_empty() || ly.len() > 128 || !is_printable_ascii(ly)) {
+                fail manifest_err("$field.sequence.layer", "expected 1..128 printable ASCII characters")
+            }
+            if manifest is .Some(mp) && !is_safe_posix_rel(mp) {
+                fail manifest_err("$field.sequence.manifest", "expected a safe relative POSIX path")
+            }
+            if sha256 is .Some(dg) && !is_valid_sha256_hex(dg) {
+                fail manifest_err("$field.sequence.sha256", "expected a 64-digit SHA-256 hex digest")
+            }
+        },
+        .Movie { path, sha256, .. } => {
+            if !is_safe_posix_rel(path) {
+                fail manifest_err("$field.movie.path", "expected a safe relative POSIX path")
+            }
+            if sha256 is .Some(dg) && !is_valid_sha256_hex(dg) {
+                fail manifest_err("$field.movie.sha256", "expected a 64-digit SHA-256 hex digest")
+            }
+        },
+        .Files { paths } => {
+            if paths.is_empty() || paths.len().to_i64() > BLOODSHOT_MAX_FRAMES {
+                fail manifest_err("$field.files", "expected 1..100000 relative frame paths")
+            }
+            if paths.len().to_i64() < frame_count {
+                fail manifest_err("$field.files", "files list must cover the available frame count")
+            }
+            for i in 0..paths.len() {
+                if !is_safe_posix_rel(paths[i]) {
+                    fail manifest_err("$field.files[$i]", "expected a safe relative POSIX path")
+                }
+            }
+        },
+    }
+}
+
+/// validate_camera validates an optional camera reference.
+priv fn validate_camera(cam: BloodshotCameraRef) fails { BloodshotManifestError } {
+    if !is_safe_posix_rel(cam.path) {
+        fail manifest_err("camera.path", "expected a safe relative POSIX path")
+    }
+    if cam.schema != BLOODSHOT_CAMERA_SCHEMA {
+        fail manifest_err("camera.schema", "expected bm.camera/1")
+    }
+    if cam.convention.is_empty() || cam.convention.len() > 128 {
+        fail manifest_err("camera.convention", "expected 1..128 characters")
+    }
+    if cam.sha256 is .Some(dg) && !is_valid_sha256_hex(dg) {
+        fail manifest_err("camera.sha256", "expected a 64-digit SHA-256 hex digest")
+    }
+}
+
+/// validate_audio_stems validates optional 48 kHz audio stems.
+priv fn validate_audio_stems(stems: [BloodshotAudioStem]) fails { BloodshotManifestError } {
+    if stems.len() > BLOODSHOT_MAX_STEMS {
+        fail manifest_err("audio", "expected at most 64 audio stems")
+    }
+    let seen: Vec<str> = []
+    for i in 0..stems.len() {
+        let s = stems[i]
+        let field = "audio[$i]"
+        if !is_valid_ident(s.id) { fail manifest_err("$field.id", "invalid stem ID: ${s.id}") }
+        if 6u64 + s.id.len() > 128 { fail manifest_err("$field.id", "stem ID exceeds prefixed length limit") }
+        if seen.contains(s.id) { fail manifest_err("$field.id", "duplicate stem ID: ${s.id}") }
+        seen.push(s.id.clone())
+        if !is_safe_posix_rel(s.path) { fail manifest_err("$field.path", "expected a safe relative POSIX path") }
+        if s.sample_rate != BLOODSHOT_AUDIO_SAMPLE_RATE {
+            fail manifest_err("$field.sample_rate", "expected 48000 Hz sample rate")
+        }
+        if s.channels != 1 && s.channels != 2 { fail manifest_err("$field.channels", "expected 1 or 2 channels") }
+        if s.role is .Some(r) && (r.is_empty() || r.len() > 64 || !is_printable_ascii(r)) {
+            fail manifest_err("$field.role", "expected 1..64 printable ASCII characters")
+        }
+        if s.codec is .Some(c) && (c.is_empty() || c.len() > 64) {
+            fail manifest_err("$field.codec", "expected 1..64 characters")
+        }
+        if s.samples is .Some(n) && n < 1 { fail manifest_err("$field.samples", "expected a positive sample count") }
+        if s.sha256 is .Some(dg) && !is_valid_sha256_hex(dg) {
+            fail manifest_err("$field.sha256", "expected a 64-digit SHA-256 hex digest")
+        }
+    }
+}
+
+/// validate_events validates optional source-frame event records.
+priv fn validate_events(events: [BloodshotEvent], avail_first: i64, avail_last: i64) fails { BloodshotManifestError } {
+    if events.len() > BLOODSHOT_MAX_EVENTS {
+        fail manifest_err("events", "expected at most 10000 events")
+    }
+    let seen: Vec<str> = []
+    for i in 0..events.len() {
+        let ev = events[i]
+        let field = "events[$i]"
+        if !is_valid_ident(ev.id) { fail manifest_err("$field.id", "invalid event ID: ${ev.id}") }
+        if seen.contains(ev.id) { fail manifest_err("$field.id", "duplicate event ID: ${ev.id}") }
+        seen.push(ev.id.clone())
+        if ev.kind.is_empty() || ev.kind.len() > 64 || !is_printable_ascii(ev.kind) {
+            fail manifest_err("$field.kind", "expected 1..64 printable ASCII characters")
+        }
+        if ev.source_frame < avail_first || ev.source_frame >= avail_last {
+            fail manifest_err("$field.source_frame", "expected source_frame in [$avail_first,$avail_last)")
+        }
+        if ev.tags.len() > 16 { fail manifest_err("$field.tags", "expected at most 16 tags") }
+        let tag_seen: Vec<str> = []
+        for t in ev.tags {
+            if t.is_empty() || t.len() > 64 { fail manifest_err("$field.tags", "expected tags of 1..64 bytes") }
+            if tag_seen.contains(t) { fail manifest_err("$field.tags", "duplicate tag: $t") }
+            tag_seen.push(t.clone())
+        }
+        if ev.world_pos_m is .Some(pos) {
+            for j in 0..3 {
+                let x = pos[j]
+                if !x.is_finite() || x.abs() > 1e9 {
+                    fail manifest_err("$field.world_pos_m[$j]", "expected a finite meter coordinate within +/-1e9")
+                }
+            }
+        }
+    }
+}
+
+/// validate_take_spec checks every plate.take/1 constraint before serialization.
+pub fn validate_take_spec(spec: BloodshotTakeSpec) fails { BloodshotManifestError } {
+    // Validate frame size, rate, and available range bounds.
+    validate_size(spec.width, spec.height)?
+    let _ = rate_string(spec.rate_num, spec.rate_den)?
+    if spec.frame_count < 1 || spec.frame_count > BLOODSHOT_MAX_FRAMES {
+        fail manifest_err("available", "expected 1..100000 frames")
+    }
+    if spec.first_frame < -BLOODSHOT_FRAME_LIMIT || spec.first_frame > BLOODSHOT_FRAME_LIMIT {
+        fail manifest_err("available", "frame origin exceeds allowed bounds")
+    }
+    let avail_last = spec.first_frame + spec.frame_count
+    if avail_last > BLOODSHOT_FRAME_LIMIT { fail manifest_err("available", "available end exceeds allowed bounds") }
+    if spec.passes.is_empty() { fail manifest_err("passes", "expected at least one pass") }
+
+    // Validate unique pass IDs, roles, and each pass form.
+    let seen_ids: Vec<str> = []
+    let seen_roles: Vec<str> = []
+    for pass in spec.passes {
+        if seen_ids.contains(pass.id) { fail manifest_err("passes.${pass.id}", "duplicate pass ID: ${pass.id}") }
+        seen_ids.push(pass.id.clone())
+        if pass.role is .Some(role) {
+            let key = role.dedup_key()
+            if seen_roles.contains(key) {
+                fail manifest_err("passes.${pass.id}.role", "duplicate role: ${role.as_str()}")
+            }
+            seen_roles.push(key)
+        }
+        validate_pass(pass, spec.first_frame, avail_last, spec.frame_count)?
+    }
+
+    // Validate optional camera, audio stems, and event records.
+    if spec.camera is .Some(cam) { validate_camera(cam)? }
+    validate_audio_stems(spec.audio)?
+    validate_events(spec.events, spec.first_frame, avail_last)?
+}
+
+/// json_str wraps text as a std.json.Value string.
+priv fn json_str(s: str) -> std.json.Value { std.json.Value.Str { value: s.clone() } }
+
+/// json_list converts a Vec of JSON values into a JSON List value.
+priv fn json_list(move values: Vec<std.json.Value>) -> std.json.Value {
+    let Vec { items } = move values
+    std.json.Value.List { items: move items }
+}
+
+/// encode_pass builds the strict JSON object for one plate.take/1 pass.
+priv fn encode_pass(pass: BloodshotPass) -> std.json.Value {
+    let obj = std.json.object()
+    if pass.role is .Some(role) { obj.push("role", json_str(role.as_str())) }
+    match pass.form {
+        .Sequence { pattern, count, first_index, layer, manifest, sha256 } => {
+            let seq = std.json.object()
+            seq.push("pattern", json_str(pattern))
+            seq.push("count", std.json.Value.from_i64(count))
+            seq.push("first_index", std.json.Value.from_i64(first_index))
+            if layer is .Some(ly) { seq.push("layer", json_str(ly)) }
+            if manifest is .Some(mp) { seq.push("manifest", json_str(mp)) }
+            if sha256 is .Some(dg) { seq.push("sha256", json_str(std.text.lower(dg))) }
+            obj.push("sequence", seq.finish())
+        },
+        .Movie { path, clock, sha256 } => {
+            let mov = std.json.object()
+            mov.push("path", json_str(path))
+            mov.push("clock", json_str(clock.as_str()))
+            if sha256 is .Some(dg) { mov.push("sha256", json_str(std.text.lower(dg))) }
+            obj.push("movie", mov.finish())
+        },
+        .Files { paths } => {
+            let items: Vec<std.json.Value> = [json_str(p) for p in paths]
+            obj.push("files", json_list(move items))
+        },
+    }
+    obj.finish()
+}
+
+/// build_bloodshot_take_json validates spec and emits strict plate.take/1 JSON.
+pub fn build_bloodshot_take_json(spec: BloodshotTakeSpec) -> str fails { BloodshotManifestError } {
+    // Validate the manifest and compute derived timing fields.
+    validate_take_spec(spec)?
+    let rate = rate_string(spec.rate_num, spec.rate_den)?
+    let avail_last = spec.first_frame + spec.frame_count
+
+    // Emit the required top-level envelope fields.
+    let doc = std.json.object()
+    doc.push("schema", json_str(BLOODSHOT_TAKE_SCHEMA))
+    doc.push("size", json_list([std.json.Value.from_i64(spec.width), std.json.Value.from_i64(spec.height)]))
+    doc.push("rate", json_str(rate))
+    doc.push("available", json_list([std.json.Value.from_i64(spec.first_frame), std.json.Value.from_i64(avail_last)]))
+    doc.push("frame_origin", std.json.Value.from_i64(spec.first_frame))
+
+    // Emit the passes map.
+    let passes_obj = std.json.object()
+    for pass in spec.passes { passes_obj.push(pass.id, encode_pass(pass)) }
+    doc.push("passes", passes_obj.finish())
+
+    // Attach optional camera, audio stems, and source-frame events.
+    if spec.camera is .Some(cam) {
+        let cam_obj = std.json.object()
+        cam_obj.push("path", json_str(cam.path))
+        cam_obj.push("schema", json_str(cam.schema))
+        cam_obj.push("convention", json_str(cam.convention))
+        if cam.sha256 is .Some(dg) { cam_obj.push("sha256", json_str(std.text.lower(dg))) }
+        doc.push("camera", cam_obj.finish())
+    }
+    if !spec.audio.is_empty() {
+        let stems_list: Vec<std.json.Value> = []
+        for s in spec.audio {
+            let ao = std.json.object()
+            ao.push("id", json_str(s.id))
+            if s.role is .Some(r) { ao.push("role", json_str(r)) }
+            ao.push("path", json_str(s.path))
+            ao.push("sample_rate", std.json.Value.from_i64(s.sample_rate))
+            ao.push("channels", std.json.Value.from_i64(s.channels))
+            if s.codec is .Some(c) { ao.push("codec", json_str(c)) }
+            if s.samples is .Some(n) { ao.push("samples", std.json.Value.from_i64(n)) }
+            if s.start_offset_samples is .Some(off) { ao.push("start_offset_samples", std.json.Value.from_i64(off)) }
+            if s.sha256 is .Some(dg) { ao.push("sha256", json_str(std.text.lower(dg))) }
+            stems_list.push(ao.finish())
+        }
+        doc.push("audio", json_list(move stems_list))
+    }
+    if !spec.events.is_empty() {
+        let ev_list: Vec<std.json.Value> = []
+        for ev in spec.events {
+            let eo = std.json.object()
+            eo.push("id", json_str(ev.id))
+            eo.push("kind", json_str(ev.kind))
+            eo.push("source_frame", std.json.Value.from_i64(ev.source_frame))
+            if !ev.tags.is_empty() {
+                eo.push("tags", json_list([json_str(t) for t in ev.tags]))
+            }
+            if ev.world_pos_m is .Some(pos) {
+                let coords: Vec<std.json.Value> = [
+                    std.json.Value.from_f64(pos[0]), std.json.Value.from_f64(pos[1]), std.json.Value.from_f64(pos[2]),
+                ]
+                eo.push("world_pos_m", json_list(move coords))
+            }
+            ev_list.push(eo.finish())
+        }
+        doc.push("events", json_list(move ev_list))
+    }
+    "${std.json.encode_pretty(doc.finish())}\n"
+}
+
+/// build_exr_sequence_manifest produces Bloodshot's v1 EXR sequence manifest.json.
+pub fn build_exr_sequence_manifest(spec: ExrSequenceManifestSpec) -> str fails { BloodshotManifestError } {
+    // Validate dimensions, rate, pattern, and frame count.
+    validate_size(spec.width, spec.height)?
+    let rate = rate_string(spec.rate_num, spec.rate_den)?
+    if !is_valid_exr_pattern(spec.pattern) {
+        fail manifest_err("pattern", "expected a safe POSIX EXR frame pattern")
+    }
+    if spec.frame_count < 1 || spec.frame_count > BLOODSHOT_MAX_FRAMES {
+        fail manifest_err("frames", "expected 1..100000 frames")
+    }
+    let range_end = spec.first_index + spec.frame_count
+
+    // Emit the v1 EXR sequence manifest envelope.
+    let doc = std.json.object()
+    doc.push("version", std.json.Value.from_i64(1))
+    doc.push("pattern", json_str(spec.pattern))
+    doc.push("range", json_list([std.json.Value.from_i64(spec.first_index), std.json.Value.from_i64(range_end)]))
+    doc.push("frames", std.json.Value.from_i64(spec.frame_count))
+    doc.push("size", json_list([std.json.Value.from_i64(spec.width), std.json.Value.from_i64(spec.height)]))
+    doc.push("rate", json_str(rate))
+
+    // Attach optional per-file SHA-256 digests.
+    if !spec.sha256_entries.is_empty() {
+        let hashes = std.json.object()
+        for entry in spec.sha256_entries {
+            if !is_safe_posix_rel(entry.0) {
+                fail manifest_err("sha256.${entry.0}", "expected a safe relative POSIX path")
+            }
+            if !is_valid_sha256_hex(entry.1) {
+                fail manifest_err("sha256.${entry.0}", "expected a 64-digit SHA-256 hex digest")
+            }
+            hashes.push(entry.0, json_str(std.text.lower(entry.1)))
+        }
+        doc.push("sha256", hashes.finish())
+    }
+    "${std.json.encode_pretty(doc.finish())}\n"
+}

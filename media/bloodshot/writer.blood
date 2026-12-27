@@ -1,0 +1,75 @@
+namespace dolly_media.bloodshot
+
+/// sha256_hex_lower returns the lowercase SHA-256 hex digest of bytes.
+pub fn sha256_hex_lower(bytes: [u8]) -> str {
+    let hex = "0123456789abcdef"
+    let out: str = ""
+    for b in std.crypto.sha256(bytes) {
+        let hi = (b >> 4).to_u64()
+        let lo = (b & 0x0Fu8).to_u64()
+        out.push(hex[hi..hi + 1].clone())
+        out.push(hex[lo..lo + 1].clone())
+    }
+    out
+}
+
+/// write_atomic_with_parent ensures parent folders exist and writes bytes atomically.
+priv fn write_atomic_with_parent(path: str, text: str, field: str) needs { std.sys.Fs } fails { BloodshotManifestError } {
+    if (try std.path.parent_in(std.path.host_flavor(), path)) is .Ok(parent) {
+        if !parent.is_empty() && parent != "." && parent != path {
+            try { std.sys.Fs.make_dir_all(parent)? } catch {
+                std.sys.IoError { .. } => fail manifest_err(field, "could not create directory: $parent"),
+            }
+        }
+    }
+    try { std.sys.Fs.write_atomic(path, std.bytes.of_str(text))? } catch {
+        std.sys.IoError { .. } => fail manifest_err(field, "could not write file: $path"),
+    }
+}
+
+/// write_bloodshot_take creates out_dir and atomically writes optional camera.json and take.json.
+pub fn write_bloodshot_take(
+    out_dir: str, spec: BloodshotTakeSpec, camera_json: Option<str>,
+) -> BloodshotTakeWritten needs { std.sys.Fs } fails { BloodshotManifestError } {
+    // Validate target directory and create it upfront.
+    if std.text.trim(out_dir).is_empty() {
+        fail manifest_err("out_dir", "output directory must be non-empty")
+    }
+    try { std.sys.Fs.make_dir_all(out_dir)? } catch {
+        std.sys.IoError { .. } => fail manifest_err("out_dir", "could not create output directory: $out_dir"),
+    }
+
+    // Write camera.json when supplied and record its SHA-256 on the take's camera reference.
+    let effective = spec.clone()
+    let camera_path_opt: Option<str> = .None
+    let camera_sha_opt: Option<str> = .None
+    if camera_json is .Some(cam_text) {
+        let cam_rel = match effective.camera {
+            .Some(cam) => cam.path.clone(),
+            .None => "camera.json",
+        }
+        if !is_safe_posix_rel(cam_rel) {
+            fail manifest_err("camera.path", "expected a safe relative POSIX path")
+        }
+        let cam_sha = sha256_hex_lower(std.bytes.of_str(cam_text))
+        let cam_full = std.path.join(out_dir, cam_rel)
+        write_atomic_with_parent(cam_full, cam_text, "camera")?
+        effective.camera = .Some(BloodshotCameraRef {
+            path: cam_rel,
+            sha256: .Some(cam_sha.clone()),
+        })
+        camera_path_opt = .Some(cam_full)
+        camera_sha_opt = .Some(cam_sha)
+    }
+
+    // Serialize, validate, and publish take.json atomically.
+    let take_text = build_bloodshot_take_json(effective)?
+    let take_full = std.path.join(out_dir, "take.json")
+    write_atomic_with_parent(take_full, take_text, "take")?
+    BloodshotTakeWritten {
+        out_dir: out_dir.clone(),
+        take_json_path: take_full,
+        camera_json_path: camera_path_opt,
+        camera_sha256: camera_sha_opt,
+    }
+}

@@ -2,7 +2,7 @@
 namespace dolly_app
 
 /// APP_VERSION is the version label displayed beneath the sidebar wordmark.
-pub const APP_VERSION: str = "v0.9.28-beta"
+pub const APP_VERSION: str = "v0.9.29-beta"
 
 /// SceneTab chooses between Objects & Lights, Stage & Rig, and Collab on the Scene page.
 @derive(Copy, Eq)
@@ -234,12 +234,16 @@ pub enum DollyMsg {
     ExportToggleUsd,
     /// ExportToggleAe toggles After Effects camera export (.jsx).
     ExportToggleAe,
+    /// ExportToggleBloodshot toggles Bloodshot bm.camera/1 export (.json).
+    ExportToggleBloodshot,
     /// ExportCameraUsd queues writing a `.usda` camera export via dolly_camera.
     ExportCameraUsd,
     /// ExportCameraAe queues writing a `.jsx` After Effects camera script via dolly_camera.
     ExportCameraAe,
     /// ExportCameraTrack queues writing a `.camera-track.json` track via dolly_camera.
     ExportCameraTrack,
+    /// ExportCameraBloodshot queues writing a `.bloodshot.camera.json` bm.camera/1 file via dolly_camera.
+    ExportCameraBloodshot,
     /// ExportStageUsd queues writing a stage `.usda` scene via OsStageExportFs.
     ExportStageUsd,
     /// ExportPackShot triggers packaging the active shot bundle.

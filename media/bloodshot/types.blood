@@ -1,0 +1,265 @@
+namespace dolly_media.bloodshot
+
+/// BLOODSHOT_TAKE_SCHEMA is the versioned identifier for shooting take manifests.
+pub const BLOODSHOT_TAKE_SCHEMA: str = "plate.take/1"
+
+/// BLOODSHOT_CAMERA_SCHEMA is the versioned identifier for Bloodshot camera JSON files.
+pub const BLOODSHOT_CAMERA_SCHEMA: str = "bm.camera/1"
+
+/// BLOODSHOT_CAMERA_CONVENTION names the camera matrix coordinate and unit convention.
+pub const BLOODSHOT_CAMERA_CONVENTION: str = "blender-z-up-meters"
+
+/// BLOODSHOT_AUDIO_SAMPLE_RATE is the required audio stem sample rate in Hz.
+pub const BLOODSHOT_AUDIO_SAMPLE_RATE: i64 = 48_000
+
+/// BLOODSHOT_MIN_SIZE is the minimum even frame width or height in pixels.
+pub const BLOODSHOT_MIN_SIZE: i64 = 16
+
+/// BLOODSHOT_MAX_SIZE is the maximum even frame width or height in pixels.
+pub const BLOODSHOT_MAX_SIZE: i64 = 7_680
+
+/// BLOODSHOT_MAX_FRAMES is the maximum frame count in one take.
+pub const BLOODSHOT_MAX_FRAMES: i64 = 100_000
+
+/// BLOODSHOT_MAX_EVENTS is the maximum number of events in one take.
+pub const BLOODSHOT_MAX_EVENTS: u64 = 10_000
+
+/// BLOODSHOT_MAX_STEMS is the maximum number of audio stems in one take.
+pub const BLOODSHOT_MAX_STEMS: u64 = 64
+
+/// BLOODSHOT_FRAME_LIMIT bounds absolute source frame indices.
+pub const BLOODSHOT_FRAME_LIMIT: i64 = 1_000_000_000
+
+/// BLOODSHOT_MAX_RATE_DEN bounds the denominator of a frame rate rational.
+pub const BLOODSHOT_MAX_RATE_DEN: i64 = 1_000_000
+
+/// BloodshotManifestError reports an invalid take manifest field or write error.
+@derive(Eq)
+pub struct BloodshotManifestError {
+    /// field names the failing manifest path or operation.
+    pub field: str,
+    /// message describes why validation or writing failed.
+    pub message: str,
+}
+
+/// manifest_err constructs a BloodshotManifestError.
+priv fn manifest_err(field: str, message: str) -> BloodshotManifestError {
+    BloodshotManifestError { field: field.clone(), message: message.clone() }
+}
+
+/// BloodshotPassRole classifies a pass for Bloodshot's compositing graph.
+@derive(Copy, Eq)
+pub enum BloodshotPassRole {
+    /// Plate is the background plate or world pass.
+    Plate,
+    /// ShadowMult is the shadow multiplier pass.
+    ShadowMult,
+    /// IndirectAdd is the additive indirect or emission pass.
+    IndirectAdd,
+    /// Matte is the alpha or holdout matte pass.
+    Matte,
+    /// Beauty is an unspecified-transfer beauty pass.
+    Beauty,
+    /// BeautyLinear is a linear-light beauty pass.
+    BeautyLinear,
+    /// BeautySrgb is a display-encoded sRGB beauty pass.
+    BeautySrgb,
+}
+
+/// as_str returns the serialized role name accepted by plate.take/1.
+pub fn BloodshotPassRole.as_str(role: BloodshotPassRole) -> str {
+    match role {
+        .Plate => "plate",
+        .ShadowMult => "shadow_mult",
+        .IndirectAdd => "indirect_add",
+        .Matte => "matte",
+        .Beauty => "beauty",
+        .BeautyLinear => "beauty_linear",
+        .BeautySrgb => "beauty_srgb",
+    }
+}
+
+/// dedup_key returns the role and variant key used to reject duplicate roles.
+pub fn BloodshotPassRole.dedup_key(role: BloodshotPassRole) -> str {
+    match role {
+        .Plate => "plate|any",
+        .ShadowMult => "shadow|any",
+        .IndirectAdd => "indirect|any",
+        .Matte => "matte|any",
+        .Beauty => "beauty|any",
+        .BeautyLinear => "beauty|linear",
+        .BeautySrgb => "beauty|srgb",
+    }
+}
+
+/// BloodshotMovieClock selects how a movie pass addresses frames.
+@derive(Copy, Eq)
+pub enum BloodshotMovieClock {
+    /// Pictures addresses zero-based decoded frame indices.
+    Pictures,
+    /// Time addresses frames by presentation timestamp.
+    Time,
+}
+
+/// as_str returns the serialized movie clock string.
+pub fn BloodshotMovieClock.as_str(clock: BloodshotMovieClock) -> str {
+    match clock {
+        .Pictures => "pictures",
+        .Time => "time",
+    }
+}
+
+/// BloodshotPassForm holds exactly one media form for a take pass.
+@derive(Eq)
+pub enum BloodshotPassForm {
+    /// Sequence references a numbered EXR image sequence pattern.
+    Sequence {
+        /// pattern is a POSIX relative path containing one # run or %d/%0Nd specifier.
+        pattern: str,
+        /// count is the number of frames in the sequence.
+        count: i64,
+        /// first_index is the frame number matching picture 0.
+        first_index: i64,
+        /// layer optionally selects a multipart EXR layer name.
+        layer: Option<str> = .None,
+        /// manifest optionally points to a v1 EXR sequence manifest.json.
+        manifest: Option<str> = .None,
+        /// sha256 optionally declares the digest of the manifest or first frame.
+        sha256: Option<str> = .None,
+    },
+    /// Movie references a single movie or still file.
+    Movie {
+        /// path is a POSIX relative path to the movie file.
+        path: str,
+        /// clock selects pictures or time indexing.
+        clock: BloodshotMovieClock = .Pictures,
+        /// sha256 optionally declares the file's lowercase hex digest.
+        sha256: Option<str> = .None,
+    },
+    /// Files references an explicit list of relative frame paths.
+    Files {
+        /// paths holds at least frame_count POSIX relative paths starting at frame_origin.
+        paths: Vec<str>,
+    },
+}
+
+/// BloodshotPass describes one named entry in the take's passes map.
+@derive(Eq)
+pub struct BloodshotPass {
+    /// id is the stable identifier key in the passes object.
+    pub id: str,
+    /// role optionally declares the pass's compositing role.
+    pub role: Option<BloodshotPassRole> = .None,
+    /// form supplies exactly one of sequence, movie, or files.
+    pub form: BloodshotPassForm,
+}
+
+/// BloodshotCameraRef references an accompanying bm.camera/1 JSON file.
+@derive(Eq)
+pub struct BloodshotCameraRef {
+    /// path is the POSIX relative path to camera.json.
+    pub path: str,
+    /// schema identifies the camera JSON schema (bm.camera/1).
+    pub schema: str = BLOODSHOT_CAMERA_SCHEMA,
+    /// convention names the coordinate convention (blender-z-up-meters).
+    pub convention: str = BLOODSHOT_CAMERA_CONVENTION,
+    /// sha256 optionally declares the lowercase SHA-256 hex digest of the camera file.
+    pub sha256: Option<str> = .None,
+}
+
+/// BloodshotAudioStem describes one 48 kHz audio stem in the take manifest.
+@derive(Eq)
+pub struct BloodshotAudioStem {
+    /// id is the unique stem identifier (<= 122 characters after prefixing).
+    pub id: str,
+    /// role optionally names the stem role (for example dialogue or sfx).
+    pub role: Option<str> = .None,
+    /// path is the POSIX relative path to the audio file.
+    pub path: str,
+    /// sample_rate must be 48000.
+    pub sample_rate: i64 = BLOODSHOT_AUDIO_SAMPLE_RATE,
+    /// channels must be 1 (mono) or 2 (stereo).
+    pub channels: i64 = 2,
+    /// codec optionally names the audio codec.
+    pub codec: Option<str> = .None,
+    /// samples optionally records the total sample count.
+    pub samples: Option<i64> = .None,
+    /// start_offset_samples optionally records the sample offset into the take.
+    pub start_offset_samples: Option<i64> = .None,
+    /// sha256 optionally declares the lowercase SHA-256 hex digest of the stem file.
+    pub sha256: Option<str> = .None,
+}
+
+/// BloodshotEvent describes one normalized source-frame event in the take manifest.
+@derive(Eq)
+pub struct BloodshotEvent {
+    /// id is the unique stable event identifier.
+    pub id: str,
+    /// kind names the event category.
+    pub kind: str,
+    /// source_frame must lie in [first_frame, first_frame + frame_count).
+    pub source_frame: i64,
+    /// tags holds optional unique string tags.
+    pub tags: Vec<str> = [],
+    /// world_pos_m optionally records the event position in meters.
+    pub world_pos_m: Option<[f64; 3]> = .None,
+}
+
+/// BloodshotTakeSpec defines all inputs needed to validate and emit plate.take/1 JSON.
+@derive(Eq)
+pub struct BloodshotTakeSpec {
+    /// width is the even frame width in pixels (16..7680).
+    pub width: i64,
+    /// height is the even frame height in pixels (16..7680).
+    pub height: i64,
+    /// rate_num is the positive frame rate numerator.
+    pub rate_num: i64,
+    /// rate_den is the positive frame rate denominator (1..1000000).
+    pub rate_den: i64 = 1,
+    /// first_frame is both available[0] and frame_origin.
+    pub first_frame: i64 = 0,
+    /// frame_count is the number of available pictures (1..100000).
+    pub frame_count: i64,
+    /// passes holds the nonempty list of pass definitions.
+    pub passes: Vec<BloodshotPass>,
+    /// camera optionally references a bm.camera/1 JSON file.
+    pub camera: Option<BloodshotCameraRef> = .None,
+    /// audio holds optional 48 kHz audio stems.
+    pub audio: Vec<BloodshotAudioStem> = [],
+    /// events holds optional source-frame event markers.
+    pub events: Vec<BloodshotEvent> = [],
+}
+
+/// ExrSequenceManifestSpec defines inputs for a v1 EXR sequence manifest.json.
+@derive(Eq)
+pub struct ExrSequenceManifestSpec {
+    /// pattern is the relative POSIX EXR frame pattern.
+    pub pattern: str,
+    /// first_index is the frame number of picture 0.
+    pub first_index: i64,
+    /// frame_count is the number of frames in the sequence.
+    pub frame_count: i64,
+    /// width is the even image width in pixels.
+    pub width: i64,
+    /// height is the even image height in pixels.
+    pub height: i64,
+    /// rate_num is the positive frame rate numerator.
+    pub rate_num: i64,
+    /// rate_den is the positive frame rate denominator.
+    pub rate_den: i64 = 1,
+    /// sha256_entries holds optional (relative_filename, sha256_hex) pairs.
+    pub sha256_entries: Vec<(str, str)> = [],
+}
+
+/// BloodshotTakeWritten records the files written by write_bloodshot_take.
+@derive(Eq)
+pub struct BloodshotTakeWritten {
+    /// out_dir is the directory holding the written take.
+    pub out_dir: str,
+    /// take_json_path is the full path to the written take.json.
+    pub take_json_path: str,
+    /// camera_json_path is the full path to camera.json when written.
+    pub camera_json_path: Option<str> = .None,
+    /// camera_sha256 is the lowercase hex digest of camera.json when written.
+    pub camera_sha256: Option<str> = .None,
+}

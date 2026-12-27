@@ -96,3 +96,12 @@ test "recording and blender export lifecycle transitions reject duplicates" {
     assert page.dispatch(.StartBlenderExport) == .None
     assert page.dispatch(.CancelBlenderExport) == .CancelBlenderExport && !page.is_blender_exporting()
 }
+
+test "bloodshot camera toggle defaults off and updates cleanly" {
+    let page = ExportPage.new()
+    assert !page.bloodshot_camera
+    assert page.dispatch(.SetBloodshotCamera(true)) == .None
+    assert page.bloodshot_camera
+    assert page.dispatch(.SetBloodshotCamera(false)) == .None
+    assert !page.bloodshot_camera
+}

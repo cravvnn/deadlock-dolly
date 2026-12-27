@@ -1,0 +1,85 @@
+namespace dolly_camera
+
+/// json_number_at extracts a finite f64 from a JSON number value.
+priv fn json_number_at(v: std.json.Value) -> Option<f64> {
+    match v {
+        .Number { value } => (try std.num.parse_f64(value.text)).ok(),
+        _ => .None,
+    }
+}
+
+/// approx compares two floating point numbers within eps.
+priv fn approx(a: f64, b: f64, eps: f64) -> bool { (a - b).abs() <= eps }
+
+test "bloodshot_camera_export writes valid bm.camera/1 JSON with meter translation" {
+    let take = reference_take()
+    let opts = reference_options()
+    let made = bloodshot_camera_export(take, opts, reference_focus())?
+    assert made.warnings == ["Left out.", "Note."]
+
+    let doc = std.json.Value.parse(made.text)?
+    assert doc.get_view("schema") is .Some(.Str { value }) && value == BLOODSHOT_CAMERA_SCHEMA
+    assert doc.get_view("version") is .Some(v) && v.as_u64() == .Some(1)
+    assert doc.get_view("convention") is .Some(.Str { value }) && value == BLOODSHOT_CAMERA_CONVENTION
+    assert doc.get_view("from") is .Some(v) && v.as_u64() == .Some(0)
+    assert doc.get_view("to") is .Some(v) && v.as_u64() == .Some(3)
+    assert doc.get_view("sensor_width_mm") is .Some(v) && approx(json_number_at(v) ?? 0.0, 36.0, 1e-6)
+    assert doc.get_view("fps") is .Some(v) && approx(json_number_at(v) ?? 0.0, 2.0, 1e-6)
+
+    // Verify frame 0 is origin-relative zero and frame 1 shifts +2 inches = 0.0508 meters along +X.
+    let .Some(.List { items: frames }) = doc.get_view("frames") else { assert false; return }
+    assert frames.len() == 3
+    let f0 = frames[0]
+    assert f0.get_view("frame") is .Some(v) && v.as_u64() == .Some(0)
+    assert f0.get_view("valid") is .Some(v) && v.as_bool() == .Some(true)
+    assert f0.get_view("fov_deg") is .Some(v) && approx(json_number_at(v) ?? 0.0, 90.0, 1e-6)
+    assert f0.get_view("focal_mm") is .Some(v) && approx(json_number_at(v) ?? 0.0, 18.0, 1e-6)
+
+    // Frame 0 at yaw=0 has right=(0,-1,0), up=(0,0,1), forward=(1,0,0), so -f=(-1,0,0).
+    let .Some(.List { items: m0 }) = f0.get_view("camera_to_world") else { assert false; return }
+    assert m0.len() == 4
+    let .List { items: r0 } = m0[0] else { assert false; return }
+    let .List { items: r1 } = m0[1] else { assert false; return }
+    let .List { items: r2 } = m0[2] else { assert false; return }
+    let .List { items: r3 } = m0[3] else { assert false; return }
+    assert approx(json_number_at(r0[0]) ?? 99.0, 0.0, 1e-6)
+    assert approx(json_number_at(r0[1]) ?? 99.0, 0.0, 1e-6)
+    assert approx(json_number_at(r0[2]) ?? 99.0, -1.0, 1e-6)
+    assert approx(json_number_at(r0[3]) ?? 99.0, 0.0, 1e-6)
+    assert approx(json_number_at(r1[0]) ?? 99.0, -1.0, 1e-6)
+    assert approx(json_number_at(r2[1]) ?? 99.0, 1.0, 1e-6)
+    assert approx(json_number_at(r3[3]) ?? 99.0, 1.0, 1e-6)
+
+    let .Some(.List { items: m1 }) = frames[1].get_view("camera_to_world") else { assert false; return }
+    let .List { items: m1_r0 } = m1[0] else { assert false; return }
+    assert approx(json_number_at(m1_r0[3]) ?? 0.0, 2.0 * METERS_PER_INCH, 1e-9)
+}
+
+test "bloodshot_camera_export prefers exact renderer axes when present" {
+    let take = reference_take()
+    let custom = ViewAxes {
+        right: Vec3 { x: 1.0, y: 0.0, z: 0.0 },
+        up: Vec3 { x: 0.0, y: 1.0, z: 0.0 },
+        forward: Vec3 { x: 0.0, y: 0.0, z: -1.0 },
+    }
+    take.frames[0].axes = .Some(custom)
+    let made = bloodshot_camera_export(take, reference_options())?
+    let doc = std.json.Value.parse(made.text)?
+    let .Some(.List { items: frames }) = doc.get_view("frames") else { assert false; return }
+    let .Some(.List { items: m0 }) = frames[0].get_view("camera_to_world") else { assert false; return }
+    let .List { items: r0 } = m0[0] else { assert false; return }
+    let .List { items: r1 } = m0[1] else { assert false; return }
+    let .List { items: r2 } = m0[2] else { assert false; return }
+    assert approx(json_number_at(r0[0]) ?? 0.0, 1.0, 1e-6)
+    assert approx(json_number_at(r1[1]) ?? 0.0, 1.0, 1e-6)
+    assert approx(json_number_at(r2[2]) ?? 0.0, 1.0, 1e-6)
+}
+
+test "bloodshot_camera_export rejects invalid fov and empty takes" {
+    let empty = CameraTake { frames: [], ..reference_take() }
+    assert (try bloodshot_camera_export(empty, reference_options())).is_err()
+    let bad_fov = reference_take()
+    bad_fov.frames[0].fov = 180.0
+    assert (try bloodshot_camera_export(bad_fov, reference_options())).is_err()
+    assert (try bloodshot_camera_export(reference_take(), ExportOptions { fps: 0.0, ..reference_options() })).is_err()
+}

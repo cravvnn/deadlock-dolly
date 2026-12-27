@@ -9,6 +9,8 @@ pub enum ExportFormat {
     Ae,
     /// Track writes a Dolly camera track JSON file (.json).
     Track,
+    /// Bloodshot writes a bm.camera/1 JSON file.
+    Bloodshot,
 }
 
 /// ExportRequest configures a camera export run.
@@ -45,7 +47,8 @@ pub fn parse_export_format(raw: str) -> ExportFormat fails { ShotError } {
         "usd" | "usda" => .Usd,
         "ae" | "jsx" | "after-effects" => .Ae,
         "track" | "json" | "camera-track" => .Track,
-        other => fail shot_err("Unknown export format '$other' (expected usd, ae, or track)."),
+        "bloodshot" | "bm.camera" | "bm" => .Bloodshot,
+        other => fail shot_err("Unknown export format '$other' (expected usd, ae, track, or bloodshot)."),
     }
 }
 
@@ -206,6 +209,12 @@ priv fn render_export(
                 dolly_camera.CameraError { message } => fail shot_err(message.clone()),
             }
             ExportOutcome { text, warnings: take.warnings.clone() }
+        },
+        .Bloodshot => {
+            let exported = try { dolly_camera.bloodshot_camera_export(take, options, dof)? } catch {
+                dolly_camera.CameraError { message } => fail shot_err(message.clone()),
+            }
+            ExportOutcome { text: exported.text, warnings: exported.warnings }
         },
     }
 }

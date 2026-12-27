@@ -1,0 +1,349 @@
+namespace dolly
+
+/// BloodshotExportRequest configures `dolly export-bloodshot`.
+@derive(Eq)
+pub struct BloodshotExportRequest {
+    /// input is the path to a Dolly shot, camera track, or bundle JSON file.
+    pub input: str,
+    /// out_dir is the destination folder for camera.json, take.json, and optional edit.json.
+    pub out_dir: str,
+    /// fps is the export frame rate.
+    pub fps: f64 = 60.0,
+    /// width is the even frame width in pixels.
+    pub width: i64 = 1920,
+    /// height is the even frame height in pixels.
+    pub height: i64 = 1080,
+    /// movie is an optional local or relative movie file path.
+    pub movie: str = "",
+    /// frames_dir is an optional EXR frames directory or frame pattern.
+    pub frames_dir: str = "",
+    /// audio is an optional 48 kHz WAV stem path.
+    pub audio: str = "",
+    /// engine selects Bloodshot compositing engine (linear or metal).
+    pub engine: str = "linear",
+    /// init_project invokes `bloodshot project import-take` when true.
+    pub init_project: bool = false,
+    /// bloodshot_bin optionally overrides the bloodshot executable path.
+    pub bloodshot_bin: str = "",
+    /// as_json formats output as JSON when true.
+    pub as_json: bool = false,
+}
+
+/// BloodshotExportSummary holds the result of `dolly export-bloodshot`.
+@derive(Eq)
+pub struct BloodshotExportSummary {
+    /// ok is true when requested outputs were written successfully.
+    pub ok: bool,
+    /// out_dir is the output directory path.
+    pub out_dir: str,
+    /// camera_json is the written bm.camera/1 path.
+    pub camera_json: str,
+    /// take_json is the written plate.take/1 path, or empty when no pass was provided.
+    pub take_json: str = "",
+    /// edit_json is the written Bloodshot edit.json path when --init-project ran.
+    pub edit_json: str = "",
+    /// frames is the exported frame count.
+    pub frames: i64 = 0,
+    /// note explains missing pass inputs or optional CLI skips.
+    pub note: str = "",
+    /// imported reports whether `bloodshot project import-take` succeeded.
+    pub imported: bool = false,
+}
+
+/// find_bloodshot_in_env locates bloodshot via explicit path, BLOODSHOT_BIN, HOME/.local/bin, or PATH.
+pub fn find_bloodshot_in_env(env: [(str, str)], explicit: str = "") -> Option<str> needs { std.sys.Fs } {
+    // Check explicit path and BLOODSHOT_BIN override first.
+    let exe = if std.os.target_os() == 2u8 { "bloodshot.exe" } else { "bloodshot" }
+    let sep = if std.os.target_os() == 2u8 { ";" } else { ":" }
+    if !explicit.is_empty() && is_regular_path(explicit) { return .Some(explicit.clone()) }
+    for pair in env {
+        if pair.0 == "BLOODSHOT_BIN" && !pair.1.is_empty() && is_regular_path(pair.1) {
+            return .Some(pair.1.clone())
+        }
+    }
+
+    // Check the per-user install location and then scan PATH entries.
+    let home = env_home(env)
+    if !home.is_empty() {
+        let local = std.path.join(std.path.join(home, ".local/bin"), exe)
+        if is_regular_path(local) { return .Some(local) }
+    }
+    for pair in env {
+        if pair.0 == "PATH" {
+            for dir in std.text.split(pair.1, sep) {
+                let trimmed = std.text.trim(dir)
+                if trimmed.is_empty() { continue }
+                let candidate = std.path.join(trimmed, exe)
+                if is_regular_path(candidate) { return .Some(candidate) }
+            }
+        }
+    }
+    .None
+}
+
+/// is_regular_path reports whether path exists and is a regular file.
+priv fn is_regular_path(path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(st) = try std.sys.Fs.stat(path) else { return false }
+    st.kind == .File
+}
+
+/// fps_to_rational converts a positive floating-point fps into (num, den) for plate.take/1.
+priv fn fps_to_rational(fps: f64) -> (i64, i64) fails { ShotError } {
+    // Check range and map common NTSC fractional rates to exact rationals.
+    if !fps.is_finite() || fps < 1.0 || fps > 240.0 {
+        fail shot_err("FPS must be between 1 and 240 for Bloodshot takes (got $fps).")
+    }
+    if (fps - 23.976).abs() < 0.005 { return (24000, 1001) }
+    if (fps - 29.97).abs() < 0.005 { return (30000, 1001) }
+    if (fps - 59.94).abs() < 0.005 { return (60000, 1001) }
+    if (fps - 119.88).abs() < 0.005 { return (120000, 1001) }
+
+    // Use an exact integer when close, otherwise scale by 1000.
+    let rounded = fps.round_ties_even()
+    if (fps - rounded).abs() < 1e-6 { return (rounded.to_i64(), 1) }
+    ((fps * 1000.0).round_ties_even().to_i64(), 1000)
+}
+
+/// copy_or_ref_file copies an existing local file into out_dir/subdir and returns (rel_posix, sha256).
+priv fn copy_or_ref_file(
+    raw_path: str, out_dir: str, subdir: str,
+) -> (str, Option<str>) needs { std.sys.Fs } fails { ShotError } {
+    // Copy existing files into the take folder and return their SHA-256 digest.
+    let trimmed = std.text.trim(raw_path)
+    if is_regular_path(trimmed) {
+        let base = std.path.file_name(trimmed) ?? trimmed.clone()
+        let rel = if subdir.is_empty() { base.clone() } else { "$subdir/$base" }
+        let dest = std.path.join(out_dir, rel)
+        let bytes = try { std.sys.Fs.read(trimmed)? } catch {
+            std.sys.IoError { .. } => fail shot_err("Could not read media file: $trimmed"),
+        }
+        let sha = dolly_media.bloodshot.sha256_hex_lower(bytes)
+        if trimmed != dest {
+            if (try std.path.parent_in(std.path.host_flavor(), dest)) is .Ok(parent) {
+                if !parent.is_empty() && parent != "." {
+                    try { std.sys.Fs.make_dir_all(parent)? } catch {
+                        std.sys.IoError { .. } => fail shot_err("Could not create directory: $parent"),
+                    }
+                }
+            }
+            try { std.sys.Fs.write_atomic(dest, bytes)? } catch {
+                std.sys.IoError { .. } => fail shot_err("Could not copy media file to: $dest"),
+            }
+        }
+        return (rel, .Some(sha))
+    }
+    let norm = trimmed.replace("\\", "/")
+    if !dolly_media.bloodshot.is_safe_posix_rel(norm) {
+        fail shot_err("Media path must be an existing file or safe relative POSIX path: $raw_path")
+    }
+    (norm, .None)
+}
+
+/// resolve_frames_pattern normalizes --frames-dir into a safe POSIX EXR frame pattern.
+priv fn resolve_frames_pattern(raw: str) -> str fails { ShotError } {
+    // Preserve explicit patterns after validation.
+    let trimmed = std.text.trim(raw).replace("\\", "/")
+    if trimmed.is_empty() { fail shot_err("Frames pattern must be non-empty.") }
+    if trimmed.contains("#") || trimmed.contains("%") {
+        if !dolly_media.bloodshot.is_valid_exr_pattern(trimmed) {
+            fail shot_err("Invalid EXR frame pattern: $raw")
+        }
+        return trimmed
+    }
+
+    // Append default 4-digit EXR naming to directory paths.
+    let clean = if trimmed.ends_with("/") { trimmed[0..trimmed.len() - 1].clone() } else { trimmed }
+    let rel = if dolly_media.bloodshot.is_safe_posix_rel(clean) {
+        clean
+    } else {
+        std.path.file_name(clean) ?? clean
+    }
+    "$rel/frame_%04d.exr"
+}
+
+/// load_camera_for_bloodshot loads input bytes and exports bm.camera/1 JSON text and frame count.
+priv fn load_camera_for_bloodshot(request: BloodshotExportRequest) -> (str, i64) needs { std.sys.Fs } fails { ShotError } {
+    // Validate and read the camera input file.
+    let stat = try { std.sys.Fs.stat(request.input)? } catch {
+        std.sys.IoError { .. } => fail shot_err("Could not stat camera input: ${request.input}"),
+    }
+    if stat.kind != .File { fail shot_err("Camera input is not a file: ${request.input}") }
+    if stat.len > dolly_camera.MAX_BUNDLE_BYTES { fail shot_err("Camera input exceeds size limit: ${request.input}") }
+    let bytes = try { std.sys.Fs.read(request.input)? } catch {
+        std.sys.IoError { .. } => fail shot_err("Could not read camera input: ${request.input}"),
+    }
+
+    // Sample the take and serialize it as bm.camera/1 JSON.
+    let (take, default_name) = load_take_bytes(request.input, bytes, request.fps)?
+    let frame_count = take.frames.len().to_i64()
+    let name = if !default_name.is_empty() { default_name } else { file_stem_of(request.input) }
+    let opts = dolly_camera.ExportOptions {
+        name, fps: request.fps, width: .Some(request.width), height: .Some(request.height),
+    }
+    let exported = try { dolly_camera.bloodshot_camera_export(take, opts, dolly_camera.DepthOfField {})? } catch {
+        dolly_camera.CameraError { message } => fail shot_err(message.clone()),
+    }
+    (exported.text, frame_count)
+}
+
+/// export_bloodshot_fs writes camera.json and, when a pass is supplied, take.json.
+pub fn export_bloodshot_fs(request: BloodshotExportRequest) -> BloodshotExportSummary needs { std.sys.Fs } fails { ShotError } {
+    // Validate engine and output directory before writing files.
+    if request.engine != "linear" && request.engine != "metal" {
+        fail shot_err("Unknown Bloodshot engine '${request.engine}' (expected linear or metal).")
+    }
+    if std.text.trim(request.out_dir).is_empty() {
+        fail shot_err("Output directory (-o) is required.")
+    }
+
+    // Export bm.camera/1 JSON and ensure output directory exists.
+    let (camera_text, frame_count) = load_camera_for_bloodshot(request)?
+    try { std.sys.Fs.make_dir_all(request.out_dir)? } catch {
+        std.sys.IoError { .. } => fail shot_err("Could not create output directory: ${request.out_dir}"),
+    }
+    let cam_path = std.path.join(request.out_dir, "camera.json")
+
+    // When neither --movie nor --frames-dir is supplied, write camera.json only and explain why.
+    if std.text.trim(request.movie).is_empty() && std.text.trim(request.frames_dir).is_empty() {
+        try { std.sys.Fs.write_atomic(cam_path, std.bytes.of_str(camera_text))? } catch {
+            std.sys.IoError { .. } => fail shot_err("Could not write camera.json: $cam_path"),
+        }
+        return BloodshotExportSummary {
+            ok: true,
+            out_dir: request.out_dir.clone(),
+            camera_json: cam_path,
+            frames: frame_count,
+            note: "A plate (--frames-dir) or movie (--movie) pass is needed to emit take.json.",
+        }
+    }
+
+    // Build passes and optional audio stems for plate.take/1.
+    let passes: Vec<dolly_media.bloodshot.BloodshotPass> = []
+    if !std.text.trim(request.frames_dir).is_empty() {
+        let pattern = resolve_frames_pattern(request.frames_dir)?
+        passes.push(dolly_media.bloodshot.BloodshotPass {
+            id: "plate",
+            role: dolly_media.bloodshot.map_dolly_pass_role("plate"),
+            form: .Sequence { pattern, count: frame_count, first_index: 0 },
+        })
+    }
+    if !std.text.trim(request.movie).is_empty() {
+        let (movie_rel, movie_sha) = copy_or_ref_file(request.movie, request.out_dir, "")?
+        passes.push(dolly_media.bloodshot.BloodshotPass {
+            id: "beauty",
+            role: dolly_media.bloodshot.map_dolly_pass_role("beauty_srgb"),
+            form: .Movie { path: movie_rel, clock: .Pictures, sha256: movie_sha },
+        })
+    }
+    let audio: Vec<dolly_media.bloodshot.BloodshotAudioStem> = []
+    if !std.text.trim(request.audio).is_empty() {
+        let (audio_rel, audio_sha) = copy_or_ref_file(request.audio, request.out_dir, "audio")?
+        audio.push(dolly_media.bloodshot.BloodshotAudioStem {
+            id: "sfx",
+            role: .Some("sfx"),
+            path: audio_rel,
+            sample_rate: dolly_media.bloodshot.BLOODSHOT_AUDIO_SAMPLE_RATE,
+            channels: 2,
+            codec: .Some("pcm_s16le"),
+            sha256: audio_sha,
+        })
+    }
+
+    // Validate and publish camera.json and take.json atomically.
+    let (rate_num, rate_den) = fps_to_rational(request.fps)?
+    let spec = dolly_media.bloodshot.BloodshotTakeSpec {
+        width: request.width,
+        height: request.height,
+        rate_num,
+        rate_den,
+        first_frame: 0,
+        frame_count,
+        passes,
+        camera: .Some(dolly_media.bloodshot.BloodshotCameraRef { path: "camera.json" }),
+        audio,
+    }
+    let written = try { dolly_media.bloodshot.write_bloodshot_take(request.out_dir, spec, .Some(camera_text))? } catch {
+        dolly_media.bloodshot.BloodshotManifestError { field, message } => fail shot_err("$field: $message"),
+    }
+    BloodshotExportSummary {
+        ok: true,
+        out_dir: written.out_dir,
+        camera_json: written.camera_json_path ?? cam_path,
+        take_json: written.take_json_path,
+        frames: frame_count,
+    }
+}
+
+/// export_bloodshot_host writes the take and optionally initializes edit.json via the bloodshot CLI.
+pub fn export_bloodshot_host(
+    request: BloodshotExportRequest, env: [(str, str)],
+) -> BloodshotExportSummary needs { std.sys.Fs, std.sys.Process } fails { ShotError } {
+    // Export camera.json and take.json before deciding whether to invoke bloodshot.
+    let summary = export_bloodshot_fs(request)?
+    if !request.init_project || summary.take_json.is_empty() { return summary }
+    let .Some(bin) = find_bloodshot_in_env(env, request.bloodshot_bin) else {
+        summary.note = "bloodshot CLI not found; skipped edit.json initialization."
+        return summary
+    }
+
+    // Invoke `bloodshot project import-take` to initialize edit.json.
+    let edit_path = std.path.join(request.out_dir, "edit.json")
+    let outcome = dolly_host.media.import_take_with_bloodshot(bin, summary.take_json, edit_path, request.engine, true)
+    if !outcome.ok {
+        fail shot_err("bloodshot project import-take failed (exit ${outcome.exit_code}): ${outcome.stderr}")
+    }
+    summary.edit_json = edit_path
+    summary.imported = true
+    summary
+}
+
+/// format_bloodshot_summary formats a BloodshotExportSummary as text or JSON.
+pub fn format_bloodshot_summary(summary: BloodshotExportSummary, as_json: bool) -> str {
+    // Encode structured JSON when requested.
+    if as_json {
+        let obj = std.json.object()
+        obj.push("ok", std.json.Value.Bool { value: summary.ok })
+        obj.push("out_dir", std.json.Value.Str { value: summary.out_dir.clone() })
+        obj.push("camera_json", std.json.Value.Str { value: summary.camera_json.clone() })
+        if !summary.take_json.is_empty() { obj.push("take_json", std.json.Value.Str { value: summary.take_json.clone() }) }
+        if !summary.edit_json.is_empty() { obj.push("edit_json", std.json.Value.Str { value: summary.edit_json.clone() }) }
+        obj.push("frames", std.json.Value.from_i64(summary.frames))
+        obj.push("imported", std.json.Value.Bool { value: summary.imported })
+        if !summary.note.is_empty() { obj.push("note", std.json.Value.Str { value: summary.note.clone() }) }
+        return "${std.json.encode(obj.finish())}\n"
+    }
+
+    // Otherwise format readable key-value lines.
+    let lines: Vec<str> = [
+        "out_dir: ${summary.out_dir}",
+        "camera_json: ${summary.camera_json}",
+        "frames: ${summary.frames}",
+    ]
+    if !summary.take_json.is_empty() { lines.push("take_json: ${summary.take_json}") }
+    if !summary.edit_json.is_empty() { lines.push("edit_json: ${summary.edit_json}") }
+    if !summary.note.is_empty() { lines.push("note: ${summary.note}") }
+    "${std.text.join(lines, "\n")}\n"
+}
+
+/// bloodshot_export_request builds a BloodshotExportRequest from parsed CLI flags.
+priv fn bloodshot_export_request(context: blood_cli.Context) -> BloodshotExportRequest fails { blood_cli.ExitError } {
+    let input = take_args(context, 1)?
+    let out_dir = context.path("output")
+    if std.text.trim(out_dir).is_empty() {
+        fail blood_cli.ExitError { code: EXIT_USAGE, message: "export-bloodshot requires -o OUT_DIR" }
+    }
+    BloodshotExportRequest {
+        input,
+        out_dir,
+        fps: context.float64("fps"),
+        width: context.int64("width"),
+        height: context.int64("height"),
+        movie: context.string("movie"),
+        frames_dir: context.string("frames-dir"),
+        audio: context.string("audio"),
+        engine: context.string("engine"),
+        init_project: context.bool("init-project"),
+        bloodshot_bin: context.string("bloodshot-bin"),
+        as_json: context.bool("json"),
+    }
+}

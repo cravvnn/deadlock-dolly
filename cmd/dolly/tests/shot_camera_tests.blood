@@ -85,3 +85,44 @@ test "export-camera loads camera tracks and bundles" {
         assert from_bundle.stdout.contains("deadlock-dolly-camera-track")
     }
 }
+
+test "export-camera supports bloodshot format and aliases" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/cam")?
+        std.sys.Fs.write("/cam/bridge.dolly.json", std.bytes.of_str(SHOT_JSON))?
+        for fmt in ["bloodshot", "bm.camera", "bm"] {
+            let rep = run_with_fs(["export-camera", "--format", fmt.clone(), "--fps", "2", "/cam/bridge.dolly.json"], [], NOW)
+            assert rep.code == 0
+            let doc = std.json.Value.parse(rep.stdout)?
+            assert doc.get_view("schema") is .Some(.Str { value }) && value == "bm.camera/1"
+            assert doc.get_view("convention") is .Some(.Str { value }) && value == "blender-z-up-meters"
+        }
+    }
+}
+
+test "export-bloodshot writes camera-only and full plate.take/1 folders" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/cam")?
+        std.sys.Fs.write("/cam/bridge.dolly.json", std.bytes.of_str(SHOT_JSON))?
+
+        let cam_only = run_with_fs(
+            ["export-bloodshot", "/cam/bridge.dolly.json", "-o", "/out_cam", "--fps", "2", "--json"], [], NOW,
+        )
+        assert cam_only.code == 0
+        let sum1 = std.json.Value.parse(cam_only.stdout)?
+        assert has_bool(sum1, "ok", true)
+        assert read_opt_text(sum1, "take_json").is_none()
+        assert std.sys.Fs.read_text("/out_cam/camera.json")?.contains("bm.camera/1")
+
+        std.sys.Fs.write("/cam/beauty.mov", b"fake-movie")?
+        let full = run_with_fs(
+            ["export-bloodshot", "/cam/bridge.dolly.json", "-o", "/out_full", "--fps", "2", "--movie", "/cam/beauty.mov", "--json"],
+            [], NOW,
+        )
+        assert full.code == 0
+        let sum2 = std.json.Value.parse(full.stdout)?
+        assert read_opt_text(sum2, "take_json") == .Some("/out_full/take.json")
+        let take_doc = std.json.Value.parse(std.sys.Fs.read_text("/out_full/take.json")?)?
+        assert take_doc.get_view("schema") is .Some(.Str { value }) && value == "plate.take/1"
+    }
+}

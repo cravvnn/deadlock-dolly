@@ -1,0 +1,82 @@
+namespace dolly_camera
+
+/// BLOODSHOT_CAMERA_SCHEMA is the versioned schema identifier for Bloodshot camera files.
+pub const BLOODSHOT_CAMERA_SCHEMA: str = "bm.camera/1"
+
+/// BLOODSHOT_CAMERA_CONVENTION names the coordinate and unit convention of exported camera matrices.
+pub const BLOODSHOT_CAMERA_CONVENTION: str = "blender-z-up-meters"
+
+/// METERS_PER_INCH converts Source 2 world inches into meters.
+pub const METERS_PER_INCH: f64 = 0.0254
+
+/// clean_zero turns negative zero into positive zero before JSON encoding.
+priv fn clean_zero(value: f64) -> f64 { if value == 0.0 { 0.0 } else { value } }
+
+/// f64_row encodes a slice of numbers as a JSON array.
+priv fn f64_row(values: [f64]) -> std.json.Value {
+    json_array([std.json.Value.from_f64(clean_zero(v)) for v in values])
+}
+
+/// bloodshot_matrix encodes camera_to_world as 4x4 row-major Blender matrix_world in meters.
+/// Column vectors use local +X right, +Y up, and -Z forward (view) relative to origin.
+priv fn bloodshot_matrix(axes: ViewAxes, place_in: Vec3) -> std.json.Value {
+    let (r, u, f) = (axes.right, axes.up, axes.forward)
+    let (px, py, pz) = (place_in.x * METERS_PER_INCH, place_in.y * METERS_PER_INCH, place_in.z * METERS_PER_INCH)
+    json_array([
+        f64_row([r.x, u.x, -f.x, px]),
+        f64_row([r.y, u.y, -f.y, py]),
+        f64_row([r.z, u.z, -f.z, pz]),
+        f64_row([0.0, 0.0, 0.0, 1.0]),
+    ])
+}
+
+/// bloodshot_frame builds one bm.camera/1 frame entry.
+priv fn bloodshot_frame(index: u64, frame: TakeFrame, origin: Vec3) -> std.json.Value fails { CameraError } {
+    // Validate field of view and derive local pose and focal length.
+    if !frame.fov.is_finite() || frame.fov <= 0.0 || frame.fov >= 180.0 {
+        fail invalid("Invalid horizontal FOV (${frame.fov})")
+    }
+    let axes = frame.axes ?? frame.angles.view_axes()
+    let rel = frame.position.minus(origin)
+    let focal = focal_length(frame.fov)
+    if !focal.is_finite() || focal <= 0.0 { fail invalid("Invalid focal length derived from FOV (${frame.fov})") }
+
+    // Emit the bm.camera/1 frame object.
+    let obj = std.json.object()
+    obj.push("frame", std.json.Value.from_u64(index))
+    obj.push("valid", std.json.Value.Bool { value: true })
+    obj.push("camera_to_world", bloodshot_matrix(axes, rel))
+    obj.push("fov_deg", std.json.Value.from_f64(clean_zero(frame.fov)))
+    obj.push("focal_mm", std.json.Value.from_f64(clean_zero(focal)))
+    obj.finish()
+}
+
+/// bloodshot_camera_export exports a CameraTake as Bloodshot's bm.camera/1 JSON format.
+/// Positions are origin-relative to take.frames[0].position and scaled from inches to meters.
+pub fn bloodshot_camera_export(
+    take: CameraTake, options: ExportOptions, dof: DepthOfField = DepthOfField {},
+) -> CameraExport fails { CameraError } {
+    // Validate inputs and capture the first frame as the local origin.
+    check_export(take, options, dof)?
+    let origin = take.frames[0].position
+
+    // Encode each frame with exact renderer axes when available, otherwise Euler view axes.
+    let frame_items: Vec<std.json.Value> = []
+    for i in 0..take.frames.len() {
+        frame_items.push(bloodshot_frame(i, take.frames[i], origin)?)
+    }
+
+    // Assemble schema metadata and frame range.
+    let doc = std.json.object()
+    doc.push("schema", text_value(BLOODSHOT_CAMERA_SCHEMA))
+    doc.push("version", std.json.Value.from_u64(1))
+    doc.push("convention", text_value(BLOODSHOT_CAMERA_CONVENTION))
+    doc.push("from", std.json.Value.from_u64(0))
+    doc.push("to", std.json.Value.from_u64(take.frames.len()))
+
+    // Attach camera optics and encoded frames.
+    doc.push("fps", std.json.Value.from_f64(clean_zero(options.fps)))
+    doc.push("sensor_width_mm", std.json.Value.from_f64(USD_APERTURE))
+    doc.push("frames", json_array(move frame_items))
+    CameraExport { text: "${ascii_json(doc.finish())}\n", warnings: all_warnings(take, dof) }
+}

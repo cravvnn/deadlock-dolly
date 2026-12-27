@@ -1,0 +1,103 @@
+namespace dolly_host.media
+
+/// BloodshotImportOutcome captures the result of running `bloodshot project import-take`.
+@derive(Eq)
+pub struct BloodshotImportOutcome {
+    /// ok is true when bloodshot exited with status 0.
+    pub ok: bool,
+    /// exit_code is the process exit code, or -1 when launching failed.
+    pub exit_code: i32,
+    /// stdout captures JSON output written by bloodshot.
+    pub stdout: str = "",
+    /// stderr captures diagnostics written by bloodshot.
+    pub stderr: str = "",
+    /// out_edit_json is the requested output edit.json path.
+    pub out_edit_json: str = "",
+}
+
+/// is_regular_file reports whether path resolves to an existing regular file.
+priv fn is_regular_file(path: str) -> bool needs { std.sys.Fs } {
+    if path.is_empty() { return false }
+    let .Ok(st) = try std.sys.Fs.stat(path) else { return false }
+    st.kind == .File
+}
+
+/// path_list_separator returns ';' on Windows and ':' on POSIX hosts.
+priv fn path_list_separator() -> str {
+    if std.os.target_os() == 2u8 { ";" } else { ":" }
+}
+
+/// bloodshot_exe_name returns the default executable name for the host platform.
+priv fn bloodshot_exe_name() -> str {
+    if std.os.target_os() == 2u8 { "bloodshot.exe" } else { "bloodshot" }
+}
+
+/// probe_bloodshot_path returns path when it refers to an existing regular file.
+priv fn probe_bloodshot_path(path: str) -> Option<str> needs { std.sys.Fs } {
+    let trimmed = std.text.trim(path)
+    if is_regular_file(trimmed) { .Some(trimmed) } else { .None }
+}
+
+/// find_bloodshot_binary locates the bloodshot CLI via BLOODSHOT_BIN, $HOME/.local/bin, or PATH.
+pub fn find_bloodshot_binary() -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    // Check explicit BLOODSHOT_BIN override first.
+    if std.sys.Env.var_non_empty("BLOODSHOT_BIN") is .Some(explicit) {
+        if probe_bloodshot_path(explicit) is .Some(found) { return .Some(found) }
+    }
+
+    // Check the standard per-user installation path.
+    let exe = bloodshot_exe_name()
+    if std.sys.Env.var_non_empty("HOME") is .Some(home) {
+        let candidate = std.path.join(std.path.join(home, ".local/bin"), exe)
+        if probe_bloodshot_path(candidate) is .Some(found) { return .Some(found) }
+    }
+
+    // Scan each directory listed in PATH.
+    if std.sys.Env.var_non_empty("PATH") is .Some(path_env) {
+        for dir in std.text.split(path_env, path_list_separator()) {
+            let trimmed = std.text.trim(dir)
+            if trimmed.is_empty() { continue }
+            let candidate = std.path.join(trimmed, exe)
+            if probe_bloodshot_path(candidate) is .Some(found) { return .Some(found) }
+        }
+    }
+    .None
+}
+
+/// import_take_with_bloodshot invokes `bloodshot project import-take` for a plate.take/1 manifest.
+pub fn import_take_with_bloodshot(
+    bloodshot_bin: str,
+    take_json: str,
+    out_edit_json: str,
+    engine: str,
+    verify_hashes: bool,
+) -> BloodshotImportOutcome needs { std.sys.Process } {
+    // Build CLI arguments matching Bloodshot's project import-take contract.
+    let args: Vec<str> = [
+        "project", "import-take", take_json.clone(), "-o", out_edit_json.clone(), "--engine", engine.clone(),
+    ]
+    if !verify_hashes { args.push("--no-verify-hashes") }
+    args.push("--json")
+
+    // Execute via ProcessRunner and convert spawn failures into a structured outcome.
+    let runner = ProcessRunner {}
+    match (try runner.run_argv(bloodshot_bin, args)) {
+        .Ok(res) => BloodshotImportOutcome {
+            ok: res.ok,
+            exit_code: res.exit_code,
+            stdout: res.stdout,
+            stderr: res.stderr,
+            out_edit_json: out_edit_json.clone(),
+        },
+        .Err(err) => {
+            let msg = ""
+            std.Show.show(err, mut msg)
+            BloodshotImportOutcome {
+                ok: false,
+                exit_code: -1,
+                stderr: msg,
+                out_edit_json: out_edit_json.clone(),
+            }
+        },
+    }
+}
