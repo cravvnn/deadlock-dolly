@@ -11,8 +11,12 @@ block's ``m_events``. Checked against every hero clip in the stock
 * ``CNmTaggedSoundEvent`` (9,199 events): ``m_name`` a tag (``footstep``,
   ``reload_mid``, ``melee_swing``) the hero's ``scripts/tagged_sounds``
   ``.vdata`` maps to a sound event (:mod:`dolly.stage_sfx`).
-* ``CNmLegacyEvent``, ``CNmFootEvent``, ``CNmIDEvent``, ``CNmTransitionEvent``
-  and ``CNmBodyGroupEvent`` carry no stageable effect.
+* ``CNmBodyGroupEvent``: toggles mesh bodygroups (e.g. weapon/cloak swaps)
+  at clip-local timestamps via ``m_groupName`` + ``m_nGroupValue``.
+* ``CNmClothEvent``: enables/freezes/tunes hero cloth simulation during
+  a clip span (``m_bEnabled`` / ``m_flStiffness`` / ``m_flDamping``).
+* ``CNmLegacyEvent``, ``CNmFootEvent``, ``CNmIDEvent`` and
+  ``CNmTransitionEvent`` carry no stageable effect.
 
 Every event's ``m_flStartTime`` / ``m_flDuration`` is ``{"m_flValue": u}``
 with ``u`` a fraction of the clip (0..1, never above 1 in the stock files);
@@ -110,10 +114,29 @@ class SoundEvent:
 
 
 @dataclass(frozen=True)
+class BodyGroupEvent:
+    time_s: float
+    duration_s: float
+    group_name: str
+    group_value: int = 0
+
+
+@dataclass(frozen=True)
+class ClothEvent:
+    time_s: float
+    duration_s: float
+    enabled: bool = True
+    stiffness: float | None = None
+    damping: float | None = None
+
+
+@dataclass(frozen=True)
 class ClipEvents:
     duration_s: float
     particles: tuple[ParticleEvent, ...] = ()
     sounds: tuple[SoundEvent, ...] = ()
+    body_groups: tuple[BodyGroupEvent, ...] = ()
+    cloth: tuple[ClothEvent, ...] = ()
 
 
 def _fraction(value) -> float | None:
@@ -143,7 +166,7 @@ def parse_clip_events(root) -> ClipEvents | None:
             or not math.isfinite(duration) or duration <= 0:
         return None
     duration = float(duration)
-    particles, sounds = [], []
+    particles, sounds, body_groups, cloth = [], [], [], []
     events = root.get("m_events")
     for event in (events if isinstance(events, list) else ())[:MAX_EVENTS]:
         if not isinstance(event, dict):
@@ -167,9 +190,29 @@ def parse_clip_events(root) -> ClipEvents | None:
             if isinstance(name, str) and name.strip():
                 sounds.append(SoundEvent(round(start * duration, 4), name.strip(),
                                          _resource_path(event.get("m_attachmentName"))))
+        elif kind == "CNmBodyGroupEvent":
+            gname = event.get("m_groupName")
+            if isinstance(gname, str) and gname.strip():
+                raw_val = event.get("m_nGroupValue", 0)
+                gval = int(raw_val) if isinstance(raw_val, int) and not isinstance(raw_val, bool) else 0
+                body_groups.append(BodyGroupEvent(round(start * duration, 4),
+                                                  round(length * duration, 4),
+                                                  gname.strip(), gval))
+        elif kind == "CNmClothEvent":
+            enabled = bool(event.get("m_bEnabled", True))
+            stiff = event.get("m_flStiffness")
+            damp = event.get("m_flDamping")
+            stiff_f = float(stiff) if isinstance(stiff, (int, float)) and not isinstance(stiff, bool) and math.isfinite(stiff) else None
+            damp_f = float(damp) if isinstance(damp, (int, float)) and not isinstance(damp, bool) and math.isfinite(damp) else None
+            cloth.append(ClothEvent(round(start * duration, 4),
+                                    round(length * duration, 4),
+                                    enabled, stiff_f, damp_f))
     particles.sort(key=lambda item: (item.time_s, item.path))
     sounds.sort(key=lambda item: (item.time_s, item.name))
-    return ClipEvents(duration, tuple(particles), tuple(sounds))
+    body_groups.sort(key=lambda item: (item.time_s, item.group_name))
+    cloth.sort(key=lambda item: item.time_s)
+    return ClipEvents(duration, tuple(particles), tuple(sounds),
+                      tuple(body_groups), tuple(cloth))
 
 
 def read_clip_events(archive, clip_path, decoder=None) -> ClipEvents | None:

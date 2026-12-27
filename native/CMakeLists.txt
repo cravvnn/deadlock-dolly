@@ -657,7 +657,8 @@ add_library(dolly_scene_sandbox STATIC src/dolly_scene_sandbox.cpp src/dolly_lig
     src/dolly_rig_pose.cpp
     src/dolly_clip_browse.cpp src/dolly_rig_expressions.cpp src/dolly_rig_face_pins.cpp
     src/dolly_rig_ik.cpp
-    src/dolly_rig_appearance.cpp src/dolly_anim_timeline.cpp src/dolly_stage_fx.cpp
+    src/dolly_rig_appearance.cpp src/dolly_anim_timeline.cpp src/dolly_anim_layers.cpp
+    src/dolly_dense_anim.cpp src/dolly_curve_sculpt.cpp src/dolly_stage_fx.cpp
     src/dolly_stage_constraints.cpp src/dolly_rig_morphs.cpp)
 target_include_directories(dolly_scene_sandbox PUBLIC include)
 target_link_libraries(dolly_scene_sandbox PUBLIC dolly_fog_volume)
@@ -721,6 +722,29 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME native_stage_constraints_tests COMMAND stage_constraints_tests)
     set_tests_properties(native_stage_constraints_tests PROPERTIES TIMEOUT 15)
+    # Drop 7A (C5-1..C5-4): Animation Layers (DLYLAY01), Dense Streams (DLYDNS01)
+    # and S2FM Feathered SO(3) Curve Sculpting.
+    add_executable(anim_layers_tests tests/anim_layers_tests.cpp)
+    target_link_libraries(anim_layers_tests PRIVATE dolly_scene_sandbox)
+    if(MSVC)
+        target_compile_options(anim_layers_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_anim_layers_tests COMMAND anim_layers_tests)
+    set_tests_properties(native_anim_layers_tests PROPERTIES TIMEOUT 15)
+    add_executable(dense_anim_tests tests/dense_anim_tests.cpp)
+    target_link_libraries(dense_anim_tests PRIVATE dolly_scene_sandbox)
+    if(MSVC)
+        target_compile_options(dense_anim_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_dense_anim_tests COMMAND dense_anim_tests)
+    set_tests_properties(native_dense_anim_tests PROPERTIES TIMEOUT 15)
+    add_executable(curve_sculpt_tests tests/curve_sculpt_tests.cpp)
+    target_link_libraries(curve_sculpt_tests PRIVATE dolly_scene_sandbox)
+    if(MSVC)
+        target_compile_options(curve_sculpt_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_curve_sculpt_tests COMMAND curve_sculpt_tests)
+    set_tests_properties(native_curve_sculpt_tests PROPERTIES TIMEOUT 15)
     # Multi-camera cut switcher: DLYCUT01 decode and the 195 / 196 payloads.
     add_executable(camera_cuts_tests tests/camera_cuts_tests.cpp)
     target_link_libraries(camera_cuts_tests PRIVATE dolly_scene_sandbox)

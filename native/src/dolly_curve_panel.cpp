@@ -1,5 +1,7 @@
 #include "dolly_overlay_panel.hpp"
+#include "dolly_anim_layers.hpp"
 #include "dolly_anim_timeline.hpp"
+#include "dolly_curve_sculpt.hpp"
 #include "dolly_scene_sandbox.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
 #include "dolly_lite.hpp"
@@ -237,15 +239,16 @@ struct KaraCurveLayout {
     float time_left = 224.f, time_right = 1058.f;
     float top_y = 10.f, ruler_y = 59.f, ruler_h = 20.f;
     float cams_y = 79.f, cams_h = 32.f;
+    float sculpt_y = 111.f, sculpt_h = 0.f;
     float graph_y = 111.f, graph_bot = 255.f;
     float preview_y = 275.f, preview_h = 20.f, bottom_y = 311.f;
-    bool show_cams = true, show_side = true, show_preview = true;
+    bool show_cams = true, show_sculpt = false, show_side = true, show_preview = true;
     ImVec2 pt(float x, float y) const noexcept { return ImVec2(o.x + x * s, o.y + y * s); }
 };
 
 KaraCurveLayout compute_kara_curve_layout(ImVec2 o, float s, float win_w, float win_h,
                                           std::uint64_t mask, float lane_h, bool fullscreen,
-                                          bool want_cams) {
+                                          bool want_cams, bool want_sculpt = false) {
     KaraCurveLayout L;
     L.o = o;
     L.s = s;
@@ -260,12 +263,411 @@ KaraCurveLayout compute_kara_curve_layout(ImVec2 o, float s, float win_w, float 
     L.show_cams = want_cams && rail_part_visible(mask, kPartCams);
     L.cams_y = L.ruler_y + L.ruler_h;
     L.cams_h = L.show_cams ? std::clamp(lane_h, 24.f, 64.f) : 0.f;
-    L.graph_y = L.cams_y + L.cams_h;
+    L.show_sculpt = want_sculpt;
+    L.sculpt_y = L.cams_y + L.cams_h;
+    L.sculpt_h = L.show_sculpt ? 28.f : 0.f;
+    L.graph_y = L.sculpt_y + L.sculpt_h;
     L.show_preview = rail_part_visible(mask, kPartPreview);
     L.bottom_y = L.win_h - 48.f;
     L.preview_y = L.show_preview ? (L.bottom_y - 16.f - L.preview_h) : L.bottom_y;
     L.graph_bot = std::max(L.graph_y + 80.f, L.show_preview ? (L.preview_y - 20.f) : (L.bottom_y - 16.f));
     return L;
+}
+
+struct CurveSculptUiState {
+    ImGuiContext* ctx = nullptr;
+    bool active = false;
+    bool window_init = false;
+    double range_start = 0.0;
+    double range_end = 0.0;
+    curve_sculpt::FeatherWindow win{0.6, 1.4, 3.6, 4.6, curve_sculpt::FalloffKind::Smoothstep};
+    curve_sculpt::FilterKind filter = curve_sculpt::FilterKind::FrechetSmooth;
+    float strength = 0.65f;
+    float rdp_tol_deg = 2.0f;
+    int drag_handle = -1; // 0..3 = t0..t3
+    bool slider_dragging = false;
+    // Bone curve mode state
+    std::uint32_t bone_uid = 0;
+    std::uint32_t bone_key = 0;
+    int bone_axis = 0; // 0=Pitch, 1=Yaw, 2=Roll
+    int bone_sel_key = -1;
+};
+
+CurveSculptUiState& curve_sculpt_ui() {
+    static CurveSculptUiState st;
+    ImGuiContext* cur = ImGui::GetCurrentContext();
+    if (st.ctx != cur) {
+        st = CurveSculptUiState{};
+        st.ctx = cur;
+    }
+    return st;
+}
+
+void ensure_sculpt_window(CurveSculptUiState& sc, double start_t, double end_t) noexcept {
+    const double span = std::max(0.1, end_t - start_t);
+    if (!sc.window_init || std::abs(sc.range_start - start_t) > 0.05 ||
+        std::abs(sc.range_end - end_t) > 0.05) {
+        sc.win.t0 = start_t + span * 0.10;
+        sc.win.t1 = start_t + span * 0.28;
+        sc.win.t2 = start_t + span * 0.68;
+        sc.win.t3 = start_t + span * 0.86;
+        sc.range_start = start_t;
+        sc.range_end = end_t;
+        sc.window_init = true;
+    }
+    sc.win.t0 = std::clamp(sc.win.t0, start_t, end_t);
+    sc.win.t1 = std::clamp(sc.win.t1, sc.win.t0, end_t);
+    sc.win.t2 = std::clamp(sc.win.t2, sc.win.t1, end_t);
+    sc.win.t3 = std::clamp(sc.win.t3, sc.win.t2, end_t);
+}
+
+void kara_draw_dashed_polyline(ImDrawList* dl, const std::vector<ImVec2>& pts, ImU32 col,
+                               float thickness, float dash_px, float gap_px) {
+    if (pts.size() < 2)
+        return;
+    const float period = std::max(2.0f, dash_px + gap_px);
+    float dist = 0.0f;
+    for (std::size_t i = 0; i + 1 < pts.size(); ++i) {
+        ImVec2 p0 = pts[i], p1 = pts[i + 1];
+        const float dx = p1.x - p0.x, dy = p1.y - p0.y;
+        const float seg = std::hypot(dx, dy);
+        if (seg < 1e-4f)
+            continue;
+        float pos = 0.0f;
+        while (pos < seg) {
+            const float phase = std::fmod(dist, period);
+            const bool drawing = phase < dash_px;
+            const float rem = drawing ? (dash_px - phase) : (period - phase);
+            const float step = std::min(seg - pos, rem);
+            if (drawing && step > 0.1f) {
+                const float u0 = pos / seg;
+                const float u1 = (pos + step) / seg;
+                dl->AddLine(ImVec2(p0.x + dx * u0, p0.y + dy * u0),
+                            ImVec2(p0.x + dx * u1, p0.y + dy * u1), col, thickness);
+            }
+            pos += step;
+            dist += step;
+        }
+    }
+}
+
+struct SculptBarResult {
+    bool apply_clicked = false;
+    bool cancel_clicked = false;
+};
+
+SculptBarResult kara_draw_sculpt_bar(ImDrawList* dl, const KaraCurveLayout& L,
+                                     CurveSculptUiState& sc, bool can_apply) {
+    namespace k = rail_kit;
+    namespace t = rail_theme;
+    SculptBarResult res;
+    if (!L.show_sculpt || L.sculpt_h <= 1.0f)
+        return res;
+    const float s = L.s;
+    const float y = L.sculpt_y;
+    const float h = L.sculpt_h;
+    const ImVec4 teal = t::Rgb(0x58B5A6);
+    const ImVec2 bar0 = L.pt(L.left_x, y), bar1 = L.pt(L.track_end, y + h);
+    dl->AddRectFilled(bar0, bar1, t::U32(t::Mix(t::bg_field_soft, teal, 0.06f)));
+    dl->AddLine(L.pt(L.left_x, y + h), L.pt(L.track_end, y + h), t::U32(t::border_default), s);
+
+    // 1. SCULPT badge (x = 24..74, 50 px)
+    {
+        const ImVec2 b0 = L.pt(L.left_x + 4.f, y + 4.f), b1 = L.pt(L.left_x + 54.f, y + h - 4.f);
+        dl->AddRectFilled(b0, b1, t::U32(t::Mix(t::bg_field, teal, 0.22f)), 3.f * s);
+        dl->AddRect(b0, b1, t::U32(t::Mix(t::border_default, teal, 0.72f)), 3.f * s, 0, s);
+        const float tw = k::TextWidth("SCULPT", k::Role::Small);
+        k::PaintText(dl, k::Role::Small, "SCULPT",
+                     L.pt(L.left_x + 4.f + (50.f - tw) * 0.5f, y + (h - 12.f) * 0.5f), 12.f,
+                     t::U32(t::text_primary));
+    }
+
+    auto draw_compact_drop = [&](const char* id, const char* pop_id, float x, float w,
+                                 const char* const* items, int count, int& current,
+                                 const char* tip) {
+        const ImVec2 p0 = L.pt(x, y + 3.f), p1 = L.pt(x + w, y + h - 3.f);
+        ImGui::SetCursorScreenPos(p0);
+        const bool clk = ImGui::InvisibleButton(id, ImVec2(w * s, (h - 6.f) * s));
+        const bool hov = ImGui::IsItemHovered();
+        const bool open = ImGui::IsPopupOpen(pop_id);
+        dl->AddRectFilled(p0, p1, t::U32(open || hov ? t::button_default : t::bg_field), 4.f * s);
+        dl->AddRect(p0, p1, t::U32(open || hov ? t::text_muted : t::border_default), 4.f * s, 0, s);
+        const char* lbl = items[std::clamp(current, 0, count - 1)];
+        const std::string fit = k::FitText(lbl, std::max(20.f, w - 22.f), k::Role::Small, "\xE2\x80\xA6");
+        k::PaintText(dl, k::Role::Small, fit.c_str(), L.pt(x + 7.f, y + (h - 12.f) * 0.5f), 12.f,
+                     t::U32(open || hov ? t::text_primary : t::text_hover));
+        const float chx = p1.x - 9.f * s, chy = (p0.y + p1.y) * 0.5f;
+        const ImVec2 ch[3]{ImVec2(chx - 2.6f * s, chy - 1.2f * s), ImVec2(chx, chy + 1.6f * s),
+                           ImVec2(chx + 2.6f * s, chy - 1.2f * s)};
+        dl->AddPolyline(ch, 3, t::U32(hov || open ? t::text_primary : t::text_muted),
+                        ImDrawFlags_None, 1.2f * s);
+        if (hov) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            if (!open && tip)
+                k::ShowTooltip(tip);
+        }
+        if (clk)
+            ImGui::OpenPopup(pop_id);
+        if (k::BeginPopupMenu(pop_id)) {
+            for (int i = 0; i < count; ++i)
+                if (ImGui::MenuItem(items[i], nullptr, current == i))
+                    current = i;
+            k::EndPopupMenu();
+        }
+    };
+
+    // 2. Falloff dropdown (x = 80..186, 106 px)
+    int falloff_i = int(sc.win.falloff);
+    draw_compact_drop("##kara-sculpt-falloff", "##kara-sculpt-falloff-pop", L.left_x + 60.f, 106.f,
+                      curve_sculpt::kFalloffLabels, int(curve_sculpt::FalloffKind::Count),
+                      falloff_i, "Feather falloff shape for [t0..t1] and [t2..t3].");
+    sc.win.falloff = curve_sculpt::FalloffKind(
+        std::clamp(falloff_i, 0, int(curve_sculpt::FalloffKind::Count) - 1));
+
+    // 3. Filter dropdown (x = 194..318, 124 px)
+    int filter_i = int(sc.filter);
+    draw_compact_drop("##kara-sculpt-filter", "##kara-sculpt-filter-pop", L.left_x + 174.f, 124.f,
+                      curve_sculpt::kFilterLabels, int(curve_sculpt::FilterKind::Count), filter_i,
+                      "SO(3) quaternion / scalar curve filter.");
+    sc.filter = curve_sculpt::FilterKind(
+        std::clamp(filter_i, 0, int(curve_sculpt::FilterKind::Count) - 1));
+
+    // 4. Strength / Tolerance interactive fill slider (x = 326..492, 166 px)
+    {
+        const float sx = L.left_x + 306.f, sw = 166.f;
+        const ImVec2 p0 = L.pt(sx, y + 3.f), p1 = L.pt(sx + sw, y + h - 3.f);
+        ImGui::SetCursorScreenPos(p0);
+        ImGui::InvisibleButton("##kara-sculpt-strength", ImVec2(sw * s, (h - 6.f) * s));
+        const bool hov = ImGui::IsItemHovered();
+        const bool is_rdp = sc.filter == curve_sculpt::FilterKind::GeodesicRdp;
+        if (hov && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+            sc.slider_dragging = true;
+        if (sc.slider_dragging) {
+            if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                const float u = std::clamp((ImGui::GetIO().MousePos.x - p0.x) / std::max(1.f, p1.x - p0.x),
+                                           0.f, 1.f);
+                if (is_rdp)
+                    sc.rdp_tol_deg = std::round((0.1f + u * 29.9f) * 10.f) / 10.f;
+                else
+                    sc.strength = std::round(u * 100.f) / 100.f;
+            } else {
+                sc.slider_dragging = false;
+            }
+        }
+        const float frac = is_rdp ? std::clamp((sc.rdp_tol_deg - 0.1f) / 29.9f, 0.f, 1.f)
+                                  : std::clamp(sc.strength, 0.f, 1.f);
+        dl->AddRectFilled(p0, p1, t::U32(t::bg_field), 4.f * s);
+        if (frac > 0.005f)
+            dl->AddRectFilled(p0, ImVec2(p0.x + (p1.x - p0.x) * frac, p1.y),
+                              t::U32(t::Mix(t::bg_field, teal, sc.slider_dragging || hov ? 0.50f : 0.34f)),
+                              4.f * s);
+        dl->AddRect(p0, p1, t::U32(sc.slider_dragging || hov ? t::text_muted : t::border_default),
+                    4.f * s, 0, s);
+        char slbl[48];
+        if (is_rdp)
+            std::snprintf(slbl, sizeof(slbl), "Tol  %.1f\xC2\xB0", double(sc.rdp_tol_deg));
+        else
+            std::snprintf(slbl, sizeof(slbl), "Strength  %.0f%%", double(sc.strength * 100.f));
+        const float tw = k::TextWidth(slbl, k::Role::Small);
+        k::PaintText(dl, k::Role::Small, slbl,
+                     L.pt(sx + (sw - tw) * 0.5f, y + (h - 12.f) * 0.5f), 12.f,
+                     t::U32(t::text_primary));
+        if (hov || sc.slider_dragging) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+            if (!sc.slider_dragging)
+                k::ShowTooltip(is_rdp ? "Geodesic RDP simplification tolerance in degrees (0.1 - 30 deg)."
+                                      : "Filter blend strength (0 - 100%).");
+        }
+    }
+
+    // 5. Feather window readout [t0 | t1 - t2 | t3] (only when horizontal space permits)
+    const float cancel_w = 60.f, apply_w = 64.f;
+    const float cancel_x = L.track_end - 4.f - cancel_w;
+    const float apply_x = cancel_x - 6.f - apply_w;
+    const float read_x = L.left_x + 482.f;
+    if (apply_x - read_x >= 130.f) {
+        char rbuf[64];
+        std::snprintf(rbuf, sizeof(rbuf), "[%.2f | %.2f - %.2f | %.2f s]",
+                      sc.win.t0, sc.win.t1, sc.win.t2, sc.win.t3);
+        const std::string rfit = k::FitText(rbuf, apply_x - read_x - 8.f, k::Role::Small, "\xE2\x80\xA6");
+        k::PaintText(dl, k::Role::Small, rfit.c_str(), L.pt(read_x, y + (h - 12.f) * 0.5f), 12.f,
+                     t::U32(t::text_muted));
+    }
+
+    // 6. Apply + Cancel buttons
+    {
+        const ImVec2 a0 = L.pt(apply_x, y + 3.f), a1 = L.pt(apply_x + apply_w, y + h - 3.f);
+        ImGui::SetCursorScreenPos(a0);
+        const bool aclk = ImGui::InvisibleButton("##kara-sculpt-apply", ImVec2(apply_w * s, (h - 6.f) * s));
+        const bool ahov = ImGui::IsItemHovered();
+        dl->AddRectFilled(a0, a1,
+                          t::U32(!can_apply ? t::bg_field
+                                 : ahov     ? t::Mix(t::bg_field, teal, 0.58f)
+                                            : t::Mix(t::bg_field, teal, 0.38f)),
+                          4.f * s);
+        dl->AddRect(a0, a1,
+                    t::U32(!can_apply ? t::border_default : t::Mix(t::border_default, teal, 0.90f)),
+                    4.f * s, 0, s);
+        const float aw = k::TextWidth("Apply", k::Role::Small);
+        k::PaintText(dl, k::Role::Small, "Apply",
+                     L.pt(apply_x + (apply_w - aw) * 0.5f, y + (h - 12.f) * 0.5f), 12.f,
+                     t::U32(!can_apply ? t::text_dim : t::text_primary));
+        if (ahov && can_apply) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            k::ShowTooltip("Commit this feathered sculpt as one atomic Undo step.");
+        }
+        if (aclk && can_apply)
+            res.apply_clicked = true;
+    }
+    {
+        const ImVec2 c0 = L.pt(cancel_x, y + 3.f), c1 = L.pt(cancel_x + cancel_w, y + h - 3.f);
+        ImGui::SetCursorScreenPos(c0);
+        const bool cclk = ImGui::InvisibleButton("##kara-sculpt-cancel", ImVec2(cancel_w * s, (h - 6.f) * s));
+        const bool chov = ImGui::IsItemHovered();
+        dl->AddRectFilled(c0, c1, t::U32(chov ? t::button_hover : t::bg_field), 4.f * s);
+        dl->AddRect(c0, c1, t::U32(chov ? t::text_muted : t::border_default), 4.f * s, 0, s);
+        const float cw = k::TextWidth("Cancel", k::Role::Small);
+        k::PaintText(dl, k::Role::Small, "Cancel",
+                     L.pt(cancel_x + (cancel_w - cw) * 0.5f, y + (h - 12.f) * 0.5f), 12.f,
+                     t::U32(chov ? t::text_primary : t::text_hover));
+        if (chov) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            k::ShowTooltip("Discard live sculpt preview and close Sculpt mode.");
+        }
+        if (cclk) {
+            sc.active = false;
+            sc.drag_handle = -1;
+            res.cancel_clicked = true;
+        }
+    }
+    return res;
+}
+
+template <class TimeX>
+void kara_draw_feather_overlay(ImDrawList* dl, const KaraCurveLayout& L, CurveSculptUiState& sc,
+                               ImVec2 box0, ImVec2 box1, double view_t0, double view_span,
+                               double range_start, double range_end, TimeX&& time_x) {
+    namespace k = rail_kit;
+    namespace t = rail_theme;
+    if (!sc.active)
+        return;
+    const float s = L.s;
+    const auto& io = ImGui::GetIO();
+    const ImVec4 teal = t::Rgb(0x58B5A6);
+    const float x_t0 = time_x(sc.win.t0);
+    const float x_t1 = time_x(sc.win.t1);
+    const float x_t2 = time_x(sc.win.t2);
+    const float x_t3 = time_x(sc.win.t3);
+
+    // 1. Canvas feather shading + falloff profile silhouette.
+    dl->PushClipRect(box0, box1, true);
+    const int steps = 48;
+    const double span_w = std::max(1e-6, sc.win.t3 - sc.win.t0);
+    std::vector<ImVec2> top_curve;
+    top_curve.reserve(std::size_t(steps + 1));
+    const float y_bot = box1.y;
+    const float y_top = box0.y + 8.f * s;
+    for (int i = 0; i <= steps; ++i) {
+        const double ts = sc.win.t0 + span_w * (double(i) / double(steps));
+        const float fw = std::clamp(curve_sculpt::feather_weight(ts, sc.win), 0.f, 1.f);
+        top_curve.emplace_back(time_x(ts), y_bot - fw * (y_bot - y_top));
+    }
+    const ImU32 core_fill = t::U32(ImVec4(teal.x, teal.y, teal.z, 0.12f));
+    const ImU32 skirt_fill = t::U32(ImVec4(teal.x, teal.y, teal.z, 0.09f));
+    for (std::size_t i = 0; i + 1 < top_curve.size(); ++i) {
+        const double ts_mid = sc.win.t0 + span_w * ((double(i) + 0.5) / double(steps));
+        const bool in_core = ts_mid >= sc.win.t1 && ts_mid <= sc.win.t2;
+        const ImVec2 quad[4]{top_curve[i], top_curve[i + 1],
+                             ImVec2(top_curve[i + 1].x, y_bot), ImVec2(top_curve[i].x, y_bot)};
+        dl->AddConvexPolyFilled(quad, 4, in_core ? core_fill : skirt_fill);
+    }
+    dl->AddPolyline(top_curve.data(), int(top_curve.size()),
+                    t::U32(ImVec4(teal.x, teal.y, teal.z, 0.65f)), ImDrawFlags_None, 1.35f * s);
+    const float xs[4]{x_t0, x_t1, x_t2, x_t3};
+    for (int hi = 0; hi < 4; ++hi) {
+        const bool inner = (hi == 1 || hi == 2);
+        dl->AddLine(ImVec2(xs[hi], box0.y), ImVec2(xs[hi], box1.y),
+                    t::U32(ImVec4(teal.x, teal.y, teal.z, inner ? 0.55f : 0.30f)), s);
+    }
+    dl->PopClipRect();
+
+    // 2. Draggable [t0, t1, t2, t3] handles on the ruler!
+    const float time_left_px = L.pt(L.time_left, 0.f).x;
+    const float time_right_px = L.pt(L.time_right, 0.f).x;
+    auto px_to_time = [&](float px) {
+        const double u = double(px - time_left_px) / std::max(1.f, time_right_px - time_left_px);
+        return std::clamp(view_t0 + u * view_span, range_start, range_end);
+    };
+    const float ry0 = L.pt(0.f, L.ruler_y + 2.f).y;
+    const float ry1 = L.pt(0.f, L.ruler_y + L.ruler_h).y;
+    static constexpr const char* kHandleNames[4]{"t0", "t1", "t2", "t3"};
+    static constexpr const char* kHandleTips[4]{
+        "t0: outer left feather boundary", "t1: inner left core boundary",
+        "t2: inner right core boundary", "t3: outer right feather boundary"};
+    dl->PushClipRect(L.pt(L.track_x, L.ruler_y), L.pt(L.track_end, L.ruler_y + L.ruler_h + 2.f), true);
+    for (int hi = 0; hi < 4; ++hi) {
+        const float hx = xs[hi];
+        const bool inner = (hi == 1 || hi == 2);
+        const float hw = 5.5f * s;
+        const ImVec2 h0(hx - hw, ry0), h1(hx + hw, ry1);
+        ImGui::SetCursorScreenPos(h0);
+        char hid[32];
+        std::snprintf(hid, sizeof(hid), "##kara-feather-h%d", hi);
+        ImGui::InvisibleButton(hid, ImVec2(hw * 2.f, ry1 - ry0));
+        const bool hov = ImGui::IsItemHovered();
+        const bool drag = sc.drag_handle == hi;
+        if (hov && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+            sc.drag_handle = hi;
+        const ImU32 fill =
+            inner ? t::U32(drag || hov ? t::text_primary : teal)
+                  : t::U32(drag || hov ? t::Mix(t::bg_field, teal, 0.60f) : t::bg_field);
+        const ImU32 rim = t::U32(drag || hov ? t::text_primary : teal);
+        dl->AddRectFilled(ImVec2(hx - 4.5f * s, ry0 + 3.f * s), ImVec2(hx + 4.5f * s, ry1 - 1.f * s),
+                          fill, 2.5f * s);
+        dl->AddRect(ImVec2(hx - 4.5f * s, ry0 + 3.f * s), ImVec2(hx + 4.5f * s, ry1 - 1.f * s),
+                    rim, 2.5f * s, 0, 1.25f * s);
+        if (hov || drag) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+            char tip[96];
+            const double val = hi == 0 ? sc.win.t0 : hi == 1 ? sc.win.t1 : hi == 2 ? sc.win.t2 : sc.win.t3;
+            std::snprintf(tip, sizeof(tip), "%s (%.2f s) \xE2\x80\x94 %s", kHandleNames[hi], val,
+                          kHandleTips[hi]);
+            k::ShowTooltip(tip);
+        }
+    }
+    dl->PopClipRect();
+
+    if (sc.drag_handle >= 0) {
+        if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            const double nt = px_to_time(io.MousePos.x);
+            if (sc.drag_handle == 0)
+                sc.win.t0 = std::min(nt, sc.win.t1);
+            else if (sc.drag_handle == 1)
+                sc.win.t1 = std::clamp(nt, sc.win.t0, sc.win.t2);
+            else if (sc.drag_handle == 2)
+                sc.win.t2 = std::clamp(nt, sc.win.t1, sc.win.t3);
+            else if (sc.drag_handle == 3)
+                sc.win.t3 = std::max(nt, sc.win.t2);
+        } else {
+            sc.drag_handle = -1;
+        }
+    }
+}
+
+void send_curve_sculpt_action(RailDesignState& d, std::uint32_t target, std::uint32_t uid,
+                              std::uint32_t layer_id, std::uint32_t channel_idx,
+                              std::uint32_t bone_or_detail, const CurveSculptUiState& sc) {
+    const std::uint32_t filt = std::uint32_t(sc.filter);
+    const std::uint32_t fall = std::uint32_t(sc.win.falloff);
+    const std::uint32_t str_enc =
+        sc.filter == curve_sculpt::FilterKind::GeodesicRdp
+            ? std::uint32_t(std::clamp(std::lround(double(sc.rdp_tol_deg) * 100.0), 10l, 3000l))
+            : std::uint32_t(std::clamp(std::lround(double(sc.strength) * 1000.0), 0l, 1000l));
+    const std::uint32_t packed = (target & 0xFu) | ((filt & 0xFu) << 4) | ((fall & 0xFu) << 8) |
+                                 ((channel_idx & 0xFFu) << 12) | ((str_enc & 0xFFFu) << 20);
+    CameraPose p{double(packed), double(layer_id), double(bone_or_detail), sc.win.t0, sc.win.t1,
+                 sc.win.t2, sc.win.t3};
+    d.send(EditorAction::SceneCurveSculpt, target == kCurveSculptTargetCamera ? 0.0 : double(uid), &p);
 }
 
 void kara_curve_ruler_step(double pps, double& major_sec, double& minor_sec) {
@@ -945,15 +1347,15 @@ KaraCurveTopActions kara_draw_curve_top(ImDrawList* dl, const KaraCurveLayout& L
 
     source_rect = ImVec4();
     if (rail_part_visible(mask, kPartCurveSource)) {
-        static constexpr const char* kSrcLabels[3]{"Camera", "Move", "Face"};
-        static constexpr float kSrcW[3]{68.f, 56.f, 54.f};
-        const float pill_w = 3.f + kSrcW[0] + 2.f + kSrcW[1] + 2.f + kSrcW[2] + 3.f;
+        static constexpr const char* kSrcLabels[4]{"Camera", "Move", "Bone", "Face"};
+        static constexpr float kSrcW[4]{62.f, 50.f, 48.f, 48.f};
+        const float pill_w = 3.f + kSrcW[0] + 2.f + kSrcW[1] + 2.f + kSrcW[2] + 2.f + kSrcW[3] + 3.f;
         const ImVec2 p0 = L.pt(tx, y), p1 = L.pt(tx + pill_w, y + 34.f);
         source_rect = d.bar_part_rects[kPartCurveSource] = ImVec4(p0.x, p0.y, p1.x, p1.y);
         dl->AddRectFilled(p0, p1, t::U32(t::bg_field), 6.f * s);
         dl->AddRect(p0, p1, t::U32(t::border_chip), 6.f * s, 0, s);
         float sx = tx + 3.f;
-        for (int si = 0; si < 3; ++si) {
+        for (int si = 0; si < 4; ++si) {
             const bool avail = (sources_mask & (1u << si)) != 0, active = (curve_source == si);
             const ImVec2 b0 = L.pt(sx, y + 3.f), b1 = L.pt(sx + kSrcW[si], y + 31.f);
             ImGui::SetCursorScreenPos(b0);
@@ -980,7 +1382,9 @@ KaraCurveTopActions kara_draw_curve_top(ImDrawList* dl, const KaraCurveLayout& L
                     si == 0 ? "Camera: the shot camera's position, rotation, framing and speed curves."
                     : si == 1 ? (avail ? "Move curves for the selected object."
                                        : "Move: add Move keys on an object in Anim, then select it.")
-                              : (avail ? "Face curves for the selected character."
+                    : si == 2 ? (avail ? "Bone rotation curves (unwrapped Pitch / Yaw / Roll) for the selected character."
+                                       : "Bone: add Pose keys on a character in Anim, then select it.")
+                              : (avail ? "Face & FaceLR curves for the selected character."
                                        : "Face: add Pose keys on a character in Anim, then select it."));
             }
             sx += kSrcW[si] + 2.f;
@@ -1113,6 +1517,16 @@ KaraCurveTopActions kara_draw_curve_top(ImDrawList* dl, const KaraCurveLayout& L
                              curve_normalize, true, false,
                              "Normalize: scale each channel to its own 0-100% range."))
                 curve_normalize = !curve_normalize;
+            rx -= 10.f;
+        }
+        auto& sc = curve_sculpt_ui();
+        rx -= 66.f;
+        const ImVec2 sc0 = L.pt(rx, y), sc1 = L.pt(rx + 66.f, y + 34.f);
+        if (kara_box_btn(dl, sc0, sc1, s, 66.f, "##kara-curve-sculpt", "Sculpt", true, sc.active,
+                         true, false,
+                         "Sculpt: S2FM feathered [t0, t1, t2, t3] SO(3) curve filters with live preview.")) {
+            sc.active = !sc.active;
+            sc.drag_handle = -1;
         }
     } else if (speed_rects) {
         const float add_w = 82.f, del_w = 34.f, seg_w = add_w + del_w;
@@ -1421,13 +1835,53 @@ constexpr AnimCurveGroup kMoveCurveGroups[6]{
     {"Light###curve-anim-group-3", {7, 8}, 2, 58},
     {"Color###curve-anim-group-4", {9, 10, 11}, 3, 60},
     {"Beam###curve-anim-group-5", {12, 13, 14}, 3, 60}};
-constexpr AnimCurveGroup kFaceCurveGroups[4]{
+constexpr unsigned kFaceCurveTotalChannels = anim::kFaceCurveChannels + 8u;
+constexpr rig::Detail kFaceLrDetails[8]{
+    rig::Detail::BlinkDelta, rig::Detail::SmileDelta, rig::Detail::BrowsDelta,
+    rig::Detail::SquintDelta, rig::Detail::CheekL,    rig::Detail::CheekR,
+    rig::Detail::UpperLip,   rig::Detail::LowerLip};
+constexpr const char* kFaceLrLabels[8]{
+    "Blink \xCE\x94", "Smile \xCE\x94", "Brows \xCE\x94", "Squint \xCE\x94",
+    "Cheek L",        "Cheek R",        "Upper Lip",      "Lower Lip"};
+constexpr AnimCurveGroup kFaceCurveGroups[6]{
     {"Eyes###curve-anim-group-0", {1, 5}, 2, 58},
     {"Brows###curve-anim-group-1", {3, 4}, 2, 64},
     {"Mouth###curve-anim-group-2", {2, 6, 7, 8}, 4, 66},
-    {"Strength###curve-anim-group-3", {0}, 1, 78}};
-constexpr const char* kFaceCurvePills[anim::kFaceCurveChannels]{
-    "Strength", "Blink", "Smile", "Brows", "Tilt", "Squint", "Sneer", "Pucker", "Jaw"};
+    {"Strength###curve-anim-group-3", {0}, 1, 78},
+    {"L/R \xCE\x94###curve-anim-group-4", {9, 10, 11, 12}, 4, 58},
+    {"Cheek###curve-anim-group-5", {13, 14, 15, 16}, 4, 58}};
+constexpr const char* kFaceCurvePills[kFaceCurveTotalChannels]{
+    "Strength",       "Blink",          "Smile",          "Brows",
+    "Tilt",           "Squint",         "Sneer",          "Pucker",
+    "Jaw",            "Blink \xCE\x94", "Smile \xCE\x94", "Brows \xCE\x94",
+    "Squint \xCE\x94","Cheek L",        "Cheek R",        "Upper",
+    "Lower"};
+rig::Detail face_slot_detail(unsigned slot) noexcept {
+    return slot < anim::kFaceCurveChannels ? anim::kFaceCurveDetails[slot]
+                                           : kFaceLrDetails[std::min(slot - anim::kFaceCurveChannels, 7u)];
+}
+const char* face_slot_label(unsigned slot) noexcept {
+    return slot < anim::kFaceCurveChannels ? anim::kFaceCurveLabels[slot]
+                                           : kFaceLrLabels[std::min(slot - anim::kFaceCurveChannels, 7u)];
+}
+float face_slot_value(const rig::Pose& pose, unsigned slot) noexcept {
+    return slot < anim::kFaceCurveChannels ? anim::face_channel(pose, slot)
+                                           : float(pose.detail(face_slot_detail(slot)));
+}
+bool set_face_slot_value(rig::Pose& pose, unsigned slot, float v) noexcept {
+    return slot < anim::kFaceCurveChannels ? anim::set_face_channel(pose, slot, v)
+                                           : pose.set_detail(face_slot_detail(slot), v);
+}
+bool sample_face_slot(const anim::Timeline& tl, std::uint32_t uid, unsigned slot, double t,
+                      float& out) {
+    if (slot < anim::kFaceCurveChannels)
+        return anim::sample_curve(tl, true, uid, slot, t, out);
+    rig::Pose p{};
+    if (!anim::evaluate_pose(tl, uid, t, p))
+        return false;
+    out = float(p.detail(face_slot_detail(slot)));
+    return true;
+}
 
 ImVec4 anim_curve_color(bool face, unsigned channel, float alpha = 1.f) {
     if (!face && channel < 3) {
@@ -1576,17 +2030,28 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
     }
     {
         const auto anim_timeline = editor_scene_anim_snapshot();
+        const auto anim_layers_snap = editor_anim_layers_snapshot();
         const auto anim_scene = editor_scene_sandbox_snapshot();
         const unsigned chosen = sandbox_selection();
         const scene_sandbox::Item* item =
             anim_scene && chosen < std::min<unsigned>(anim_scene->count, unsigned(scene_sandbox::kMaxItems))
                 ? &anim_scene->items[chosen] : nullptr;
         curve_sources_mask_ = 1;
-        if (item && anim_timeline) {
-            if (anim_timeline->has_moves(item->uid))
-                curve_sources_mask_ |= 2;
-            if (item->rig() && anim_timeline->has_poses(item->uid))
-                curve_sources_mask_ |= 4;
+        if (item) {
+            if (anim_timeline && anim_timeline->has_moves(item->uid))
+                curve_sources_mask_ |= 2u;
+            bool has_any_poses = anim_timeline && anim_timeline->has_poses(item->uid);
+            if (!has_any_poses && anim_layers_snap) {
+                for (const auto& ly : anim_layers_snap->layers)
+                    if (ly.uid == item->uid && !ly.pose_keys.empty()) {
+                        has_any_poses = true;
+                        break;
+                    }
+            }
+            if (item->rig() && has_any_poses) {
+                curve_sources_mask_ |= 4u; // Bone
+                curve_sources_mask_ |= 8u; // Face (+ FaceLR)
+            }
         }
         const std::uint32_t item_uid = item ? item->uid : 0;
         if (curve_target_source_ != 0) {
@@ -1806,9 +2271,10 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
     auto& d = *rail_design_;
     const auto o = GetWindowPos();
     auto* dl = GetWindowDrawList();
+    auto& sc = curve_sculpt_ui();
     const KaraCurveLayout L = compute_kara_curve_layout(
         o, s, std::max(720.f, GetWindowWidth() / s), std::max(260.f, GetWindowHeight() / s),
-        d.bar_hidden_mask, d.bar_lane_h, curve_fullscreen_, true);
+        d.bar_hidden_mask, d.bar_lane_h, curve_fullscreen_, true, sc.active);
     k::BeginRegion(o, L.win_w);
     draw_dock_modes();
 
@@ -2605,6 +3071,39 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
         }
         dl->PopClipRect();
 
+        if (sc.active && showing) {
+            ensure_sculpt_window(sc, shot_start, shot_start + shot_span);
+            const auto sres = kara_draw_sculpt_bar(dl, L, sc, editable && g->graph_keys().size() >= 2);
+            if (sres.apply_clicked) {
+                send_curve_sculpt_action(d, kCurveSculptTargetCamera, 0u, 0u, channel, 0u, sc);
+                sc.active = false;
+            }
+            kara_draw_feather_overlay(dl, L, sc, plot_min, plot_max, frame_start, view_span,
+                                      shot_start, shot_start + shot_span,
+                                      [&](double ts) { return screen(ts, active_scale.low).x; });
+            const float param = sc.filter == curve_sculpt::FilterKind::GeodesicRdp ? sc.rdp_tol_deg
+                                                                                    : sc.strength;
+            std::vector<curve_sculpt::ScalarSample> in_s;
+            in_s.reserve(dense_times.size());
+            for (double ts : dense_times) {
+                CameraPose sp{};
+                if (g->evaluate_pose(ts, sp))
+                    in_s.push_back({ts, float(sp[channel])});
+            }
+            if (in_s.size() >= 2) {
+                const auto filt_s = curve_sculpt::apply_scalar_filter(
+                    in_s, sc.filter, sc.win, param, 0.f, double(lite_shot_time_));
+                std::vector<ImVec2> ppts;
+                ppts.reserve(filt_s.size());
+                for (const auto& pt : filt_s)
+                    ppts.push_back(screen(pt.time, double(pt.value)));
+                dl->PushClipRect(plot_min, plot_max, true);
+                kara_draw_dashed_polyline(dl, ppts, rail_theme::U32(236, 255, 250, 235), 2.0f * s,
+                                          6.f * s, 4.f * s);
+                dl->PopClipRect();
+            }
+        }
+
         const float playhead_x = screen(lite_shot_time_, active_scale.low).x;
         const bool can_plot_nav = !curve_editing() && !ease_drag.active && !right_cancelled;
         if (hovered && can_plot_nav && !curve_scrubbing_ && hit == ~0u && !handle_hovered &&
@@ -2742,13 +3241,16 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
     const float s = panel_scale;
     auto& io = GetIO();
     auto& d = *rail_design_;
-    const bool face = curve_source_ == 2;
+    const bool bone_mode = curve_source_ == 2;
+    const bool face = curve_source_ == 3;
+    auto& sc = curve_sculpt_ui();
     const auto timeline = editor_scene_anim_snapshot();
+    const auto layers_snap = editor_anim_layers_snapshot();
     const auto scene = editor_scene_sandbox_snapshot();
     const std::uint32_t uid = curve_anim_uid_;
     const scene_sandbox::Item* item = scene ? scene->find(uid) : nullptr;
     const bool locked = editor_recording_locks_cameras(editor_recording_status().state);
-    const bool editable = timeline && item && state.ready && !state.busy && state.paused &&
+    const bool editable = (timeline || layers_snap) && item && state.ready && !state.busy && state.paused &&
                           !state.playing && !state.attach_preview && !state.blender_exporting && !locked;
     const bool can_select = state.ready && !state.busy && state.paused && !state.playing &&
                             !state.attach_preview && state.owner == EditorOwner::Panel && !locked;
@@ -2760,6 +3262,499 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
     curve_anim_plot_rect_ = curve_fit_rect_ = ImVec4();
     curve_value_pill_[0] = '\0';
     const bool was_dragging = curve_anim_drag_.active || curve_bezier_drag_.active || curve_anim_scrubbing_;
+
+    // ---- Drop 7A (C5-4): Bone Mode with Continuous Euler Unwrap & Live SO(3) Sculpting ----
+    if (bone_mode) {
+        const anim_layers::Layer* active_layer =
+            (layers_snap && uid) ? layers_snap->active_layer(uid) : nullptr;
+        const bool use_layer_keys = active_layer && !active_layer->pose_keys.empty();
+        const std::uint32_t active_layer_id = use_layer_keys ? active_layer->layer_id : 0u;
+        struct BonePoseRef {
+            double time = 0.0;
+            const rig::Pose* pose = nullptr;
+        };
+        std::vector<BonePoseRef> pose_refs;
+        if (use_layer_keys) {
+            for (const auto& pk : active_layer->pose_keys)
+                pose_refs.push_back({pk.time, &pk.pose});
+        } else if (timeline) {
+            for (const auto& pk : timeline->poses)
+                if (pk.uid == uid)
+                    pose_refs.push_back({double(pk.time), &pk.pose});
+        }
+        std::sort(pose_refs.begin(), pose_refs.end(),
+                  [](const BonePoseRef& a, const BonePoseRef& b) { return a.time < b.time; });
+        const auto rig_info = uid ? scene_sandbox_runtime::rig_info(uid) : nullptr;
+        auto bone_name_of = [&](std::uint32_t bkey) -> std::string {
+            if (rig_info) {
+                for (const std::string& nm : rig_info->names)
+                    if (rig::bone_key(nm) == bkey)
+                        return nm;
+            }
+            char buf[24];
+            std::snprintf(buf, sizeof(buf), "Bone %04X", unsigned(bkey & 0xFFFFu));
+            return buf;
+        };
+        std::vector<std::uint32_t> bone_keys;
+        for (const auto& pr : pose_refs) {
+            for (const auto& ov : pr.pose->bones) {
+                if (std::find(bone_keys.begin(), bone_keys.end(), ov.key) == bone_keys.end())
+                    bone_keys.push_back(ov.key);
+            }
+        }
+        if (sc.bone_uid != uid) {
+            sc.bone_uid = uid;
+            sc.bone_key = bone_keys.empty() ? 0u : bone_keys.front();
+            sc.bone_sel_key = pose_refs.empty() ? -1 : 0;
+        }
+        if (!bone_keys.empty() &&
+            std::find(bone_keys.begin(), bone_keys.end(), sc.bone_key) == bone_keys.end()) {
+            sc.bone_key = bone_keys.front();
+        }
+        if (sc.bone_sel_key >= int(pose_refs.size()))
+            sc.bone_sel_key = int(pose_refs.size()) - 1;
+
+        const KaraCurveLayout L = compute_kara_curve_layout(
+            o, s, std::max(720.f, GetWindowWidth() / s), std::max(260.f, GetWindowHeight() / s),
+            d.bar_hidden_mask, d.bar_lane_h, curve_fullscreen_, true, sc.active);
+        k::BeginRegion(o, L.win_w);
+        draw_dock_modes();
+
+        const double duration =
+            timeline ? std::max(0.1, double(std::max(timeline->duration, 0.1f))) : 6.0;
+        const auto anim_now = scene_sandbox_runtime::anim_clock();
+        const double now =
+            timeline && anim_now.running ? anim_now.time : timeline ? double(timeline->playhead) : 0.0;
+        double& view_t0 = curve_anim_time_view_[0];
+        double& view_t1 = curve_anim_time_view_[1];
+        if (curve_anim_time_full_ || !(view_t1 > view_t0)) {
+            view_t0 = 0.0;
+            view_t1 = duration;
+        } else {
+            const double span = std::min(view_t1 - view_t0, duration);
+            view_t0 = std::clamp(view_t0, 0.0, duration - span);
+            view_t1 = view_t0 + span;
+        }
+        const double t0 = view_t0, view_span = std::max(1e-6, view_t1 - view_t0);
+        std::vector<double> key_times;
+        key_times.reserve(pose_refs.size());
+        for (const auto& pr : pose_refs)
+            key_times.push_back(pr.time);
+
+        const bool can_anim_play = timeline != nullptr && state.ready && !state.busy && !locked &&
+                                   !state.playing && !state.attach_preview;
+        auto toggle_bone_play = [&] {
+            if (!can_anim_play)
+                return;
+            if (anim_now.playing) {
+                scene_sandbox_runtime::set_anim_playing(false);
+                send_anim_playhead(d, std::clamp(anim_now.time, 0.0, duration));
+            } else {
+                if (state.camera_count > 0)
+                    editor_set_anim_camera_lock(true);
+                if (now >= anim::playback_end(*timeline) - 1e-3)
+                    send_anim_playhead(d, 0.0);
+                scene_sandbox_runtime::set_anim_playing(true);
+            }
+        };
+        const char* item_name = item && item->name[0] ? item->name : "Character";
+        char line2[64];
+        if (use_layer_keys)
+            std::snprintf(line2, sizeof(line2), "%s \xC2\xB7 %zu key%s",
+                          active_layer->name.empty() ? "Layer" : active_layer->name.c_str(),
+                          pose_refs.size(), pose_refs.size() == 1 ? "" : "s");
+        else
+            std::snprintf(line2, sizeof(line2), "Base \xC2\xB7 %zu key%s",
+                          pose_refs.size(), pose_refs.size() == 1 ? "" : "s");
+
+        KaraCurveTopArgs targs;
+        targs.cur_time = now;
+        targs.tot_time = duration;
+        targs.line2 = line2;
+        targs.playing = anim_now.playing;
+        targs.can_play = can_anim_play;
+        targs.can_step = editable && !pose_refs.empty();
+        targs.loop_on = timeline != nullptr && timeline->loop;
+        targs.can_loop = timeline != nullptr && state.ready && !state.busy && !locked && !state.playing;
+        targs.can_fit = !pose_refs.empty();
+        bool src_changed = false;
+        const auto tact = kara_draw_curve_top(
+            dl, L, d, state, targs, curve_sources_mask_, curve_source_, curve_normalize_,
+            curve_fullscreen_, curve_source_rect_, curve_normalize_rect_, curve_fit_rect_,
+            curve_frame_all_rect_, curve_fullscreen_rect_, nullptr, src_changed);
+        if (src_changed) {
+            cancel_position_graph();
+            ClearActiveID();
+        }
+        if (tact.fit_clicked)
+            curve_anim_time_full_ = true;
+        if (tact.transport_click == 0 && !pose_refs.empty())
+            sc.bone_sel_key = 0;
+        else if (tact.transport_click == 1 && !pose_refs.empty())
+            sc.bone_sel_key = std::max(0, sc.bone_sel_key - 1);
+        else if (tact.transport_click == 2)
+            toggle_bone_play();
+        else if (tact.transport_click == 3 && !pose_refs.empty())
+            sc.bone_sel_key = std::min(int(pose_refs.size()) - 1, sc.bone_sel_key + 1);
+        else if (tact.transport_click == 4 && !pose_refs.empty())
+            sc.bone_sel_key = int(pose_refs.size()) - 1;
+        else if (tact.transport_click == 5 && targs.can_loop)
+            send_stage_loop(d, !targs.loop_on);
+
+        const auto rres = kara_draw_curve_ruler(dl, L, t0, t0 + view_span, 0.0, duration,
+                                                timeline && !state.playing && !locked);
+        if (rres.double_clicked)
+            curve_anim_time_full_ = true;
+        {
+            const int clicked = kara_draw_curve_cams(dl, L, d, item_name, false, key_times,
+                                                     sc.bone_sel_key, t0, t0 + view_span,
+                                                     !pose_refs.empty());
+            if (clicked >= 0)
+                sc.bone_sel_key = clicked;
+        }
+
+        // Sculpt strip (when active)
+        if (sc.active) {
+            ensure_sculpt_window(sc, 0.0, duration);
+            const auto sres = kara_draw_sculpt_bar(
+                dl, L, sc, editable && sc.bone_key != 0 && pose_refs.size() >= 2);
+            if (sres.apply_clicked) {
+                send_curve_sculpt_action(d, kCurveSculptTargetBone, uid, active_layer_id,
+                                         std::uint32_t(sc.bone_axis), sc.bone_key, sc);
+                sc.active = false;
+            }
+        }
+
+        dl->AddLine(L.pt(L.left_x, L.graph_bot), L.pt(L.track_end, L.graph_bot),
+                    t::U32(t::border_default), s);
+
+        // Extract per-key Euler & Quat samples + continuous unwrap via unwrap_euler_deg!
+        std::vector<std::array<float, 3>> key_eulers;
+        std::vector<curve_sculpt::QuatSample> key_quats;
+        key_eulers.reserve(pose_refs.size());
+        key_quats.reserve(pose_refs.size());
+        for (const auto& pr : pose_refs) {
+            const rig::BoneAngles* ang = sc.bone_key ? pr.pose->find(sc.bone_key) : nullptr;
+            const float p = ang ? ang->pitch : 0.0f;
+            const float yv = ang ? ang->yaw : 0.0f;
+            const float r = ang ? ang->roll : 0.0f;
+            key_eulers.push_back({p, yv, r});
+            key_quats.push_back({pr.time, anim_layers::euler_deg_to_quat(p, yv, r)});
+        }
+        curve_sculpt::unwrap_euler_deg(key_eulers);
+
+        // Left gutter: Bone dropdown + Pitch / Yaw / Roll axis rows (clear of Y-axis ticks).
+        {
+            const float gx = L.left_x, gw = L.gutter_w - 30.f;
+            const float drop_y = L.graph_y + 8.f;
+            const ImVec2 d0 = L.pt(gx, drop_y), d1 = L.pt(gx + gw, drop_y + 24.f);
+            ImGui::SetCursorScreenPos(d0);
+            const bool bclk = ImGui::InvisibleButton("##kara-bone-pick", ImVec2(gw * s, 24.f * s));
+            const bool bhov = ImGui::IsItemHovered();
+            const bool bopen = ImGui::IsPopupOpen("##kara-bone-pick-pop");
+            dl->AddRectFilled(d0, d1, t::U32(bhov || bopen ? t::button_default : t::bg_field), 4.f * s);
+            dl->AddRect(d0, d1, t::U32(bhov || bopen ? t::text_muted : t::border_default), 4.f * s, 0, s);
+            const std::string bname = sc.bone_key ? bone_name_of(sc.bone_key) : std::string("No keyed bone");
+            const std::string bfit = k::FitText(bname, gw - 22.f, k::Role::Small, "\xE2\x80\xA6");
+            k::PaintText(dl, k::Role::Small, bfit.c_str(), L.pt(gx + 7.f, drop_y + 5.5f), 13.f,
+                         t::U32(sc.bone_key ? t::text_primary : t::text_dim));
+            const float chx = d1.x - 9.f * s, chy = (d0.y + d1.y) * 0.5f;
+            const ImVec2 ch[3]{ImVec2(chx - 2.6f * s, chy - 1.2f * s), ImVec2(chx, chy + 1.6f * s),
+                               ImVec2(chx + 2.6f * s, chy - 1.2f * s)};
+            dl->AddPolyline(ch, 3, t::U32(bhov || bopen ? t::text_primary : t::text_muted),
+                            ImDrawFlags_None, 1.2f * s);
+            if (bhov)
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            if (bclk && !bone_keys.empty())
+                ImGui::OpenPopup("##kara-bone-pick-pop");
+            if (k::BeginPopupMenu("##kara-bone-pick-pop")) {
+                for (std::uint32_t bk : bone_keys) {
+                    const std::string nm = bone_name_of(bk);
+                    if (ImGui::MenuItem(nm.c_str(), nullptr, bk == sc.bone_key))
+                        sc.bone_key = bk;
+                }
+                k::EndPopupMenu();
+            }
+
+            static constexpr const char* kAxisLbl[3]{"Pitch", "Yaw", "Roll"};
+            const ImVec4 kAxisCol[3]{t::curve_x, t::curve_y, t::curve_z};
+            const float axis_step = sc.active ? 22.f : 26.f;
+            for (int ai = 0; ai < 3; ++ai) {
+                const float ay = L.graph_y + 38.f + float(ai) * axis_step;
+                const bool is_act = (sc.bone_axis == ai);
+                const bool dimmed = d.curve_solo && !is_act;
+                ImGui::SetCursorScreenPos(L.pt(gx, ay));
+                char aid[32];
+                std::snprintf(aid, sizeof(aid), "##kara-baxis-%d", ai);
+                const bool clk = ImGui::InvisibleButton(aid, ImVec2(gw * s, (axis_step - 2.f) * s));
+                const bool ahov = ImGui::IsItemHovered();
+                if (is_act)
+                    dl->AddRectFilled(L.pt(gx, ay), L.pt(gx + gw, ay + axis_step - 3.f),
+                                      rail_theme::U32(28, 28, 33, 180), 3.f * s);
+                ImVec4 col = kAxisCol[ai];
+                col.w = dimmed ? 0.35f : 1.0f;
+                dl->AddCircleFilled(L.pt(gx + 7.f, ay + (axis_step - 3.f) * 0.5f), 3.f * s,
+                                    t::U32(col));
+                k::PaintText(dl, is_act ? k::Role::BodyMedium : k::Role::Body, kAxisLbl[ai],
+                             L.pt(gx + 16.f, ay + 2.5f), 14.f,
+                             t::U32(is_act || ahov ? t::text_primary : t::text_hover));
+                if (sc.bone_sel_key >= 0 && std::size_t(sc.bone_sel_key) < key_eulers.size()) {
+                    char vbuf[24];
+                    std::snprintf(vbuf, sizeof(vbuf), "%.1f\xC2\xB0",
+                                  double(key_eulers[std::size_t(sc.bone_sel_key)][std::size_t(ai)]));
+                    const float vw = k::TextWidth(vbuf, k::Role::Small);
+                    k::PaintText(dl, k::Role::Small, vbuf, L.pt(gx + gw - vw - 4.f, ay + 3.5f),
+                                 12.f, t::U32(dimmed ? t::text_dim : t::text_hover));
+                }
+                if (clk) {
+                    if (is_act)
+                        d.curve_solo = !d.curve_solo;
+                    else {
+                        sc.bone_axis = ai;
+                        d.curve_solo = false;
+                    }
+                }
+            }
+        }
+
+        // Plot box
+        const ImVec2 box0 = L.pt(L.track_x, L.graph_y), box1 = L.pt(L.track_end, L.graph_bot);
+        const ImVec2 a(box0.x, box0.y + 10.f * s), b(box1.x, box1.y - 10.f * s);
+        curve_anim_plot_rect_ = ImVec4(a.x, a.y, b.x, b.y);
+        SetCursorScreenPos(box0);
+        InvisibleButton("##curve-bone-plot", ImVec2(box1.x - box0.x, box1.y - box0.y),
+                        ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+        const bool hovered = IsItemHovered();
+        dl->AddRectFilled(box0, box1, rail_theme::U32(15, 16, 18, 255));
+        const float time_left = L.pt(L.time_left, 0.f).x, time_right = L.pt(L.time_right, 0.f).x;
+        auto time_x = [&](double time) {
+            return time_left + float((time - t0) / view_span) * (time_right - time_left);
+        };
+
+        // Sample dense SO(3) SLERP track + continuous Euler unwrap!
+        const int dense_n = std::clamp(int((time_right - time_left) / (3.f * s)), 48, 320);
+        std::vector<double> dtimes;
+        dtimes.reserve(std::size_t(dense_n + 1));
+        for (int i = 0; i <= dense_n; ++i)
+            dtimes.push_back(t0 + view_span * double(i) / double(dense_n));
+        auto sample_quat_at = [&](const std::vector<curve_sculpt::QuatSample>& qs, double ts) {
+            if (qs.empty())
+                return rig::Quat{0.f, 0.f, 0.f, 1.f};
+            if (qs.size() == 1 || ts <= qs.front().time)
+                return qs.front().q;
+            if (ts >= qs.back().time)
+                return qs.back().q;
+            for (std::size_t i = 0; i + 1 < qs.size(); ++i) {
+                if (ts >= qs[i].time && ts <= qs[i + 1].time) {
+                    const double span_k = std::max(1e-9, qs[i + 1].time - qs[i].time);
+                    const float u = float(std::clamp((ts - qs[i].time) / span_k, 0.0, 1.0));
+                    const float su = u * u * (3.f - 2.f * u);
+                    return anim_layers::quat_slerp(qs[i].q, qs[i + 1].q, su);
+                }
+            }
+            return qs.back().q;
+        };
+        std::vector<curve_sculpt::QuatSample> dense_quats;
+        std::vector<std::array<float, 3>> dense_eulers;
+        if (!key_quats.empty()) {
+            dense_quats.reserve(dtimes.size());
+            dense_eulers.reserve(dtimes.size());
+            for (double ts : dtimes) {
+                const rig::Quat q = sample_quat_at(key_quats, ts);
+                dense_quats.push_back({ts, q});
+                float p = 0.f, yv = 0.f, r = 0.f;
+                anim_layers::quat_to_euler_deg(q, p, yv, r);
+                dense_eulers.push_back({p, yv, r});
+            }
+            curve_sculpt::unwrap_euler_deg(dense_eulers);
+            if (!key_eulers.empty()) {
+                const double t_ref = key_quats.front().time;
+                std::size_t best_i = 0;
+                double best_dt = 1e9;
+                for (std::size_t i = 0; i < dtimes.size(); ++i) {
+                    const double dt = std::abs(dtimes[i] - t_ref);
+                    if (dt < best_dt) {
+                        best_dt = dt;
+                        best_i = i;
+                    }
+                }
+                for (int ax = 0; ax < 3; ++ax) {
+                    const float shift =
+                        std::round((key_eulers[0][std::size_t(ax)] - dense_eulers[best_i][std::size_t(ax)]) / 360.f) *
+                        360.f;
+                    if (std::abs(shift) > 1.f)
+                        for (auto& e : dense_eulers)
+                            e[std::size_t(ax)] += shift;
+                }
+            }
+        }
+
+        // Compute live 60 fps sculpted SO(3) preview when Sculpt is active!
+        std::vector<std::array<float, 3>> sculpt_eulers;
+        std::vector<std::size_t> rdp_kept;
+        if (sc.active && dense_quats.size() >= 2) {
+            const float param = sc.filter == curve_sculpt::FilterKind::GeodesicRdp ? sc.rdp_tol_deg
+                                                                                    : sc.strength;
+            const auto filt_q = curve_sculpt::apply_quat_filter(
+                dense_quats, sc.filter, sc.win, param, now, 1337u, &rdp_kept);
+            sculpt_eulers.reserve(filt_q.size());
+            for (const auto& qs : filt_q) {
+                float p = 0.f, yv = 0.f, r = 0.f;
+                anim_layers::quat_to_euler_deg(qs.q, p, yv, r);
+                sculpt_eulers.push_back({p, yv, r});
+            }
+            curve_sculpt::unwrap_euler_deg(sculpt_eulers);
+            if (!dense_eulers.empty() && !sculpt_eulers.empty()) {
+                for (int ax = 0; ax < 3; ++ax) {
+                    const float shift =
+                        std::round((dense_eulers[0][std::size_t(ax)] - sculpt_eulers[0][std::size_t(ax)]) / 360.f) *
+                        360.f;
+                    if (std::abs(shift) > 1.f)
+                        for (auto& e : sculpt_eulers)
+                            e[std::size_t(ax)] += shift;
+                }
+            }
+        }
+
+        // Y-axis range across all 3 axes (or solo active axis).
+        double low = 1e300, high = -1e300;
+        auto include_val = [&](float v) {
+            low = std::min(low, double(v));
+            high = std::max(high, double(v));
+        };
+        for (const auto& e : dense_eulers)
+            for (int ax = 0; ax < 3; ++ax)
+                if (!d.curve_solo || ax == sc.bone_axis)
+                    include_val(e[std::size_t(ax)]);
+        for (const auto& e : key_eulers)
+            for (int ax = 0; ax < 3; ++ax)
+                if (!d.curve_solo || ax == sc.bone_axis)
+                    include_val(e[std::size_t(ax)]);
+        if (low > high) {
+            low = -45.0;
+            high = 45.0;
+        }
+        const anim::CurveRange raw_r = anim::curve_range(low, high, 15.0);
+        const double pad = (raw_r.high - raw_r.low) * 0.14;
+        const anim::CurveRange range{raw_r.low - pad, raw_r.high + pad};
+        auto value_y = [&](double v) {
+            return b.y - float(anim::curve_normalize(range, v)) * (b.y - a.y);
+        };
+
+        kara_draw_curve_grid(dl, L, box0, box1, a, b, curve_normalize_, range.low, range.high,
+                             false, false, value_y);
+        for (std::size_t ki = 0; ki < key_times.size(); ++ki) {
+            const float kx = time_x(key_times[ki]);
+            if (kx >= box0.x && kx <= box1.x)
+                dl->AddLine(ImVec2(kx, box0.y), ImVec2(kx, box1.y),
+                            int(ki) == sc.bone_sel_key ? rail_theme::U32(58, 58, 64, 255)
+                                                       : rail_theme::U32(28, 28, 31, 255),
+                            s);
+        }
+
+        if (sc.active)
+            kara_draw_feather_overlay(dl, L, sc, box0, box1, t0, view_span, 0.0, duration, time_x);
+
+        // Plot original Pitch / Yaw / Roll curves + live dashed Sculpt preview!
+        dl->PushClipRect(box0, box1, true);
+        const ImVec4 kAxisCol[3]{t::curve_x, t::curve_y, t::curve_z};
+        const ImU32 kPreviewCol[3]{rail_theme::U32(255, 150, 156, 240),
+                                   rail_theme::U32(180, 245, 130, 240),
+                                   rail_theme::U32(140, 200, 255, 240)};
+        for (int pass = 0; pass < 2; ++pass) {
+            for (int ax = 0; ax < 3; ++ax) {
+                const bool is_act = (ax == sc.bone_axis);
+                if ((pass == 0 && is_act) || (pass == 1 && !is_act))
+                    continue;
+                ImVec4 col = kAxisCol[ax];
+                col.w = sc.active ? (is_act ? 0.50f : 0.32f)
+                                  : (is_act ? 1.0f : (d.curve_solo ? 0.14f : 0.78f));
+                if (dense_eulers.size() >= 2) {
+                    ClippedPolyline poly{dl, t::U32(col), (is_act ? 1.8f : 1.3f) * s, {}};
+                    poly.strip.reserve(dense_eulers.size());
+                    for (std::size_t i = 0; i < dense_eulers.size(); ++i)
+                        poly.strip.emplace_back(time_x(dtimes[i]),
+                                                value_y(double(dense_eulers[i][std::size_t(ax)])));
+                    poly.flush();
+                }
+                if (sc.active && sculpt_eulers.size() >= 2 && (!d.curve_solo || is_act)) {
+                    std::vector<ImVec2> ppts;
+                    ppts.reserve(sculpt_eulers.size());
+                    for (std::size_t i = 0; i < sculpt_eulers.size(); ++i)
+                        ppts.emplace_back(time_x(dtimes[i]),
+                                          value_y(double(sculpt_eulers[i][std::size_t(ax)])));
+                    kara_draw_dashed_polyline(dl, ppts, kPreviewCol[ax],
+                                              (is_act ? 2.2f : 1.5f) * s, 6.f * s, 4.f * s);
+                }
+            }
+        }
+        // Key diamonds on the active axis (and click-to-select).
+        for (std::size_t ki = 0; ki < key_eulers.size(); ++ki) {
+            const float kx = time_x(key_times[ki]);
+            const float ky = std::clamp(value_y(double(key_eulers[ki][std::size_t(sc.bone_axis)])),
+                                        a.y + 2.f * s, b.y - 2.f * s);
+            const bool chosen = int(ki) == sc.bone_sel_key;
+            key_circle(dl, ImVec2(kx, ky), s, t::U32(kAxisCol[sc.bone_axis]), chosen);
+            if (hovered && std::hypot(io.MousePos.x - kx, io.MousePos.y - ky) < 9.f * s &&
+                IsMouseClicked(ImGuiMouseButton_Left))
+                sc.bone_sel_key = int(ki);
+        }
+        if (pose_refs.empty() || bone_keys.empty()) {
+            const char* msg = pose_refs.empty()
+                                  ? "Add Pose keys in Anim to graph bone rotation curves."
+                                  : "Rotate a bone on a Pose key to graph Pitch / Yaw / Roll.";
+            const ImVec2 sz = CalcTextSize(msg);
+            dl->AddText(ImVec2((a.x + b.x - sz.x) * 0.5f, (a.y + b.y - sz.y) * 0.5f),
+                        t::U32(t::text_dim), msg);
+        }
+        dl->PopClipRect();
+
+        kara_curve_zoom_pan(sc.drag_handle < 0, hovered, time_left, time_right, 0.0, duration,
+                            0.05, view_t0, view_t1, curve_anim_panning_, curve_anim_pan_mouse_,
+                            curve_anim_pan_start_[0], curve_anim_pan_start_[1],
+                            &curve_anim_time_full_);
+
+        const float playhead_x = time_x(std::clamp(now, 0.0, duration));
+        kara_draw_playhead(dl, L, playhead_x, box0.x, box1.x);
+        kara_draw_side_resizer(dl, L, d);
+        {
+            bool prev_fitted = false;
+            kara_draw_curve_preview(dl, L, d, 0.0, duration, view_t0, view_t1, now, key_times,
+                                    true, prev_fitted);
+            if (prev_fitted)
+                curve_anim_time_full_ = true;
+        }
+        KaraCurveBottomArgs bargs;
+        bargs.cam_idx = sc.bone_sel_key;
+        bargs.cam_count = int(pose_refs.size());
+        bargs.stepper_label = "Key";
+        bargs.can_step_cam = !pose_refs.empty();
+        bargs.can_seek = timeline != nullptr && state.ready && !state.busy && !locked && !state.playing;
+        bargs.ease_ok = false;
+        bargs.can_undo = can_select && ((list.flags & 1u) != 0);
+        bargs.can_redo = can_select && ((list.flags & 2u) != 0);
+        bargs.playing = anim_now.playing;
+        bargs.can_play = bargs.can_stop = can_anim_play;
+        bargs.stage_loop_on = targs.loop_on;
+        bargs.stage_loop_ok = targs.can_loop;
+        const auto bact = kara_draw_curve_bottom(dl, L, d, state, bargs, curve_ease_rects_);
+        if (bact.step_cam < 0 && !pose_refs.empty())
+            sc.bone_sel_key = std::max(0, sc.bone_sel_key - 1);
+        else if (bact.step_cam > 0 && !pose_refs.empty())
+            sc.bone_sel_key = std::min(int(pose_refs.size()) - 1, sc.bone_sel_key + 1);
+        if (bact.seek_here && timeline)
+            send_anim_playhead(d, std::clamp(now, 0.0, duration));
+        if (bact.undo_click)
+            send_curve_undo_redo(list.revision, false);
+        if (bact.redo_click)
+            send_curve_undo_redo(list.revision, true);
+        if (bact.play_click)
+            toggle_bone_play();
+        if (bact.loop_toggle && targs.can_loop)
+            send_stage_loop(d, !targs.loop_on);
+        k::EndRegion();
+        return;
+    }
 
     std::vector<int> keys;
     bool light = false;
@@ -2774,7 +3769,7 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
         }
     }
     const unsigned channel_count =
-        face ? anim::kFaceCurveChannels : light ? anim::kMoveCurveChannels : anim::kMoveCurveObjectChannels;
+        face ? kFaceCurveTotalChannels : light ? anim::kMoveCurveChannels : anim::kMoveCurveObjectChannels;
     unsigned& channel_slot = curve_anim_channel_[face ? 1 : 0];
     if (channel_slot >= channel_count)
         channel_slot = 0;
@@ -2805,7 +3800,7 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
         auto set_value = [&](int index, unsigned ch, double value, double time) {
             const auto i = std::size_t(index);
             if (face) {
-                anim::set_face_channel(draft_storage.poses[i].pose, ch, float(value));
+                set_face_slot_value(draft_storage.poses[i].pose, ch, float(value));
                 draft_storage.poses[i].time = float(time);
             } else {
                 anim::set_move_channel(draft_storage.moves[i], ch, float(value));
@@ -2846,7 +3841,7 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
         return face ? plotted->poses[std::size_t(index)].time : plotted->moves[std::size_t(index)].time;
     };
     auto key_value = [&](int index) -> double {
-        return face ? anim::face_channel(plotted->poses[std::size_t(index)].pose, channel)
+        return face ? face_slot_value(plotted->poses[std::size_t(index)].pose, channel)
                     : anim::move_channel(plotted->moves[std::size_t(index)], channel);
     };
     auto key_easing = [&](int index) {
@@ -2907,7 +3902,7 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
     auto send_value = [&](int index, double value, bool retime, double time, double original_time) {
         CameraPose p{};
         p[0] = 4;
-        p[1] = face ? double(unsigned(anim::kFaceCurveDetails[channel])) : double(channel);
+        p[1] = face ? double(unsigned(face_slot_detail(channel))) : double(channel);
         p[2] = value;
         p[3] = retime ? 1 : 0;
         p[4] = retime ? time : 0;
@@ -2927,7 +3922,7 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
 
     const KaraCurveLayout L = compute_kara_curve_layout(
         o, s, std::max(720.f, GetWindowWidth() / s), std::max(260.f, GetWindowHeight() / s),
-        d.bar_hidden_mask, d.bar_lane_h, curve_fullscreen_, true);
+        d.bar_hidden_mask, d.bar_lane_h, curve_fullscreen_, true, sc.active);
     k::BeginRegion(o, L.win_w);
     draw_dock_modes();
 
@@ -3051,10 +4046,24 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
             select_anim_key_pos(clicked);
     }
 
+    if (sc.active) {
+        ensure_sculpt_window(sc, 0.0, duration);
+        const auto sres = kara_draw_sculpt_bar(dl, L, sc, editable && keys.size() >= 2);
+        if (sres.apply_clicked) {
+            const anim_layers::Layer* act_ly =
+                (face && layers_snap && uid) ? layers_snap->active_layer(uid) : nullptr;
+            send_curve_sculpt_action(
+                d, face ? kCurveSculptTargetFace : kCurveSculptTargetMove, uid,
+                act_ly ? act_ly->layer_id : 0u, channel,
+                face ? std::uint32_t(face_slot_detail(channel)) : 0u, sc);
+            sc.active = false;
+        }
+    }
+
     dl->AddLine(L.pt(L.left_x, L.graph_bot), L.pt(L.track_end, L.graph_bot), t::U32(t::border_default), s);
     {
         const AnimCurveGroup* grp_list = face ? kFaceCurveGroups : kMoveCurveGroups;
-        const unsigned group_count = face ? 4u : light ? 6u : 3u;
+        const unsigned group_count = face ? 6u : light ? 6u : 3u;
         unsigned group = 0;
         for (unsigned g = 0; g < group_count; ++g)
             for (unsigned c = 0; c < grp_list[g].count; ++c)
@@ -3069,7 +4078,7 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
             d.curve_solo = false;
             ClearActiveID();
         };
-        const float grp_step = group_count > 4 ? 21.f : 26.f;
+        const float grp_step = (sc.active && group_count > 4) ? 18.f : (group_count > 4 ? 21.f : 26.f);
         for (unsigned g = 0; g < group_count; ++g) {
             const float gy = L.graph_y + 10.f + float(g) * grp_step;
             SetCursorScreenPos(L.pt(L.left_x, gy));
@@ -3112,7 +4121,7 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
             }
             if (curve_anim_key_ >= 0) {
                 const double ch_val =
-                    face ? anim::face_channel(plotted->poses[std::size_t(curve_anim_key_)].pose, ch)
+                    face ? face_slot_value(plotted->poses[std::size_t(curve_anim_key_)].pose, ch)
                          : anim::move_channel(plotted->moves[std::size_t(curve_anim_key_)], ch);
                 if (is_active) {
                     auto& n = d.number("##curve-anim-value", ch_val);
@@ -3143,7 +4152,7 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
                 }
             }
         }
-        const char* channel_label = face ? anim::kFaceCurveLabels[channel] : anim::kMoveCurveLabels[channel];
+        const char* channel_label = face ? face_slot_label(channel) : anim::kMoveCurveLabels[channel];
         if (curve_anim_key_ >= 0) {
             char number[48];
             format_anim_value(number, sizeof(number), face, channel, key_value(curve_anim_key_));
@@ -3172,7 +4181,10 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
         double low = 1e300, high = -1e300;
         for (int i = 0; i <= 240; ++i) {
             float v = 0;
-            if (timeline && anim::sample_curve(*timeline, face, uid, ch, duration * i / 240, v)) {
+            const bool ok = timeline &&
+                            (face ? sample_face_slot(*timeline, uid, ch, duration * i / 240, v)
+                                  : anim::sample_curve(*timeline, false, uid, ch, duration * i / 240, v));
+            if (ok) {
                 low = std::min(low, double(v));
                 high = std::max(high, double(v));
             }
@@ -3221,7 +4233,10 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
         poly.strip.reserve(sample_times.size());
         for (double time : sample_times) {
             float v = 0;
-            if (!plotted || !anim::sample_curve(*plotted, face, uid, ch, time, v)) {
+            const bool ok = plotted &&
+                            (face ? sample_face_slot(*plotted, uid, ch, time, v)
+                                  : anim::sample_curve(*plotted, false, uid, ch, time, v));
+            if (!ok) {
                 poly.flush();
                 continue;
             }
@@ -3235,7 +4250,7 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
                 draw_channel(ch, false);
     } else if (!keys.empty()) {
         const AnimCurveGroup* grp_list = face ? kFaceCurveGroups : kMoveCurveGroups;
-        const unsigned grp_count = face ? 4u : light ? 6u : 3u;
+        const unsigned grp_count = face ? 6u : light ? 6u : 3u;
         for (unsigned g = 0; g < grp_count; ++g) {
             bool in_g = false;
             for (unsigned ci = 0; ci < grp_list[g].count; ++ci)
@@ -3251,6 +4266,29 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
     }
     if (!keys.empty())
         draw_channel(channel, true);
+    if (sc.active && !keys.empty() && plotted) {
+        std::vector<curve_sculpt::ScalarSample> in_s;
+        in_s.reserve(sample_times.size());
+        for (double ts : sample_times) {
+            float v = 0.f;
+            const bool ok = face ? sample_face_slot(*plotted, uid, channel, ts, v)
+                                 : anim::sample_curve(*plotted, false, uid, channel, ts, v);
+            if (ok)
+                in_s.push_back({ts, v});
+        }
+        if (in_s.size() >= 2) {
+            const float param = sc.filter == curve_sculpt::FilterKind::GeodesicRdp ? sc.rdp_tol_deg
+                                                                                    : sc.strength;
+            const auto filt_s =
+                curve_sculpt::apply_scalar_filter(in_s, sc.filter, sc.win, param, 0.f, now);
+            std::vector<ImVec2> ppts;
+            ppts.reserve(filt_s.size());
+            for (const auto& pt : filt_s)
+                ppts.emplace_back(time_x(pt.time), value_y(range, double(pt.value)));
+            kara_draw_dashed_polyline(dl, ppts, rail_theme::U32(236, 255, 250, 235), 2.0f * s,
+                                      6.f * s, 4.f * s);
+        }
+    }
     const float playhead_x = time_x(std::clamp(now, 0.0, duration));
     int hit = -1;
     for (int index : keys) {
@@ -3360,7 +4398,7 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
                                 : key_easing(hit) == anim::Easing::Smooth
                                     ? "Easy Ease" : anim::kEasingLabels[std::size_t(key_easing(hit))];
         std::snprintf(tip, sizeof(tip), "%s %s at %.2f s (%s)\nDrag: value and time; Shift snaps.",
-                      face ? anim::kFaceCurveLabels[channel] : anim::kMoveCurveLabels[channel],
+                      face ? face_slot_label(channel) : anim::kMoveCurveLabels[channel],
                       number, key_time(hit), ease_name);
         k::ShowTooltip(tip);
     }
@@ -3395,7 +4433,10 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
                                 double lo = curve_anim_view_[0], hi = curve_anim_view_[1];
                                 for (double t : sample_times) {
                                     float v = 0;
-                                    if (anim::sample_curve(*plotted, face, uid, channel, t, v)) {
+                                    const bool ok =
+                                        face ? sample_face_slot(*plotted, uid, channel, t, v)
+                                             : anim::sample_curve(*plotted, false, uid, channel, t, v);
+                                    if (ok) {
                                         lo = std::min(lo, double(v));
                                         hi = std::max(hi, double(v));
                                     }
@@ -3489,8 +4530,8 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
                     value = face ? std::round(value) : std::round(value * 100.0) / 100.0;
                     if (face) {
                         rig::Pose probe;
-                        anim::set_face_channel(probe, channel, float(value));
-                        value = anim::face_channel(probe, channel);
+                        set_face_slot_value(probe, channel, float(value));
+                        value = face_slot_value(probe, channel);
                     } else {
                         anim::MoveKey probe = timeline->moves[std::size_t(drag.key)];
                         anim::set_move_channel(probe, channel, float(value));
@@ -3545,6 +4586,9 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
                                               anim::Easing::Step};
         send_easing(curve_anim_key_, kMap[f9]);
     }
+
+    if (sc.active)
+        kara_draw_feather_overlay(dl, L, sc, box0, box1, t0, view_span, 0.0, duration, time_x);
 
     if (timeline)
         kara_draw_playhead(dl, L, playhead_x, box0.x, box1.x);

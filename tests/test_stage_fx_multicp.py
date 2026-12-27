@@ -35,7 +35,7 @@ class MultiCpLayoutParityTests(unittest.TestCase):
         self.assertEqual(stage_fx.CP_PAGE_BYTES, object_wire.SCENE_FX_CP_PAGE_BYTES)
         self.assertEqual(stage_fx.CP_BLOCK_BYTES, 12320)
         self.assertLessEqual(stage_fx.CP_BLOCK_BYTES, stage_fx.CP_PAGE_BYTES)
-        self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_STAGE_FX_EXT_MAPPING_BYTES)
+        self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_ANIM_LAYERS_MAPPING_BYTES)
 
     def test_python_and_cpp_struct_sizes_and_offsets_match(self):
         self.assertEqual(stage_fx.CP_HEADER.size, 32)
@@ -47,7 +47,7 @@ class MultiCpLayoutParityTests(unittest.TestCase):
         self.assertIn("kEditorStageFxCpOffset == 2297856", protocol)
         self.assertIn("kEditorStageFxCpPageBytes = 16384", protocol)
         self.assertIn("kEditorStageConstraintsOffset == 2314240", protocol)
-        self.assertIn("kMappingBytes == 2400256", protocol)
+        self.assertIn("kMappingBytes == 2531328", protocol)
 
         fx_hdr = STAGE_FX_HEADER.read_text(encoding="utf-8")
         self.assertIn("sizeof(CpWireHeader) == 32", fx_hdr)

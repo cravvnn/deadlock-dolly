@@ -4051,10 +4051,137 @@ static void replay_stream_release() noexcept {
     replay_stream_inputs(in, state);
     dolly::replay_stream::win::release(in.player, in.playing && in.paused);
 }
+static HANDLE gDenseAnimMapping = nullptr;
+static const unsigned char* gDenseAnimMemory = nullptr;
+static std::size_t gDenseAnimMappedBytes = 0;
+static std::uint32_t gDenseAnimSequence = 0;
+static bool gDenseAnimHaveSeq = false;
+static ULONGLONG gDenseAnimNextProbe = 0;
+
+static void dense_anim_close_mapping() noexcept {
+    if (gDenseAnimMemory) {
+        UnmapViewOfFile(gDenseAnimMemory);
+        gDenseAnimMemory = nullptr;
+    }
+    if (gDenseAnimMapping) {
+        CloseHandle(gDenseAnimMapping);
+        gDenseAnimMapping = nullptr;
+    }
+    gDenseAnimMappedBytes = 0;
+    gDenseAnimSequence = 0;
+    gDenseAnimHaveSeq = false;
+}
+
+static void dense_anim_worker_tick(const wchar_t* base_mapping, bool connected) noexcept {
+    if (!connected || !base_mapping || !*base_mapping) {
+        dense_anim_close_mapping();
+        gDenseAnimNextProbe = 0;
+        editor_set_dense_anim_snapshot_for_test({});
+        return;
+    }
+    if (!gDenseAnimMemory) {
+        const ULONGLONG now = GetTickCount64();
+        if (now < gDenseAnimNextProbe)
+            return;
+        gDenseAnimNextProbe = now + 250;
+        try {
+            std::wstring dense_name(base_mapping);
+            dense_name += L".dense_anim";
+            HANDLE h = OpenFileMappingW(FILE_MAP_READ, FALSE, dense_name.c_str());
+            if (!h)
+                return;
+            const auto* mem = static_cast<const unsigned char*>(
+                MapViewOfFile(h, FILE_MAP_READ, 0, 0, 0));
+            if (!mem) {
+                CloseHandle(h);
+                return;
+            }
+            MEMORY_BASIC_INFORMATION mbi{};
+            const std::size_t mapped =
+                VirtualQuery(mem, &mbi, sizeof(mbi))
+                    ? std::min<std::size_t>(mbi.RegionSize, dense_anim::kMaxMappingBytes)
+                    : 0;
+            if (mapped < sizeof(dense_anim::WireHeader)) {
+                UnmapViewOfFile(mem);
+                CloseHandle(h);
+                return;
+            }
+            gDenseAnimMapping = h;
+            gDenseAnimMemory = mem;
+            gDenseAnimMappedBytes = mapped;
+            gDenseAnimHaveSeq = false;
+            gDenseAnimSequence = 0;
+        } catch (...) {
+            dense_anim_close_mapping();
+            return;
+        }
+    }
+    auto read_seq = []() noexcept -> std::uint32_t {
+        const auto v = *reinterpret_cast<const volatile LONG*>(gDenseAnimMemory + 8);
+        MemoryBarrier();
+        return static_cast<std::uint32_t>(v);
+    };
+    for (unsigned attempt = 0; attempt < 2; ++attempt) {
+        const std::uint32_t seq0 = read_seq();
+        if (!seq0 || (seq0 & 1u))
+            return;
+        if (gDenseAnimHaveSeq && seq0 == gDenseAnimSequence)
+            return;
+        dense_anim::WireHeader hdr{};
+        std::memcpy(&hdr, gDenseAnimMemory, sizeof(hdr));
+        MemoryBarrier();
+        if (read_seq() != seq0 || hdr.sequence != seq0)
+            continue;
+        bool magic_zero = true;
+        for (char c : hdr.magic) {
+            if (c != '\0') {
+                magic_zero = false;
+                break;
+            }
+        }
+        if (magic_zero) {
+            editor_set_dense_anim_snapshot_for_test({});
+            dense_anim_close_mapping();
+            gDenseAnimNextProbe = GetTickCount64() + 250;
+            return;
+        }
+        if (std::memcmp(hdr.magic, dense_anim::kWireMagic, sizeof(dense_anim::kWireMagic)) != 0 ||
+            hdr.abi != dense_anim::kWireAbi || hdr.total_bytes < sizeof(dense_anim::WireHeader) ||
+            hdr.total_bytes > dense_anim::kMaxMappingBytes) {
+            gDenseAnimSequence = seq0;
+            gDenseAnimHaveSeq = true;
+            return;
+        }
+        if (hdr.total_bytes > gDenseAnimMappedBytes) {
+            dense_anim_close_mapping();
+            gDenseAnimNextProbe = 0;
+            return;
+        }
+        try {
+            std::vector<unsigned char> buf(hdr.total_bytes);
+            std::memcpy(buf.data(), gDenseAnimMemory, hdr.total_bytes);
+            MemoryBarrier();
+            if (read_seq() != seq0 || std::memcmp(buf.data(), &hdr, sizeof(hdr)) != 0)
+                continue;
+            auto bundle = std::make_shared<dense_anim::DenseBundle>();
+            if (dense_anim::decode(buf.data(), buf.size(), *bundle)) {
+                editor_set_dense_anim_snapshot_for_test(
+                    std::shared_ptr<const dense_anim::DenseBundle>(std::move(bundle)));
+            }
+            gDenseAnimSequence = seq0;
+            gDenseAnimHaveSeq = true;
+            return;
+        } catch (...) {
+            return;
+        }
+    }
+}
+
 static void release_worker_session() noexcept {
     replay_stream_release();
     player_capture::set_stage_hidden_handle(0);
     seek_relief_release();
+    dense_anim_worker_tick(nullptr, false);
     editor_worker_tick(gMemory, false);
     visualization_worker_tick(nullptr, false);
     media_worker_tick(nullptr, false);
@@ -4304,9 +4431,11 @@ static DWORD WINAPI worker(void*) {
                 release_worker_session();
                 break;
             }
-            editor_worker_tick(gMemory, now_seconds() - gHeartbeatTime.load() < 2.0);
-            visualization_worker_tick(mapping.c_str(), now_seconds() - gHeartbeatTime.load() < 2.0);
-            media_worker_tick(mapping.c_str(), now_seconds() - gHeartbeatTime.load() < 2.0);
+            const bool editor_alive = now_seconds() - gHeartbeatTime.load() < 2.0;
+            dense_anim_worker_tick(mapping.c_str(), editor_alive);
+            editor_worker_tick(gMemory, editor_alive);
+            visualization_worker_tick(mapping.c_str(), editor_alive);
+            media_worker_tick(mapping.c_str(), editor_alive);
             const auto diagnostic_now = GetTickCount64();
             // Scene sandbox modules can appear after the first probe; retry
             // cheaply while one is missing. A reviewed-build mismatch is final.

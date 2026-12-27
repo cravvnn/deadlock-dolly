@@ -140,7 +140,7 @@ _CLIP_FIELD_SET = frozenset(_CLIP_FIELDS)
 _POSE_FIELD_SET = frozenset(_POSE_FIELDS)
 _MOVE_FIELD_SET = frozenset(_MOVE_FIELDS)
 _POSE_LAYER_SET = frozenset(POSE_LAYERS)
-_TIMELINE_FIELD_SET = frozenset(("duration_s", "loop", "clips", "poses", "moves", "fx", "constraints"))
+_TIMELINE_FIELD_SET = frozenset(("duration_s", "loop", "clips", "poses", "moves", "fx", "constraints", "layers", "dense_streams"))
 _HALF_DEG_TO_RAD = math.pi / 360.0
 _RAD_TO_DEG = 180.0 / math.pi
 RADIUS_RANGE = (16.0, 16384.0)
@@ -385,7 +385,7 @@ def validate(value, label: str = "Anim timeline") -> dict:
         return {}
     if not isinstance(value, dict) or not _TIMELINE_FIELD_SET.issuperset(value):
         raise ValueError(
-            f"{label} must hold only duration_s, loop, clips, poses, moves, fx and constraints"
+            f"{label} must hold only duration_s, loop, clips, poses, moves, fx, constraints, layers and dense_streams"
         )
     duration = round(_ranged(value.get("duration_s", DURATION_DEFAULT), DURATION_MIN,
                              DURATION_MAX, f"{label} duration"), 4) + 0.0
@@ -417,12 +417,22 @@ def validate(value, label: str = "Anim timeline") -> dict:
     lists["constraints"] = stage_constraints.validate(
         value.get("constraints", []), f"{label} constraints"
     )
+    if value.get("layers"):
+        from . import anim_layers
+        lists["layers"] = anim_layers.validate(value.get("layers"), f"{label} layers")
+    else:
+        lists["layers"] = []
+    if value.get("dense_streams"):
+        from . import dense_anim
+        lists["dense_streams"] = dense_anim.validate(value.get("dense_streams"), f"{label} dense_streams")
+    else:
+        lists["dense_streams"] = []
     _no_twins(lists["poses"], label)
     _no_twins(lists["moves"], label)
     if not any(lists.values()):
         return {}
     result = {"duration_s": duration, "loop": loop}
-    for name in ("clips", "poses", "moves", "fx", "constraints"):
+    for name in ("clips", "poses", "moves", "fx", "constraints", "layers", "dense_streams"):
         if lists[name]:
             result[name] = lists[name]
     return result
@@ -466,6 +476,13 @@ def content_end(timeline) -> float:
             end = max(end, float(key["time_s"]))
     end = max(end, stage_fx.content_end(timeline.get("fx", ())))
     end = max(end, stage_constraints.content_end(timeline.get("constraints", ())))
+    for layer in timeline.get("layers", ()):
+        for wk in layer.get("weight_keys", ()):
+            end = max(end, float(wk["time_s"]))
+        for pk in layer.get("pose_keys", ()):
+            end = max(end, float(pk["time_s"]))
+    for ds in timeline.get("dense_streams", ()):
+        end = max(end, float(ds.get("start_s", 0.0)) + float(ds.get("duration_s", 0.0)))
     return min(max(end, 0.0), duration)
 
 

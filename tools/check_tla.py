@@ -47,6 +47,9 @@ def _default_targets(root: Path) -> list[Path]:
             "AssetEnvironment.cfg", "AssetFailure.cfg", "WindowCreate.cfg",
             "VoiceWindowReuse.cfg", "ReleasePublishOrder.cfg",
         )),
+        *(root / "tools" / "tla" / name for name in (
+            "AnimLayerStack.cfg", "CollabLayerMerge.cfg", "CurveSculptUndo.cfg",
+        )),
         root / "native" / "include" / "WriterAdmission.cfg",
         root / "native" / "src" / "VideoCompleteness.cfg",
         root / "native" / "src" / "DrawProof.cfg",
@@ -462,6 +465,7 @@ REQUIRED.add("EditorEventQueue.cfg")
 REQUIRED.add("BonePickerTransaction.cfg")
 REQUIRED.add("ReleasePublishOrder.cfg")
 REQUIRED.add("BridgeCommandAdmission.cfg")
+REQUIRED.update({"AnimLayerStack.cfg", "CollabLayerMerge.cfg", "CurveSculptUndo.cfg"})
 
 
 def main(argv: list[str] | None = None):

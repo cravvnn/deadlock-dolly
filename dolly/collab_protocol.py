@@ -154,7 +154,7 @@ CLOSE_ROOM_EXISTS = 4005
 CLOSE_RATE_LIMITED = 4008
 
 ID_NAMESPACES = ("scene", "rig", "anim_strip", "anim_pose", "anim_move", "anim_fx",
-                 "anim_con", "anim_cut", "anim_marker", "cam", "weather", "atmo",
+                 "anim_con", "anim_cut", "anim_marker", "anim_layer", "cam", "weather", "atmo",
                  "post_fx", "fx_filter")
 EXACT_KEYS = ("anim_meta", "anim_cinema", "anim_speed", "stage:meta", "stage:timeline_push")
 WEATHER_FIELDS = ("preset", "quality", "intensity", "wind", "precip", "ground", "lens")
@@ -165,7 +165,7 @@ POST_FX_FIELDS = ("lut", "halation", "flare", "warp", "grain", "vignette")
 FX_FILTER_FIELDS = ("hide_all", "hidden")
 TIMELINE_NAMESPACE = "tl"
 TIMELINE_KINDS = {"strip": "anim_strip", "pose": "anim_pose", "move": "anim_move", "fx": "anim_fx",
-                  "con": "anim_con", "cam": "cam", "cut": "anim_cut"}
+                  "con": "anim_con", "layer": "anim_layer", "cam": "cam", "cut": "anim_cut"}
 TIMELINE_META = "meta"
 TIMELINE_CINEMA = "cinema"
 TIMELINE_SPEED = "speed"

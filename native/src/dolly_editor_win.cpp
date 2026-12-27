@@ -90,6 +90,11 @@ std::shared_ptr<const film_wire::Snapshot> gFilmStripSnapshot;
 std::uint32_t gFilmStripSequence = 0;
 std::shared_ptr<const rig::PoseConfig> gSceneRigConfig;
 std::uint32_t gSceneRigSequence = 0;
+// DLYLAY01: additive 128 KiB Animation Layers page (polled strictly BEFORE DLYANM01).
+std::shared_ptr<const anim_layers::LayerStack> gAnimLayersConfig;
+std::uint32_t gAnimLayersSequence = 0;
+// DLYDNS01: optional lossless dense animation sidecar bundle.
+std::shared_ptr<const dense_anim::DenseBundle> gDenseAnimConfig;
 // DLYANM01: the decoded animation timeline (the dock draws it, the runtime
 // evaluates it every game tick).
 std::shared_ptr<const anim::Timeline> gSceneAnimConfig;
@@ -1271,7 +1276,7 @@ EditorBinding editor_scene_key(SceneKey key) noexcept {
         return EditorBinding{keys->keys[index][0], keys->keys[index][1]};
     constexpr std::uint16_t kDefaults[kSceneKeyWireCount][2]{
         {'G', 0}, {'R', 0}, {'S', 0}, {'X', 0}, {'Y', 0}, {'Z', 0},
-        {'O', 0}, {'T', 0}, {'K', 0}, {'D', 4}, {'U', 0}, {0xBC, 1},
+        {'O', 0}, {'T', 0}, {'K', 3}, {'D', 4}, {'U', 0}, {0xBC, 1},
     };
     return EditorBinding{kDefaults[index][0], kDefaults[index][1]};
 }
@@ -1523,6 +1528,26 @@ std::shared_ptr<const anim::Timeline> editor_scene_anim_snapshot() noexcept {
     if (!config || !gConnected.load())
         return {};
     return config;
+}
+std::shared_ptr<const anim_layers::LayerStack> editor_anim_layers_snapshot() noexcept {
+    auto config = std::atomic_load(&gAnimLayersConfig);
+    if (!config || !gConnected.load())
+        return {};
+    return config;
+}
+void editor_set_anim_layers_snapshot_for_test(
+    std::shared_ptr<const anim_layers::LayerStack> snapshot) noexcept {
+    std::atomic_store(&gAnimLayersConfig, std::move(snapshot));
+}
+std::shared_ptr<const dense_anim::DenseBundle> editor_dense_anim_snapshot() noexcept {
+    auto config = std::atomic_load(&gDenseAnimConfig);
+    if (!config || !gConnected.load())
+        return {};
+    return config;
+}
+void editor_set_dense_anim_snapshot_for_test(
+    std::shared_ptr<const dense_anim::DenseBundle> snapshot) noexcept {
+    std::atomic_store(&gDenseAnimConfig, std::move(snapshot));
 }
 std::shared_ptr<const stage_fx::Config> editor_stage_fx_snapshot() noexcept {
     auto config = std::atomic_load(&gStageFxConfig);
@@ -2841,6 +2866,31 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                     return false;
         }
     }
+    if (action == EditorAction::SceneAnimLayer) {
+        if (!pose_override || !std::isfinite(value) || value != std::floor(value) || value < 1.0 ||
+            value > 4294967295.0)
+            return false;
+        for (int i = 0; i < 7; ++i)
+            if (!std::isfinite((*pose_override)[i]))
+                return false;
+        const double op = (*pose_override)[0];
+        if (op != std::floor(op) || op < 0.0 || op >= double(kAnimLayerOpCount))
+            return false;
+    }
+    if (action == EditorAction::SceneCurveSculpt) {
+        if (!pose_override || !std::isfinite(value) || value != std::floor(value) || value < 0.0 ||
+            value > 4294967295.0)
+            return false;
+        for (int i = 0; i < 7; ++i)
+            if (!std::isfinite((*pose_override)[i]))
+                return false;
+        const double packed = (*pose_override)[0];
+        if (packed != std::floor(packed) || packed < 0.0 || packed > 4294967295.0)
+            return false;
+        const std::uint32_t target = static_cast<std::uint32_t>(packed) & 0xFu;
+        if (target >= kCurveSculptTargetCount)
+            return false;
+    }
     if (action == EditorAction::SetOpticalStillConfig) {
         if (!pose_override || !std::isfinite(value) || value != std::floor(value) || value < 0.0 ||
             value > 5.0)
@@ -3807,8 +3857,39 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                     }
                 }
             }
-            // DLYANM01: the animation timeline in its own 64 KiB Anim page.
+            // DLYLAY01: Animation Layers (128 KiB), polled strictly BEFORE DLYANM01 so
+            // the runtime never evaluates a new timeline against stale layer state.
             bool anim_changed = false;
+            {
+                auto* lay_source = memory + kEditorAnimLayersOffset;
+                auto* lay_sequence = reinterpret_cast<volatile LONG*>(lay_source + 8);
+                const LONG lay_first = InterlockedCompareExchange(lay_sequence, 0, 0);
+                if (!(lay_first & 1) && lay_first &&
+                    std::uint32_t(lay_first) != gAnimLayersSequence) {
+                    try {
+                        auto lay_block = std::make_unique<anim_layers::WireBlock>();
+                        std::memcpy(lay_block.get(), lay_source, sizeof(anim_layers::WireBlock));
+                        MemoryBarrier();
+                        if (lay_first == InterlockedCompareExchange(lay_sequence, 0, 0)) {
+                            gAnimLayersSequence = std::uint32_t(lay_first);
+                            if (std::memcmp(lay_block->header.magic, anim_layers::kWireMagic,
+                                            sizeof(anim_layers::kWireMagic)) == 0 &&
+                                lay_block->header.abi == anim_layers::kWireAbi) {
+                                auto stack = std::make_shared<anim_layers::LayerStack>();
+                                if (anim_layers::decode(*lay_block, *stack)) {
+                                    std::atomic_store(
+                                        &gAnimLayersConfig,
+                                        std::shared_ptr<const anim_layers::LayerStack>(
+                                            std::move(stack)));
+                                    anim_changed = true;
+                                }
+                            }
+                        }
+                    } catch (...) {
+                    }
+                }
+            }
+            // DLYANM01: the animation timeline in its own 64 KiB Anim page.
             {
                 auto* anim_source = memory + kEditorSceneAnimOffset;
                 auto* anim_sequence = reinterpret_cast<volatile LONG*>(anim_source + 8);
@@ -4426,6 +4507,9 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
             scene_sandbox_runtime::submit_timeline({});
             gSceneAnimSequence = 0;
             gSceneAnimDecoded.reset();
+            std::atomic_store(&gAnimLayersConfig, std::shared_ptr<const anim_layers::LayerStack>{});
+            gAnimLayersSequence = 0;
+            std::atomic_store(&gDenseAnimConfig, std::shared_ptr<const dense_anim::DenseBundle>{});
             std::atomic_store(&gStageFxConfig, std::shared_ptr<const stage_fx::Config>{});
             gStageFxSequence = 0;
             std::atomic_store(&gStageFxExtConfig, std::shared_ptr<const stage_fx::ExtConfig>{});

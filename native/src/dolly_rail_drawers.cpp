@@ -4310,6 +4310,112 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
         return;
     }
 
+    // Drop 7A (C5-3): Slim Rig Active-Layer Banner Pill (hidden completely when 0 layers).
+    if (const auto layers_snap = editor_anim_layers_snapshot();
+        layers_snap && layers_snap->has_layers(item.uid)) {
+        const anim_layers::Layer* active_ly = layers_snap->active_layer(item.uid);
+        std::vector<const anim_layers::Layer*> char_layers;
+        for (const auto& ly : layers_snap->layers)
+            if (ly.uid == item.uid)
+                char_layers.push_back(&ly);
+        std::sort(char_layers.begin(), char_layers.end(),
+                  [](const anim_layers::Layer* a, const anim_layers::Layer* b) {
+                      return a->order != b->order ? a->order < b->order : a->layer_id < b->layer_id;
+                  });
+        const float avail_w = k::Avail();
+        const float pill_h = 24.0f;
+        const ImRect pr = k::Place(avail_w, pill_h);
+        const ImGuiID pid = ImGui::GetID("##rig-active-layer-pill");
+        ImGui::ItemAdd(pr, pid);
+        bool phov = false, pheld = false;
+        const bool pclk = ImGui::ButtonBehavior(pr, pid, &phov, &pheld);
+        auto* pdl = ImGui::GetWindowDrawList();
+        const float sc = k::Scale();
+        const ImVec4 teal = t::Rgb(0x58B5A6);
+        const ImVec4 mode_col = !active_ly ? t::text_muted
+                                : active_ly->mode == anim_layers::LayerMode::Additive ? teal
+                                                                                      : t::key_gold;
+        const ImVec4 fill = active_ly
+                                ? t::Mix(t::bg_field_soft, mode_col, phov ? 0.22f : 0.13f)
+                                : (phov ? t::button_hover : t::bg_field_soft);
+        const ImVec4 rim = active_ly
+                               ? t::Mix(t::border_default, mode_col, phov ? 0.80f : 0.55f)
+                               : (phov ? t::text_muted : t::border_default);
+        pdl->AddRectFilled(pr.Min, pr.Max, t::U32(fill), 5.0f * sc);
+        pdl->AddRect(pr.Min, pr.Max, t::U32(rim), 5.0f * sc, 0, sc);
+        const float cy = (pr.Min.y + pr.Max.y) * 0.5f;
+        pdl->AddCircleFilled(ImVec2(pr.Min.x + 10.0f * sc, cy), 3.0f * sc, t::U32(mode_col));
+        char banner[128];
+        if (active_ly) {
+            const char* ly_name = active_ly->name.empty() ? "Layer" : active_ly->name.c_str();
+            const char* mode_short =
+                active_ly->mode == anim_layers::LayerMode::Additive ? "Add" : "Ovr";
+            const char* mask_lbl =
+                anim_layers::kMaskLabels[std::min<std::size_t>(std::size_t(active_ly->mask),
+                                                               std::size_t(anim_layers::LayerMask::Count) - 1)];
+            const int pct = int(std::lround(std::clamp(active_ly->weight, 0.0f, 1.0f) * 100.0f));
+            std::snprintf(banner, sizeof(banner),
+                          "Layer: %s \xC2\xB7 %s \xC2\xB7 %s \xC2\xB7 %d%%",
+                          ly_name, mode_short, mask_lbl, pct);
+        } else {
+            std::snprintf(banner, sizeof(banner), "Layer: Base");
+        }
+        const std::string fitted =
+            k::FitText(banner, std::max(40.0f, avail_w - 36.0f), k::Role::Small, "\xE2\x80\xA6");
+        k::PaintText(pdl, k::Role::Small, fitted.c_str(),
+                     ImVec2(pr.Min.x + 19.0f * sc, pr.Min.y + (pill_h - 13.0f) * 0.5f * sc),
+                     13.0f, t::U32(active_ly || phov ? t::text_primary : t::text_hover));
+        const float chx = pr.Max.x - 10.0f * sc;
+        const ImVec2 ch[3]{ImVec2(chx - 3.0f * sc, cy - 1.4f * sc),
+                           ImVec2(chx, cy + 1.8f * sc),
+                           ImVec2(chx + 3.0f * sc, cy - 1.4f * sc)};
+        pdl->AddPolyline(ch, 3, t::U32(phov ? t::text_primary : t::text_muted),
+                         ImDrawFlags_None, 1.3f * sc);
+        if (phov) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            k::ShowTooltip(active_ly
+                               ? "Rig edits apply to this Animation Layer. Click to switch layer or add a new one."
+                               : "Rig edits apply to the Base pose. Click to switch to an Animation Layer.");
+        }
+        if (pclk && !measuring)
+            ImGui::OpenPopup("##rig-layer-picker");
+        if (k::BeginPopupMenu("##rig-layer-picker")) {
+            if (ImGui::MenuItem("Base", nullptr, active_ly == nullptr) && active_ly != nullptr) {
+                d.send_pose(EditorAction::SceneAnimLayer, double(item.uid),
+                            {double(kAnimLayerOpSelect), 0.0});
+            }
+            ImGui::Separator();
+            for (const anim_layers::Layer* ly : char_layers) {
+                const char* ly_name = ly->name.empty() ? "Layer" : ly->name.c_str();
+                const char* mode_short =
+                    ly->mode == anim_layers::LayerMode::Additive ? "Add" : "Ovr";
+                const char* mask_lbl =
+                    anim_layers::kMaskLabels[std::min<std::size_t>(
+                        std::size_t(ly->mask), std::size_t(anim_layers::LayerMask::Count) - 1)];
+                const int pct = int(std::lround(std::clamp(ly->weight, 0.0f, 1.0f) * 100.0f));
+                char row_lbl[128];
+                std::snprintf(row_lbl, sizeof(row_lbl),
+                              "%s   %s \xC2\xB7 %s \xC2\xB7 %d%%%s%s##rig-ly-%u",
+                              ly_name, mode_short, mask_lbl, pct,
+                              ly->muted ? " [M]" : "", ly->solo ? " [S]" : "", ly->layer_id);
+                if (ImGui::MenuItem(row_lbl, nullptr, ly->active) && !ly->active) {
+                    d.send_pose(EditorAction::SceneAnimLayer, double(item.uid),
+                                {double(kAnimLayerOpSelect), double(ly->layer_id)});
+                }
+            }
+            ImGui::Separator();
+            const bool can_add = char_layers.size() < anim_layers::kMaxLayersPerChar;
+            if (ImGui::MenuItem("+ New Layer", nullptr, false, can_add)) {
+                d.send_pose(EditorAction::SceneAnimLayer, double(item.uid),
+                            {double(kAnimLayerOpAdd), 0.0,
+                             double(anim_layers::LayerMode::Additive),
+                             double(anim_layers::LayerMask::Full)});
+            }
+            k::EndPopupMenu();
+        }
+        k::VGap(8);
+    }
+
     {
         int preset = pose ? int(pose->preset) : 0;
         if (sandbox.rig_preset_uid == item.uid && sandbox.rig_preset_pending >= 0) {

@@ -76,7 +76,7 @@ class WireLayoutTests(unittest.TestCase):
         self.assertEqual(object_wire.SCENE_FX_FILTER_OFFSET, object_wire.SCENE_COLLAB_MAPPING_BYTES)
         self.assertEqual(object_wire.SCENE_FX_CP_OFFSET, object_wire.SCENE_FX_FILTER_MAPPING_BYTES)
         self.assertEqual(object_wire.SCENE_CONSTRAINTS_OFFSET, object_wire.SCENE_FX_CP_MAPPING_BYTES)
-        self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_STAGE_FX_EXT_MAPPING_BYTES)
+        self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_ANIM_LAYERS_MAPPING_BYTES)
         self.assertEqual(native_bridge.MAPPING_BYTES,
                          2 * 1024 * 1024 + 61440 + 32768 + 12288 + 65536 + 8192 + 4096 + 16384 + 16384 + 16384 + 8192 + 4096 + 32768 + 8192 + 16384)
 

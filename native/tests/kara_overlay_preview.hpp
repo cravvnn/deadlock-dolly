@@ -5,11 +5,33 @@
 // WARP fallback) using rich synthetic Replay + Stage + Anim Audio data and live
 // interactive action handlers covering every drawer, curve, and timeline control.
 #include "../vendor/imgui/backends/imgui_impl_win32.h"
+#include "dolly_anim_layers.hpp"
 #include "dolly_atmosphere.hpp"
+#include "dolly_curve_sculpt.hpp"
+#include "dolly_dense_anim.hpp"
 #include "dolly_lens_rain_runtime.hpp"
 #include "dolly_lens_rain_wire.hpp"
 #include "dolly_shot_timing.hpp"
 #include "dolly_speed_curve.hpp"
+
+namespace dolly {
+static std::shared_ptr<const anim_layers::LayerStack> anim_layers_stub;
+std::shared_ptr<const anim_layers::LayerStack> editor_anim_layers_snapshot() noexcept {
+    return anim_layers_stub;
+}
+void editor_set_anim_layers_snapshot_for_test(
+    std::shared_ptr<const anim_layers::LayerStack> snapshot) noexcept {
+    anim_layers_stub = std::move(snapshot);
+}
+static std::shared_ptr<const dense_anim::DenseBundle> dense_anim_stub;
+std::shared_ptr<const dense_anim::DenseBundle> editor_dense_anim_snapshot() noexcept {
+    return dense_anim_stub;
+}
+void editor_set_dense_anim_snapshot_for_test(
+    std::shared_ptr<const dense_anim::DenseBundle> snapshot) noexcept {
+    dense_anim_stub = std::move(snapshot);
+}
+} // namespace dolly
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
 
@@ -2166,6 +2188,106 @@ static void install_kara_preview_handlers(dolly::OverlayPanel& panel) {
                 }
                 dolly::anim_audio_stub = next;
             }
+            break;
+        case A::SceneAnimLayer:
+            if (pose) {
+                namespace al = dolly::anim_layers;
+                auto cur = dolly::editor_anim_layers_snapshot();
+                auto next = cur ? std::make_shared<al::LayerStack>(*cur)
+                                : std::make_shared<al::LayerStack>();
+                next->sequence += 2u;
+                const std::uint32_t uid = std::uint32_t(std::max(0.0, value));
+                const std::uint32_t op = std::uint32_t(std::max(0.0, (*pose)[0]));
+                const std::uint32_t lid = std::uint32_t(std::max(0.0, (*pose)[1]));
+                auto find_mut = [&](std::uint32_t id) -> al::Layer* {
+                    for (auto& ly : next->layers)
+                        if (ly.uid == uid && ly.layer_id == id)
+                            return &ly;
+                    return nullptr;
+                };
+                if (op == dolly::kAnimLayerOpAdd) {
+                    std::uint32_t max_id = 0, count = 0;
+                    for (const auto& ly : next->layers) {
+                        max_id = std::max(max_id, ly.layer_id);
+                        if (ly.uid == uid)
+                            ++count;
+                    }
+                    if (count < al::kMaxLayersPerChar) {
+                        for (auto& ly : next->layers)
+                            if (ly.uid == uid)
+                                ly.active = false;
+                        al::Layer nl{};
+                        nl.layer_id = max_id + 1u;
+                        nl.uid = uid;
+                        nl.name = "Layer " + std::to_string(count + 1u);
+                        nl.mode = al::LayerMode(std::clamp(int((*pose)[2]), 0, 1));
+                        nl.mask = al::LayerMask(
+                            std::clamp(int((*pose)[3]), 0, int(al::LayerMask::Count) - 1));
+                        nl.order = count;
+                        nl.weight = 1.0f;
+                        nl.active = true;
+                        next->layers.push_back(std::move(nl));
+                    }
+                } else if (op == dolly::kAnimLayerOpDelete) {
+                    next->layers.erase(
+                        std::remove_if(next->layers.begin(), next->layers.end(),
+                                       [&](const al::Layer& ly) {
+                                           return ly.uid == uid && ly.layer_id == lid;
+                                       }),
+                        next->layers.end());
+                } else if (op == dolly::kAnimLayerOpSelect) {
+                    for (auto& ly : next->layers)
+                        if (ly.uid == uid)
+                            ly.active = (lid != 0 && ly.layer_id == lid);
+                } else if (al::Layer* ly = find_mut(lid)) {
+                    if (op == dolly::kAnimLayerOpSetMode)
+                        ly->mode = al::LayerMode(std::clamp(int((*pose)[2]), 0, 1));
+                    else if (op == dolly::kAnimLayerOpSetMask)
+                        ly->mask = al::LayerMask(
+                            std::clamp(int((*pose)[2]), 0, int(al::LayerMask::Count) - 1));
+                    else if (op == dolly::kAnimLayerOpSetWeight)
+                        ly->weight = float(std::clamp((*pose)[2], 0.0, 1.0));
+                    else if (op == dolly::kAnimLayerOpToggleMute)
+                        ly->muted = !ly->muted;
+                    else if (op == dolly::kAnimLayerOpToggleSolo)
+                        ly->solo = !ly->solo;
+                    else if (op == dolly::kAnimLayerOpToggleLock)
+                        ly->locked = !ly->locked;
+                    else if (op == dolly::kAnimLayerOpSetWeightKey) {
+                        const double t_s = std::max(0.0, (*pose)[2]);
+                        const float w = float(std::clamp((*pose)[3], 0.0, 1.0));
+                        const std::uint32_t ez = std::uint32_t(std::clamp(int((*pose)[4]), 0, 2));
+                        bool updated = false;
+                        for (auto& wk : ly->weight_keys)
+                            if (std::abs(wk.time - t_s) < 0.02) {
+                                wk.weight = w;
+                                wk.easing = ez;
+                                updated = true;
+                                break;
+                            }
+                        if (!updated)
+                            ly->weight_keys.push_back({t_s, w, ez});
+                        std::sort(ly->weight_keys.begin(), ly->weight_keys.end(),
+                                  [](const al::WeightKey& a, const al::WeightKey& b) {
+                                      return a.time < b.time;
+                                  });
+                    } else if (op == dolly::kAnimLayerOpDeleteWeightKey) {
+                        const double t_s = (*pose)[2];
+                        ly->weight_keys.erase(
+                            std::remove_if(ly->weight_keys.begin(), ly->weight_keys.end(),
+                                           [&](const al::WeightKey& wk) {
+                                               return std::abs(wk.time - t_s) < 0.05;
+                                           }),
+                            ly->weight_keys.end());
+                    } else if (op == dolly::kAnimLayerOpResetKeys) {
+                        ly->pose_keys.clear();
+                        ly->weight_keys.clear();
+                    }
+                }
+                dolly::editor_set_anim_layers_snapshot_for_test(next);
+            }
+            break;
+        case A::SceneCurveSculpt:
             break;
         default:
             break;

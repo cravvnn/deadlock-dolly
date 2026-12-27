@@ -182,12 +182,12 @@ class WireTests(unittest.TestCase):
         self.assertIn(f"kEditorFxFilterOffset == {fx_filter.WIRE_OFFSET}", protocol)
         self.assertIn("kEditorStageFxCpOffset == 2297856", protocol)
         self.assertIn("kEditorStageConstraintsOffset == 2314240", protocol)
-        self.assertIn("kMappingBytes == 2400256", protocol)
+        self.assertIn("kMappingBytes == 2531328", protocol)
         self.assertEqual(fx_filter.WIRE_OFFSET, object_wire.SCENE_FX_FILTER_OFFSET)
         self.assertEqual(object_wire.SCENE_FX_FILTER_OFFSET, object_wire.SCENE_COLLAB_MAPPING_BYTES)
         self.assertEqual(object_wire.SCENE_FX_FILTER_MAPPING_BYTES,
                          fx_filter.WIRE_OFFSET + fx_filter.PAGE_BYTES)
-        self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_STAGE_FX_EXT_MAPPING_BYTES)
+        self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_ANIM_LAYERS_MAPPING_BYTES)
 
     def test_pack_round_trips(self):
         items = [fx_filter.item_for(KELVIN, instances=3, emitting=True, last_tick=9),
@@ -325,7 +325,7 @@ class ActionTests(unittest.TestCase):
         names = ACTION_ORDER + editor_wire.EXTRA_ACTIONS
         # B-12's loop actions follow at 233..241, the speed curve at 242 and
         # motion blur at 243..244.
-        self.assertEqual(editor_wire.LAST_ACTION, 276)
+        self.assertEqual(editor_wire.LAST_ACTION, 278)
         self.assertEqual(len(names), 277)
         self.assertEqual(tuple(names[229:233]), tuple(editor_wire.FX_FILTER_ACTIONS))
         self.assertEqual(tuple(editor_wire.FX_FILTER_ACTIONS),

@@ -1033,7 +1033,7 @@ EditorBinding editor_binding_snapshot(EditorAction action) noexcept {
     // A representative default so the key-cap hints render in the smoke test.
     if (action == EditorAction::Capture) {
         binding.vk = 'K';
-        binding.modifiers = 3;
+        binding.modifiers = 0;
     } else if (action == EditorAction::PlayPath) {
         binding.vk = 0x74; // F5
     } else if (action == EditorAction::PlayPause) {
@@ -1063,7 +1063,7 @@ EditorBinding editor_binding_snapshot(EditorAction action) noexcept {
 // Scene Builder viewport & studio chords (DLYSCNK1): defaults unless rebound.
 EditorBinding scene_keys_stub[kSceneKeyCount]{
     {'G', 0}, {'R', 0}, {'S', 0}, {'X', 0}, {'Y', 0}, {'Z', 0},
-    {'O', 0}, {'T', 0}, {'K', 0}, {'D', 4}, {'U', 0}, {0, 0},
+    {'O', 0}, {'T', 0}, {'K', 3}, {'D', 4}, {'U', 0}, {0, 0},
     {'V', 0},
 };
 EditorBinding editor_scene_key(SceneKey key) noexcept {

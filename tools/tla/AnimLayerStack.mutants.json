@@ -1,0 +1,46 @@
+[
+  {
+    "name": "muted solo activates solo",
+    "replace": [
+      [
+        "\\/ (l1Present /\\ ~l1Muted /\\ l1Solo)",
+        "\\/ (l1Present /\\ l1Solo)"
+      ]
+    ],
+    "expect": "SoloBeatsMute"
+  },
+  {
+    "name": "reversed stack order",
+    "replace": [
+      [
+        "ELSE IF o1 <= o2 THEN ApplyOne(ApplyOne(b, m1, v1, a1), m2, v2, a2)",
+        "ELSE IF o1 > o2 THEN ApplyOne(ApplyOne(b, m1, v1, a1), m2, v2, a2)"
+      ]
+    ],
+    "expect": "DeterministicOrder"
+  },
+  {
+    "name": "bake skips bottom layer blend",
+    "replace": [
+      [
+        "newBase == ApplyOne(baseVal, l1Mode, l1Val, ~l1Muted)",
+        "newBase == baseVal"
+      ]
+    ],
+    "expect": "BakeEquivalence"
+  },
+  {
+    "name": "publish timeline before layers",
+    "replace": [
+      [
+        "/\\ pubPhase = \"layers\"\n    /\\ laySeq' = targetSeq",
+        "/\\ pubPhase = \"layers\"\n    /\\ anmSeq' = targetSeq"
+      ],
+      [
+        "anmSeq, targetSeq, bakedChecked, preBakeEval, postBakeEval>>",
+        "laySeq, targetSeq, bakedChecked, preBakeEval, postBakeEval>>"
+      ]
+    ],
+    "expect": "LayersPublishedBeforeTimeline"
+  }
+]

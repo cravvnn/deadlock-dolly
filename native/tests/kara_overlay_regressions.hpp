@@ -13,6 +13,7 @@ static void kara_overlay_spec_regressions(const char* output) {
     const auto saved_poses = dolly::rig_pose_stub;
     const auto saved_audio = dolly::anim_audio_stub;
     const auto saved_bus = dolly::anim_bus_stub;
+    const auto saved_layers = dolly::editor_anim_layers_snapshot();
     const auto saved_fx = dolly::fx_filter_stub;
     const auto saved_ws = dolly::demo_workspace_stub;
     const auto saved_ev_hook = dolly::preview_replay_events_hook;
@@ -1358,6 +1359,117 @@ static void kara_overlay_spec_regressions(const char* output) {
             }
         }
 
+        // 9) Drop 7A (C5-3 & C5-4): Animation Layers (Anim dock sub-lanes + Rig banner pill)
+        //    and S2FM Curve Sculpting (Bone mode unwrapped P/Y/R + FaceLR + [t0..t3] SO(3) Smooth).
+        {
+            namespace al = dolly::anim_layers;
+            auto stack = std::make_shared<al::LayerStack>();
+            stack->sequence = 4u;
+            const std::uint32_t haze_uid = 102u;
+
+            al::Layer l1{};
+            l1.layer_id = 1u;
+            l1.uid = haze_uid;
+            l1.name = "UpperAim";
+            l1.mode = al::LayerMode::Additive;
+            l1.mask = al::LayerMask::UpperBody;
+            l1.order = 0u;
+            l1.weight = 0.85f;
+            l1.active = true;
+            l1.weight_keys = {{0.0, 0.30f, 1u}, {1.2, 1.00f, 1u}, {3.8, 0.95f, 1u}, {5.4, 0.35f, 1u}};
+            const std::uint32_t arm_r = dolly::rig::bone_key("arm_upper_R");
+            const std::uint32_t spine2 = dolly::rig::bone_key("spine_2");
+            const double k_times[7]{0.4, 1.1, 1.8, 2.5, 3.2, 4.0, 5.0};
+            const float k_pitch[7]{-18.f, 12.f, -26.f, 22.f, -15.f, 14.f, -8.f};
+            // Yaw crosses +-180 deg boundary smoothly so unwrap_euler_deg is visibly exercised.
+            const float k_yaw[7]{148.f, 174.f, -168.f, -138.f, -162.f, 178.f, 152.f};
+            const float k_roll[7]{6.f, -14.f, 18.f, -12.f, 10.f, -6.f, 4.f};
+            for (int ki = 0; ki < 7; ++ki) {
+                al::LayerPoseKey pk{};
+                pk.key_id = std::uint32_t(ki + 1);
+                pk.time = k_times[ki];
+                pk.easing = 1u;
+                pk.pose.set_bone(arm_r, {k_pitch[ki], k_yaw[ki], k_roll[ki]});
+                pk.pose.set_bone(spine2, {k_pitch[ki] * 0.35f, 12.f, k_roll[ki] * 0.25f});
+                l1.pose_keys.push_back(std::move(pk));
+            }
+
+            al::Layer l2{};
+            l2.layer_id = 2u;
+            l2.uid = haze_uid;
+            l2.name = "HeadTurn";
+            l2.mode = al::LayerMode::Override;
+            l2.mask = al::LayerMask::Head;
+            l2.order = 1u;
+            l2.weight = 1.00f;
+            l2.muted = true;
+            l2.active = false;
+            l2.weight_keys = {{0.8, 0.15f, 1u}, {2.2, 1.00f, 1u}, {4.4, 0.75f, 1u}};
+            const std::uint32_t head_k = dolly::rig::bone_key("head");
+            const double h_times[3]{0.8, 2.2, 4.2};
+            const float h_yaw[3]{-24.f, 32.f, -10.f};
+            for (int ki = 0; ki < 3; ++ki) {
+                al::LayerPoseKey pk{};
+                pk.key_id = std::uint32_t(10 + ki);
+                pk.time = h_times[ki];
+                pk.easing = 1u;
+                pk.pose.set_bone(head_k, {5.f, h_yaw[ki], 0.f});
+                l2.pose_keys.push_back(std::move(pk));
+            }
+
+            stack->layers = {std::move(l1), std::move(l2)};
+            dolly::editor_set_anim_layers_snapshot_for_test(stack);
+
+            // Capture 42: Anim dock with expanded Animation Layers sub-lanes + key diamonds + weight curve.
+            snapshot.stage = true;
+            panel.set_rail_mode(1, false);
+            panel.close_rail_drawers();
+            panel.set_anim_waveform_open(false);
+            panel.set_dock_mode(3);
+            settle(30);
+            capture("42_anim_dock_layers");
+
+            // Capture 43: Rig drawer open with slim active-layer banner pill at top.
+            panel.open_rail_tab(dolly::OverlayPanel::kRailTabRig, false);
+            settle(45);
+            require(non_empty(panel.rail_rig_header_rect()),
+                    "Drop 7A: Rig drawer header missing with active-layer pill");
+            capture("43_rig_active_layer_pill");
+            panel.close_rail_drawers();
+            settle(20);
+
+            // Capture 44: Curves dock in Bone mode (unwrapped P/Y/R) + S2FM Sculpt active.
+            panel.set_dock_mode(2);
+            settle(20);
+            if (auto* tl_w = ImGui::FindWindowByName("##lite-timeline")) {
+                ctx->NavNextActivateId = tl_w->GetID("##kara-csrc-2");
+                frame();
+                settle(8);
+                require(panel.curve_source() == 2,
+                        "Drop 7A: Curves dock did not switch to Bone source (2)");
+                ctx->NavNextActivateId = tl_w->GetID("##kara-curve-sculpt");
+                frame();
+                settle(16);
+            }
+            capture("44_curves_bone_facelr_sculpt");
+
+            // Also verify Face (+ FaceLR) source tab (3) switches cleanly, then clean up Sculpt.
+            if (auto* tl_w = ImGui::FindWindowByName("##lite-timeline")) {
+                ctx->NavNextActivateId = tl_w->GetID("##kara-csrc-3");
+                frame();
+                settle(8);
+                require(panel.curve_source() == 3,
+                        "Drop 7A: Curves dock did not switch to Face (+ FaceLR) source (3)");
+                ctx->NavNextActivateId = tl_w->GetID("##kara-curve-sculpt");
+                frame();
+                settle(6);
+                ctx->NavNextActivateId = tl_w->GetID("##kara-csrc-0");
+                frame();
+                settle(6);
+            }
+            dolly::editor_set_anim_layers_snapshot_for_test(saved_layers);
+        }
+
         panel.kara_section_reset(-1);
         panel.close_rail_drawers();
         snapshot.stage = false;
@@ -1382,6 +1494,7 @@ static void kara_overlay_spec_regressions(const char* output) {
     dolly::rig_pose_stub = saved_poses;
     dolly::anim_audio_stub = saved_audio;
     dolly::anim_bus_stub = saved_bus;
+    dolly::editor_set_anim_layers_snapshot_for_test(saved_layers);
     dolly::fx_filter_stub = saved_fx;
     dolly::demo_workspace_stub = saved_ws;
     dolly::preview_replay_events_hook = saved_ev_hook;

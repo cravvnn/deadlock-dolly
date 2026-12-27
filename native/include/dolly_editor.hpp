@@ -25,6 +25,9 @@
 #include "dolly_render_queue_wire.hpp"
 #include "dolly_custom_mesh_dx11.hpp"
 #include "dolly_film_wire.hpp"
+#include "dolly_anim_layers.hpp"
+#include "dolly_dense_anim.hpp"
+#include "dolly_curve_sculpt.hpp"
 #include "dolly_hero_portrait.hpp"
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -450,8 +453,18 @@ enum class EditorAction : std::uint32_t {
     //   275 ReplaceTime: value = rendered horizontal FOV (0 legacy), pose = current camera pose.
     ReplaceTime,
     // Set shot path curve interpolation mode from the in-game Camera drawer:
-    //   276 SetCameraInterpolation: value = 0 Track | 1 Spline | 2 Smooth | 3 Linear.
-    SetCameraInterpolation
+    //   276 SetCameraInterpolation,: value = 0 Track | 1 Spline | 2 Smooth | 3 Linear.
+    SetCameraInterpolation,
+    // Drop 7A (C5-1..C5-4): Animation Layers & S2FM Feathered SO(3) Curve Sculpting:
+    //   277 SceneAnimLayer: value = uid (character PlacedObject.uid), pose[0] = op
+    //       (kAnimLayerOpAdd..kAnimLayerOpResetKeys), pose[1] = layer_id (0 = Base),
+    //       pose[2..6] = op parameters (mode/mask/weight/time/easing/order/key_id).
+    //   278 SceneCurveSculpt: value = uid (0 = active camera), pose[0] = packed
+    //       (target_kind | filter_kind<<4 | falloff_kind<<8 | channel_idx<<12),
+    //       pose[1] = layer_id (0 = Base), pose[2] = bone_key_or_detail,
+    //       pose[3..6] = t0, t1, t2, t3 (strength encoded via pose[0] bits 20..31 as 0..2000).
+    SceneAnimLayer,
+    SceneCurveSculpt
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimClipboard) == 208,
@@ -640,10 +653,25 @@ static_assert(static_cast<std::uint32_t>(EditorAction::ApplyCameraRig) == 247 &&
                   static_cast<std::uint32_t>(EditorAction::SceneSandboxSetMeshLook) == 273 &&
                   static_cast<std::uint32_t>(EditorAction::FilmStripAction) == 274 &&
                   static_cast<std::uint32_t>(EditorAction::ReplaceTime) == 275 &&
-                  static_cast<std::uint32_t>(EditorAction::SetCameraInterpolation) == 276,
-              "Stable Wave 1, Wave 2, AOV, Cinema Craft, Drop 2, Drop 3, Drop 4, Drop 5, Drop 6, and quick-fix editor action IDs");
-constexpr EditorAction kEditorActionLast = EditorAction::SetCameraInterpolation;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 276, "Last editor action ID");
+                  static_cast<std::uint32_t>(EditorAction::SetCameraInterpolation) == 276 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneAnimLayer) == 277 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneCurveSculpt) == 278,
+              "Stable Wave 1, Wave 2, AOV, Cinema Craft, Drop 2..Drop 7A editor action IDs");
+constexpr EditorAction kEditorActionLast = EditorAction::SceneCurveSculpt;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 278, "Last editor action ID");
+constexpr std::uint32_t kAnimLayerOpAdd = 0, kAnimLayerOpDelete = 1,
+                        kAnimLayerOpSelect = 2, kAnimLayerOpSetMode = 3,
+                        kAnimLayerOpSetMask = 4, kAnimLayerOpSetWeight = 5,
+                        kAnimLayerOpToggleMute = 6, kAnimLayerOpToggleSolo = 7,
+                        kAnimLayerOpToggleLock = 8, kAnimLayerOpMoveOrder = 9,
+                        kAnimLayerOpSetWeightKey = 10, kAnimLayerOpDeleteWeightKey = 11,
+                        kAnimLayerOpBakeDown = 12, kAnimLayerOpMergeAll = 13,
+                        kAnimLayerOpDuplicate = 14, kAnimLayerOpResetKeys = 15,
+                        kAnimLayerOpKeyPose = 16, kAnimLayerOpDeletePoseKey = 17,
+                        kAnimLayerOpCount = 18;
+constexpr std::uint32_t kCurveSculptTargetCamera = 0, kCurveSculptTargetMove = 1,
+                        kCurveSculptTargetBone = 2, kCurveSculptTargetFace = 3,
+                        kCurveSculptTargetCount = 4;
 constexpr unsigned kEditorAovFieldBeautyHdr = 0, kEditorAovFieldPlayersHdr = 1,
                    kEditorAovFieldEmission = 2, kEditorAovFieldShadows = 3,
                    kEditorAovFieldShadowAo = 4, kEditorAovFieldMultipart = 5,
@@ -2041,6 +2069,14 @@ std::shared_ptr<const SceneSandboxConfig> editor_scene_sandbox_snapshot() noexce
 std::shared_ptr<const rig::PoseConfig> editor_scene_rig_snapshot() noexcept;
 // The last accepted DLYANM01 animation timeline (null before the first one).
 std::shared_ptr<const anim::Timeline> editor_scene_anim_snapshot() noexcept;
+// The last accepted DLYLAY01 animation layer stack (null before the first one).
+std::shared_ptr<const anim_layers::LayerStack> editor_anim_layers_snapshot() noexcept;
+void editor_set_anim_layers_snapshot_for_test(
+    std::shared_ptr<const anim_layers::LayerStack> snapshot) noexcept;
+// The last accepted DLYDNS01 dense animation sidecar bundle (null if absent).
+std::shared_ptr<const dense_anim::DenseBundle> editor_dense_anim_snapshot() noexcept;
+void editor_set_dense_anim_snapshot_for_test(
+    std::shared_ptr<const dense_anim::DenseBundle> snapshot) noexcept;
 // The last accepted DLYFX001 Stage FX cues (null before the first block).
 std::shared_ptr<const stage_fx::Config> editor_stage_fx_snapshot() noexcept;
 std::shared_ptr<const stage_fx::ExtConfig> editor_stage_fx_ext_snapshot() noexcept;

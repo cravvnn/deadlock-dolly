@@ -3230,12 +3230,13 @@ void editor_framing_checks() {
                     editor_scene_key(SceneKey::Outliner).vk == 'O' &&
                     editor_scene_key(SceneKey::Whisper).vk == 'T' &&
                     editor_scene_key(SceneKey::Search).vk == 'K' &&
+                    editor_scene_key(SceneKey::Search).modifiers == 3 &&
                     editor_scene_key(SceneKey::Drop).vk == 'D' &&
                     editor_scene_key(SceneKey::Drop).modifiers == 4 &&
                     editor_scene_key(SceneKey::StudioLayout).vk == 'U',
-                "Scene Builder keys did not default to G/R/S/X/Y/Z and O/T/K/Shift+D/U");
+                "Scene Builder keys did not default to G/R/S/X/Y/Z and O/T/Ctrl+Alt+K/Shift+D/U");
         require(editor_scene_key_matches('R', 0) && !editor_scene_key_matches('R', 1) &&
-                    editor_scene_key_matches('K', 0) && !editor_scene_key_matches('K', 3) &&
+                    editor_scene_key_matches('K', 3) && !editor_scene_key_matches('K', 0) &&
                     editor_scene_key_matches('D', 4) && !editor_scene_key_matches('D', 0),
                 "Scene Builder chord match ignored the modifiers");
         std::vector<unsigned char> keys_memory(kMappingBytes);
@@ -3741,7 +3742,9 @@ void editor_framing_checks() {
                         std::uint32_t(EditorAction::FilmStripAction) == 274 &&
                         std::uint32_t(EditorAction::ReplaceTime) == 275 &&
                         std::uint32_t(EditorAction::SetCameraInterpolation) == 276 &&
-                        kEditorActionLast == EditorAction::SetCameraInterpolation,
+                        std::uint32_t(EditorAction::SceneAnimLayer) == 277 &&
+                        std::uint32_t(EditorAction::SceneCurveSculpt) == 278 &&
+                        kEditorActionLast == EditorAction::SceneCurveSculpt,
                     "Camera cut action ids moved");
             require(editor_enqueue(EditorAction::SetCameraInterpolation, 0.0) &&
                         editor_enqueue(EditorAction::SetCameraInterpolation, 3.0) &&
@@ -4267,7 +4270,7 @@ void anim_wave_wire_checks() {
     // right after the Anim page; the Collab and FX filter pages follow it.
     static_assert(kEditorAnimWaveOffset == 2269184 && kEditorCollabOffset == 2277376 &&
                       kEditorFxFilterOffset == 2281472 && kEditorStageFxCpOffset == 2297856 &&
-                      kEditorStageConstraintsOffset == 2314240 && kMappingBytes == 2400256 &&
+                      kEditorStageConstraintsOffset == 2314240 && kMappingBytes == 2531328 &&
                       kEditorDemoWorkspaceOffset == 2294784,
                   "DLYWAV01 page offset and mapping size");
     static_assert(kEditorAnimAudioOffset == kEditorSceneSandboxOffset + 29184 &&

@@ -1,0 +1,42 @@
+[
+  {
+    "name": "preview writes directly to project track",
+    "replace": [
+      [
+        "/\\ previewTrack' = v\n    /\\ UNCHANGED <<track, committedTrack, previewActive, undoStack, redoStack,",
+        "/\\ previewTrack' = v\n    /\\ track' = v\n    /\\ UNCHANGED <<committedTrack, previewActive, undoStack, redoStack,"
+      ]
+    ],
+    "expect": "PreviewZeroMutation"
+  },
+  {
+    "name": "commit pushes two undo steps instead of one",
+    "replace": [
+      [
+        "/\\ undoStack' = Append(undoStack, track)\n    /\\ redoStack' = <<>>",
+        "/\\ undoStack' = Append(Append(undoStack, track), previewTrack)\n    /\\ redoStack' = <<>>"
+      ]
+    ],
+    "expect": "SingleStepUndo"
+  },
+  {
+    "name": "commit fails to clear redo stack",
+    "replace": [
+      [
+        "/\\ redoStack' = <<>>",
+        "/\\ redoStack' = redoStack"
+      ]
+    ],
+    "expect": "RedoClearedOnCommit"
+  },
+  {
+    "name": "cancel preview corrupts project track",
+    "replace": [
+      [
+        "/\\ previewActive' = FALSE\n    /\\ previewTrack' = track\n    /\\ UNCHANGED <<track, committedTrack, undoStack, redoStack,",
+        "/\\ previewActive' = FALSE\n    /\\ previewTrack' = track\n    /\\ track' = previewTrack\n    /\\ UNCHANGED <<committedTrack, undoStack, redoStack,"
+      ]
+    ],
+    "expect": "PreviewZeroMutation"
+  }
+]

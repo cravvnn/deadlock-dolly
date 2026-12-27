@@ -2709,17 +2709,17 @@ static void anim_dock_regressions(const char* output) {
             capture("curves_move_normalize_warp");
             click_at(center(panel.curve_normalize_rect()));
             require(!panel.curve_normalize(), "Curves: Normalize did not turn off");
-            // Abrams: Camera | Face; a Smile drag is op 4 on the Smile detail.
+            // Abrams: Camera | Bone | Face (no Move); a Smile drag is op 4 on the Smile detail.
             sb.selected = 1;
             sb.sequence += 1;
             settle(4);
-            require(panel.curve_sources_available() == 5 && panel.curve_source() == 0,
-                    "Curves: Abrams's sources are not Camera | Face (or Move stayed)");
-            panel.set_curve_source(2);
+            require(panel.curve_sources_available() == 13 && panel.curve_source() == 0,
+                    "Curves: Abrams's sources are not Camera | Bone | Face (or Move stayed)");
+            panel.set_curve_source(3);
             panel.set_curve_anim_channel(2);
             settle(3);
             const ImVec2 smile = panel.curve_anim_key_point(1);
-            require(panel.curve_source() == 2 && smile.x > 0 &&
+            require(panel.curve_source() == 3 && smile.x > 0 &&
                         smile.y < panel.curve_anim_key_point(0).y,
                     "Curves: Abrams's Smile keys are not plotted");
             capture("curves_face_source_warp");

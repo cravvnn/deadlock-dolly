@@ -17,6 +17,9 @@
 #include <vector>
 #include "MinHook.h"
 #include "dolly_anim_timeline.hpp"
+#include "dolly_anim_layers.hpp"
+#include "dolly_dense_anim.hpp"
+#include "dolly_editor.hpp"
 #include "dolly_stage_constraints.hpp"
 #include "dolly_blocking_overlay.hpp"
 #include "dolly_clip_service.hpp"
@@ -567,6 +570,8 @@ struct RigState {
     bool anim_shown_idle = false;
     double anim_solved = -1.0;
     std::uint32_t anim_solved_revision = 0;
+    std::uint32_t anim_solved_layers_seq = 0;
+    std::uint32_t anim_solved_dense_seq = 0;
     bool anim_had_timeline = false;
     bool has_idle() const noexcept { return idle.size() == skeleton.size() && idle.size(); }
 };
@@ -2256,30 +2261,67 @@ double wall_seconds() noexcept {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 }
 
-// The pose a character shows: its published DLYRIG01 pose, with the
-// timeline's interpolated pose keys in place of its pose layers (quick
-// controls, bone overrides, hands / face / extras, limb IK) when it has any.
-// Keyed cloth settings (pose keys with a cloth row) replace the published
-// cloth. The base preset, bodygroups and attachment stay the published ones.
-const rig::Pose* shown_pose(std::uint32_t uid, rig::Pose& keyed) noexcept {
+// The pose a character shows: its published DLYRIG01 pose, layered in order:
+//   1. optional lossless DLYDNS01 dense stream sampled at gAnimTime
+//   2. sparse DLYANM01 pose keys (+ cloth) interpolated at gAnimTime
+//   3. optional DLYLAY01 animation layer stack evaluated BEFORE Limb IK & cloth
+// The base preset, bodygroups and attachment stay the published ones.
+const rig::Pose* shown_pose(std::uint32_t uid, rig::Pose& keyed,
+                            const RigState* rig_state = nullptr) noexcept {
     const rig::Pose* published = gAppliedPose ? gAppliedPose->find(uid) : nullptr;
-    if (!gAnim || !gAnim->has_poses(uid))
+    const auto dense_bundle = editor_dense_anim_snapshot();
+    const auto layer_stack = editor_anim_layers_snapshot();
+    const dense_anim::DenseStream* dense = dense_bundle ? dense_bundle->find(uid) : nullptr;
+    const bool has_sparse = gAnim && gAnim->has_poses(uid);
+    const bool has_layers = layer_stack && layer_stack->has_layers(uid);
+    if (!dense && !has_sparse && !has_layers)
         return published;
     try {
-        rig::Pose sampled;
-        if (!anim::evaluate_pose(*gAnim, uid, gAnimTime, sampled))
-            return published;
         keyed = published ? *published : rig::Pose{};
-        keyed.controls = sampled.controls;
-        keyed.bones = std::move(sampled.bones);
-        keyed.details = sampled.details;
-        keyed.ik = sampled.ik;
-        keyed.root_pos = sampled.root_pos;
-        keyed.root_rot = sampled.root_rot;
-        rig::ClothSettings cloth;
-        if (anim::evaluate_cloth(*gAnim, uid, gAnimTime, cloth))
-            keyed.cloth = cloth;
-        return &keyed;
+        bool modified = false;
+        if (dense) {
+            if (dense_anim::sample_pose(*dense, gAnimTime, keyed))
+                modified = true;
+        }
+        if (has_sparse) {
+            rig::Pose sampled;
+            if (anim::evaluate_pose(*gAnim, uid, gAnimTime, sampled)) {
+                keyed.controls = sampled.controls;
+                keyed.details = sampled.details;
+                keyed.ik = sampled.ik;
+                if (dense) {
+                    const bool has_root_pos = std::abs(sampled.root_pos[0]) > 1e-4f ||
+                                              std::abs(sampled.root_pos[1]) > 1e-4f ||
+                                              std::abs(sampled.root_pos[2]) > 1e-4f;
+                    const bool has_root_rot = std::abs(sampled.root_rot[0]) > 1e-4f ||
+                                              std::abs(sampled.root_rot[1]) > 1e-4f ||
+                                              std::abs(sampled.root_rot[2]) > 1e-4f;
+                    if (has_root_pos)
+                        keyed.root_pos = sampled.root_pos;
+                    if (has_root_rot)
+                        keyed.root_rot = sampled.root_rot;
+                    for (const auto& ov : sampled.bones)
+                        keyed.set_bone(ov.key, ov.angles);
+                } else {
+                    keyed.bones = std::move(sampled.bones);
+                    keyed.root_pos = sampled.root_pos;
+                    keyed.root_rot = sampled.root_rot;
+                }
+                modified = true;
+            }
+            rig::ClothSettings cloth;
+            if (anim::evaluate_cloth(*gAnim, uid, gAnimTime, cloth)) {
+                keyed.cloth = cloth;
+                modified = true;
+            }
+        }
+        if (has_layers) {
+            const rig::Skeleton* skel = rig_state ? &rig_state->skeleton : nullptr;
+            const std::vector<rig::BoneClass>* cls = rig_state ? &rig_state->classes : nullptr;
+            keyed = anim_layers::evaluate_stack(*layer_stack, uid, gAnimTime, keyed, skel, cls);
+            modified = true;
+        }
+        return modified ? &keyed : published;
     } catch (...) {
         return published;
     }
@@ -3039,7 +3081,7 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
     root.scale = transform.scale;
     root.rotation = {transform.quat[0], transform.quat[1], transform.quat[2], transform.quat[3]};
     rig::Pose keyed;
-    const rig::Pose* pose = shown_pose(item.uid, keyed);
+    const rig::Pose* pose = shown_pose(item.uid, keyed, &state);
     try {
         const bool bind_preview = rig::shows_bind(pose);
         state.bind_shown = bind_preview;
@@ -3481,13 +3523,19 @@ bool apply_rig_pose(Owned& owned, const Item& item, bool force = true) noexcept 
         return false;
     RigState& state = *owned.rig;
     rig::Pose keyed;
-    const rig::Pose* pose = shown_pose(item.uid, keyed);
+    const rig::Pose* pose = shown_pose(item.uid, keyed, &state);
+    const auto layer_stack = editor_anim_layers_snapshot();
+    const auto dense_bundle = editor_dense_anim_snapshot();
+    const std::uint32_t layers_seq = layer_stack ? layer_stack->sequence : 0;
+    const std::uint32_t dense_seq = dense_bundle ? dense_bundle->sequence : 0;
     ClipFrame clip;
     const bool bind_preview = rig::shows_bind(pose);
     if (bind_preview) {
         if (!force && state.bind_shown && !state.animating && !state.cloth_live) {
             state.anim_solved = gAnimTime;
             state.anim_solved_revision = gAppliedAnimRevision;
+            state.anim_solved_layers_seq = layers_seq;
+            state.anim_solved_dense_seq = dense_seq;
             return false;
         }
     } else {
@@ -3495,7 +3543,12 @@ bool apply_rig_pose(Owned& owned, const Item& item, bool force = true) noexcept 
     }
     state.anim_solved = gAnimTime;
     state.anim_solved_revision = gAppliedAnimRevision;
-    state.anim_had_timeline = gAnim && (gAnim->has_strips(item.uid) || gAnim->has_poses(item.uid));
+    state.anim_solved_layers_seq = layers_seq;
+    state.anim_solved_dense_seq = dense_seq;
+    state.anim_had_timeline =
+        (gAnim && (gAnim->has_strips(item.uid) || gAnim->has_poses(item.uid))) ||
+        (layer_stack && layer_stack->has_layers(item.uid)) ||
+        (dense_bundle && dense_bundle->find(item.uid) != nullptr);
     const bool restore = !clip.active && state.animating;
     const bool draping = cloth_ticking(state, pose) ||
                          gClothResetUid.load(std::memory_order_acquire) == item.uid ||
@@ -4077,12 +4130,21 @@ void animate_clips(const Config& config, const bool* pre_updated = nullptr) noex
         RigState& state = *owned.rig;
         const std::uint32_t uid = owned.state.uid;
         rig::Pose keyed;
-        const rig::Pose* pose = shown_pose(uid, keyed);
-        const bool timeline = gAnim && (gAnim->has_strips(uid) || gAnim->has_poses(uid));
+        const rig::Pose* pose = shown_pose(uid, keyed, &state);
+        const auto layer_stack = editor_anim_layers_snapshot();
+        const auto dense_bundle = editor_dense_anim_snapshot();
+        const std::uint32_t layers_seq = layer_stack ? layer_stack->sequence : 0;
+        const std::uint32_t dense_seq = dense_bundle ? dense_bundle->sequence : 0;
+        const bool timeline =
+            (gAnim && (gAnim->has_strips(uid) || gAnim->has_poses(uid))) ||
+            (layer_stack && layer_stack->has_layers(uid)) ||
+            (dense_bundle && dense_bundle->find(uid) != nullptr);
         const bool timeline_moved =
             (!timeline && state.anim_had_timeline) ||
             (timeline && (state.anim_solved != gAnimTime ||
-                          state.anim_solved_revision != gAppliedAnimRevision));
+                          state.anim_solved_revision != gAppliedAnimRevision ||
+                          state.anim_solved_layers_seq != layers_seq ||
+                          state.anim_solved_dense_seq != dense_seq));
         const bool constraints_arrived = poll_constraints(state);
         const bool arrived = poll_mesh_groups(state) || constraints_arrived;
         const bool parent_dirty = pose_depends_on_updated_parent(pose, updated, live_n);
@@ -4416,6 +4478,12 @@ bool solve_ghost(const RigState& state, const Item& item, double time, const ani
     if (rig::shows_bind(published))
         return false;
     rig::Pose pose = *published;
+    const auto dense_bundle = editor_dense_anim_snapshot();
+    const auto layer_stack = editor_anim_layers_snapshot();
+    if (!key && dense_bundle) {
+        if (const auto* ds = dense_bundle->find(item.uid))
+            dense_anim::sample_pose(*ds, time, pose);
+    }
     rig::Pose sampled;
     const rig::Pose* layers = key ? &key->pose : nullptr;
     if (!layers && gAnim && gAnim->has_poses(item.uid) &&
@@ -4423,12 +4491,20 @@ bool solve_ghost(const RigState& state, const Item& item, double time, const ani
         layers = &sampled;
     if (layers) {
         pose.controls = layers->controls;
-        pose.bones = layers->bones;
+        if (!key && dense_bundle && dense_bundle->find(item.uid)) {
+            for (const auto& ov : layers->bones)
+                pose.set_bone(ov.key, ov.angles);
+        } else {
+            pose.bones = layers->bones;
+        }
         pose.details = layers->details;
         pose.ik = layers->ik;
         pose.root_pos = layers->root_pos;
         pose.root_rot = layers->root_rot;
     }
+    if (!key && layer_stack && layer_stack->has_layers(item.uid))
+        pose = anim_layers::evaluate_stack(*layer_stack, item.uid, time, pose, &state.skeleton,
+                                           &state.classes);
     const bool idle = pose.preset == rig::Preset::Idle && state.has_idle();
     rig::Skeleton clip_base;
     std::vector<rig::Attachment> clip_attach;

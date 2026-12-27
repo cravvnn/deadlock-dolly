@@ -237,7 +237,8 @@ def poll(app):
             app._editor_active_until = time.monotonic() + 0.6
         _anim_batch_actions = {"scene_anim_clip", "scene_anim_pose_key",
                                "scene_anim_move_key", "scene_anim_fx_add",
-                               "scene_anim_fx_edit", "scene_anim_cut"}
+                               "scene_anim_fx_edit", "scene_anim_cut",
+                               "scene_anim_layer"}
         _sandbox_batch_actions = {"scene_sandbox_transform"}
         anim_events = [ev for ev in events if ev.get("action") in _anim_batch_actions]
         anim_batch_key = None

@@ -288,7 +288,16 @@ enum DragKind : int {
     DragLoopOut,
     DragLoopMove,
 };
-enum LaneKind : int { LaneCamera = 0, LaneClip, LanePose, LaneMove, LaneFx, LaneCuts };
+enum LaneKind : int {
+    LaneCamera = 0,
+    LaneClip,
+    LanePose,
+    LaneMove,
+    LaneFx,
+    LaneCuts,
+    LaneLayersHeader,
+    LaneLayer
+};
 
 struct Lane {
     LaneKind kind = LaneCamera;
@@ -297,7 +306,38 @@ struct Lane {
     std::string label;
     bool first = false;
     int fx_track = 0;
+    std::uint32_t layer_id = 0;
 };
+
+constexpr float kLayerHeaderH = 22.0f;
+constexpr float kLayerSubLaneH = 34.0f;
+constexpr const char* kLayerMaskShort[6] = {"Full", "Upp", "Low", "Arm", "Hd", "Fac"};
+const ImVec4 kLayerTeal = t::Rgb(0x58B5A6);
+
+struct AnimLayersUiState {
+    ImGuiContext* ctx = nullptr;
+    std::set<std::uint32_t> collapsed_groups;
+    bool weight_dragging = false;
+    std::uint32_t weight_uid = 0;
+    std::uint32_t weight_layer_id = 0;
+    float weight_val = 1.0f;
+    float weight_orig = 1.0f;
+    float weight_x0 = 60.0f;
+    float weight_x1 = 118.0f;
+    std::uint32_t menu_uid = 0;
+    std::uint32_t menu_layer_id = 0;
+    double menu_time = 0.0;
+};
+
+AnimLayersUiState& anim_layers_ui() {
+    static AnimLayersUiState st;
+    ImGuiContext* cur = ImGui::GetCurrentContext();
+    if (st.ctx != cur) {
+        st = AnimLayersUiState{};
+        st.ctx = cur;
+    }
+    return st;
+}
 
 std::string clip_label(const SceneSandboxConfig* scene, std::uint32_t uid, std::uint32_t id) {
     if (scene) {
@@ -654,6 +694,35 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     auto* dl = ImGui::GetWindowDrawList();
     const float height = anim_dock_height();
     const auto timeline = editor_scene_anim_snapshot();
+    const auto layers_snap = editor_anim_layers_snapshot();
+    auto& layers_ui = anim_layers_ui();
+    auto char_layers = [&](std::uint32_t uid) -> std::vector<const anim_layers::Layer*> {
+        std::vector<const anim_layers::Layer*> out;
+        if (!layers_snap || !uid)
+            return out;
+        for (const auto& ly : layers_snap->layers)
+            if (ly.uid == uid)
+                out.push_back(&ly);
+        std::sort(out.begin(), out.end(),
+                  [](const anim_layers::Layer* a, const anim_layers::Layer* b) {
+                      return a->order != b->order ? a->order < b->order : a->layer_id < b->layer_id;
+                  });
+        return out;
+    };
+    auto char_has_solo = [&](std::uint32_t uid) -> bool {
+        if (!layers_snap || !uid)
+            return false;
+        for (const auto& ly : layers_snap->layers)
+            if (ly.uid == uid && ly.solo)
+                return true;
+        return false;
+    };
+    auto send_layer_op = [&](std::uint32_t uid, std::uint32_t op, std::uint32_t layer_id,
+                             double p2 = 0.0, double p3 = 0.0, double p4 = 0.0, double p5 = 0.0,
+                             double p6 = 0.0) {
+        CameraPose p{double(op), double(layer_id), p2, p3, p4, p5, p6};
+        return d.send(EditorAction::SceneAnimLayer, double(uid), &p);
+    };
     const auto scene = editor_scene_sandbox_snapshot();
     const auto clock = sr::anim_clock();
     const bool has_tracks = timeline && timeline->active();
@@ -2148,6 +2217,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         lanes.push_back({LaneCuts, 0, y, cuts_lane_h, "Cuts", true, 0});
     }
     y += (cuts_lane ? cuts_lane_h : dyn_cam_h) + dyn_gap;
+    bool any_layers_expanded = false;
     for (unsigned i = 0; i < scene_count; ++i) {
         const auto& item = scene->items[i];
         if (!item.uid || !item.rig())
@@ -2159,8 +2229,23 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         lanes.push_back({LaneClip, item.uid, y, dyn_row_h, name, true, 0});
         y += dyn_row_h + dyn_gap;
         if (!collapsed) {
-            lanes.push_back({LanePose, item.uid, y, dyn_key_h, "Keys", false, 0});
+            const auto c_layers = char_layers(item.uid);
+            lanes.push_back({LanePose, item.uid, y, dyn_key_h,
+                             c_layers.empty() ? "Keys" : "Base", false, 0});
             y += dyn_key_h + dyn_gap;
+            if (!c_layers.empty()) {
+                lanes.push_back({LaneLayersHeader, item.uid, y, kLayerHeaderH, "Layers", false, 0});
+                y += kLayerHeaderH + dyn_gap;
+                if (layers_ui.collapsed_groups.count(item.uid) == 0) {
+                    any_layers_expanded = true;
+                    for (const anim_layers::Layer* ly : c_layers) {
+                        lanes.push_back({LaneLayer, item.uid, y, kLayerSubLaneH,
+                                         ly->name.empty() ? "Layer" : ly->name, false, 0,
+                                         ly->layer_id});
+                        y += kLayerSubLaneH + dyn_gap;
+                    }
+                }
+            }
             if (timeline && timeline->has_moves(item.uid)) {
                 lanes.push_back({LaneMove, item.uid, y, dyn_key_h, "Move", false, 0});
                 y += dyn_key_h + dyn_gap;
@@ -2213,7 +2298,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     const float content = y - kLanesY;
     anim_.auto_content_h = std::clamp(
         kLanesY + content + (show_preview ? (kBarGap + kBarH) : 0.0f) + kBarMargin, 220.0f,
-        300.0f);
+        any_layers_expanded ? 380.0f : 300.0f);
     const float visible = lanes_bottom - kLanesY;
     const float scroll_max = std::max(0.0f, content - visible);
     anim_.scroll = std::clamp(anim_.scroll, 0.0f, scroll_max);
@@ -2475,6 +2560,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                ((std::uint32_t(ln.fx_track) & 0xFu) << 24) | (ln.uid & 0x00FFFFFFu);
     };
     auto lane_is_locked = [&](const Lane& ln) -> bool {
+        if (ln.kind == LaneLayer && layers_snap) {
+            if (const auto* ly = layers_snap->find_layer(ln.uid, ln.layer_id))
+                return ly->locked;
+            return false;
+        }
         auto it = d.anim_row_locked.find(lane_lock_key(ln));
         return it != d.anim_row_locked.end() && it->second;
     };
@@ -2672,8 +2762,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     const bool ghosts_hovered = false;
     const bool bones_hovered = false;
     const Lane* lock_btn_lane =
-        (hovered && !in_ruler && lane_hit && mouse_x >= kRowLockX0 && mouse_x <= kRowLockX1 &&
-         anim_.drag == DragNone && anim_.pan_button < 0)
+        (hovered && !in_ruler && lane_hit && lane_hit->kind != LaneLayersHeader &&
+         mouse_x >= kRowLockX0 && mouse_x <= kRowLockX1 && anim_.drag == DragNone &&
+         anim_.pan_button < 0)
             ? lane_hit
             : nullptr;
     if (lock_btn_lane)
@@ -2750,6 +2841,14 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         if (hit_kind == 0 && lane_hit && lane_hit->first && lane_hit->uid && mouse_x < kTrackX) {
             anim_.pan_hit_kind = 11;
             anim_.obj_menu_uid = lane_hit->uid;
+        }
+        if (hit_kind == 0 && lane_hit && lane_hit->kind == LaneLayer && lane_hit->uid &&
+            lane_hit->layer_id != 0) {
+            anim_.pan_hit_kind = 13;
+            layers_ui.menu_uid = lane_hit->uid;
+            layers_ui.menu_layer_id = lane_hit->layer_id;
+            layers_ui.menu_time =
+                mouse_x >= kTrackX ? std::clamp(time_of(mouse.x), 0.0, double(duration)) : now;
         }
     }
 
@@ -2867,11 +2966,95 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         anim_.drag_snap_active = false;
         const bool multi_mod = io.KeyShift || io.KeyCtrl;
         if (lock_btn_lane) {
-            const std::uint32_t lkey = lane_lock_key(*lock_btn_lane);
-            if (auto it = d.anim_row_locked.find(lkey); it != d.anim_row_locked.end() && it->second)
-                d.anim_row_locked.erase(it);
-            else
-                d.anim_row_locked[lkey] = true;
+            if (lock_btn_lane->kind == LaneLayer && lock_btn_lane->uid &&
+                lock_btn_lane->layer_id != 0) {
+                send_layer_op(lock_btn_lane->uid, kAnimLayerOpToggleLock, lock_btn_lane->layer_id);
+            } else {
+                const std::uint32_t lkey = lane_lock_key(*lock_btn_lane);
+                if (auto it = d.anim_row_locked.find(lkey);
+                    it != d.anim_row_locked.end() && it->second)
+                    d.anim_row_locked.erase(it);
+                else
+                    d.anim_row_locked[lkey] = true;
+            }
+        } else if (lane_hit && lane_hit->kind == LanePose && lane_hit->uid &&
+                   mouse_x >= 20.0f && mouse_x < kRowLockX0 - 2.0f) {
+            const bool has_ly = layers_snap && layers_snap->has_layers(lane_hit->uid);
+            if (!has_ly && mouse_x >= 84.0f && mouse_x <= 135.0f) {
+                send_layer_op(lane_hit->uid, kAnimLayerOpAdd, 0,
+                              double(anim_layers::LayerMode::Additive),
+                              double(anim_layers::LayerMask::Full));
+            } else if (has_ly) {
+                send_layer_op(lane_hit->uid, kAnimLayerOpSelect, 0);
+            }
+        } else if (lane_hit && lane_hit->kind == LaneLayersHeader && lane_hit->uid &&
+                   mouse_x >= 20.0f && mouse_x < kTrackX) {
+            if (mouse_x >= 116.0f && mouse_x <= 136.0f) {
+                if (char_layers(lane_hit->uid).size() < anim_layers::kMaxLayersPerChar)
+                    send_layer_op(lane_hit->uid, kAnimLayerOpAdd, 0,
+                                  double(anim_layers::LayerMode::Additive),
+                                  double(anim_layers::LayerMask::Full));
+            } else {
+                if (layers_ui.collapsed_groups.count(lane_hit->uid))
+                    layers_ui.collapsed_groups.erase(lane_hit->uid);
+                else
+                    layers_ui.collapsed_groups.insert(lane_hit->uid);
+            }
+        } else if (lane_hit && lane_hit->kind == LaneLayer && lane_hit->uid &&
+                   lane_hit->layer_id != 0 && mouse_x >= 20.0f && mouse_x < kRowLockX0 - 2.0f) {
+            const anim_layers::Layer* ly =
+                layers_snap ? layers_snap->find_layer(lane_hit->uid, lane_hit->layer_id) : nullptr;
+            if (ly) {
+                const float local_y = mouse_y - lane_top(*lane_hit);
+                if (local_y <= 17.0f) {
+                    if (mouse_x >= 87.0f && mouse_x <= 101.0f) {
+                        const auto next_mode = ly->mode == anim_layers::LayerMode::Override
+                                                   ? anim_layers::LayerMode::Additive
+                                                   : anim_layers::LayerMode::Override;
+                        send_layer_op(ly->uid, kAnimLayerOpSetMode, ly->layer_id,
+                                      double(next_mode));
+                    } else if (mouse_x >= 103.0f && mouse_x <= 117.0f) {
+                        send_layer_op(ly->uid, kAnimLayerOpToggleMute, ly->layer_id);
+                    } else if (mouse_x >= 119.0f && mouse_x <= 133.0f) {
+                        send_layer_op(ly->uid, kAnimLayerOpToggleSolo, ly->layer_id);
+                    } else {
+                        send_layer_op(ly->uid, kAnimLayerOpSelect, ly->layer_id);
+                    }
+                } else {
+                    if (mouse_x >= 26.0f && mouse_x <= 56.0f) {
+                        const std::uint8_t next_mask =
+                            std::uint8_t((std::uint8_t(ly->mask) + 1u) %
+                                         std::uint8_t(anim_layers::LayerMask::Count));
+                        send_layer_op(ly->uid, kAnimLayerOpSetMask, ly->layer_id,
+                                      double(next_mask));
+                    } else if (mouse_x >= 60.0f && mouse_x <= 118.0f) {
+                        layers_ui.weight_dragging = true;
+                        layers_ui.weight_uid = ly->uid;
+                        layers_ui.weight_layer_id = ly->layer_id;
+                        layers_ui.weight_orig = ly->weight;
+                        layers_ui.weight_x0 = 60.0f;
+                        layers_ui.weight_x1 = 118.0f;
+                        layers_ui.weight_val =
+                            std::clamp((mouse_x - 60.0f) / 58.0f, 0.0f, 1.0f);
+                    } else if (mouse_x >= 122.0f && mouse_x <= 135.0f) {
+                        double existing_t = -1.0;
+                        for (const auto& wk : ly->weight_keys)
+                            if (std::abs(wk.time - now) < 0.05) {
+                                existing_t = wk.time;
+                                break;
+                            }
+                        if (existing_t >= 0.0 && io.KeyShift) {
+                            send_layer_op(ly->uid, kAnimLayerOpDeleteWeightKey, ly->layer_id,
+                                          existing_t);
+                        } else {
+                            send_layer_op(ly->uid, kAnimLayerOpSetWeightKey, ly->layer_id, now,
+                                          double(std::clamp(ly->weight, 0.0f, 1.0f)), 1.0);
+                        }
+                    } else {
+                        send_layer_op(ly->uid, kAnimLayerOpSelect, ly->layer_id);
+                    }
+                }
+            }
         } else if (marker_hit >= 0 && transport) {
             anim_.drag = DragMarker;
             anim_.marker_drag_index = marker_hit;
@@ -3727,15 +3910,42 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             break;
         }
     }
+    if (layers_ui.weight_dragging) {
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) ||
+            ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+            layers_ui.weight_dragging = false;
+        } else {
+            float w = std::clamp((mouse_x - layers_ui.weight_x0) /
+                                     std::max(1.0f, layers_ui.weight_x1 - layers_ui.weight_x0),
+                                 0.0f, 1.0f);
+            if (io.KeyShift)
+                w = std::round(w * 20.0f) / 20.0f;
+            layers_ui.weight_val = w;
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+            char wtip[48];
+            std::snprintf(wtip, sizeof(wtip), "Layer weight: %.0f%%", double(w * 100.0f));
+            k::ShowTooltip(wtip);
+            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                const float final_w = std::round(layers_ui.weight_val * 100.0f) / 100.0f;
+                layers_ui.weight_dragging = false;
+                if (editable)
+                    send_layer_op(layers_ui.weight_uid, kAnimLayerOpSetWeight,
+                                  layers_ui.weight_layer_id, double(final_w));
+            }
+        }
+    }
     if (anim_.pan_button >= 0 && !ImGui::IsMouseDown(anim_.pan_button)) {
         const int kind = anim_.pan_hit_kind;
         const bool allowed = kind == 4   ? camera_editable
                              : kind == 5 ? editable && state.owner == EditorOwner::Panel
                              : kind == 7 || kind == 8 || kind == 9 || kind == 10 || kind == 11 ||
-                                     kind == 12
+                                     kind == 12 || kind == 13
                                  ? editable
                                  : gestures;
-        if (anim_.pan_button == 1 && !anim_.pan_active && allowed && kind == 6 && fx &&
+        if (anim_.pan_button == 1 && !anim_.pan_active && allowed && kind == 13 &&
+            layers_ui.menu_uid != 0 && layers_ui.menu_layer_id != 0) {
+            ImGui::OpenPopup("##anim-layer-menu");
+        } else if (anim_.pan_button == 1 && !anim_.pan_active && allowed && kind == 6 && fx &&
             anim_.pan_hit_index >= 0 && std::uint32_t(anim_.pan_hit_index) < fx_count) {
             const auto& cue = fx->cues[std::size_t(anim_.pan_hit_index)];
             set_single_sel(5, anim_.pan_hit_index, cue.id);
@@ -3888,7 +4098,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             open_fx_browser();
         };
         auto open_curves_for = [&](std::uint32_t target_uid, int source) {
-            if (!target_uid || !scene || (source != 1 && source != 2))
+            if (!target_uid || !scene || (source != 1 && source != 2 && source != 3))
                 return;
             int found_idx = -1;
             for (unsigned i = 0; i < scene_count; ++i) {
@@ -4440,9 +4650,13 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                 : "Add Move keys (or bake a root-motion clip) first to edit Move "
                                   "curves.");
                     if (item.rig()) {
-                        const bool has_poses = timeline && timeline->has_poses(item.uid);
-                        if (kara_menu_item("Edit Face curves", false, has_poses))
+                        const bool has_poses =
+                            (timeline && timeline->has_poses(item.uid)) ||
+                            (layers_snap && layers_snap->has_layers(item.uid));
+                        if (kara_menu_item("Edit Bone curves", false, has_poses))
                             open_curves_for(item.uid, 2);
+                        if (kara_menu_item("Edit Face curves", false, has_poses))
+                            open_curves_for(item.uid, 3);
                         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                             k::ShowTooltip(
                                 has_poses
@@ -4535,6 +4749,60 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         rail_kit::EndPopupMenu();
     } else {
         anim_.menu_speed_index = -1;
+    }
+    if (rail_kit::BeginPopupMenu("##anim-layer-menu")) {
+        ImGui::SetWindowFontScale(popup_font_scale);
+        const anim_layers::Layer* mly =
+            (editable && layers_snap && layers_ui.menu_uid && layers_ui.menu_layer_id)
+                ? layers_snap->find_layer(layers_ui.menu_uid, layers_ui.menu_layer_id)
+                : nullptr;
+        if (!mly) {
+            ImGui::CloseCurrentPopup();
+        } else {
+            const auto sibling_layers = char_layers(mly->uid);
+            int order_pos = -1;
+            for (std::size_t li = 0; li < sibling_layers.size(); ++li)
+                if (sibling_layers[li]->layer_id == mly->layer_id)
+                    order_pos = int(li);
+            const char* ly_name = mly->name.empty() ? "Layer" : mly->name.c_str();
+            const char* mode_lbl =
+                mly->mode == anim_layers::LayerMode::Additive ? "Additive" : "Override";
+            const char* mask_lbl = anim_layers::kMaskLabels[std::min<std::size_t>(
+                std::size_t(mly->mask), std::size_t(anim_layers::LayerMask::Count) - 1)];
+            char hdr[96];
+            std::snprintf(hdr, sizeof(hdr), "%s \xC2\xB7 %s \xC2\xB7 %s \xC2\xB7 %.0f%%",
+                          ly_name, mode_lbl, mask_lbl, double(mly->weight * 100.0f));
+            popup_header(hdr);
+            ImGui::Separator();
+            char key_here[64];
+            std::snprintf(key_here, sizeof(key_here), "Key Pose here (%.2f s)", layers_ui.menu_time);
+            if (kara_menu_item(key_here, false, !mly->locked))
+                send_layer_op(mly->uid, kAnimLayerOpKeyPose, mly->layer_id, layers_ui.menu_time);
+            if (kara_menu_item("Set Weight Key here", false, !mly->locked))
+                send_layer_op(mly->uid, kAnimLayerOpSetWeightKey, mly->layer_id,
+                              layers_ui.menu_time, double(mly->weight), 1.0);
+            ImGui::Separator();
+            if (kara_menu_item("Bake Down"))
+                send_layer_op(mly->uid, kAnimLayerOpBakeDown, mly->layer_id);
+            if (kara_menu_item("Merge All to Base"))
+                send_layer_op(mly->uid, kAnimLayerOpMergeAll, mly->layer_id);
+            if (kara_menu_item("Duplicate", false,
+                               sibling_layers.size() < anim_layers::kMaxLayersPerChar))
+                send_layer_op(mly->uid, kAnimLayerOpDuplicate, mly->layer_id);
+            if (kara_menu_item(mly->locked ? "Unlock" : "Lock", mly->locked))
+                send_layer_op(mly->uid, kAnimLayerOpToggleLock, mly->layer_id);
+            if (kara_menu_item("Move Up", false, order_pos > 0))
+                send_layer_op(mly->uid, kAnimLayerOpMoveOrder, mly->layer_id, -1.0);
+            if (kara_menu_item("Move Down", false,
+                               order_pos >= 0 && order_pos + 1 < int(sibling_layers.size())))
+                send_layer_op(mly->uid, kAnimLayerOpMoveOrder, mly->layer_id, 1.0);
+            ImGui::Separator();
+            if (kara_menu_item("Reset Keys", false, !mly->locked))
+                send_layer_op(mly->uid, kAnimLayerOpResetKeys, mly->layer_id);
+            if (kara_menu_item("Delete Layer"))
+                send_layer_op(mly->uid, kAnimLayerOpDelete, mly->layer_id);
+        }
+        rail_kit::EndPopupMenu();
     }
     if (rail_kit::BeginPopupMenu("##anim-cam-menu")) {
         ImGui::SetWindowFontScale(popup_font_scale);
@@ -6454,12 +6722,234 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                    : plus_cut.split ? kCutPillSplitTip
                                                     : kCutPillAddTip);
             }
+        } else if (lane.kind == LaneLayersHeader && lane.uid != 0) {
+            const auto c_layers = char_layers(lane.uid);
+            const bool ly_collapsed = layers_ui.collapsed_groups.count(lane.uid) != 0;
+            const bool hdr_hot = hovered && lane_hit == &lane && mouse_x >= 20.0f && mouse_x < 116.0f;
+            const bool plus_hot = hovered && lane_hit == &lane && mouse_x >= 116.0f && mouse_x <= 136.0f;
+            const float cy = top + lane.h * 0.5f;
+            dl->AddRectFilled(screen(20.0f, top), screen(track_end, top + lane.h),
+                              rail_theme::U32(18, 19, 22, 160));
+            const ImVec2 cc = screen(29.0f, cy);
+            const float cx = std::round(cc.x) + 0.5f, scy = std::round(cc.y) + 0.5f;
+            const float arm = 2.4f * s, tip = 1.3f * s;
+            ImVec2 pts[3];
+            if (ly_collapsed) {
+                pts[0] = ImVec2(cx - tip, scy - arm);
+                pts[1] = ImVec2(cx + tip, scy);
+                pts[2] = ImVec2(cx - tip, scy + arm);
+            } else {
+                pts[0] = ImVec2(cx - arm, scy - tip);
+                pts[1] = ImVec2(cx, scy + tip);
+                pts[2] = ImVec2(cx + arm, scy - tip);
+            }
+            dl->AddPolyline(pts, 3, t::U32(hdr_hot ? t::text_primary : t::text_muted),
+                            ImDrawFlags_None, std::max(1.2f, 1.25f * s));
+            char lbl[32];
+            std::snprintf(lbl, sizeof(lbl), "Layers (%zu)", c_layers.size());
+            k::PaintText(dl, k::Role::Small, lbl, screen(38.0f, top + (lane.h - 13.0f) * 0.5f),
+                         13, t::U32(hdr_hot ? t::text_primary : t::text_muted));
+            const bool can_add = c_layers.size() < anim_layers::kMaxLayersPerChar;
+            const ImVec2 p0 = screen(116.0f, cy - 7.5f), p1 = screen(135.0f, cy + 7.5f);
+            dl->AddRectFilled(p0, p1,
+                              t::U32(plus_hot && can_add ? t::button_hover : t::bg_field),
+                              3.0f * s);
+            dl->AddRect(p0, p1,
+                        t::U32(plus_hot && can_add ? t::text_muted : t::border_default),
+                        3.0f * s, 0, s);
+            const float pw = k::TextWidth("+", k::Role::Small);
+            k::PaintText(dl, k::Role::Small, "+",
+                         screen(116.0f + (19.0f - pw) * 0.5f, cy - 6.8f), 13,
+                         t::U32(!can_add ? t::text_dim : plus_hot ? t::text_primary : t::text_hover));
+            if (plus_hot) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                k::ShowTooltip(can_add ? "Add a new Additive animation layer"
+                                       : "Maximum 8 layers per character");
+            } else if (hdr_hot) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            }
+        } else if (lane.kind == LaneLayer && lane.uid != 0 && lane.layer_id != 0) {
+            const anim_layers::Layer* ly =
+                layers_snap ? layers_snap->find_layer(lane.uid, lane.layer_id) : nullptr;
+            if (ly) {
+                const bool is_add = ly->mode == anim_layers::LayerMode::Additive;
+                const bool any_solo = char_has_solo(ly->uid);
+                const bool suppressed = ly->muted || (any_solo && !ly->solo);
+                const ImVec4 mode_col = is_add ? kLayerTeal : t::key_gold;
+                if (ly->active) {
+                    dl->AddRectFilled(screen(20.0f, top + 0.5f),
+                                      screen(kTrackX - 1.0f, top + lane.h - 0.5f),
+                                      t::U32(ImVec4(mode_col.x, mode_col.y, mode_col.z, 0.11f)));
+                    dl->AddRectFilled(screen(20.0f, top + 1.0f),
+                                      screen(23.0f, top + lane.h - 1.0f), t::U32(mode_col));
+                }
+                const bool row_hot = hovered && lane_hit == &lane && mouse_x >= 20.0f &&
+                                     mouse_x < kRowLockX0 - 2.0f && anim_.drag == DragNone;
+                const float local_y = mouse_y - top;
+                const bool top_tier = row_hot && local_y <= 17.0f;
+                const bool bot_tier = row_hot && local_y > 17.0f;
+
+                // Top tier (y + 2..16): Name (26..85), O/A (87..101), M (103..117), S (119..133).
+                const char* ly_name = ly->name.empty() ? "Layer" : ly->name.c_str();
+                const std::string fitted =
+                    k::FitText(ly_name, 59.0f, k::Role::Small, "\xE2\x80\xA6");
+                k::PaintText(dl, k::Role::Small, fitted.c_str(), screen(26.0f, top + 2.5f), 13,
+                             t::U32(suppressed ? t::text_dim
+                                    : ly->active || (top_tier && mouse_x < 87.0f) ? t::text_primary
+                                                                                  : t::text_hover));
+                if (top_tier && mouse_x >= 24.0f && mouse_x < 87.0f) {
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                    char tip[128];
+                    std::snprintf(tip, sizeof(tip), "%s (%s \xC2\xB7 %s)\nClick to select; right-click for actions.",
+                                  ly_name, is_add ? "Additive" : "Override",
+                                  anim_layers::kMaskLabels[std::min<std::size_t>(
+                                      std::size_t(ly->mask),
+                                      std::size_t(anim_layers::LayerMask::Count) - 1)]);
+                    k::ShowTooltip(tip);
+                }
+
+                auto draw_micro_chip = [&](float x0, float x1, float y0, float y1, const char* txt,
+                                           bool on, const ImVec4& tint, bool hot, const char* tip) {
+                    const ImVec2 c0 = screen(x0, top + y0), c1 = screen(x1, top + y1);
+                    const ImVec4 bg = on    ? t::Mix(t::bg_field, tint, hot ? 0.42f : 0.28f)
+                                      : hot ? t::button_hover
+                                            : t::bg_field;
+                    const ImVec4 bd = on    ? t::Mix(t::border_default, tint, 0.85f)
+                                      : hot ? t::text_muted
+                                            : t::border_default;
+                    dl->AddRectFilled(c0, c1, t::U32(bg), 2.5f * s);
+                    dl->AddRect(c0, c1, t::U32(bd), 2.5f * s, 0, s);
+                    const float tw = k::TextWidth(txt, k::Role::Small);
+                    k::PaintText(dl, k::Role::Small, txt,
+                                 screen(x0 + (x1 - x0 - tw) * 0.5f,
+                                        top + y0 + (y1 - y0 - 12.0f) * 0.5f),
+                                 12, t::U32(on || hot ? t::text_primary : t::text_muted));
+                    if (hot) {
+                        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                        if (tip)
+                            k::ShowTooltip(tip);
+                    }
+                };
+                draw_micro_chip(87.0f, 101.0f, 2.0f, 15.0f, is_add ? "A" : "O", true, mode_col,
+                                top_tier && mouse_x >= 87.0f && mouse_x <= 101.0f,
+                                is_add ? "Additive layer (click to switch to Override)"
+                                       : "Override layer (click to switch to Additive)");
+                draw_micro_chip(103.0f, 117.0f, 2.0f, 15.0f, "M", ly->muted, t::danger,
+                                top_tier && mouse_x >= 103.0f && mouse_x <= 117.0f,
+                                ly->muted ? "Unmute layer" : "Mute layer");
+                draw_micro_chip(119.0f, 133.0f, 2.0f, 15.0f, "S", ly->solo, t::key_gold,
+                                top_tier && mouse_x >= 119.0f && mouse_x <= 133.0f,
+                                ly->solo ? "Unsolo layer" : "Solo layer");
+
+                // Bottom tier (y + 18..31): Mask chip (26..56), Weight bar (60..118), Weight key (122..134).
+                const std::size_t mi = std::min<std::size_t>(
+                    std::size_t(ly->mask), std::size_t(anim_layers::LayerMask::Count) - 1);
+                char mtip[64];
+                std::snprintf(mtip, sizeof(mtip), "Mask: %s (click to cycle)",
+                              anim_layers::kMaskLabels[mi]);
+                draw_micro_chip(26.0f, 56.0f, 18.0f, 31.0f, kLayerMaskShort[mi],
+                                ly->mask != anim_layers::LayerMask::Full, mode_col,
+                                bot_tier && mouse_x >= 26.0f && mouse_x <= 56.0f, mtip);
+
+                const bool w_drag = layers_ui.weight_dragging && layers_ui.weight_uid == ly->uid &&
+                                    layers_ui.weight_layer_id == ly->layer_id;
+                const float shown_w = std::clamp(w_drag ? layers_ui.weight_val : ly->weight, 0.0f, 1.0f);
+                const bool w_hot = bot_tier && mouse_x >= 60.0f && mouse_x <= 118.0f;
+                const ImVec2 wb0 = screen(60.0f, top + 18.5f), wb1 = screen(118.0f, top + 30.5f);
+                dl->AddRectFilled(wb0, wb1, t::U32(t::bg_field), 2.5f * s);
+                if (shown_w > 0.005f) {
+                    const float fill_x = 60.0f + 58.0f * shown_w;
+                    dl->AddRectFilled(
+                        wb0, screen(fill_x, top + 30.5f),
+                        t::U32(ImVec4(mode_col.x, mode_col.y, mode_col.z,
+                                      suppressed ? 0.22f : (w_hot || w_drag ? 0.55f : 0.38f))),
+                        2.5f * s);
+                }
+                dl->AddRect(wb0, wb1, t::U32(w_hot || w_drag ? t::text_muted : t::border_default),
+                            2.5f * s, 0, s);
+                char wpct[16];
+                std::snprintf(wpct, sizeof(wpct), "%.0f%%", double(shown_w * 100.0f));
+                const float wtw = k::TextWidth(wpct, k::Role::Small);
+                k::PaintText(dl, k::Role::Small, wpct,
+                             screen(60.0f + (58.0f - wtw) * 0.5f, top + 18.5f), 12,
+                             t::U32(suppressed ? t::text_dim : t::text_primary));
+                if (w_hot && !w_drag) {
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                    k::ShowTooltip("Drag to adjust layer weight (Shift snaps to 5%)");
+                }
+
+                // Weight-key diamond at x = 128, cy = top + 24.5.
+                bool has_wk_here = false;
+                for (const auto& wk : ly->weight_keys)
+                    if (std::abs(wk.time - now) < 0.05) {
+                        has_wk_here = true;
+                        break;
+                    }
+                const bool dk_hot = bot_tier && mouse_x >= 122.0f && mouse_x <= 135.0f;
+                const ImVec2 dc = screen(128.0f, top + 24.5f);
+                const float dr = (dk_hot ? 4.3f : 3.7f) * s;
+                const ImVec2 dpts[4]{ImVec2(dc.x, dc.y - dr), ImVec2(dc.x + dr, dc.y),
+                                     ImVec2(dc.x, dc.y + dr), ImVec2(dc.x - dr, dc.y)};
+                if (has_wk_here) {
+                    dl->AddConvexPolyFilled(dpts, 4, t::U32(t::key_gold));
+                } else {
+                    dl->AddPolyline(dpts, 4,
+                                    t::U32(dk_hot ? t::text_primary
+                                                  : (!ly->weight_keys.empty() ? t::text_hover
+                                                                              : t::text_dim)),
+                                    ImDrawFlags_Closed, 1.2f * s);
+                }
+                if (dk_hot) {
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                    k::ShowTooltip(has_wk_here
+                                       ? "Update weight key at playhead (Shift+Click to delete)"
+                                       : "Key layer weight at playhead");
+                }
+            }
         } else if (!lane.label.empty()) {
+            const bool is_pose_row = lane.kind == LanePose && lane.uid != 0;
+            const bool has_ly = is_pose_row && layers_snap && layers_snap->has_layers(lane.uid);
+            const bool base_active = has_ly && layers_snap->active_layer(lane.uid) == nullptr;
+            if (base_active) {
+                dl->AddRectFilled(screen(20.0f, top + 0.5f),
+                                  screen(kTrackX - 1.0f, top + lane.h - 0.5f),
+                                  t::U32(ImVec4(t::key_gold.x, t::key_gold.y, t::key_gold.z, 0.10f)));
+                dl->AddRectFilled(screen(20.0f, top + 1.0f),
+                                  screen(23.0f, top + lane.h - 1.0f), t::U32(t::key_gold));
+            }
+            const bool pose_hot = is_pose_row && hovered && lane_hit == &lane &&
+                                  mouse_x >= 20.0f && mouse_x < kRowLockX0 - 2.0f;
             k::PaintText(dl, k::Role::Body, lane.label.c_str(),
                          screen(44.0f, top + (lane.h - 16) * .5f), 16,
-                         t::U32(t::text_muted));
+                         t::U32(base_active || (has_ly && pose_hot) ? t::text_primary : t::text_muted));
+            if (is_pose_row && !has_ly) {
+                const bool add_hot = pose_hot && mouse_x >= 84.0f && mouse_x <= 135.0f;
+                const float cy = top + lane.h * 0.5f;
+                if (pose_hot) {
+                    const ImVec2 p0 = screen(84.0f, cy - 8.0f), p1 = screen(135.0f, cy + 8.0f);
+                    dl->AddRectFilled(p0, p1,
+                                      t::U32(add_hot ? t::button_hover : t::bg_field), 3.0f * s);
+                    dl->AddRect(p0, p1,
+                                t::U32(add_hot ? t::text_muted : t::border_default), 3.0f * s, 0, s);
+                    const float tw = k::TextWidth("+ Layer", k::Role::Small);
+                    k::PaintText(dl, k::Role::Small, "+ Layer",
+                                 screen(84.0f + (51.0f - tw) * 0.5f, cy - 6.5f), 13,
+                                 t::U32(add_hot ? t::text_primary : t::text_hover));
+                    if (add_hot) {
+                        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                        k::ShowTooltip("Add an Animation Layer on this character");
+                    }
+                } else {
+                    const float pw = k::TextWidth("+", k::Role::Small);
+                    k::PaintText(dl, k::Role::Small, "+",
+                                 screen(128.0f - pw * 0.5f, cy - 6.5f), 13, t::U32(t::text_dim));
+                }
+            } else if (has_ly && pose_hot) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                k::ShowTooltip("Click to edit Base pose");
+            }
         }
-        {
+        if (lane.kind != LaneLayersHeader) {
             const bool rlocked = lane_is_locked(lane);
             const bool lhov = lock_btn_lane == &lane;
             const bool rhot = lane_hit == &lane;
@@ -7208,6 +7698,111 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         };
         draw_key_diamonds(timeline->poses, LanePose, 2, DragPoseKey);
         draw_key_diamonds(timeline->moves, LaneMove, 3, DragMoveKey);
+        dl->PopClipRect();
+    }
+    if (layers_snap && !layers_snap->layers.empty()) {
+        dl->PushClipRect(screen(kTrackX, kLanesY), screen(track_end, lanes_bottom), true);
+        for (const Lane& lane : lanes) {
+            if (lane.kind != LaneLayer || !lane.uid || !lane.layer_id)
+                continue;
+            const float top = lane_top(lane);
+            const float bot = top + lane.h;
+            if (bot < kLanesY || top > lanes_bottom)
+                continue;
+            const anim_layers::Layer* ly = layers_snap->find_layer(lane.uid, lane.layer_id);
+            if (!ly)
+                continue;
+            const bool is_add = ly->mode == anim_layers::LayerMode::Additive;
+            const bool any_solo = char_has_solo(ly->uid);
+            const bool suppressed = ly->muted || (any_solo && !ly->solo);
+            const ImVec4 mode_col = suppressed ? t::Rgb(0x6C6C73) : (is_add ? kLayerTeal : t::key_gold);
+            if (ly->active) {
+                dl->AddRectFilled(screen(kTrackX, top + 0.5f), screen(track_end, bot - 0.5f),
+                                  t::U32(ImVec4(mode_col.x, mode_col.y, mode_col.z, 0.08f)));
+            }
+            // Translucent weight-curve polyline across the lane.
+            {
+                const int segs = 48;
+                const float y_hi = top + 5.0f;
+                const float y_lo = bot - 3.0f;
+                const float x_l = std::max(kTrackX, x_of(0.0));
+                const float x_r = std::min(track_end, x_of(double(duration)));
+                if (x_r > x_l + 2.0f) {
+                    std::vector<ImVec2> wpts;
+                    wpts.reserve(std::size_t(segs + 1));
+                    const bool w_drag = layers_ui.weight_dragging &&
+                                        layers_ui.weight_uid == ly->uid &&
+                                        layers_ui.weight_layer_id == ly->layer_id;
+                    const float w_scale =
+                        (w_drag && ly->weight > 1e-4f) ? (layers_ui.weight_val / ly->weight) : 1.0f;
+                    for (int si = 0; si <= segs; ++si) {
+                        const float xd = x_l + (x_r - x_l) * (float(si) / float(segs));
+                        const double ts = std::clamp(
+                            anim_.view_start + double(xd - (kTrackX + kSidePad)) / inner_w * span,
+                            0.0, double(duration));
+                        float ew = anim_layers::evaluate_layer_weight(*ly, ts);
+                        if (w_drag)
+                            ew = ly->weight_keys.empty() ? layers_ui.weight_val
+                                                         : std::clamp(ew * w_scale, 0.0f, 1.0f);
+                        const float yd = y_lo - std::clamp(ew, 0.0f, 1.0f) * (y_lo - y_hi);
+                        wpts.push_back(screen(xd, yd));
+                    }
+                    const ImU32 area_col = t::U32(
+                        ImVec4(mode_col.x, mode_col.y, mode_col.z, suppressed ? 0.05f : 0.12f));
+                    const float base_y_px = screen(0.0f, y_lo).y;
+                    for (std::size_t pi = 0; pi + 1 < wpts.size(); ++pi) {
+                        const ImVec2 quad[4]{wpts[pi], wpts[pi + 1],
+                                             ImVec2(wpts[pi + 1].x, base_y_px),
+                                             ImVec2(wpts[pi].x, base_y_px)};
+                        dl->AddConvexPolyFilled(quad, 4, area_col);
+                    }
+                    dl->AddPolyline(wpts.data(), int(wpts.size()),
+                                    t::U32(ImVec4(mode_col.x, mode_col.y, mode_col.z,
+                                                  suppressed ? 0.35f : 0.65f)),
+                                    ImDrawFlags_None, 1.25f * s);
+                    for (const auto& wk : ly->weight_keys) {
+                        const float wx = x_of(wk.time);
+                        if (wx < kTrackX - 4.0f || wx > track_end + 4.0f)
+                            continue;
+                        const float wy =
+                            y_lo - std::clamp(wk.weight * ly->weight, 0.0f, 1.0f) * (y_lo - y_hi);
+                        dl->AddCircleFilled(screen(wx, wy), 2.5f * s,
+                                            t::U32(ImVec4(mode_col.x, mode_col.y, mode_col.z,
+                                                          suppressed ? 0.45f : 0.90f)),
+                                            10);
+                    }
+                }
+            }
+            // Pose key diamonds (gold for Override, teal for Additive, muted gray when suppressed).
+            const float cy = top + lane.h * 0.5f;
+            const ImU32 fill = t::U32(mode_col);
+            const ImU32 rim_col = rail_theme::U32(15, 16, 18, 255);
+            for (const auto& pk : ly->pose_keys) {
+                const float kx = x_of(pk.time);
+                if (kx < kTrackX - kDiamond || kx > track_end + kDiamond)
+                    continue;
+                const ImVec2 c = screen(kx, cy);
+                const float r = kDiamond * s;
+                const ImVec2 pts[4]{ImVec2(c.x, c.y - r), ImVec2(c.x + r, c.y),
+                                    ImVec2(c.x, c.y + r), ImVec2(c.x - r, c.y)};
+                if (pk.easing == 2u) {
+                    dl->AddRectFilled(ImVec2(c.x - r * 0.8f, c.y - r * 0.8f),
+                                      ImVec2(c.x + r * 0.8f, c.y + r * 0.8f), fill, s);
+                    dl->AddRect(ImVec2(c.x - r * 0.8f, c.y - r * 0.8f),
+                                ImVec2(c.x + r * 0.8f, c.y + r * 0.8f), rim_col, s, 0, 1.5f * s);
+                } else {
+                    dl->AddConvexPolyFilled(pts, 4, fill);
+                    dl->AddPolyline(pts, 4, rim_col, ImDrawFlags_Closed, 1.5f * s);
+                }
+                if (hovered && anim_.drag == DragNone &&
+                    std::hypot(mouse_x - kx, mouse_y - cy) <= kDiamond + 2.5f) {
+                    char tip[96];
+                    std::snprintf(tip, sizeof(tip), "%s \xC2\xB7 Pose key at %.2f s",
+                                  ly->name.empty() ? "Layer" : ly->name.c_str(), pk.time);
+                    k::ShowTooltip(tip);
+                }
+            }
+        }
         dl->PopClipRect();
     }
     anim_.fx_strips_drawn = 0;

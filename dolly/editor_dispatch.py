@@ -27,10 +27,19 @@ import logging
 import math
 import time
 from .editor_wire import (
+    ANIM_LAYER_OP_ADD, ANIM_LAYER_OP_BAKE_DOWN, ANIM_LAYER_OP_DELETE,
+    ANIM_LAYER_OP_DELETE_POSE_KEY, ANIM_LAYER_OP_DELETE_WEIGHT_KEY,
+    ANIM_LAYER_OP_DUPLICATE, ANIM_LAYER_OP_KEY_POSE, ANIM_LAYER_OP_MERGE_ALL,
+    ANIM_LAYER_OP_MOVE_ORDER, ANIM_LAYER_OP_RESET_KEYS, ANIM_LAYER_OP_SELECT,
+    ANIM_LAYER_OP_SET_MASK, ANIM_LAYER_OP_SET_MODE, ANIM_LAYER_OP_SET_WEIGHT,
+    ANIM_LAYER_OP_SET_WEIGHT_KEY, ANIM_LAYER_OP_TOGGLE_LOCK,
+    ANIM_LAYER_OP_TOGGLE_MUTE, ANIM_LAYER_OP_TOGGLE_SOLO,
     ATMOSPHERE_EXTRA_ACTIONS, ATTACH_OFFSET_LIMIT, CAMERA_INTERP_ORDER, CAMERA_RIG_ACTIONS,
     CINEMA_ACTIONS,
     CONSTRAINT_OP_ADD, CONSTRAINT_OP_BAKE, CONSTRAINT_OP_HANDOFF, CONSTRAINT_OP_REMOVE,
     CONSTRAINT_OP_SET_INFLUENCE, CONSTRAINT_OP_TOGGLE_MUTE,
+    CURVE_SCULPT_TARGET_BONE, CURVE_SCULPT_TARGET_CAMERA,
+    CURVE_SCULPT_TARGET_FACE, CURVE_SCULPT_TARGET_MOVE,
     DEMO_WORKSPACE_ACTIONS, DOF_ACTIONS, EXPOSURE_AND_PLATE_ACTIONS, FX_FILTER_ACTIONS,
     HERO_TAKE_ACTIONS, HERO_TAKE_OP_CANCEL, HERO_TAKE_OP_START, HERO_TAKE_OP_STOP_BAKE,
     LENS_ACTIONS, POST_FX_ACTIONS, RAGDOLL_PRESETS, RAGDOLL_SETTLE_ACTIONS,
@@ -40,10 +49,10 @@ from .editor_wire import (
 from .native_effects import model_token
 from .path import AttachKey, channel_value
 from . import (
-    anim_audio, anim_timeline, camera_cuts, camera_rigs, cinema, fx_filter,
-    object_picker as picks, post_fx, rig_pose, shutter, skybox, speed_curve,
-    stage_constraints, stage_fx, vpk_clip_events, vpk_models, vpk_particles,
-    vpk_sounds, vpk_thumbnails,
+    anim_audio, anim_layers, anim_timeline, camera_cuts, camera_rigs, cinema,
+    curve_sculpt, fx_filter, object_picker as picks, post_fx, rig_pose,
+    shutter, skybox, speed_curve, stage_constraints, stage_fx,
+    vpk_clip_events, vpk_models, vpk_particles, vpk_sounds, vpk_thumbnails,
 )
 from .editor_wire import CAMERA_LIST_COUNT
 from .video_export import ACTIVE_STATES, BITRATE_PRESETS
@@ -1074,10 +1083,87 @@ def _preserve_bind_mode(previous, pose):
     return validated
 
 
+def _active_layer_of(app, uid: int) -> dict | None:
+    timeline = _anim_of(app)
+    for layer in timeline.get("layers") or ():
+        if int(layer.get("uid", 0) or 0) == int(uid) and layer.get("active"):
+            return layer
+    return None
+
+
+def _upsert_layer_pose_key(layer: dict, time_s: float, pose: dict, *, easing: str = "smooth") -> dict:
+    t = round(max(0.0, min(anim_timeline.DURATION_MAX, float(time_s))), 4) + 0.0
+    pkeys = list(layer.get("pose_keys") or [])
+    clean_pose = anim_timeline.pose_layers(pose)
+    for i, existing in enumerate(pkeys):
+        if abs(float(existing["time_s"]) - t) < anim_timeline.SAME_TIME:
+            updated = dict(existing)
+            updated["time_s"] = t
+            updated["pose"] = clean_pose
+            pkeys[i] = updated
+            break
+    else:
+        pkeys.append({
+            "key_id": anim_layers.next_key_id(layer),
+            "time_s": t,
+            "easing": easing if easing in anim_timeline.EASINGS else "smooth",
+            "pose": clean_pose,
+        })
+    pkeys.sort(key=lambda k: (float(k["time_s"]), int(k["key_id"])))
+    layer["pose_keys"] = pkeys
+    return layer
+
+
+def _commit_active_layer_edit(app, index: int, edit_fn, *, publish, message=None,
+                              merge_key=None) -> bool:
+    """If the character at ``index`` has an active animation layer, route the
+    rig edit onto that layer's pose key at the current playhead time instead of
+    overwriting Base. Refuses edits when the active layer is locked."""
+    current = picks.objects(app.project)
+    if not 0 <= index < len(current):
+        return False
+    target = current[index]
+    uid = int(getattr(target, "uid", 0) or 0)
+    if not uid or not getattr(target, "is_character", False):
+        return False
+    active = _active_layer_of(app, uid)
+    if active is None:
+        return False
+    if active.get("locked"):
+        raise ValueError(f"Layer '{active.get('name', 'Layer')}' is locked.")
+    timeline = copy.deepcopy(_anim_of(app))
+    layers = list(timeline.get("layers") or [])
+    lid = int(active["layer_id"])
+    layer = next((l for l in layers if int(l["layer_id"]) == lid and int(l["uid"]) == uid), None)
+    if layer is None:
+        return False
+    playhead = _anim_playhead(app)
+    cur_pose = anim_layers.evaluate_layer_pose(layer, playhead) or {}
+    new_pose = edit_fn(cur_pose)
+    if anim_timeline.pose_layers(new_pose) == anim_timeline.pose_layers(cur_pose) and any(
+        abs(float(k["time_s"]) - playhead) < anim_timeline.SAME_TIME
+        for k in (layer.get("pose_keys") or ())
+    ):
+        return True
+    _upsert_layer_pose_key(layer, playhead, new_pose)
+    timeline["layers"] = anim_layers.validate(layers)
+    duration, loop = anim_timeline.settings(timeline)
+    timeline["duration_s"] = max(duration, math.ceil(playhead - 1e-4)) if playhead > duration else duration
+    timeline["loop"] = loop
+    _anim_set(app, anim_timeline.validate(timeline))
+    _scene_changed(app, publish, message, merge_key=merge_key)
+    return True
+
+
 def _scene_rig_control(app, event, publish):
     control, degrees = _scene_pose_values(event, 2)
     name = rig_pose.CONTROL_IDS[_req_int(control, "Choose a pose control", 0, len(rig_pose.CONTROL_IDS) - 1)]
     index, _current, target = _scene_target(app, event)
+    if _commit_active_layer_edit(
+        app, index, lambda p: rig_pose.with_control(p, name, degrees),
+        publish=publish, merge_key=_scene_merge_key(app, index, f"rig:layer:{name}"),
+    ):
+        return
     shown = _shown_rig_pose(app, target)
     pose = _preserve_bind_mode(shown, rig_pose.with_control(shown, name, degrees))
     _commit_edit(app, picks.set_rig_pose(app.project, index, pose), index, pose=True)
@@ -1088,6 +1174,11 @@ def _scene_rig_bone(app, event, publish):
     key, pitch, yaw, roll = _scene_pose_values(event, 4)
     key = _scene_rig_key(key)
     index, _current, target = _scene_target(app, event)
+    if _commit_active_layer_edit(
+        app, index, lambda p: rig_pose.with_bone(p, key, (pitch, yaw, roll)),
+        publish=publish, merge_key=_scene_merge_key(app, index, f"rig:layer:{key:08x}"),
+    ):
+        return
     shown = _shown_rig_pose(app, target)
     pose = _preserve_bind_mode(shown, rig_pose.with_bone(shown, key, (pitch, yaw, roll)))
     _commit_edit(app, picks.set_rig_pose(app.project, index, pose), index, pose=True)
@@ -1281,6 +1372,12 @@ def _scene_rig_detail(app, event, publish):
     current = picks.objects(app.project)
     if not 0 <= index < len(current):
         raise ValueError("Choose a placed object first")
+    if _commit_active_layer_edit(
+        app, index, lambda p: rig_pose.with_details(p, name, values),
+        publish=publish,
+        merge_key=_scene_merge_key(app, index, f"rig:layer:{name}") if merge == 1 else None,
+    ):
+        return
     shown = _shown_rig_pose(app, current[index])
     previous = rig_pose.details_of(shown, name)
     pose = _preserve_bind_mode(shown, rig_pose.with_details(shown, name, values))
@@ -1328,6 +1425,13 @@ def _scene_rig_root(app, index, values, publish):
         raise ValueError("Choose a placed object first")
     if not getattr(current[index], "is_character", False):
         raise ValueError("Only a character has a Root")
+    merge = kind == SCENE_RIG_DETAIL_ROOT_MERGE
+    if _commit_active_layer_edit(
+        app, index, lambda p: rig_pose.with_root(p, (x, y, z), (pitch, yaw, roll)),
+        publish=publish,
+        merge_key=_scene_merge_key(app, index, "rig:layer:root") if merge else None,
+    ):
+        return
     shown = _shown_rig_pose(app, current[index])
     pose = _preserve_bind_mode(shown, rig_pose.with_root(shown, (x, y, z), (pitch, yaw, roll)))
     if rig_pose.root_of(pose) == rig_pose.root_of(shown):
@@ -1472,6 +1576,12 @@ def _scene_rig_face_pins(app, event, publish):
     current = picks.objects(app.project)
     if not 0 <= index < len(current):
         raise ValueError("Choose a placed object first")
+    if _commit_active_layer_edit(
+        app, index, lambda p: rig_pose.with_face_pin_deltas(p, deltas),
+        publish=publish,
+        merge_key=_scene_merge_key(app, index, "rig:layer:face_pins") if merge == 1 else None,
+    ):
+        return
     shown = _shown_rig_pose(app, current[index])
     pose = _preserve_bind_mode(shown, rig_pose.with_face_pin_deltas(shown, deltas))
     if rig_pose.validate(pose) == rig_pose.validate(shown):
@@ -1952,6 +2062,12 @@ def _anim_needs_prune(timeline: dict, objects) -> bool:
             return True
         tuid = con.get("target_uid", 0)
         if tuid and tuid not in uids:
+            return True
+    for layer in timeline.get("layers", ()):
+        if layer.get("uid") not in chars:
+            return True
+    for ds in timeline.get("dense_streams", ()):
+        if ds.get("uid") not in chars:
             return True
     return False
 
@@ -4185,6 +4301,7 @@ def collab_stage_edit(action, event=None) -> bool:
     return (action.startswith(("scene_sandbox_", "scene_anim_", "object_"))
             or action in WEATHER_FIELDS or action in SURFACE_ACTIONS
             or action in ATMOSPHERE_ACTIONS or action in ATMOSPHERE_EXTRA_ACTIONS
+            or action == "scene_curve_sculpt"
             or action in STAGE_CONSTRAINT_ACTIONS or action in HERO_TAKE_ACTIONS
             or action in RAGDOLL_SETTLE_ACTIONS
             or (action in POST_FX_ACTIONS and action != "browse_post_fx_lut")
@@ -7010,6 +7127,516 @@ _VIDEO_BOOL_ACTIONS = {
     "set_video_sfx_ref": ("video_sfx_ref", "Reference SFX export must be on or off.", True),
 }
 
+
+def _scene_anim_layer(app, event, publish):
+    """Animation Layer stack CRUD & operations (Action 275 / Drop 7A).
+
+    Wire layout:
+      value   = character PlacedObject.uid (>= 1)
+      pose[0] = op (ANIM_LAYER_OP_ADD=0 .. ANIM_LAYER_OP_DELETE_POSE_KEY=17)
+      pose[1] = layer_id (0 = Base, >0 = target layer id)
+      pose[2..6] = op-specific parameters
+    """
+    uid = _req_int(event.get("value"), "Choose a character first", 1, 0xFFFFFFFF)
+    values = _scene_pose_values(event, 7)
+    op = _req_int(values[0], "Animation layer operation is invalid", 0, ANIM_LAYER_OP_DELETE_POSE_KEY)
+    layer_id = _req_int(values[1], "Animation layer id is invalid", 0, 0xFFFFFFFF)
+
+    obj = next((o for o in picks.objects(app.project) if int(getattr(o, "uid", 0) or 0) == uid), None)
+    if obj is None or not getattr(obj, "is_character", False):
+        raise ValueError("Animation layers belong on a placed character")
+    label = obj.name or "the character"
+
+    timeline = copy.deepcopy(_anim_of(app))
+    duration, loop = anim_timeline.settings(timeline)
+    timeline.setdefault("duration_s", duration)
+    timeline.setdefault("loop", loop)
+    layers = copy.deepcopy(anim_layers.validate(timeline.get("layers") or []))
+
+    def _find_layer(lid: int) -> dict:
+        found = next((l for l in layers if int(l["uid"]) == uid and int(l["layer_id"]) == lid), None)
+        if found is None:
+            raise ValueError(f"Animation layer {lid} not found for {label}")
+        return found
+
+    def _normalize_order() -> None:
+        char_ls = [l for l in layers if int(l["uid"]) == uid]
+        char_ls.sort(key=lambda l: (int(l.get("order", 0)), int(l["layer_id"])))
+        for idx, l in enumerate(char_ls):
+            l["order"] = idx
+
+    message = None
+    merge_key = None
+
+    if op == ANIM_LAYER_OP_ADD:
+        mode_idx = _req_int(values[2], "Layer mode must be Override or Additive", 0, len(anim_layers.LAYER_MODES) - 1) if values[2] else 1
+        mask_idx = _req_int(values[3], "Layer mask is invalid", 0, len(anim_layers.LAYER_MASKS) - 1) if values[3] else 0
+        layers, new_id = anim_layers.add_layer(
+            layers, uid,
+            mode=anim_layers.LAYER_MODES[mode_idx],
+            mask=anim_layers.LAYER_MASKS[mask_idx],
+            select=True,
+        )
+        message = f"Added animation layer {new_id} on {label}."
+    elif op == ANIM_LAYER_OP_DELETE:
+        target = _find_layer(layer_id)
+        was_active = bool(target.get("active"))
+        layers = [l for l in layers if not (int(l["uid"]) == uid and int(l["layer_id"]) == layer_id)]
+        _normalize_order()
+        if was_active:
+            for l in layers:
+                if int(l["uid"]) == uid:
+                    l.pop("active", None)
+        message = f"Deleted layer '{target['name']}' on {label}."
+    elif op == ANIM_LAYER_OP_SELECT:
+        if layer_id == 0:
+            for l in layers:
+                if int(l["uid"]) == uid:
+                    l.pop("active", None)
+            message = f"Selected Base layer on {label}."
+        else:
+            target = _find_layer(layer_id)
+            for l in layers:
+                if int(l["uid"]) == uid:
+                    l.pop("active", None)
+            target["active"] = True
+            message = f"Selected layer '{target['name']}' on {label}."
+    elif op == ANIM_LAYER_OP_SET_MODE:
+        target = _find_layer(layer_id)
+        mode_idx = _req_int(values[2], "Layer mode must be Override or Additive", 0, len(anim_layers.LAYER_MODES) - 1)
+        target["mode"] = anim_layers.LAYER_MODES[mode_idx]
+        message = f"Layer '{target['name']}' mode: {target['mode'].capitalize()}."
+    elif op == ANIM_LAYER_OP_SET_MASK:
+        target = _find_layer(layer_id)
+        mask_idx = _req_int(values[2], "Layer mask is invalid", 0, len(anim_layers.LAYER_MASKS) - 1)
+        target["mask"] = anim_layers.LAYER_MASKS[mask_idx]
+        message = f"Layer '{target['name']}' mask: {anim_layers.LAYER_MASK_LABELS[mask_idx]}."
+    elif op == ANIM_LAYER_OP_SET_WEIGHT:
+        target = _find_layer(layer_id)
+        weight = max(0.0, min(1.0, float(values[2])))
+        target["weight"] = round(weight, 4) + 0.0
+        if values[6] == 1:
+            merge_key = f"anim:layer:weight:{uid}:{layer_id}"
+        message = f"Layer '{target['name']}' weight: {int(round(weight * 100))}%."
+    elif op == ANIM_LAYER_OP_TOGGLE_MUTE:
+        target = _find_layer(layer_id)
+        if target.get("muted"):
+            target.pop("muted", None)
+        else:
+            target["muted"] = True
+        message = f"{'Muted' if target.get('muted') else 'Unmuted'} layer '{target['name']}'."
+    elif op == ANIM_LAYER_OP_TOGGLE_SOLO:
+        target = _find_layer(layer_id)
+        if target.get("solo"):
+            target.pop("solo", None)
+        else:
+            target["solo"] = True
+        message = f"{'Soloed' if target.get('solo') else 'Unsoloed'} layer '{target['name']}'."
+    elif op == ANIM_LAYER_OP_TOGGLE_LOCK:
+        target = _find_layer(layer_id)
+        if target.get("locked"):
+            target.pop("locked", None)
+        else:
+            target["locked"] = True
+        message = f"{'Locked' if target.get('locked') else 'Unlocked'} layer '{target['name']}'."
+    elif op == ANIM_LAYER_OP_MOVE_ORDER:
+        target = _find_layer(layer_id)
+        delta = -1 if values[2] < 0 else (1 if values[2] > 0 else 0)
+        if delta == 0:
+            return
+        char_ls = [l for l in layers if int(l["uid"]) == uid]
+        char_ls.sort(key=lambda l: (int(l.get("order", 0)), int(l["layer_id"])))
+        pos = next(i for i, l in enumerate(char_ls) if int(l["layer_id"]) == layer_id)
+        new_pos = max(0, min(len(char_ls) - 1, pos + delta))
+        if new_pos == pos:
+            return
+        char_ls[pos], char_ls[new_pos] = char_ls[new_pos], char_ls[pos]
+        for idx, l in enumerate(char_ls):
+            l["order"] = idx
+        message = f"Reordered layer '{target['name']}' on {label}."
+    elif op == ANIM_LAYER_OP_SET_WEIGHT_KEY:
+        target = _find_layer(layer_id)
+        if target.get("locked"):
+            raise ValueError(f"Layer '{target['name']}' is locked.")
+        t = round(max(0.0, min(anim_timeline.DURATION_MAX, float(values[2]))), 4) + 0.0
+        w = round(max(0.0, min(1.0, float(values[3]))), 4) + 0.0
+        e_idx = _req_int(values[4], "Weight key easing is invalid", 0, len(anim_timeline.EASINGS) - 1) if values[4] else 1
+        wkeys = list(target.get("weight_keys") or [])
+        for i, wk in enumerate(wkeys):
+            if abs(float(wk["time_s"]) - t) < anim_timeline.SAME_TIME:
+                wkeys[i] = {"time_s": t, "weight": w, "easing": anim_timeline.EASINGS[e_idx]}
+                break
+        else:
+            wkeys.append({"time_s": t, "weight": w, "easing": anim_timeline.EASINGS[e_idx]})
+        wkeys.sort(key=lambda k: float(k["time_s"]))
+        target["weight_keys"] = wkeys
+        if t > timeline["duration_s"]:
+            timeline["duration_s"] = min(anim_timeline.DURATION_MAX, float(math.ceil(t - 1e-4)))
+        if values[6] == 1:
+            merge_key = f"anim:layer:wkey:{uid}:{layer_id}"
+        message = f"Keyed layer '{target['name']}' weight at {t:.2f} s."
+    elif op == ANIM_LAYER_OP_DELETE_WEIGHT_KEY:
+        target = _find_layer(layer_id)
+        if target.get("locked"):
+            raise ValueError(f"Layer '{target['name']}' is locked.")
+        t = float(values[2])
+        wkeys = list(target.get("weight_keys") or [])
+        if not wkeys:
+            return
+        best = min(range(len(wkeys)), key=lambda i: abs(float(wkeys[i]["time_s"]) - t))
+        if abs(float(wkeys[best]["time_s"]) - t) > 0.05:
+            return
+        wkeys.pop(best)
+        if wkeys:
+            target["weight_keys"] = wkeys
+        else:
+            target.pop("weight_keys", None)
+        message = f"Removed weight key on layer '{target['name']}'."
+    elif op == ANIM_LAYER_OP_BAKE_DOWN:
+        _find_layer(layer_id)
+        layers, new_poses = anim_layers.bake_layer_down(layers, timeline.get("poses") or [], uid, layer_id)
+        if new_poses:
+            timeline["poses"] = new_poses
+        else:
+            timeline.pop("poses", None)
+        message = f"Baked animation layer down on {label}."
+    elif op == ANIM_LAYER_OP_MERGE_ALL:
+        if not any(int(l["uid"]) == uid for l in layers):
+            return
+        layers, new_poses = anim_layers.merge_all_to_base(layers, timeline.get("poses") or [], uid)
+        if new_poses:
+            timeline["poses"] = new_poses
+        else:
+            timeline.pop("poses", None)
+        message = f"Merged all animation layers to Base on {label}."
+    elif op == ANIM_LAYER_OP_DUPLICATE:
+        src = _find_layer(layer_id)
+        char_ls = [l for l in layers if int(l["uid"]) == uid]
+        if len(char_ls) >= anim_layers.MAX_LAYERS_PER_CHAR:
+            raise ValueError(f"At most {anim_layers.MAX_LAYERS_PER_CHAR} layers per character")
+        clone = copy.deepcopy(src)
+        clone["layer_id"] = anim_layers.next_layer_id(layers)
+        clone["name"] = f"{src['name']} Copy"[:anim_layers.NAME_BYTES - 1]
+        clone["order"] = int(src.get("order", 0)) + 1
+        clone.pop("locked", None)
+        for l in layers:
+            if int(l["uid"]) == uid:
+                l.pop("active", None)
+                if int(l.get("order", 0)) >= clone["order"]:
+                    l["order"] = int(l.get("order", 0)) + 1
+        clone["active"] = True
+        layers.append(clone)
+        _normalize_order()
+        message = f"Duplicated layer '{src['name']}' on {label}."
+    elif op == ANIM_LAYER_OP_RESET_KEYS:
+        target = _find_layer(layer_id)
+        if target.get("locked"):
+            raise ValueError(f"Layer '{target['name']}' is locked.")
+        target.pop("pose_keys", None)
+        target.pop("weight_keys", None)
+        message = f"Cleared keys on layer '{target['name']}'."
+    elif op == ANIM_LAYER_OP_KEY_POSE:
+        target = _find_layer(layer_id)
+        if target.get("locked"):
+            raise ValueError(f"Layer '{target['name']}' is locked.")
+        t = round(max(0.0, min(anim_timeline.DURATION_MAX, float(values[2]))), 4) + 0.0
+        e_idx = _req_int(values[3], "Pose key easing is invalid", 0, len(anim_timeline.EASINGS) - 1) if values[3] else 1
+        cur_p = anim_layers.evaluate_layer_pose(target, t)
+        if cur_p is None:
+            cur_p = {} if target["mode"] == "additive" else anim_timeline.pose_layers(_shown_rig_pose(app, obj, t))
+        _upsert_layer_pose_key(target, t, cur_p, easing=anim_timeline.EASINGS[e_idx])
+        if t > timeline["duration_s"]:
+            timeline["duration_s"] = min(anim_timeline.DURATION_MAX, float(math.ceil(t - 1e-4)))
+        message = f"Keyed layer '{target['name']}' at {t:.2f} s."
+    elif op == ANIM_LAYER_OP_DELETE_POSE_KEY:
+        target = _find_layer(layer_id)
+        if target.get("locked"):
+            raise ValueError(f"Layer '{target['name']}' is locked.")
+        pkeys = list(target.get("pose_keys") or [])
+        if not pkeys:
+            return
+        by_time = (values[3] == 1)
+        removed = False
+        if not by_time and values[2] == int(values[2]) and int(values[2]) >= 1:
+            kid = int(values[2])
+            for i, pk in enumerate(pkeys):
+                if int(pk["key_id"]) == kid:
+                    pkeys.pop(i)
+                    removed = True
+                    break
+        if not removed:
+            t = float(values[2])
+            best = min(range(len(pkeys)), key=lambda i: abs(float(pkeys[i]["time_s"]) - t))
+            if abs(float(pkeys[best]["time_s"]) - t) <= 0.05:
+                pkeys.pop(best)
+                removed = True
+        if not removed:
+            return
+        if pkeys:
+            target["pose_keys"] = pkeys
+        else:
+            target.pop("pose_keys", None)
+        message = f"Removed pose key on layer '{target['name']}'."
+
+    if layers:
+        timeline["layers"] = anim_layers.validate(layers)
+    else:
+        timeline.pop("layers", None)
+    _anim_set(app, anim_timeline.validate(timeline))
+    _scene_changed(app, publish, message, merge_key=merge_key)
+
+
+def _scene_curve_sculpt(app, event, publish):
+    """Feathered S2FM Curve Sculpting & 6 SO(3) / Scalar Filters (Action 276 / Drop 7A).
+
+    Applies one feathered ``[t0, t1, t2, t3]`` filter pass across Camera, Move,
+    Bone (Base or Layer), or Face/FaceLR (Base or Layer) as ONE atomic
+    ``ShotHistory`` Undo commit.
+    """
+    uid = _req_int(event.get("value"), "Curve sculpt target id is invalid", 0, 0xFFFFFFFF)
+    values = _scene_pose_values(event, 7)
+    packed_word = _req_int(values[0], "Curve sculpt header is invalid", 0, 0xFFFFFFFF)
+    target_kind, filter_idx, falloff_idx, channel_idx, strength = curve_sculpt.unpack_curve_sculpt_word(packed_word)
+    if target_kind >= 4 or filter_idx >= len(curve_sculpt.FILTER_KINDS) or falloff_idx >= len(curve_sculpt.FALLOFF_KINDS):
+        raise ValueError("Curve sculpt filter or falloff is out of range")
+    layer_id = _req_int(values[1], "Curve sculpt layer id is invalid", 0, 0xFFFFFFFF)
+    bone_key_or_detail = _req_int(values[2], "Curve sculpt bone/detail id is invalid", 0, 0xFFFFFFFF)
+    t0, t1, t2, t3 = (float(values[3]), float(values[4]), float(values[5]), float(values[6]))
+    filter_name = curve_sculpt.FILTER_KINDS[filter_idx]
+    falloff_name = curve_sculpt.FALLOFF_KINDS[falloff_idx]
+    window = curve_sculpt.FeatherWindow(t0=t0, t1=t1, t2=t2, t3=t3, falloff=falloff_name)
+    playhead = _anim_playhead(app)
+
+    if target_kind == CURVE_SCULPT_TARGET_CAMERA:
+        keys = list(getattr(app.project, "keyframes", None) or ())
+        if len(keys) < 2:
+            return
+        candidate = copy.deepcopy(app.project)
+        ckeys = list(candidate.keyframes)
+        cam_scalar_attrs = ("x", "y", "z", "pitch", "yaw", "roll", "fov")
+        if channel_idx in (7, 255):
+            q_samples = [
+                (float(k.time), anim_layers.euler_deg_to_quat(float(k.pitch), float(k.yaw), float(k.roll)))
+                for k in ckeys
+            ]
+            filtered, kept = curve_sculpt.apply_quat_filter(
+                q_samples, filter_name, window, strength, playhead_time=playhead,
+            )
+            if filter_name == "geodesic_rdp":
+                if len(kept) >= 2:
+                    ckeys = [ckeys[i] for i in kept]
+            else:
+                for i, (_t, q) in enumerate(filtered):
+                    p, y, r = anim_layers.quat_to_euler_deg(q)
+                    ckeys[i] = replace(ckeys[i], pitch=p, yaw=y, roll=r)
+        elif 0 <= channel_idx < len(cam_scalar_attrs):
+            attr = cam_scalar_attrs[channel_idx]
+            s_samples = [(float(k.time), float(getattr(k, attr))) for k in ckeys]
+            default_v = 90.0 if attr == "fov" else 0.0
+            filtered, kept = curve_sculpt.apply_scalar_filter(
+                s_samples, filter_name, window, strength,
+                default_value=default_v, playhead_time=playhead,
+            )
+            if filter_name == "geodesic_rdp":
+                if len(kept) >= 2:
+                    ckeys = [ckeys[i] for i in kept]
+            else:
+                for i, (_t, val) in enumerate(filtered):
+                    if attr == "fov":
+                        val = max(10.0, min(170.0, val))
+                    ckeys[i] = replace(ckeys[i], **{attr: round(val, 4) + 0.0})
+        else:
+            raise ValueError("Camera curve sculpt channel is out of range")
+        candidate.keyframes = ckeys
+        if candidate.cameras:
+            for cam in candidate.cameras:
+                if cam.id == candidate.active_camera_id:
+                    cam.keyframes = list(ckeys)
+                    break
+        candidate.validate()
+        app.project = candidate
+        refresh = getattr(app, "_refresh_keys", None)
+        if callable(refresh):
+            refresh(None)
+        _scene_changed(app, publish, f"Sculpted camera curve ({filter_name.replace('_', ' ')}).")
+        return
+
+    if uid == 0:
+        raise ValueError("Choose a placed object for curve sculpting")
+    timeline = copy.deepcopy(_anim_of(app))
+
+    if target_kind == CURVE_SCULPT_TARGET_MOVE:
+        all_moves = list(timeline.get("moves") or [])
+        char_indices = [i for i, m in enumerate(all_moves) if int(m["uid"]) == uid]
+        char_indices.sort(key=lambda i: float(all_moves[i]["time_s"]))
+        if not char_indices:
+            return
+        if channel_idx in (7, 255):
+            q_samples = [
+                (float(all_moves[i]["time_s"]), anim_layers.euler_deg_to_quat(*all_moves[i]["angles"]))
+                for i in char_indices
+            ]
+            filtered, kept = curve_sculpt.apply_quat_filter(
+                q_samples, filter_name, window, strength, playhead_time=playhead,
+            )
+            if filter_name == "geodesic_rdp":
+                drop = {char_indices[j] for j in range(len(char_indices)) if j not in set(kept)}
+                all_moves = [m for idx, m in enumerate(all_moves) if idx not in drop]
+            else:
+                for j, (_t, q) in enumerate(filtered):
+                    p, y, r = anim_layers.quat_to_euler_deg(q)
+                    all_moves[char_indices[j]]["angles"] = [p, y, r]
+        elif 0 <= channel_idx <= 6:
+            def _read_mv(m: dict) -> float:
+                if channel_idx < 3:
+                    return float(m["position"][channel_idx])
+                if channel_idx < 6:
+                    return float(m["angles"][channel_idx - 3])
+                return float(m.get("scale", 1.0))
+
+            s_samples = [(float(all_moves[i]["time_s"]), _read_mv(all_moves[i])) for i in char_indices]
+            default_v = 1.0 if channel_idx == 6 else 0.0
+            filtered, kept = curve_sculpt.apply_scalar_filter(
+                s_samples, filter_name, window, strength,
+                default_value=default_v, playhead_time=playhead,
+            )
+            if filter_name == "geodesic_rdp":
+                drop = {char_indices[j] for j in range(len(char_indices)) if j not in set(kept)}
+                all_moves = [m for idx, m in enumerate(all_moves) if idx not in drop]
+            else:
+                for j, (_t, val) in enumerate(filtered):
+                    mk = all_moves[char_indices[j]]
+                    if channel_idx < 3:
+                        mk["position"][channel_idx] = round(max(-anim_timeline.POSITION_LIMIT, min(anim_timeline.POSITION_LIMIT, val)), 4) + 0.0
+                    elif channel_idx < 6:
+                        mk["angles"][channel_idx - 3] = round(max(-anim_timeline.ANGLE_LIMIT, min(anim_timeline.ANGLE_LIMIT, val)), 4) + 0.0
+                    else:
+                        lo, hi = anim_timeline.SCALE_RANGE
+                        mk["scale"] = round(max(lo, min(hi, val)), 4) + 0.0
+        else:
+            raise ValueError("Move curve sculpt channel is out of range")
+        timeline["moves"] = all_moves
+        _anim_set(app, anim_timeline.validate(timeline))
+        _scene_changed(app, publish, f"Sculpted move curve ({filter_name.replace('_', ' ')}).")
+        return
+
+    # Bone or Face target: operates on Base timeline["poses"] (layer_id == 0)
+    # or on a specific Animation Layer's pose_keys (layer_id > 0).
+    target_layer = None
+    if layer_id > 0:
+        layers = list(timeline.get("layers") or [])
+        target_layer = next(
+            (l for l in layers if int(l["uid"]) == uid and int(l["layer_id"]) == layer_id),
+            None,
+        )
+        if target_layer is None:
+            raise ValueError(f"Animation layer {layer_id} not found")
+        if target_layer.get("locked"):
+            raise ValueError(f"Layer '{target_layer['name']}' is locked.")
+        key_list = list(target_layer.get("pose_keys") or [])
+        key_indices = sorted(range(len(key_list)), key=lambda i: float(key_list[i]["time_s"]))
+    else:
+        key_list = list(timeline.get("poses") or [])
+        key_indices = [i for i, k in enumerate(key_list) if int(k["uid"]) == uid]
+        key_indices.sort(key=lambda i: float(key_list[i]["time_s"]))
+
+    if not key_indices:
+        return
+
+    if target_kind == CURVE_SCULPT_TARGET_BONE:
+        if bone_key_or_detail == 0:
+            raise ValueError("Choose a bone for SO(3) curve sculpting")
+        bhex = rig_pose.key_text(bone_key_or_detail)
+        q_samples = []
+        for i in key_indices:
+            ang = (key_list[i].get("pose") or {}).get("bones", {}).get(bhex, (0.0, 0.0, 0.0))
+            q_samples.append((float(key_list[i]["time_s"]), anim_layers.euler_deg_to_quat(float(ang[0]), float(ang[1]), float(ang[2]))))
+        filtered, kept = curve_sculpt.apply_quat_filter(
+            q_samples, filter_name, window, strength, playhead_time=playhead,
+        )
+        if filter_name == "geodesic_rdp":
+            kept_set = set(kept)
+            drop_indices: set[int] = set()
+            for j, ki in enumerate(key_indices):
+                if j in kept_set:
+                    continue
+                pose_clean = rig_pose.without_bone(key_list[ki].get("pose") or {}, bone_key_or_detail)
+                if not pose_clean and not key_list[ki].get("cloth"):
+                    drop_indices.add(ki)
+                else:
+                    key_list[ki]["pose"] = pose_clean
+            key_list = [k for idx, k in enumerate(key_list) if idx not in drop_indices]
+        else:
+            for j, (_t, q) in enumerate(filtered):
+                p, y, r = anim_layers.quat_to_euler_deg(q)
+                ki = key_indices[j]
+                key_list[ki]["pose"] = anim_timeline.pose_layers(
+                    rig_pose.with_bone(key_list[ki].get("pose") or {}, bone_key_or_detail, (p, y, r))
+                )
+    else:
+        # CURVE_SCULPT_TARGET_FACE (Face / FaceExpr / FaceLR / Details)
+        detail_idx = bone_key_or_detail if bone_key_or_detail < len(rig_pose.DETAILS) else channel_idx
+        if not 0 <= detail_idx < len(rig_pose.DETAILS):
+            raise ValueError("Face curve sculpt channel is out of range")
+        dname, group_name, lo, hi = rig_pose.DETAILS[detail_idx]
+        s_samples = [
+            (float(key_list[i]["time_s"]), float(((key_list[i].get("pose") or {}).get(group_name) or {}).get(dname, 0)))
+            for i in key_indices
+        ]
+        filtered, kept = curve_sculpt.apply_scalar_filter(
+            s_samples, filter_name, window, strength,
+            default_value=0.0, playhead_time=playhead,
+        )
+        if filter_name == "geodesic_rdp":
+            kept_set = set(kept)
+            drop_indices = set()
+            for j, ki in enumerate(key_indices):
+                if j in kept_set:
+                    continue
+                pose_copy = copy.deepcopy(key_list[ki].get("pose") or {})
+                grp = dict(pose_copy.get(group_name) or {})
+                grp.pop(dname, None)
+                if grp:
+                    pose_copy[group_name] = grp
+                else:
+                    pose_copy.pop(group_name, None)
+                pose_clean = anim_timeline.pose_layers(pose_copy)
+                if not pose_clean and not key_list[ki].get("cloth"):
+                    drop_indices.add(ki)
+                else:
+                    key_list[ki]["pose"] = pose_clean
+            key_list = [k for idx, k in enumerate(key_list) if idx not in drop_indices]
+        else:
+            for j, (_t, val) in enumerate(filtered):
+                ki = key_indices[j]
+                ival = int(round(max(lo, min(hi, val))))
+                pose_copy = copy.deepcopy(key_list[ki].get("pose") or {})
+                grp = dict(pose_copy.get(group_name) or {})
+                if ival != 0:
+                    grp[dname] = ival
+                else:
+                    grp.pop(dname, None)
+                if grp:
+                    pose_copy[group_name] = grp
+                else:
+                    pose_copy.pop(group_name, None)
+                key_list[ki]["pose"] = anim_timeline.pose_layers(pose_copy)
+
+    if target_layer is not None:
+        if key_list:
+            target_layer["pose_keys"] = key_list
+        else:
+            target_layer.pop("pose_keys", None)
+        timeline["layers"] = anim_layers.validate(timeline["layers"])
+    else:
+        if key_list:
+            timeline["poses"] = key_list
+        else:
+            timeline.pop("poses", None)
+    _anim_set(app, anim_timeline.validate(timeline))
+    _scene_changed(app, publish, f"Sculpted curve ({filter_name.replace('_', ' ')}).")
+
+
 _SIMPLE_EVENT_HANDLERS = {
     "object_place": _object_place,
     "object_select": _object_select,
@@ -7073,6 +7700,8 @@ _SIMPLE_EVENT_HANDLERS = {
     "scene_anim_clipboard": _scene_anim_clipboard,
     "scene_anim_audio": _scene_anim_audio,
     "scene_open_face_capture": _scene_open_face_capture,
+    "scene_anim_layer": _scene_anim_layer,
+    "scene_curve_sculpt": _scene_curve_sculpt,
 }
 
 

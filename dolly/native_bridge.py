@@ -59,7 +59,7 @@ CONTROL_BYTES = 2 * 1024 * 1024
 # filter (DLYFXF01) a 16 KiB page (whose unused tail holds DLYDWS01), the
 # Stage FX multi-CP animation page (DLYFX002) a 16 KiB page, and the Stage
 # Constraints page (DLYCON01) a 16 KiB page last; no existing offsets move.
-MAPPING_BYTES = CONTROL_BYTES + 24576 + 4096 + 32768 + 32768 + 12288 + 65536 + 8192 + 4096 + 16384 + 16384 + 16384 + 8192 + 4096 + 32768 + 8192 + 16384
+MAPPING_BYTES = CONTROL_BYTES + 24576 + 4096 + 32768 + 32768 + 12288 + 65536 + 8192 + 4096 + 16384 + 16384 + 16384 + 8192 + 4096 + 32768 + 8192 + 16384 + 131072
 PAYLOAD_OFFSET = 1024
 MAX_PAYLOAD_BYTES = CONTROL_BYTES - PAYLOAD_OFFSET
 CONTROL = struct.Struct("<8s6IQ2I2d512s")
@@ -286,6 +286,10 @@ class NativeBridge(MediaTransport):
         self._editor_scene_light_ext_sequence = 0
         self._editor_scene_custom_mesh_sequence = 0
         self._editor_scene_anim_sequence = 0
+        self._editor_anim_layers_sequence = 0
+        self._dense_anim_sequence = 0
+        self._dense_anim_mapping = None
+        self._dense_anim_key = None
         self._editor_stage_fx_sequence = 0
         self._editor_camera_cuts_sequence = 0
         self._editor_shot_timing_sequence = 0
@@ -1347,6 +1351,19 @@ class NativeBridge(MediaTransport):
                 rig_live, lambda odd: wire.pack_rig(odd, objects), clone_key=True)
 
             anim_dict = anim if isinstance(anim, dict) else None
+            # Ordering invariant (Drop 7A): publish DLYLAY01 animation layers
+            # and DLYDNS01 dense sidecar BEFORE bumping DLYANM01 seqlock so
+            # native runtime never evaluates an updated timeline against stale layers.
+            layers_data = (anim or {}).get("layers", []) if isinstance(anim, dict) or anim is None else None
+            if len(self._mapping) >= wire.SCENE_ANIM_LAYERS_OFFSET + wire.SCENE_ANIM_LAYERS_PAGE_BYTES:
+                from . import anim_layers
+                _publish_cached_subblock(
+                    "anim_layers", wire.SCENE_ANIM_LAYERS_OFFSET, "_editor_anim_layers_sequence",
+                    layers_data, lambda odd: anim_layers.pack(odd, layers_data or []), clone_key=True)
+            dense_data = (anim or {}).get("dense_streams", []) if isinstance(anim, dict) or anim is None else None
+            if dense_data is not None:
+                self._publish_dense_anim_unlocked(dense_data)
+
             epoch = int(anim_playhead_epoch or 0) & 0xFFFFFFFF
             playhead_f = float(anim_playhead or 0.0)
             autokey_b = bool(anim_autokey)
@@ -1549,6 +1566,80 @@ class NativeBridge(MediaTransport):
             if len(self._mapping) >= stage_fx.CP_OFFSET + stage_fx.CP_BLOCK_BYTES:
                 self._publish_block(stage_fx.CP_OFFSET, "_editor_stage_fx_cp_sequence",
                                     lambda odd: stage_fx.pack_cp(odd, cues))
+
+    def configure_anim_layers(self, layers):
+        """Publish DLYLAY01 (128 KiB animation layer stack) in its additive page."""
+        from . import anim_layers, object_wire as wire
+        validated = anim_layers.validate(layers or [])
+        with self._lock:
+            self._check_open()
+            self._sandbox_block_cache.pop("anim_layers", None)
+            if len(self._mapping) >= wire.SCENE_ANIM_LAYERS_OFFSET + wire.SCENE_ANIM_LAYERS_PAGE_BYTES:
+                return self._publish_block(
+                    wire.SCENE_ANIM_LAYERS_OFFSET, "_editor_anim_layers_sequence",
+                    lambda odd: anim_layers.pack(odd, validated))
+            return 0
+
+    def _publish_dense_anim_unlocked(self, streams):
+        from . import dense_anim
+        validated = dense_anim.validate(streams or [])
+        if not validated:
+            if self._dense_anim_mapping is not None:
+                self._close_dense_anim_unlocked()
+            self._dense_anim_key = None
+            return 0
+        key = tuple((s["uid"], s["frame_count"], s["fps"], s["start_s"], s["data_zlib_b64"]) for s in validated)
+        if key == self._dense_anim_key and self._dense_anim_mapping is not None:
+            return self._dense_anim_sequence
+        seq = _next_even_sequence(self._dense_anim_sequence)
+        payload = dense_anim.pack(seq, validated)
+        if os.name != "nt" or not isinstance(self._mapping, mmap.mmap):
+            self._dense_anim_sequence = seq
+            self._dense_anim_key = key
+            return seq
+        tag = dense_anim.mapping_name(self.token)
+        mapping = self._dense_anim_mapping
+        if mapping is None or len(mapping) < len(payload):
+            if mapping is not None:
+                try:
+                    mapping.close()
+                except Exception:
+                    pass
+            alloc_size = min(dense_anim.MAX_MAPPING_BYTES, max(65536, ((len(payload) + 65535) // 65536) * 65536))
+            mapping = mmap.mmap(-1, alloc_size, tagname=tag, access=mmap.ACCESS_WRITE)
+            self._dense_anim_mapping = mapping
+        self._store_side_sequence(mapping, seq - 1)
+        mapping[:8] = payload[:8]
+        mapping[12:len(payload)] = payload[12:]
+        self._store_side_sequence(mapping, seq)
+        self._dense_anim_sequence = seq
+        self._dense_anim_key = key
+        return seq
+
+    def _close_dense_anim_unlocked(self):
+        mapping = getattr(self, "_dense_anim_mapping", None)
+        if mapping is None:
+            return
+        try:
+            seq = _next_even_sequence(self._dense_anim_sequence)
+            self._store_side_sequence(mapping, seq - 1)
+            mapping[:8] = b"\0" * 8
+            self._store_side_sequence(mapping, seq)
+        except Exception:
+            pass
+        finally:
+            self._dense_anim_mapping = None
+            self._dense_anim_key = None
+            try:
+                mapping.close()
+            except Exception:
+                pass
+
+    def configure_dense_anim(self, streams):
+        """Publish DLYDNS01 dense animation sidecar (`Local\\DollyDenseAnim_<pid>`)."""
+        with self._lock:
+            self._check_open()
+            return self._publish_dense_anim_unlocked(streams)
 
     def configure_stage_constraints(self, constraints):
         """Optional Stage Constraints block (DLYCON01) in its additive 16 KiB
@@ -2191,6 +2282,7 @@ class NativeBridge(MediaTransport):
                     if self._thread is not None and self._thread is not threading.current_thread():
                         self._thread.join(timeout=0.5)
                     with self._lock, self._heartbeat_lock:
+                        self._close_dense_anim_unlocked()
                         self._close_visualization_preview()
                         self._close_visualization()
                         self._closed = True

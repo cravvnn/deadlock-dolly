@@ -161,6 +161,40 @@ def demo_workspace_fields(app) -> dict:
             "range_ticks": plan.get("range_ticks", 0) if plan.get("ok") else 0}
 
 
+def publish_anim_layers(app, bridge=None, *, force=False):
+    """Explicitly publish DLYLAY01 (and DLYDNS01 dense sidecar) when changed.
+    Normal sandbox publication also writes DLYLAY01/DLYDNS01 strictly before DLYANM01."""
+    if bridge is None:
+        try:
+            bridge = _bridge(app)
+        except Exception:  # noqa: BLE001 - no game, no block
+            return False
+    timeline = getattr(getattr(app, "project", None), "anim_timeline", None) or {}
+    layers = timeline.get("layers") or []
+    dense = timeline.get("dense_streams") or []
+    sig = (layers, dense)
+    if (not force and getattr(app, "_native_anim_layers_bridge", None) is bridge
+            and getattr(app, "_native_anim_layers_cache", None) == sig):
+        return False
+    ok = False
+    if callable(fn := getattr(bridge, "configure_anim_layers", None)):
+        try:
+            fn(layers)
+            ok = True
+        except Exception:  # noqa: BLE001 - a closed bridge must never break an edit
+            LOG.debug("Animation layers publish deferred", exc_info=True)
+    if callable(fn_dense := getattr(bridge, "configure_dense_anim", None)):
+        try:
+            fn_dense(dense)
+            ok = True
+        except Exception:  # noqa: BLE001 - a closed bridge must never break an edit
+            LOG.debug("Dense anim sidecar publish deferred", exc_info=True)
+    if ok:
+        app._native_anim_layers_bridge = bridge
+        app._native_anim_layers_cache = clone_plain(sig)
+    return ok
+
+
 def publish_demo_workspace(app, bridge=None, *, force=False):
     """Publish the replay loop / bookmark block (DLYDWS01) when it changed."""
     if bridge is None:

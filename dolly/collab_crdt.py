@@ -301,7 +301,7 @@ NAMESPACE_DOMAINS = {
     "scene": "scene", "rig": "rigs",
     "anim_strip": "anim_strips", "anim_pose": "anim_poses", "anim_move": "anim_moves",
     "anim_fx": "anim_fx", "anim_con": "anim_constraints", "anim_cut": "anim_cuts",
-    "anim_marker": "anim_markers",
+    "anim_marker": "anim_markers", "anim_layer": "anim_layers",
     "cam": "cameras", "weather": "weather", "atmo": "atmosphere", "post_fx": "post_fx",
     "fx_filter": "fx_filter",
     "tl": "timelines",
@@ -647,6 +647,60 @@ class SoftLockTable:
         return len(self._locks)
 
 
+def anim_layer_key(uid: int, layer_id: int) -> str:
+    """CRDT key for an animation layer's metadata & weight curve: ``anim_layer:<uid>:<layer_id>``."""
+    return validate_key(f"anim_layer:{int(uid)}:{int(layer_id)}")
+
+
+def anim_layer_pose_key(uid: int, layer_id: int, key_id: int) -> str:
+    """CRDT key for one animation layer pose key: ``anim_layer:<uid>:<layer_id>:k:<key_id>``."""
+    return validate_key(f"anim_layer:{int(uid)}:{int(layer_id)}:k:{int(key_id)}")
+
+
+def layers_to_crdt_map(layers: Iterable[Mapping[str, Any]] | None) -> dict[str, dict[str, Any]]:
+    """Decompose validated animation layers into per-layer and per-key_id CRDT entries
+    so concurrent edits on different layers or different pose keys merge without drops."""
+    out: dict[str, dict[str, Any]] = {}
+    for layer in layers or ():
+        uid = int(layer["uid"])
+        lid = int(layer["layer_id"])
+        meta = {k: _clone_value(v) for k, v in layer.items() if k != "pose_keys"}
+        out[anim_layer_key(uid, lid)] = meta
+        for pk in layer.get("pose_keys") or ():
+            kid = int(pk["key_id"])
+            out[anim_layer_pose_key(uid, lid, kid)] = _clone_value(pk)
+    return out
+
+
+def crdt_map_to_layers(entries: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Reassemble validated animation layers from a flat CRDT map or ``anim_layers`` domain."""
+    from . import anim_layers
+    meta_by_id: dict[tuple[int, int], dict[str, Any]] = {}
+    pkeys_by_id: dict[tuple[int, int], list[dict[str, Any]]] = {}
+    for raw_key, value in (entries or {}).items():
+        if not isinstance(value, Mapping):
+            continue
+        ident = raw_key[len("anim_layer:"):] if raw_key.startswith("anim_layer:") else raw_key
+        parts = ident.split(":")
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            uid, lid = int(parts[0]), int(parts[1])
+            meta_by_id[(uid, lid)] = _clone_value(dict(value))
+        elif len(parts) == 4 and parts[0].isdigit() and parts[1].isdigit() and parts[2] == "k" and parts[3].isdigit():
+            uid, lid = int(parts[0]), int(parts[1])
+            pkeys_by_id.setdefault((uid, lid), []).append(_clone_value(dict(value)))
+    assembled: list[dict[str, Any]] = []
+    for pair in sorted(meta_by_id):
+        layer = dict(meta_by_id[pair])
+        pkeys = pkeys_by_id.get(pair)
+        if pkeys:
+            layer["pose_keys"] = sorted(pkeys, key=lambda k: (float(k.get("time_s", 0.0)), int(k.get("key_id", 0))))
+        else:
+            layer.pop("pose_keys", None)
+        assembled.append(layer)
+    return anim_layers.validate(assembled) if assembled else []
+
+
 __all__ = ["HLC", "HybridClock", "CrdtOp", "CollabDocument", "SoftLock", "SoftLockTable", "lock_uid",
            "diff_snapshots", "flatten_stage_state", "group_flat_map", "empty_stage_state",
-           "is_stage_state", "canonical_json", "DOMAINS", "EXACT_KEYS", "key_namespace", "wall_ms"]
+           "is_stage_state", "canonical_json", "DOMAINS", "EXACT_KEYS", "key_namespace", "wall_ms",
+           "anim_layer_key", "anim_layer_pose_key", "layers_to_crdt_map", "crdt_map_to_layers"]

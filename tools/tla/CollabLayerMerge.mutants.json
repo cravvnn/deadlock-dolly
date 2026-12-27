@@ -1,0 +1,42 @@
+[
+  {
+    "name": "coarse layer overwrite drops sibling key",
+    "replace": [
+      [
+        "ops == {op}",
+        "ops == {op, [key |-> \"K1\", ts |-> ts2 + 5, peer |-> 2, val |-> 0, deleted |-> FALSE]}"
+      ]
+    ],
+    "expect": "NoDroppedConcurrentKeys"
+  },
+  {
+    "name": "unconditional overwrite ignores HLC ordering",
+    "replace": [
+      [
+        "MergeEntry(cur, op) ==\n    IF Beats(op, cur) THEN op ELSE cur",
+        "MergeEntry(cur, op) ==\n    op"
+      ]
+    ],
+    "expect": "TombstoneMonotone"
+  },
+  {
+    "name": "drop peer tie-break breaks convergence",
+    "replace": [
+      [
+        "\\/ (a.ts = b.ts /\\ a.peer > b.peer)",
+        "\\/ (a.ts = b.ts /\\ a.peer = b.peer /\\ a.val > b.val)"
+      ]
+    ],
+    "expect": "Convergence"
+  },
+  {
+    "name": "re-delivery flips value breaks idempotence",
+    "replace": [
+      [
+        "MergeEntry(cur, op) ==\n    IF Beats(op, cur) THEN op ELSE cur",
+        "MergeEntry(cur, op) ==\n    IF Beats(op, cur) THEN op ELSE IF op = cur THEN [cur EXCEPT !.val = cur.val + 1] ELSE cur"
+      ]
+    ],
+    "expect": "IdempotentDelivery"
+  }
+]

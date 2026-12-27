@@ -388,18 +388,75 @@ def _extract_bone_keyframes(
         if isinstance(mk, dict) and _uid_matches(mk.get("uid"), obj_uid):
             _record_move(mk)
 
+    char_layers = [
+        l for l in (tl.get("layers") or ())
+        if isinstance(l, dict) and _uid_matches(l.get("uid"), obj_uid)
+    ]
+    char_dense = next(
+        (ds for ds in (tl.get("dense_streams") or ())
+         if isinstance(ds, dict) and _uid_matches(ds.get("uid"), obj_uid)),
+        None,
+    )
+
     pose_frames: list[int] = []
-    for pk in tl.get("poses") or ():
-        if not isinstance(pk, dict) or not _uid_matches(pk.get("uid"), obj_uid):
-            continue
-        t = float(pk.get("time_s", pk.get("time", 0.0)))
-        frame = int(round(t * fps))
-        pose_frames.append(frame)
-        pose = pk.get("pose") or {}
-        if isinstance(pose, dict):
-            bones = pose.get("bones")
+    if char_layers or char_dense is not None:
+        from . import anim_layers, anim_timeline as _atl, dense_anim
+        times_set: set[float] = set()
+        for pk in tl.get("poses") or ():
+            if isinstance(pk, dict) and _uid_matches(pk.get("uid"), obj_uid):
+                times_set.add(round(float(pk.get("time_s", pk.get("time", 0.0))), 4))
+        for layer in char_layers:
+            for pk in layer.get("pose_keys") or ():
+                times_set.add(round(float(pk.get("time_s", 0.0)), 4))
+            for wk in layer.get("weight_keys") or ():
+                times_set.add(round(float(wk.get("time_s", 0.0)), 4))
+        if char_dense is not None:
+            start_s = float(char_dense.get("start_s", 0.0))
+            dur_s = float(char_dense.get("duration_s", 0.0))
+            step_s = 1.0 / max(1.0, float(fps))
+            n_steps = max(1, int(round(dur_s * fps)) + 1)
+            for si in range(n_steps):
+                times_set.add(round(min(start_s + dur_s, start_s + si * step_s), 4))
+        for t in sorted(times_set):
+            frame = int(round(t * fps))
+            pose_frames.append(frame)
+            base_pose: dict[str, Any] = {}
+            if char_dense is not None:
+                base_pose = dense_anim.sample_pose(char_dense, t)
+            sparse_pose = _atl.evaluate_pose(tl, obj_uid, t) if obj_uid else None
+            if sparse_pose is not None:
+                if base_pose:
+                    merged_bones = dict(base_pose.get("bones") or {})
+                    merged_bones.update(sparse_pose.get("bones") or {})
+                    base_pose = dict(base_pose)
+                    base_pose.update(sparse_pose)
+                    if merged_bones:
+                        base_pose["bones"] = merged_bones
+                else:
+                    base_pose = sparse_pose
+            elif not base_pose:
+                static_pose = getattr(obj, "rig_pose", None) or {}
+                if isinstance(static_pose, dict):
+                    base_pose = dict(static_pose)
+            final_pose = (
+                anim_layers.evaluate_stack(char_layers, obj_uid, t, base_pose)
+                if char_layers else base_pose
+            )
+            bones = final_pose.get("bones") if isinstance(final_pose, dict) else None
             if isinstance(bones, dict):
                 _append_bone_pose(bones, frame)
+    else:
+        for pk in tl.get("poses") or ():
+            if not isinstance(pk, dict) or not _uid_matches(pk.get("uid"), obj_uid):
+                continue
+            t = float(pk.get("time_s", pk.get("time", 0.0)))
+            frame = int(round(t * fps))
+            pose_frames.append(frame)
+            pose = pk.get("pose") or {}
+            if isinstance(pose, dict):
+                bones = pose.get("bones")
+                if isinstance(bones, dict):
+                    _append_bone_pose(bones, frame)
     # Zeroed bone overrides are stripped by anim_timeline.validate; emit identity
     # quaternions at omitted pose-key frames so bones animate cleanly back to rest.
     for by_frame in bone_by_frame.values():

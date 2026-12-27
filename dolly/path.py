@@ -66,7 +66,8 @@ AOV_PROFILE_FORMAT_VERSION = 29
 CINEMA_CRAFT_FORMAT_VERSION = 30
 TIER1_CRAFT_FORMAT_VERSION = 31
 CUSTOM_MESH_FORMAT_VERSION = 32
-LATEST_FORMAT_VERSION = CUSTOM_MESH_FORMAT_VERSION
+ANIM_LAYERS_FORMAT_VERSION = 33
+LATEST_FORMAT_VERSION = ANIM_LAYERS_FORMAT_VERSION
 WARMUP_SECONDS_DEFAULT = 2.0
 WARMUP_SECONDS_MIN = 0.0
 WARMUP_SECONDS_MAX = 600.0
@@ -1858,6 +1859,7 @@ class Project:
             (cinema_craft_used, CINEMA_CRAFT_FORMAT_VERSION),
             (tier1_craft_used, TIER1_CRAFT_FORMAT_VERSION),
             (custom_mesh_used, CUSTOM_MESH_FORMAT_VERSION),
+            (bool(anim.get("layers")) or bool(anim.get("dense_streams")), ANIM_LAYERS_FORMAT_VERSION),
         ):
             if used:
                 version = fmt_ver

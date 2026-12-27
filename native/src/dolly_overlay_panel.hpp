@@ -459,13 +459,13 @@ public:
     double anim_camera_frustum_time() const noexcept { return anim_frustum_time_; }
     const char* anim_camera_frustum_tag() const noexcept { return anim_frustum_tag_; }
     int curve_source() const noexcept { return curve_source_; }
-    void set_curve_source(int source) noexcept { curve_source_ = source >= 0 && source < 3 ? source : 0; }
+    void set_curve_source(int source) noexcept { curve_source_ = source >= 0 && source < 4 ? source : 0; }
     bool curve_normalize() const noexcept { return curve_normalize_; }
     bool curve_fullscreen() const noexcept { return curve_fullscreen_; }
     void set_curve_fullscreen(bool full) noexcept { curve_fullscreen_ = full; }
     ImVec4 curve_fullscreen_rect() const noexcept { return curve_fullscreen_rect_; }
-    unsigned curve_anim_channel() const noexcept { return curve_anim_channel_[curve_source_ == 2 ? 1 : 0]; }
-    void set_curve_anim_channel(unsigned channel) noexcept { curve_anim_channel_[curve_source_ == 2 ? 1 : 0] = channel; }
+    unsigned curve_anim_channel() const noexcept { return curve_anim_channel_[curve_source_ == 3 ? 1 : 0]; }
+    void set_curve_anim_channel(unsigned channel) noexcept { curve_anim_channel_[curve_source_ == 3 ? 1 : 0] = channel; }
     int curve_anim_key() const noexcept { return curve_anim_key_; }
     ImVec4 curve_source_rect() const noexcept { return curve_source_rect_; }
     ImVec4 curve_normalize_rect() const noexcept { return curve_normalize_rect_; }

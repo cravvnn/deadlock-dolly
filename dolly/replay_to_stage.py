@@ -1407,10 +1407,28 @@ def attach_bone_strips_to_stage_project(
     *,
     source_start_tick: int | None = None,
     source_end_tick: int | None = None,
+    use_dense_stream: bool | None = None,
 ) -> Project:
+    """Attach lifted replay bone strips onto the Stage project's clean Base track
+    (0 extra animation layers). When ``use_dense_stream=True`` (or ``None`` and
+    total lifted pose rows exceed 1,500), hero pose tracks are stored losslessly
+    in ``anim_timeline["dense_streams"]`` via :mod:`dolly.dense_anim`."""
+    from . import dense_anim
     result = copy.deepcopy(project)
     timeline = copy.deepcopy(result.anim_timeline) if result.anim_timeline else {}
     obj_by_uid = {obj.uid: obj for obj in result.objects if obj.uid}
+
+    coerced = [_coerce_bone_strip(raw_strip) for raw_strip in strips]
+    total_pose_rows = 0
+    for strip in coerced:
+        uid = _resolve_strip_uid(result, strip)
+        actor = obj_by_uid.get(uid) if uid is not None else None
+        if actor is None or not actor.is_character:
+            continue
+        for sample in strip.samples:
+            if sample.pose_patch:
+                total_pose_rows += rig_pose.row_count(rig_pose.validate(rig_pose.upgrade_legacy(sample.pose_patch)))
+    store_dense = bool(use_dense_stream) if use_dense_stream is not None else (total_pose_rows > 1500)
 
     max_time_s = anim_timeline.settings(timeline)[0] if timeline else anim_timeline.DURATION_MIN
     attached_any = False
@@ -1419,8 +1437,7 @@ def attach_bone_strips_to_stage_project(
 
     pose_batch = []
     move_batch = []
-    for raw_strip in strips:
-        strip = _coerce_bone_strip(raw_strip)
+    for strip in coerced:
         uid = _resolve_strip_uid(result, strip)
         if uid is None or uid not in obj_by_uid:
             continue
@@ -1430,12 +1447,16 @@ def attach_bone_strips_to_stage_project(
         if strip.source_end_tick and (max_tick is None or strip.source_end_tick > max_tick):
             max_tick = strip.source_end_tick
 
+        dense_pose_samples: list[tuple[float, dict]] = []
         for sample in sorted(strip.samples, key=lambda s: s.time_s):
             t = max(0.0, min(anim_timeline.DURATION_MAX, _finite_float(sample.time_s, 0.0)))
             easing = sample.easing if sample.easing in anim_timeline.EASINGS else "linear"
             if sample.pose_patch and actor.is_character:
                 validated_pose = rig_pose.validate(rig_pose.upgrade_legacy(sample.pose_patch))
-                pose_batch.append((uid, t, validated_pose, easing))
+                if store_dense:
+                    dense_pose_samples.append((t, validated_pose))
+                else:
+                    pose_batch.append((uid, t, validated_pose, easing))
                 attached_any = True
                 max_time_s = max(max_time_s, t)
             if sample.root_position is not None or sample.root_angles is not None:
@@ -1449,6 +1470,13 @@ def attach_bone_strips_to_stage_project(
                 move_batch.append((uid, t, move_obj, easing))
                 attached_any = True
                 max_time_s = max(max_time_s, t)
+        if store_dense and dense_pose_samples:
+            stream = dense_anim.build_stream_from_poses(
+                uid, dense_pose_samples, fps=max(1.0, min(240.0, float(strip.sample_rate_hz or 60.0)))
+            )
+            existing = [s for s in (timeline.get("dense_streams") or []) if s.get("uid") != uid]
+            existing.append(stream)
+            timeline["dense_streams"] = existing
 
     if pose_batch or move_batch:
         timeline = anim_timeline.batch_capture(timeline, poses=pose_batch, moves=move_batch)
