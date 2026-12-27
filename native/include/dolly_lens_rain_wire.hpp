@@ -3,7 +3,7 @@
 //
 // dolly/weather.py mirrors this layout (LENS_WIRE_*) and the ranges (LENS_RANGES);
 // tests assert the two stay in step. Do not wrap this header in a namespace named
-// `dolly` (see AGENTS.md rule 1).
+// `dolly`.
 
 #include "dolly_lens_rain.hpp"
 

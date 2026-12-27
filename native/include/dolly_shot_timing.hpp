@@ -5,7 +5,7 @@
 //
 // dolly/shot_timing.py mirrors this layout (HEADER, BLEND, KEY, WIRE_OFFSET);
 // tests assert the two stay in step. Do not wrap this header in a namespace
-// named `dolly` (see AGENTS.md rule 1).
+// named `dolly`.
 //
 // Layout, Python struct "<8s6I2d" + 32 x "<2fI" + 64 x "<2fI" (1,200 bytes),
 // seqlocked like every block:

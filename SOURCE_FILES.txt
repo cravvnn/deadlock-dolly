@@ -9,7 +9,6 @@
 .github/workflows/ci-checks.yml
 .github/workflows/windows.yml
 .gitignore
-AGENTS.md
 CODE_OF_CONDUCT.md
 CONTRIBUTING.md
 CREDITS.md
@@ -124,7 +123,6 @@ docs/internal/GAME_UPDATES.md
 docs/internal/HISTORY_VALIDATION.md
 docs/internal/LAYER_EXPORT.md
 docs/internal/LOCAL_REPLAY_SERVER_PHASE0.md
-docs/internal/MIDTOWN_1TO1_PARITY_PLAN.md
 docs/internal/NATIVE_CAMERA.md
 docs/internal/NATIVE_EFFECTS.md
 docs/internal/PRELOAD.md
@@ -1611,7 +1609,6 @@ tests/core_helpers.py
 tests/native_helpers.py
 tests/stage_asset_fixtures.py
 tests/test_admission_cleanup.py
-tests/test_agent_eval_harness.py
 tests/test_anim_audio.py
 tests/test_anim_clipboard.py
 tests/test_anim_left_panel.py
@@ -2109,11 +2106,6 @@ tools/WindowCreate.cfg
 tools/WindowCreate.mutants.json
 tools/WindowCreate.tla
 tools/WindowCreateApi.tla
-tools/agent_eval/README.md
-tools/agent_eval/__init__.py
-tools/agent_eval/cases_heldout.json
-tools/agent_eval/cases_train.json
-tools/agent_eval/run_eval.py
 tools/blender_parity_check.py
 tools/build_desktop.py
 tools/build_native.py

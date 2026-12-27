@@ -5,7 +5,7 @@
 //
 // dolly/fx_filter.py mirrors this layout (HEADER, ITEM, WIRE_OFFSET); tests
 // assert the two stay in step. Do not wrap this header in a namespace named
-// `dolly` (see AGENTS.md rule 1).
+// `dolly`.
 //
 // Layout, seqlocked like every block (Python "<8s10I" header, "<IIBBH128s40s24s"
 // rows, 48 + 64 * 204 = 13,104 bytes):

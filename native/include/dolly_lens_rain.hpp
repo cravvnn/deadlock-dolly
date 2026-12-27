@@ -12,7 +12,7 @@
 // image area without letterbox bars.
 //
 // Do not wrap this header in a namespace named `dolly`: it may be included
-// inside another namespace (see AGENTS.md rule 1).
+// inside another namespace.
 
 #include <cstddef>
 #include <cstdint>

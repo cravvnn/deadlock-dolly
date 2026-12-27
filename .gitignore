@@ -37,3 +37,10 @@ Desktop.ini
 
 # Locally staged FFmpeg runtime (tools/fetch_ffmpeg.py); never committed.
 /third_party/ffmpeg/
+
+# Local-only workspace notes (never track in public repo)
+AGENTS.md
+CLAUDE.md
+.agents/
+.claude/
+tools/agent_eval/

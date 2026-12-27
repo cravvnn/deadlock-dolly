@@ -6,7 +6,7 @@
 //
 // dolly/demo_workspace_wire.py mirrors this layout (HEADER, ROW, WIRE_OFFSET,
 // BLOCK_BYTES); tests assert the two stay in step byte for byte. Do not wrap
-// this header in a namespace named `dolly` (see AGENTS.md rule 1).
+// this header in a namespace named `dolly`.
 //
 // Layout, seqlocked like every block (Python "<8s8I8I2I" header, "<IBBH32s"
 // rows, 80 + 32 * 40 = 1,360 bytes):

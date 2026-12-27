@@ -852,13 +852,13 @@ class ReplaySortSetting(unittest.TestCase):
             folder = Path(temp) / "DeadlockDolly"
             folder.mkdir()
             path = folder / "settings.json"
-            save_settings(AppSettings(game_path="B:/Deadlock/deadlock.exe", mouse_sensitivity=0.3), path)
+            save_settings(AppSettings(game_path="C:/Games/Deadlock/deadlock.exe", mouse_sensitivity=0.3), path)
             raw = json.loads(path.read_text(encoding="utf-8"))
             raw.update(version=12, replay_sort="size_desc")
             path.write_text(json.dumps(raw, indent=2), encoding="utf-8")
             loaded = load_settings(path)
             self.assertEqual((loaded.legacy_replay_sort, loaded.game_path, loaded.mouse_sensitivity),
-                             ("size_desc", "B:/Deadlock/deadlock.exe", 0.3))
+                             ("size_desc", "C:/Games/Deadlock/deadlock.exe", 0.3))
             app = SimpleNamespace(_enqueue_log=Mock())
             cleaned = DollyApp._downgrade_legacy_settings(app, loaded)
             self.assertIsNone(cleaned.legacy_replay_sort)
@@ -866,7 +866,7 @@ class ReplaySortSetting(unittest.TestCase):
             again = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(again["version"], 11)
             self.assertNotIn("replay_sort", again)
-            self.assertEqual(load_settings(path).game_path, "B:/Deadlock/deadlock.exe")
+            self.assertEqual(load_settings(path).game_path, "C:/Games/Deadlock/deadlock.exe")
             # A sort already saved in library.json is never overwritten.
             path.write_text(json.dumps(raw, indent=2).replace('"size_desc"', '"name_asc"'), encoding="utf-8")
             DollyApp._downgrade_legacy_settings(app, load_settings(path))

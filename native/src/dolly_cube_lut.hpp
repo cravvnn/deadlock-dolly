@@ -5,7 +5,7 @@
 //
 // Data order is red fastest (the `.cube` convention), which is also the
 // Texture3D upload order: x = R, y = G, z = B. Do not wrap this header in a
-// namespace named `dolly` (see AGENTS.md rule 1).
+// namespace named `dolly`.
 
 #include <cstddef>
 #include <cstdint>

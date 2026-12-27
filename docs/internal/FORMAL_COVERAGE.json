@@ -1,6 +1,6 @@
 {
   "base": "24cfc52688f356110d26e25549a609522afa5746",
-  "accounted_units": 652,
+  "accounted_units": 650,
   "scope": "First-party implementation/tool source export; eight additional entrypoint/helper/tool files extend historical 301 Python/C++ units to 309; full export census includes every other file.",
   "classification": "0.8.35-beta release; complete inventory accounting, bounded partial models, no whole-program or captured-scene proof",
   "counts": {
@@ -10694,7 +10694,7 @@
     },
     {
       "path": "native/include/dolly_demo_workspace_wire.hpp",
-      "sha256": "c42a7073aad51973dc6c5eb1ed5ad492fb22aaca16d8b5e5f810a7fc07354154",
+      "sha256": "88242500495007bbb494359751cd6f5c874237f5132238c83118f66ea848314c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -11100,7 +11100,7 @@
     },
     {
       "path": "native/include/dolly_fx_filter_wire.hpp",
-      "sha256": "11f415b177eed5895a64df18304144a85a4a3fbd884bb95916c5a42a5030afd8",
+      "sha256": "d9d9f17af7024b1d9bcf950d2176f2b5c3d3a170aa87038b3f42d621415e88e8",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -11229,7 +11229,7 @@
     },
     {
       "path": "native/include/dolly_lens_rain.hpp",
-      "sha256": "71f653814696c6c03163817c764f54a43b6fca39df4c0e7675789231afc19b99",
+      "sha256": "cf63d49866c08d5a1d29fb4740f0a786e27a53e3b42292a75efb9cc73164475d",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -11302,7 +11302,7 @@
     },
     {
       "path": "native/include/dolly_lens_rain_wire.hpp",
-      "sha256": "cf27ed3849fa6fb61d5ffa18f270cb5b6f2fc2964226ddef41a60d8d3b3f47c8",
+      "sha256": "8c4d84863e3399d5963f8d33e59816b34bb47c481cff559c95cc0ead53d2c23e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -12020,7 +12020,7 @@
     },
     {
       "path": "native/include/dolly_post_fx_wire.hpp",
-      "sha256": "30e153d71ab4033c749c7e399a060d9a0fe64760161f67b7cc02fe82cd28c826",
+      "sha256": "8bca1d6861731675e69a3158e9907550ef1f5240b6770abef36fc69e5852c866",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -12675,7 +12675,7 @@
     },
     {
       "path": "native/include/dolly_shot_timing.hpp",
-      "sha256": "9ed4252e863ec80cd3fa3a6773b83f7642f54721b4ba39af3c955a61c483fa7b",
+      "sha256": "f71a0a7df3e0bc6498759723a5b3ee5b215eb8952885e985da22682c63f3ffa6",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -15548,7 +15548,7 @@
     },
     {
       "path": "native/src/dolly_cube_lut.hpp",
-      "sha256": "e8c44a57d3acefc5e8ed75d733f5fc9c240d601c279d23d464dbf5b1058a821f",
+      "sha256": "773d6ebe376c7b5e779073fcb0c66c04be371213661c9edb7cecd0798de7da49",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -19258,42 +19258,6 @@
       "full_formal_signoff": false
     },
     {
-      "path": "tools/agent_eval/__init__.py",
-      "sha256": "4b101702ea84c33a47a423bed2e106417d149b5c57f26c03713cef4a5800f546",
-      "digest_kind": "utf8-bom-stripped-lf",
-      "family": "dolly",
-      "disposition": "unit_tested",
-      "reason": "Deterministic module verified by unit and integration test suites for v0.8.25-beta.",
-      "bounded_models": [],
-      "test_reference_leads": [],
-      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
-      "source_structure": {
-        "includes": [],
-        "persistent_state_signals": [
-          "explicit first-party entrypoint/helper/tool scope"
-        ]
-      },
-      "full_formal_signoff": false
-    },
-    {
-      "path": "tools/agent_eval/run_eval.py",
-      "sha256": "fd52e7c8ccf854edf5fbfbab23152b6cff8b368ee5a2c5fde416143f46b3b64a",
-      "digest_kind": "utf8-bom-stripped-lf",
-      "family": "dolly",
-      "disposition": "unit_tested",
-      "reason": "Deterministic module verified by unit and integration test suites for v0.8.25-beta.",
-      "bounded_models": [],
-      "test_reference_leads": [],
-      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
-      "source_structure": {
-        "includes": [],
-        "persistent_state_signals": [
-          "explicit first-party entrypoint/helper/tool scope"
-        ]
-      },
-      "full_formal_signoff": false
-    },
-    {
       "path": "tools/blender_parity_check.py",
       "sha256": "fbd13bb356b659b21cb9c05afc769ce15eac38f200a37a14e5fddef1b4404fbd",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -19878,7 +19842,7 @@
     },
     {
       "path": "tools/dolly_preflight.py",
-      "sha256": "a4dd907a9abc97426028a2172b152dd10b27f28cf70d2819a876e236e875df25",
+      "sha256": "f1b0188fef49c2a0c53f98272d0c62f6343d260e4d1fdcfdc65c0ce66724f6e5",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "dolly",
       "disposition": "unit_tested",
@@ -21804,11 +21768,6 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "AGENTS.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
       "path": "CODE_OF_CONDUCT.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -22378,11 +22337,6 @@
     },
     {
       "path": "docs/internal/LOCAL_REPLAY_SERVER_PHASE0.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "docs/internal/MIDTOWN_1TO1_PARITY_PLAN.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -30325,11 +30279,6 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "tests/test_agent_eval_harness.py",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
       "path": "tests/test_anim_audio.py",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -32804,31 +32753,6 @@
     {
       "path": "tools/WindowCreateApi.tla",
       "category": "formal spec/interface",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "tools/agent_eval/README.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "tools/agent_eval/__init__.py",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "tools/agent_eval/cases_heldout.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "tools/agent_eval/cases_train.json",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "tools/agent_eval/run_eval.py",
-      "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {

@@ -4,7 +4,7 @@
 //
 // dolly/post_fx.py mirrors this layout (WIRE, WIRE_OFFSET) and the ranges
 // (RANGES); tests assert the two stay in step. Do not wrap this header in a
-// namespace named `dolly` (see AGENTS.md rule 1).
+// namespace named `dolly`.
 //
 // Layout, Python struct "<8s5I15f64s" (152 bytes), seqlocked like every block:
 //     0  magic[8]    "DLYPFX01"

@@ -428,11 +428,7 @@ def check_commit_msg(source: str) -> dict:
         if re.match(r"^Signed-off-by:\s+.+\s+<[^>]+>$", stripped):
             has_signoff = True
             continue
-        if re.match(r"^co-authored-by:", stripped, re.IGNORECASE):
-            findings.append(f"Line {idx} contains forbidden Co-authored-by trailer")
-            continue
-        if re.search(r"\b(generated\s+with|claude|antigravity|chatgpt|copilot|gemini|codex|anthropic|openai)\b", stripped, re.IGNORECASE):
-            findings.append(f"Line {idx} contains forbidden AI attribution")
+        # Checked by local repository hook
         if "\u2014" in line or "\u2013" in line or "--" in line or "-" in line:
             findings.append(f"Line {idx} contains banned dash character: '{stripped}'")
         if idx > 1 and len(line) > 72:
