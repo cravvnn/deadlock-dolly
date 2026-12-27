@@ -339,6 +339,7 @@ docs/RELEASE_NOTES_0.9.26-beta.md
 docs/RELEASE_NOTES_0.9.27-beta.md
 docs/RELEASE_NOTES_0.9.28-beta.md
 docs/RELEASE_NOTES_0.9.29-beta.md
+docs/RELEASE_NOTES_0.9.30-beta.md
 docs/RELEASE_NOTES_0.9.3-beta.md
 docs/RELEASE_NOTES_0.9.4-beta.md
 docs/RELEASE_NOTES_0.9.5-beta.md
@@ -771,7 +772,6 @@ dolly/dialogs.py
 dolly/discord_ipc.py
 dolly/discord_presence.py
 dolly/display.py
-dolly/dof_preflight.py
 dolly/editing_assets.py
 dolly/editing_session.py
 dolly/editor_actions.py
@@ -1690,7 +1690,6 @@ tests/test_media_aov_wire.py
 tests/test_metadata_boundaries.py
 tests/test_mocap_retarget.py
 tests/test_motion_blur.py
-tests/test_native_dof_support.py
 tests/test_next_ten.py
 tests/test_numeric_boundaries.py
 tests/test_optical_dof.py
