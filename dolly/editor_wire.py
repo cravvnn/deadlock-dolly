@@ -422,14 +422,19 @@ FILM_OP_REMOVE_SHOT = 4
 FILM_OP_QUEUE_STITCH = 5
 FILM_OP_EXPORT_NLE = 6
 FILM_OP_TOGGLE_ENABLED = 7
-# Quick-fix camera edit action (strictly after 274):
+# Quick-fix camera edit actions (strictly after 274):
 #   275 replace_time: replace selected camera's pose AND move it to the current timeline moment
+#   276 set_camera_interpolation: set shot path curve mode (0 track, 1 spline, 2 smooth, 3 linear)
 CAMERA_REPLACE_TIME_ACTIONS = (
     "replace_time",
+    "set_camera_interpolation",
 )
 EXTRA_ACTIONS += CAMERA_REPLACE_TIME_ACTIONS
 REPLACE_TIME_ACTION_ID = 275
-LAST_ACTION = 275
+SET_CAMERA_INTERPOLATION_ACTION_ID = 276
+CAMERA_INTERP_ORDER = ("track", "spline", "smooth", "linear")
+CAMERA_INTERP_SHIFT = 7
+LAST_ACTION = 276
 CONFIG_SHUTTER_SAMPLES_SHIFT = 8
 CONFIG_SHUTTER_ANGLE_SHIFT = 11
 CONFIG_SHUTTER_PROFILE_SHIFT = 13
@@ -1156,6 +1161,13 @@ def pack_config(sequence, owner_sequence, ack_event, values):
     replay_lift_state = _uint(values.get("replay_lift_state", 0), "replay lift state")
     if replay_lift_state > 4:
         raise ValueError("Unknown replay lift state")
+    camera_interp = values.get("camera_interpolation", "track")
+    if isinstance(camera_interp, str) and camera_interp in CAMERA_INTERP_ORDER:
+        camera_interp_code = CAMERA_INTERP_ORDER.index(camera_interp)
+    elif type(camera_interp) is int and 0 <= camera_interp < len(CAMERA_INTERP_ORDER):
+        camera_interp_code = camera_interp
+    else:
+        raise ValueError("Invalid native editor camera interpolation")
     scene_appearance_flags = _uint(values.get("scene_appearance_flags", 0), "scene appearance flags")
     if scene_appearance_flags > 127:
         raise ValueError("Unknown scene appearance flags")
@@ -1319,7 +1331,8 @@ def pack_config(sequence, owner_sequence, ack_event, values):
         _finite(values.get("playhead", 0), 0, 1e9, "playhead"), tick,
         int(bool(values.get("playing", False))) | int(bool(values.get("busy", False))) << 1
         | int(pause_after_capture) << 2 | int(hero_take_recording) << 3
-        | (replay_lift_state & 0x7) << 4,
+        | (replay_lift_state & 0x7) << 4
+        | (camera_interp_code & 0x3) << CAMERA_INTERP_SHIFT,
         _finite(values.get("playback_speed", 1.0), .05, 4, "playback speed"),
         playback_rate, 0 if reshade is None else reshade.vk,
         0 if reshade is None else reshade.modifiers,

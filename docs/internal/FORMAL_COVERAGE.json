@@ -2478,7 +2478,7 @@
     },
     {
       "path": "dolly/editor_dispatch.py",
-      "sha256": "f98c5e7a89770f28d6e16880e1ff67998c014b81945dc0536fd62cc2adaa32b5",
+      "sha256": "3ddde1fdb4f7aea5cd4a05c6986cc20879a3a4c93ce8134bb7d74212871f2e20",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -2806,7 +2806,7 @@
     },
     {
       "path": "dolly/editor_view.py",
-      "sha256": "c50e9e97387de9add881de61e99d372c3f80c23cca41c22fa7e49f0a0c7e5612",
+      "sha256": "01601a54041ea8a4839f9b97fb3cc9f13d6fac3592b7d228a4de12d1d310988d",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -2844,7 +2844,7 @@
     },
     {
       "path": "dolly/editor_wire.py",
-      "sha256": "8a4662670eb0974eabc2d45f81db3cae113e3506b2773cea1cbb3bb035aa9bc5",
+      "sha256": "be9a89d34d037f16c49277f4e5dcffe4084b4f45f76fb821c3af4d45f94e2963",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -5305,7 +5305,7 @@
     },
     {
       "path": "dolly/path.py",
-      "sha256": "6ccc2a19a7b4d3e145bed4d60ed70d2355ab42006be835ccf5e3b82784be59ed",
+      "sha256": "2436aaf399145858d92f87e132e017f49a7afccb71db9411dc1429eb2bdd53b1",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -7896,7 +7896,7 @@
     },
     {
       "path": "dolly/ui/camera_page.py",
-      "sha256": "7743dfb5a49e947e432ee8dd87708a5fce5cc3673102b54c05949c284f18a2fd",
+      "sha256": "98b3edcdcc3f721cdedfbba24527d752dd95343fe5bd2d89cf5ec0ffa48a51fe",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -10841,7 +10841,7 @@
     },
     {
       "path": "native/include/dolly_editor.hpp",
-      "sha256": "3983c99692d58ab5aa253826f951e1b4822e50ef9928c7e2e34d6f8a9db5dcba",
+      "sha256": "31cf03f011c219d7a5ca74c64767e77f6db642470f543263accdf6603c2a83cf",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -15825,7 +15825,7 @@
     },
     {
       "path": "native/src/dolly_editor_win.cpp",
-      "sha256": "abb643892c401ff5c41da8ddd2b75830058ed78601d0a2722870205f1a0fb413",
+      "sha256": "596dc130e9fb51a77e3ab4252be0e1c2207eb5301140910ef1883a32f862dfa4",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -16951,7 +16951,7 @@
     },
     {
       "path": "native/src/dolly_rail_drawers.cpp",
-      "sha256": "36dbc066277dc8d37b5b37031fffe49f690898d68c7c74121ce87c7074aab2b1",
+      "sha256": "695c0784fd8e0e0e73e88e9368b7580e4016900f783feab3ceecf07a9714b5ab",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -21277,7 +21277,7 @@
       "instances": [
         "SaveCleanupApi"
       ],
-      "owner_utf8_lf_sha256": "6ccc2a19a7b4d3e145bed4d60ed70d2355ab42006be835ccf5e3b82784be59ed"
+      "owner_utf8_lf_sha256": "2436aaf399145858d92f87e132e017f49a7afccb71db9411dc1429eb2bdd53b1"
     },
     "dolly/SaveResult.tla": {
       "path": "dolly/settings.py",

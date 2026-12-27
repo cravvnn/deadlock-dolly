@@ -164,11 +164,11 @@ class EditTests(unittest.TestCase):
     def test_action_is_appended_last(self):
         self.assertEqual(editor_wire.SPEED_ACTIONS, ("scene_anim_speed",))
         # B-18's motion blur actions (243, 244) follow it.
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-33:-32], editor_wire.SPEED_ACTIONS)
-        self.assertEqual(editor_wire.LAST_ACTION, 275)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-35:-34], editor_wire.SPEED_ACTIONS)
+        self.assertEqual(editor_wire.LAST_ACTION, 276)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneAnimSpeed) == 242", header)
-        self.assertIn("kEditorActionLast = EditorAction::ReplaceTime", header)
+        self.assertIn("kEditorActionLast = EditorAction::SetCameraInterpolation", header)
         admitted = header.split("constexpr bool editor_action_accepts_pose", 1)[1]
         self.assertIn("A::SceneAnimSpeed", admitted.split("default:", 1)[0])
 

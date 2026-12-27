@@ -230,7 +230,7 @@ class CameraPage:
             anim_context=commands.anim_curve_context, on_anim_edit=commands.edit_anim_curve,
             on_ease_change=commands.change_camera_ease,
             on_speed_edit=commands.change_speed_curve,
-            modes=(("Interpolation", state.interpolation, ("spline", "smooth", "linear", "track"), commands.apply_options),
+            modes=(("Interpolation", state.interpolation, ("track", "spline", "smooth", "linear"), commands.apply_options),
                    ("Framing", state.lens_interpolation, ("smooth", "linear", "step"), commands.apply_options)),
             on_legend=lambda text: card.info.configure(text=text))
         self.lanes_block = card._add(_SteadyBlock(card, workspace, top=15, height=LANE_HEIGHT))

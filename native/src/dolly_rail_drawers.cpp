@@ -7086,6 +7086,21 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
             k::Divider();
             k::VGap(18);
             {
+                static const char* const kInterpOpts[]{"Track", "Spline", "Smooth", "Linear"};
+                int interp = int(s.camera_interpolation < 4u ? s.camera_interpolation : 0u);
+                k::BeginRow(34, 10);
+                k::Text("Path curve", t::text_muted, k::Role::BodyMedium, 18, 72);
+                if (k::Dropdown("##cam-interp", &interp, kInterpOpts, 4, 0.0f,
+                                s.playing || locked))
+                    d.send(EditorAction::SetCameraInterpolation, double(interp));
+                k::ItemTooltip("Track -- Smooth dolly rail with no loops (recommended)\n"
+                               "Spline -- Flowing curve (can loop on uneven timing)\n"
+                               "Smooth -- Editable tangent handles in Curves\n"
+                               "Linear -- Straight segments between cameras");
+                k::EndRow();
+            }
+            k::VGap(10);
+            {
                 const bool grid_on = framing_grid_visible(s);
                 int gmode = (show_path_guides ? 1 : 0) | (grid_on ? 2 : 0);
                 static const char* const kGuideOpts[]{"Off", "Camera path", "Rule of thirds",

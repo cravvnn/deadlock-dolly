@@ -42,6 +42,8 @@ constexpr std::uint32_t kEditorPauseAfterCapture = 4;
 constexpr std::uint32_t kEditorHeroTakeRecording = 8;
 constexpr std::uint32_t kEditorLiftStateShift = 4;
 constexpr std::uint32_t kEditorLiftStateMask = 0x70u;
+constexpr std::uint32_t kEditorCameraInterpShift = 7;
+constexpr std::uint32_t kEditorCameraInterpMask = 3u << kEditorCameraInterpShift;
 constexpr std::uint32_t kEditorLiftIdle = 0;
 constexpr std::uint32_t kEditorLiftSampling = 1;
 constexpr std::uint32_t kEditorLiftReady = 2;
@@ -446,7 +448,10 @@ enum class EditorAction : std::uint32_t {
     FilmStripAction,
     // Replace selected camera's view AND move it to the current timeline moment:
     //   275 ReplaceTime: value = rendered horizontal FOV (0 legacy), pose = current camera pose.
-    ReplaceTime
+    ReplaceTime,
+    // Set shot path curve interpolation mode from the in-game Camera drawer:
+    //   276 SetCameraInterpolation: value = 0 Track | 1 Spline | 2 Smooth | 3 Linear.
+    SetCameraInterpolation
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimClipboard) == 208,
@@ -634,10 +639,11 @@ static_assert(static_cast<std::uint32_t>(EditorAction::ApplyCameraRig) == 247 &&
                   static_cast<std::uint32_t>(EditorAction::SceneSandboxPlaceMesh) == 272 &&
                   static_cast<std::uint32_t>(EditorAction::SceneSandboxSetMeshLook) == 273 &&
                   static_cast<std::uint32_t>(EditorAction::FilmStripAction) == 274 &&
-                  static_cast<std::uint32_t>(EditorAction::ReplaceTime) == 275,
+                  static_cast<std::uint32_t>(EditorAction::ReplaceTime) == 275 &&
+                  static_cast<std::uint32_t>(EditorAction::SetCameraInterpolation) == 276,
               "Stable Wave 1, Wave 2, AOV, Cinema Craft, Drop 2, Drop 3, Drop 4, Drop 5, Drop 6, and quick-fix editor action IDs");
-constexpr EditorAction kEditorActionLast = EditorAction::ReplaceTime;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 275, "Last editor action ID");
+constexpr EditorAction kEditorActionLast = EditorAction::SetCameraInterpolation;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 276, "Last editor action ID");
 constexpr unsigned kEditorAovFieldBeautyHdr = 0, kEditorAovFieldPlayersHdr = 1,
                    kEditorAovFieldEmission = 2, kEditorAovFieldShadows = 3,
                    kEditorAovFieldShadowAo = 4, kEditorAovFieldMultipart = 5,
@@ -1850,6 +1856,7 @@ struct EditorSnapshot {
     std::int32_t tick = 0;
     bool playing = false, busy = false, pause_after_capture = false, hero_take_recording = false;
     std::uint32_t replay_lift_state = 0;
+    std::uint32_t camera_interpolation = 0;
     std::uint8_t scene_appearance_flags = 0;
     double exposure_pin = 0.0;
     std::uint32_t debug_view = 0;

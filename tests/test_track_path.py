@@ -185,7 +185,7 @@ class TrackFile(unittest.TestCase):
     def test_saved_shots_keep_their_mode_and_new_shots_use_the_new_shot_default(self):
         from dolly.path import INTERPOLATIONS, NEW_SHOT_INTERPOLATION
         from dolly.ui.shot_commands import finish_capture
-        self.assertEqual(NEW_SHOT_INTERPOLATION, "spline")
+        self.assertEqual(NEW_SHOT_INTERPOLATION, "track")
         self.assertIn(NEW_SHOT_INTERPOLATION, INTERPOLATIONS)
         raw = _shot("spline", UNEVEN).to_dict()
         self.assertLess(raw["version"], TRACK_FORMAT_VERSION)
@@ -194,6 +194,94 @@ class TrackFile(unittest.TestCase):
         candidate = _shot("smooth", UNEVEN)
         finish_capture(candidate, "start", candidate.keyframes[0], 10)
         self.assertEqual(candidate.interpolation, NEW_SHOT_INTERPOLATION)
+
+
+class CameraInterpolationWireTests(unittest.TestCase):
+    def test_config_packs_camera_interpolation_bits_and_defaults_to_track(self):
+        from dolly import editor_view, editor_wire
+        for code, mode in enumerate(editor_wire.CAMERA_INTERP_ORDER):
+            blob = editor_wire.pack_config(2, 1, 0, {"camera_interpolation": mode})
+            fields = editor_wire.CONFIG.unpack(blob)
+            playback_flags = fields[70]
+            self.assertEqual((playback_flags >> editor_wire.CAMERA_INTERP_SHIFT) & 0x3, code)
+        default_blob = editor_wire.pack_config(2, 1, 0, {})
+        self.assertEqual((editor_wire.CONFIG.unpack(default_blob)[70] >> editor_wire.CAMERA_INTERP_SHIFT) & 0x3, 0)
+        with self.assertRaises(ValueError):
+            editor_wire.pack_config(2, 1, 0, {"camera_interpolation": "bogus"})
+
+        settings = type("S", (), {
+            "action_bindings": {}, "reshade_binding": None,
+            "movement_speed": 320.0, "mouse_sensitivity": 0.12,
+            "pause_after_capture": False,
+        })()
+        proj = _shot("spline", UNEVEN)
+        vals = editor_view.editor_values(
+            active=True, settings=settings, project=proj, selected=0, count=len(UNEVEN),
+            playhead=0.0, status={}, busy=False, playback=(1.0, 120),
+            video=(60, 20, 0, False, 1.0, False, False), message="", video_pov=False,
+            pov_duration=10.0, layers={"world": False, "players": False, "effects": False},
+        )
+        self.assertEqual(vals["camera_interpolation"], "spline")
+
+    def test_dispatch_set_camera_interpolation_syncs_and_guards(self):
+        from types import SimpleNamespace
+        from dolly import editor_dispatch, editor_wire
+
+        class _Var:
+            def __init__(self, v):
+                self.v = v
+            def set(self, v):
+                self.v = v
+            def get(self):
+                return self.v
+
+        published = []
+        refreshed = []
+        commits = []
+        app = SimpleNamespace(
+            busy=False,
+            playing=False,
+            project=_shot("track", UNEVEN),
+            interpolation=_Var("track"),
+            status_text=_Var(""),
+            _shot_edit_ready=lambda: True,
+            _commit_project=lambda cand: (commits.append(cand.interpolation), setattr(app, "project", cand)),
+            _refresh_curve=lambda: refreshed.append(True),
+        )
+        for code, mode in enumerate(editor_wire.CAMERA_INTERP_ORDER):
+            editor_dispatch._dispatch(
+                app,
+                {"action": "set_camera_interpolation", "value": float(code), "pose": [0.0] * 7},
+                SimpleNamespace(),
+                publish=lambda: published.append(app.project.interpolation),
+            )
+            self.assertEqual(app.project.interpolation, mode)
+            self.assertEqual(app.interpolation.get(), mode)
+        self.assertEqual(commits, ["spline", "smooth", "linear"])
+        self.assertEqual(len(refreshed), 3)
+        self.assertEqual(published, ["track", "spline", "smooth", "linear"])
+
+        with self.assertRaises(ValueError):
+            editor_dispatch._dispatch(
+                app,
+                {"action": "set_camera_interpolation", "value": 9.0, "pose": [0.0] * 7},
+                SimpleNamespace(),
+                publish=lambda: None,
+            )
+
+        app.playing = True
+        with self.assertRaisesRegex(ValueError, "Stop path playback"):
+            editor_dispatch._dispatch(
+                app,
+                {"action": "set_camera_interpolation", "value": 0.0, "pose": [0.0] * 7},
+                SimpleNamespace(),
+                publish=lambda: None,
+            )
+
+    def test_desktop_camera_page_lists_track_first(self):
+        src = Path(__file__).resolve().parents[1] / "dolly" / "ui" / "camera_page.py"
+        text = src.read_text(encoding="utf-8")
+        self.assertIn('("track", "spline", "smooth", "linear")', text)
 
 
 if __name__ == "__main__":

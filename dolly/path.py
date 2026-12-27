@@ -37,7 +37,7 @@ from .file_ops import replace_retrying
 
 FORMAT_NAME = "deadlock-dolly"
 INTERPOLATIONS = ("linear", "smooth", "spline", "track")
-NEW_SHOT_INTERPOLATION = "spline"
+NEW_SHOT_INTERPOLATION = "track"
 FORMAT_VERSION = 2
 VECTOR_FORMAT_VERSION = 3
 CONFETTI_FORMAT_VERSION = 7

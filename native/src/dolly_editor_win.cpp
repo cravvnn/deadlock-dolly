@@ -1052,6 +1052,8 @@ EditorSnapshot editor_snapshot() noexcept {
         result.pause_after_capture = (c->playback_flags & kEditorPauseAfterCapture) != 0;
         result.hero_take_recording = (c->playback_flags & kEditorHeroTakeRecording) != 0;
         result.replay_lift_state = (c->playback_flags & kEditorLiftStateMask) >> kEditorLiftStateShift;
+        result.camera_interpolation =
+            (c->playback_flags & kEditorCameraInterpMask) >> kEditorCameraInterpShift;
         result.scene_appearance_flags = c->scene_appearance_flags;
         std::memcpy(result.shot_name, c->shot_name, sizeof(result.shot_name));
         std::memcpy(result.message, c->message, sizeof(result.message));
@@ -2020,6 +2022,7 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         action == EditorAction::RedoShot || action == EditorAction::SetCameraTime ||
         action == EditorAction::SetCameraRoll || action == EditorAction::SetCameraPosition ||
         action == EditorAction::SetCameraCurveValue || action == EditorAction::SetCameraEase ||
+        action == EditorAction::SetCameraInterpolation ||
         action == EditorAction::SetCameraPositionTangents || action == EditorAction::SetFraming ||
         action == EditorAction::SeekCamera ||
         (action >= EditorAction::SetAttachTarget && action <= EditorAction::AttachReset) ||
@@ -2034,6 +2037,10 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     if (action == EditorAction::SetPauseAfterCapture &&
         (!state.ready || state.busy || state.owner != EditorOwner::Panel || pose_override ||
          (value != 0 && value != 1)))
+        return false;
+    if (action == EditorAction::SetCameraInterpolation &&
+        (!state.ready || state.busy || state.playing || pose_override ||
+         !std::isfinite(value) || value < 0.0 || value > 3.0 || value != std::floor(value)))
         return false;
     if (action == EditorAction::SetStageMapEvents &&
         (!state.stage || !state.ready || pose_override || (value != 0 && value != 1)))
@@ -4289,7 +4296,8 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                 std::isfinite(c.duration) && c.duration >= 0 && std::isfinite(c.playhead) &&
                 c.playhead >= 0 && c.camera_count <= 4096 &&
                 (c.playback_flags & ~(kEditorPlaybackStateMask | kEditorPauseAfterCapture |
-                                      kEditorHeroTakeRecording | kEditorLiftStateMask)) == 0 &&
+                                      kEditorHeroTakeRecording | kEditorLiftStateMask |
+                                      kEditorCameraInterpMask)) == 0 &&
                 ((c.playback_flags & kEditorLiftStateMask) >> kEditorLiftStateShift) <=
                     kEditorLiftError &&
                 (c.video_fps == 0 || c.video_fps == 30 || c.video_fps == 60 || c.video_fps == 120 ||

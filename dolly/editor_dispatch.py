@@ -27,7 +27,8 @@ import logging
 import math
 import time
 from .editor_wire import (
-    ATMOSPHERE_EXTRA_ACTIONS, ATTACH_OFFSET_LIMIT, CAMERA_RIG_ACTIONS, CINEMA_ACTIONS,
+    ATMOSPHERE_EXTRA_ACTIONS, ATTACH_OFFSET_LIMIT, CAMERA_INTERP_ORDER, CAMERA_RIG_ACTIONS,
+    CINEMA_ACTIONS,
     CONSTRAINT_OP_ADD, CONSTRAINT_OP_BAKE, CONSTRAINT_OP_HANDOFF, CONSTRAINT_OP_REMOVE,
     CONSTRAINT_OP_SET_INFLUENCE, CONSTRAINT_OP_TOGGLE_MUTE,
     DEMO_WORKSPACE_ACTIONS, DOF_ACTIONS, EXPOSURE_AND_PLATE_ACTIONS, FX_FILTER_ACTIONS,
@@ -4113,7 +4114,8 @@ _COLLAB_LOCAL_ACTIONS = frozenset({
 }) | frozenset(DEMO_WORKSPACE_ACTIONS)
 _COLLAB_LOCAL_OPS = {"scene_anim_timeline": frozenset({1, 3}), "scene_anim_camera": frozenset({0})}
 _COLLAB_CAMERA_ACTIONS = frozenset({
-    "capture", "replace", "replace_time", "delete_camera", "clear_camera_path", "reset_camera_path", "set_camera_time",
+    "capture", "replace", "replace_time", "set_camera_interpolation",
+    "delete_camera", "clear_camera_path", "reset_camera_path", "set_camera_time",
     "set_camera_roll", "set_camera_position", "set_camera_curve_value", "set_camera_position_tangents",
     "set_camera_ease", "set_framing", "undo_shot", "redo_shot",
     "set_attach_target", "set_attach_point", "set_attach_offsets", "set_attach_smoothing",
@@ -5245,6 +5247,26 @@ def _dispatch(app, event, bridge, *, publish):
         finish_native(app)
         if _edit_camera_ease(app, event, bridge):
             publish()
+    elif action == "set_camera_interpolation":
+        if app.playing:
+            raise ValueError("Stop path playback before changing the path curve.")
+        if not app._shot_edit_ready():
+            publish()
+            return True
+        code = _req_int(event.get("value"), "Choose a valid path curve mode.", 0, len(CAMERA_INTERP_ORDER) - 1)
+        mode = CAMERA_INTERP_ORDER[code]
+        if app.project.interpolation != mode:
+            candidate = copy.deepcopy(app.project)
+            candidate.interpolation = mode
+            candidate.validate()
+            if hasattr(app, "interpolation") and app.interpolation is not None:
+                app.interpolation.set(mode)
+            app._commit_project(candidate)
+            if hasattr(app, "_refresh_curve"):
+                app._refresh_curve()
+            labels = {"track": "Track", "spline": "Spline", "smooth": "Smooth", "linear": "Linear"}
+            app.status_text.set(f"Path curve set to {labels[mode]}.")
+        publish()
     elif action in ("select_camera", "view_camera", "seek_camera", "delete_camera", "undo_shot", "redo_shot",
                     "camera_page", "set_camera_time", "set_camera_roll"):
         pose = event.get("pose") or ()

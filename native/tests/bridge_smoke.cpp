@@ -3739,8 +3739,15 @@ void editor_framing_checks() {
                         std::uint32_t(EditorAction::SceneSandboxSetMeshLook) == 273 &&
                         std::uint32_t(EditorAction::FilmStripAction) == 274 &&
                         std::uint32_t(EditorAction::ReplaceTime) == 275 &&
-                        kEditorActionLast == EditorAction::ReplaceTime,
+                        std::uint32_t(EditorAction::SetCameraInterpolation) == 276 &&
+                        kEditorActionLast == EditorAction::SetCameraInterpolation,
                     "Camera cut action ids moved");
+            require(editor_enqueue(EditorAction::SetCameraInterpolation, 0.0) &&
+                        editor_enqueue(EditorAction::SetCameraInterpolation, 3.0) &&
+                        !editor_enqueue(EditorAction::SetCameraInterpolation, -1.0) &&
+                        !editor_enqueue(EditorAction::SetCameraInterpolation, 4.0) &&
+                        !editor_enqueue(EditorAction::SetCameraInterpolation, 1.5),
+                    "SetCameraInterpolation validation did not enforce 0..3 integer bounds");
             require(editor_enqueue(EditorAction::SetVideoAov, 1.0) &&
                         editor_enqueue(EditorAction::SetVideoAov, double(6u * 256u + 1u)) &&
                         editor_enqueue(EditorAction::SetVideoAov, double(8u * 256u + 1u)) &&
@@ -3990,7 +3997,7 @@ void editor_framing_checks() {
                     "Paused recording let F9 flip editor owner to GameUI");
         }
         for (auto action : {EditorAction::Capture, EditorAction::Replace, EditorAction::ReplaceTime,
-                        EditorAction::ResetCameraPath})
+                            EditorAction::ResetCameraPath, EditorAction::SetCameraInterpolation})
             require(!editor_enqueue(action), "Paused recording accepted a capture action into the real event ring");
         for (auto action : {EditorAction::ClearCameraPath, EditorAction::DeleteCamera, EditorAction::UndoShot,
                             EditorAction::RedoShot, EditorAction::SetCameraTime, EditorAction::SetCameraRoll,

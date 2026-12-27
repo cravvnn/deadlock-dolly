@@ -806,6 +806,10 @@ static void install_kara_preview_handlers(dolly::OverlayPanel& panel) {
         case A::SetPauseAfterCapture:
             snapshot.pause_after_capture = (value >= 0.5);
             break;
+        case A::SetCameraInterpolation:
+            snapshot.camera_interpolation =
+                std::uint32_t(std::clamp(int(std::lround(value)), 0, 3));
+            break;
         case A::SelectCamera:
             select_cam(unsigned(std::max(0.0, value)), true);
             break;

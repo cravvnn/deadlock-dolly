@@ -131,7 +131,7 @@ class TestDrop6CustomMesh(unittest.TestCase):
         self.assertEqual(object_wire.SCENE_CUSTOM_MESH_OFFSET, 2342912)
         self.assertEqual(object_wire.SCENE_CUSTOM_MESH_MAPPING_BYTES, 2375680)
         self.assertEqual(native_bridge.MAPPING_BYTES, 2400256)
-        self.assertEqual(editor_wire.LAST_ACTION, 275)
+        self.assertEqual(editor_wire.LAST_ACTION, 276)
         self.assertEqual(object_library.OBJECT_IDS[17], "custom_mesh")
         self.assertEqual(object_library.OBJECT_IDS[18], "text3d")
         self.assertEqual(len(object_library.OBJECTS), 19)
@@ -141,7 +141,7 @@ class TestDrop6CustomMesh(unittest.TestCase):
         editor = (root / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         sandbox = (root / "native" / "include" / "dolly_scene_sandbox.hpp").read_text(encoding="utf-8")
         self.assertIn("kMappingBytes == 2400256", proto)
-        self.assertIn("kEditorActionLast) == 275", editor)
+        self.assertIn("kEditorActionLast) == 276", editor)
         self.assertIn("kLibraryCount = 19", sandbox)
         self.assertIn("kRowCustomMesh = 1u << 26", sandbox)
 
