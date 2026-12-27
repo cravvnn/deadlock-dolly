@@ -502,14 +502,7 @@ priv fn exec_bridge_launch(
     }
 
     // Locate deadlock.exe (or legacy citadel.exe) whether game_dir is the Deadlock root or Deadlock/game.
-    let sep = if game_dir.contains("\\") && !game_dir.contains("/") { "\\" } else { "/" }
-    let root_game = if (try std.sys.Fs.stat("${game_dir}${sep}bin${sep}win64${sep}deadlock.exe")) is .Ok(st) && st.kind == .File {
-        game_dir.clone()
-    } else if (try std.sys.Fs.stat("${game_dir}${sep}bin${sep}win64${sep}citadel.exe")) is .Ok(st) && st.kind == .File {
-        game_dir.clone()
-    } else {
-        "${game_dir}${sep}game"
-    }
+    let (root_game, sep) = resolve_root_game(game_dir)
     let exe_cands: Vec<str> = [
         "${root_game}${sep}bin${sep}win64${sep}deadlock.exe",
         "${root_game}${sep}bin${sep}win64${sep}citadel.exe",
@@ -531,15 +524,14 @@ priv fn exec_bridge_launch(
         }
     }
 
-    // Build Deadlock arguments with -novr to avoid VR path registry failures.
+    // Mount DollyNative.dll overlay into citadel/gameinfo.gi (with clean backup) before launch.
+    let mount_state = mount_dolly_native_overlay(root_game, sep, DEFAULT_BRIDGE_TOKEN)
+
+    // Build Deadlock arguments with VConsole port 29090 and -novr to avoid VR path registry failures.
     let citadel_dir = "${root_game}${sep}citadel"
     let cmd = std.sys.command(exe_path.clone())
-    for a in ["-dev", "-insecure", "-console", "-netconport", "29090", "-game", citadel_dir, "-dx11", "-novr"] {
+    for a in ["-dev", "-insecure", "-console", "-vconsole", "-vconport", "29090", "-game", citadel_dir, "-dx11", "-novr"] {
         std.sys.arg(mut cmd, a)
-    }
-    if !replay_path.is_empty() {
-        std.sys.arg(mut cmd, "+playdemo")
-        std.sys.arg(mut cmd, replay_path.clone())
     }
 
     // Configure Steam AppId environment and spawn Deadlock detached.
@@ -571,7 +563,7 @@ priv fn exec_bridge_launch(
             .Ok(pid) => HostResult {
                 kind: .BridgeLaunch,
                 ok: true,
-                summary: "Launched Deadlock (-novr, pid=$pid).",
+                summary: "Launched Deadlock (overlay=$mount_state, pid=$pid).",
                 detail: exe_path.clone(),
                 path: exe_path,
             },
@@ -596,9 +588,12 @@ priv fn exec_bridge_launch(
     }
 }
 
-/// exec_bridge_recover scans session journals and checks game_dir via LauncherHost.
+/// exec_bridge_recover restores any Dolly gameinfo.gi overlay and scans session journals.
 priv fn exec_bridge_recover(game_dir: str, cfg: dolly_host.HostConfig) -> HostResult needs { std.sys.Fs } {
-    // Run LauncherHost recovery discovery without modifying game files.
+    // Restore original gameinfo.gi and remove the temporary overlay directory if present.
+    let restored = restore_dolly_native_overlay(game_dir)
+
+    // Run LauncherHost recovery discovery without modifying other game files.
     let host = dolly_host.bridge.new_launcher_host(cfg.app_dir, game_dir)
     let sessions = match host.handle_recovery(.ListSessions) {
         .Paths(paths) => paths,
@@ -613,7 +608,13 @@ priv fn exec_bridge_recover(game_dir: str, cfg: dolly_host.HostConfig) -> HostRe
         }
     }
     let count = sessions.len()
-    let summary = if count == 0 { "Recovery clean (0 pending sessions)." } else { "Recovery found $count session(s)." }
+    let summary = if restored {
+        "Restored gameinfo.gi and cleaned Dolly overlay."
+    } else if count == 0 {
+        "Recovery clean (0 pending sessions)."
+    } else {
+        "Recovery found $count session(s)."
+    }
     let detail = "game_dir_ok=$game_ok"
     HostResult { kind: .BridgeRecover, ok: true, summary, detail, path: host.logs_dir }
 }

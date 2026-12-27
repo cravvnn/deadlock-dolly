@@ -470,6 +470,8 @@ pub struct DollyAppState {
     pub last_host_result: Option<HostResult> = .None,
     /// bridge_status displays the latest live bridge poll or recovery status.
     pub bridge_status: str = "Offline",
+    /// pending_game_cmd holds a deferred VConsole playdemo/map command awaiting Deadlock boot.
+    pub pending_game_cmd: str = "",
     /// replay_info displays the latest replay inspection or repair summary.
     pub replay_info: str = "",
 }

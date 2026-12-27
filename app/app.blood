@@ -114,13 +114,16 @@ pub fn on_app(mut s: DollyAppState, move msg: DollyMsg, move cmds: ui.Cmds<Dolly
         .StartSession => {
             s.session_running = !s.session_running
             s.library.set_startup_phase(if s.session_running { .Running } else { .Idle })
-            s.shell.status_text = if s.session_running { "Session running." } else { "Session stopped." }
+            s.shell.status_text = if s.session_running { "Launching Deadlock..." } else { "Session stopped." }
             if s.session_running {
                 let game_dir = if !s.host_cfg.game_dir.is_empty() { s.host_cfg.game_dir.clone() } else { s.settings.game_path.clone() }
+                s.pending_game_cmd = build_startup_console_cmd(s.library.mode == .Stage, s.library.demo_path, s.stage.setup.map_id)
                 queue_host_cmd(mut s, .BridgeLaunch {
                     game_dir,
                     replay_path: s.library.demo_path.clone(),
                 })
+            } else {
+                s.pending_game_cmd = ""
             }
         },
         .CancelSession => {
@@ -690,16 +693,20 @@ pub fn run_desktop_named_live(
     let active_cfg = state.host_cfg.clone()
     if !opts.initial_shot.is_empty() { load_startup_shot(mut state, opts.initial_shot) }
 
-    // Open the native GPU window, register Inter/Oracle fonts, and prepare named bridge polling targets.
+    // Open the native GPU window and register Inter/Oracle fonts.
     let sh = ui.Window.open(opts.width, opts.height, WINDOW_TITLE, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2u8 }
     defer sh.close()
     let _ = register_dolly_fonts(mut sh, active_cfg.game_dir)
+
+    // Create and hold the Win32 named SHM mapping so DollyNative.dll can attach on game boot.
     let map_name = dolly_host.bridge.native_mapping_name(DEFAULT_BRIDGE_TOKEN)
+    let shm_handle = dolly_host.bridge.win32_shm_create(map_name, dolly_host.bridge.NATIVE_MAPPING_BYTES)
+    defer { if shm_handle > 0 { let _ = dolly_host.bridge.win32_shm_close(shm_handle) } }
     let shm_base = if active_cfg.app_dir.is_empty() { ".dolly" } else { active_cfg.app_dir.clone() }
     let fallback_shm = std.path.join(shm_base, "dolly_bridge.shm")
 
-    // Drive the live loop with real font metrics and named-mapping bridge polling.
+    // Drive the live loop with real font metrics, named-mapping bridge polling, and VConsole handoff.
     let w = ui.Scene.open<DollyMsg>(256, opts.width, opts.height)
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let text = ui.OutlineText {}
@@ -714,6 +721,7 @@ pub fn run_desktop_named_live(
             frame_count += 1
             if frame_count % BRIDGE_POLL_INTERVAL_FRAMES == 0 {
                 let _ = poll_bridge_named_once(mut state, map_name, fallback_shm)
+                let _ = try_send_pending_game_cmd(mut state)
             }
             let _ = drain_host_commands(mut state, active_cfg)
             let kind = w.step_host_with(state, mut sh, draw_app)

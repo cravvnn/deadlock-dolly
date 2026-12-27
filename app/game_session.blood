@@ -1,0 +1,151 @@
+/// Live Deadlock overlay mounting, DollyNative.dll staging, gameinfo.gi restore, and VConsole handoff.
+namespace dolly_app
+
+/// DOLLY_OVERLAY_NAME is the temporary Deadlock overlay folder mounted during a Blood Dolly session.
+pub const DOLLY_OVERLAY_NAME: str = "citadel_dolly_blood"
+
+/// VCONSOLE_PORT is the Source 2 VConsole TCP port used for live playdemo and stage map commands.
+pub const VCONSOLE_PORT: u16 = 29090u16
+
+/// resolve_root_game returns (root_game, separator) whether game_dir points to Deadlock or Deadlock/game.
+pub fn resolve_root_game(game_dir: str) -> (str, str) needs { std.sys.Fs } {
+    // Check whether game_dir already contains bin/win64/deadlock.exe or citadel.exe.
+    let sep = if game_dir.contains("\\") && !game_dir.contains("/") { "\\" } else { "/" }
+    let direct_exe = "${game_dir}${sep}bin${sep}win64${sep}deadlock.exe"
+    let direct_cit = "${game_dir}${sep}bin${sep}win64${sep}citadel.exe"
+    if (try std.sys.Fs.stat(direct_exe)) is .Ok(st) && st.kind == .File {
+        return (game_dir.clone(), sep)
+    }
+    if (try std.sys.Fs.stat(direct_cit)) is .Ok(st) && st.kind == .File {
+        return (game_dir.clone(), sep)
+    }
+    ("${game_dir}${sep}game", sep)
+}
+
+/// find_dolly_native_dll locates DollyNative.dll beside dolly.exe or in a sibling checkout.
+priv fn find_dolly_native_dll() -> Option<str> needs { std.sys.Fs } {
+    let cands: Vec<str> = [
+        "native/bin/win64/DollyNative.dll",
+        "native\\bin\\win64\\DollyNative.dll",
+        "../native/bin/win64/DollyNative.dll",
+        "Z:\\home\\steam\\dolly-blood\\native\\bin\\win64\\DollyNative.dll",
+        "Z:\\home\\steam\\repos\\deadlock-dolly\\native\\bin\\win64\\DollyNative.dll",
+    ]
+    for path in cands {
+        if (try std.sys.Fs.stat(path)) is .Ok(st) && st.kind == .File {
+            return .Some(path.clone())
+        }
+    }
+    .None
+}
+
+/// mount_dolly_native_overlay stages DollyNative.dll and patches citadel/gameinfo.gi with a backup.
+pub fn mount_dolly_native_overlay(root_game: str, sep: str, token: str) -> str needs { std.sys.Fs } {
+    // Locate DollyNative.dll before touching any game files.
+    let .Some(dll_src) = find_dolly_native_dll() else { return "no-dll" }
+    let gameinfo_path = "${root_game}${sep}citadel${sep}gameinfo.gi"
+    let backup_path = "${root_game}${sep}citadel${sep}gameinfo.gi.dolly_orig"
+    let orig_bytes = match (try std.sys.Fs.read(gameinfo_path)) {
+        .Ok(b) => b,
+        .Err(_) => return "no-gameinfo",
+    }
+
+    // Back up the clean original gameinfo.gi once before patching.
+    let orig_text = (try std.text.from_utf8(orig_bytes.view_of().to_vec())).unwrap_or("")
+    if orig_text.is_empty() { return "bad-gameinfo" }
+    let has_backup = (try std.sys.Fs.exists(backup_path)).ok() ?? false
+    if !has_backup && !orig_text.contains(dolly_bridge.SESSION_MARKER) {
+        let _ = (try std.sys.Fs.write_atomic(backup_path, orig_bytes.view_of())).ok()
+    }
+    let clean_text = if has_backup {
+        match (try std.sys.Fs.read(backup_path)) {
+            .Ok(b) => (try std.text.from_utf8(b.view_of().to_vec())).unwrap_or(orig_text.clone()),
+            .Err(_) => orig_text.clone(),
+        }
+    } else {
+        orig_text
+    }
+
+    // Patch gameinfo.gi via dolly_bridge.make_gameinfo before staging the overlay folder.
+    let patched = match (try dolly_bridge.make_gameinfo(clean_text, DOLLY_OVERLAY_NAME, true)) {
+        .Ok(text) => text,
+        .Err(_) => return "patch-failed",
+    }
+    let overlay_dir = "${root_game}${sep}${DOLLY_OVERLAY_NAME}"
+    let bin_dir = "${overlay_dir}${sep}cvar_unlocker${sep}bin${sep}win64"
+    let sess_dir = "${overlay_dir}${sep}session-files"
+    let _ = (try std.sys.Fs.make_dir_all(bin_dir)).ok()
+    let _ = (try std.sys.Fs.make_dir_all(sess_dir)).ok()
+
+    // Copy DollyNative.dll as server.dll, write dolly_native.cfg, and write patched gameinfo.gi.
+    let dll_bytes = match (try std.sys.Fs.read(dll_src)) {
+        .Ok(b) => b,
+        .Err(_) => return "dll-read-failed",
+    }
+    let _ = (try std.sys.Fs.write_atomic("${bin_dir}${sep}server.dll", dll_bytes.view_of())).ok()
+    let cfg_text = "DOLLY_NATIVE_1\n$token\n0\n"
+    let _ = (try std.sys.Fs.write_atomic("${bin_dir}${sep}dolly_native.cfg", std.bytes.of_str(cfg_text))).ok()
+    match (try std.sys.Fs.write_atomic(gameinfo_path, std.bytes.of_str(patched))) {
+        .Ok(_) => "mounted",
+        .Err(_) => "write-failed",
+    }
+}
+
+/// restore_dolly_native_overlay restores citadel/gameinfo.gi from backup and removes the overlay dir.
+pub fn restore_dolly_native_overlay(game_dir: str) -> bool needs { std.sys.Fs } {
+    // Resolve paths for gameinfo.gi, its clean backup, and the temporary overlay directory.
+    if game_dir.is_empty() { return false }
+    let (root_game, sep) = resolve_root_game(game_dir)
+    let gameinfo_path = "${root_game}${sep}citadel${sep}gameinfo.gi"
+    let backup_path = "${root_game}${sep}citadel${sep}gameinfo.gi.dolly_orig"
+    let overlay_dir = "${root_game}${sep}${DOLLY_OVERLAY_NAME}"
+
+    // Restore original gameinfo.gi when backed up and remove the temporary overlay folder.
+    let restored = false
+    if (try std.sys.Fs.read(backup_path)) is .Ok(orig) {
+        if (try std.sys.Fs.write_atomic(gameinfo_path, orig.view_of())) is .Ok(_) {
+            let _ = (try std.sys.Fs.remove(backup_path)).ok()
+            restored = true
+        }
+    }
+    let _ = (try std.sys.Fs.remove_tree(overlay_dir)).ok()
+    restored
+}
+
+/// relative_replay_path converts a full Deadlock replay path into a citadel-relative POSIX path.
+pub fn relative_replay_path(replay_path: str) -> str {
+    let norm = replay_path.replace("\\", "/")
+    let lower = std.text.lower(norm)
+    if (try lower.find("/citadel/")) is .Ok(idx) {
+        return norm[idx + 9..norm.len()].clone()
+    }
+    norm
+}
+
+/// build_startup_console_cmd formats the VConsole command to load a replay or stage map after boot.
+pub fn build_startup_console_cmd(is_stage: bool, replay_path: str, stage_map: str) -> str {
+    if is_stage {
+        let map_name = if stage_map.is_empty() { "dl_midtown" } else { stage_map.clone() }
+        return "sv_cheats 1; map $map_name"
+    }
+    if replay_path.is_empty() { return "" }
+    let rel = relative_replay_path(replay_path)
+    "playdemo \"$rel\""
+}
+
+/// try_send_pending_game_cmd attempts once to deliver pending_game_cmd to Deadlock's VConsole port.
+pub fn try_send_pending_game_cmd(mut s: DollyAppState) -> bool needs { std.sys.Net } {
+    // Send the queued playdemo or map command over VConsole once Deadlock accepts connections.
+    if s.pending_game_cmd.is_empty() { return false }
+    let console = dolly_host.bridge.new_tcp_console_host("127.0.0.1", VCONSOLE_PORT)
+    let cmd = s.pending_game_cmd.clone()
+    let res: Option<Vec<str>> = try console.send_command_once(cmd)
+    match res {
+        .Some(_) => {
+            s.pending_game_cmd = ""
+            s.shell.status_text = "Loaded session in Deadlock."
+            true
+        },
+        .None => false,
+    }
+}
