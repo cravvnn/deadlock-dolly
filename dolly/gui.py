@@ -2385,6 +2385,16 @@ class DollyApp:
                     raise ValueError("Choose a POV duration between 0.1 and 120 replay seconds.")
                 state = self.controller.status()
                 tick = state.get("tick")
+                if not use_range:
+                    bridge_fn = getattr(self.controller, "_native_bridge", None)
+                    bridge = bridge_fn() if callable(bridge_fn) else None
+                    if bridge is not None:
+                        try:
+                            btick = bridge.status().get("tick")
+                            if isinstance(btick, int) and not isinstance(btick, bool) and btick >= 0:
+                                tick = btick
+                        except Exception:
+                            pass
                 if tick is None or not (state.get("game_ui_visible")
                                         or state.get("game_follow_active")):
                     raise ValueError("Choose Player POV, then select a hero in Follow "

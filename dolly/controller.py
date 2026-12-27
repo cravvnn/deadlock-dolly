@@ -2755,14 +2755,19 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             try:
                 self._request("demo_pause")
                 current = self._require_demo()
-                before = bridge.status()["frame_count"]
-                positioned = current if current["tick"] == project.start_tick else self._seek(project, 0)
+                bridge_before = bridge.status()
+                before = bridge_before["frame_count"]
+                bridge_tick = bridge_before.get("tick")
+                synced = (current["tick"] == project.start_tick
+                          and isinstance(bridge_tick, int) and not isinstance(bridge_tick, bool)
+                          and bridge_tick == project.start_tick)
+                positioned = current if synced else self._seek(project, 0)
                 if positioned["tick"] != project.start_tick:
                     raise RuntimeError("The replay did not reach the POV segment's start tick.")
-                self._wait_paused_native_view(bridge, before, expected_tick=project.start_tick)
+                self._wait_paused_native_view(bridge, before, expected_tick=positioned["tick"])
                 self._remember_game_ui_settings()
                 self._hide_game_ui()
-                self._recording_replay = (self._session, str(self._demo), project.start_tick)
+                self._recording_replay = (self._session, str(self._demo), positioned["tick"])
             except Exception:
                 self.finish_pov_recording()
                 raise

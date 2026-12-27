@@ -124,6 +124,51 @@ class F9AndServerReloadHardeningTests(ControllerFixture, unittest.TestCase):
             c.finish_pov_recording()
         self.assertFalse(c._fast.exporting)
 
+    def test_prepare_pov_recording_seeks_when_fast_stream_and_engine_ticks_diverge(self):
+        c = self.controller
+        c._follow_active = True
+        c._game_ui_visible = False
+        c._demo = Path("161440090.dem")
+        c._session.native._tick = 51160
+        c._session.native._frame = 100
+        # Fast replay ring reports 51164 while paused engine sits at 51160.
+        fast_tick = [51164]
+        seek_calls = []
+
+        def fake_status():
+            c._session.native._frame += 1
+            return {"paused": True, "tick": c._session.native._tick,
+                    "frame_count": c._session.native._frame, "demo_name": "161440090.dem"}
+
+        def fake_seek(project, start):
+            seek_calls.append(project.start_tick)
+            fast_tick[0] = project.start_tick
+            c._session.native._tick = project.start_tick
+            return {"tick": project.start_tick, "playing": True, "name": "161440090.dem"}
+
+        c._session.native.status = fake_status
+        project = Project.from_dict({
+            "version": 1,
+            "name": "Player POV",
+            "start_tick": 51164,
+            "tick_rate": 64.0,
+            "keyframes": [
+                {"time": 0.0, "x": 0.0, "y": 0.0, "z": 0.0, "pitch": 0.0, "yaw": 0.0, "roll": 0.0, "fov": 90.0},
+                {"time": 2.0, "x": 0.0, "y": 0.0, "z": 0.0, "pitch": 0.0, "yaw": 0.0, "roll": 0.0, "fov": 90.0},
+            ],
+        })
+        with patch.object(Controller, "_require_recording_bridge", lambda self, _m: self._session.native), \
+                patch.object(Controller, "_request", lambda self, _cmd, **kw: ""), \
+                patch.object(Controller, "_require_demo", lambda self, **kw: {"tick": fast_tick[0], "playing": True, "name": "161440090.dem"}), \
+                patch.object(Controller, "_seek", lambda self, proj, st: fake_seek(proj, st)), \
+                patch.object(Controller, "_require_connection", lambda self: None), \
+                patch.object(Controller, "_require_native_demo", lambda self, *a, **kw: None), \
+                patch.object(Controller, "_remember_game_ui_settings", lambda self: None), \
+                patch.object(Controller, "_hide_game_ui", lambda self: None):
+            c.prepare_pov_recording(project)
+        self.assertEqual(seek_calls, [51164])
+        self.assertEqual(c._recording_replay, (c._session, str(c._demo), 51164))
+
     def test_transition_replay_to_stage_flushes_replay_journals_and_reasserts_look_cvars(self):
         c = Controller.__new__(Controller)
         calls = []
