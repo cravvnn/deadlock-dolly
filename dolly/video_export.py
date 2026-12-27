@@ -1108,7 +1108,10 @@ class VideoExport:
         prepare = getattr(self.controller, "prepare_native_recording", None)
         self._pov = bool(pov)
         if pov:
-            self.controller.prepare_pov_recording(project)
+            if options.plate != "color":
+                self.controller.prepare_pov_recording(project, plate=options.plate)
+            else:
+                self.controller.prepare_pov_recording(project)
         elif callable(prepare):
             if start_time:
                 prepare(project, frozen=frozen, start_time=start_time)

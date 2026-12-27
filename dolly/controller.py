@@ -2754,7 +2754,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             raise RuntimeError(missing_msg)
         return bridge
 
-    def prepare_pov_recording(self, project):
+    def prepare_pov_recording(self, project, *, plate: str = "color"):
         with self._op_lock:
             if self._stage_map:
                 raise RuntimeError("Player POV recording requires a replay session.")
@@ -2789,6 +2789,10 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._wait_paused_native_view(bridge, before, expected_tick=positioned["tick"])
                 self._remember_game_ui_settings()
                 self._hide_game_ui()
+                from .hud_presets import HudPresets
+                hp = getattr(project, "hud_presets", None)
+                if isinstance(hp, HudPresets) and hp.follows_camera_kind:
+                    self.apply_camera_kind_hud("pov", hp, plate=plate, hero_verified=True)
                 self._recording_replay = (self._session, str(self._demo), positioned["tick"])
             except Exception:
                 self.finish_pov_recording()
@@ -3341,7 +3345,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         behind ``hero_verified`` + `_safe_health_hud_values`.
         """
         from .hud_presets import HUD_PRESETS_DEFAULT, HudPresets, preset_cvar_targets
-        if getattr(self, "_game_ui_visible", False):
+        if getattr(self, "_game_ui_visible", False) and not getattr(self, "_pov_active", False):
             return None
         cfg = presets if isinstance(presets, HudPresets) else HUD_PRESETS_DEFAULT
         if not cfg.follows_camera_kind:

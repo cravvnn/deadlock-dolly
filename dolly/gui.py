@@ -2408,6 +2408,7 @@ class DollyApp:
                     particles_preset=self.project.particles_preset,
                     particles_intensity=self.project.particles_intensity,
                     weather=self.project.weather,
+                    hud_presets=self.project.hud_presets,
                     tick_rate=self.project.tick_rate,
                     keyframes=[Keyframe(0, 0, 0, 0, 0, 0, 0), Keyframe(duration, 0, 0, 0, 0, 0, 0)])
             codec_key = CODEC_LABEL_TO_KEY.get(self.video_codec.get(), DEFAULT_CODEC_KEY)

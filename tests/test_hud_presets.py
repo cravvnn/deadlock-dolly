@@ -205,6 +205,88 @@ class LiveHudAndBoneUxTests(unittest.TestCase):
         self.assertEqual(cvars["r_drawviewmodel"], 1.0)
         self.assertIsNone(ctrl._active_hud_preset)
 
+    def test_prepare_pov_recording_applies_full_hud_on_color_and_clean_on_aux_plates(self):
+        from types import SimpleNamespace
+        from dolly.controller import Controller
+        from dolly.hud_presets import HudPresets
+
+        ctrl = Controller()
+        cvars = {
+            "citadel_hud_visible": 1.0,
+            "citadel_hide_replay_hud": 0.0,
+            "hud_free_cursor": 0.0,
+            "citadel_hud_hide_own_health": 0.0,
+            "r_drawviewmodel": 0.0,
+        }
+        bridge = SimpleNamespace(status=lambda: {"paused": True, "frame_count": 10, "tick": 500})
+        ctrl._session = object()
+        ctrl._demo = "match.dem"
+        ctrl._stage_map = None
+        ctrl._follow_active = True
+        ctrl._game_ui_visible = False
+        ctrl._alive = lambda: True
+        ctrl._require_connection = lambda: None
+        ctrl._require_recording_bridge = lambda _msg: bridge
+        ctrl._require_demo = lambda **_kw: {"tick": 500}
+        ctrl._wait_paused_native_view = lambda *_a, **_kw: None
+        ctrl._own_health_hud_value = lambda: cvars["citadel_hud_hide_own_health"]
+        ctrl._verify_health_hud_handoff = lambda: None
+        ctrl._verify_game_ui_values = lambda vals: None
+
+        def fake_req(cmd):
+            parts = [p.strip() for p in cmd.split(";") if p.strip()]
+            out = []
+            for p in parts:
+                toks = p.split()
+                name = toks[0]
+                if name == "demo_pause":
+                    continue
+                if len(toks) > 1:
+                    cvars[name] = float(toks[1])
+                out.append(f"{name} = {cvars[name]}")
+            return "\n".join(out)
+
+        ctrl._request = fake_req
+
+        hp = HudPresets(follows_camera_kind=True, pov="pov_full")
+        pov_proj = Project(
+            name="Player POV",
+            start_tick=500,
+            hud_presets=hp,
+            keyframes=[Keyframe(0, 0, 0, 0, 0, 0, 0), Keyframe(2.0, 0, 0, 0, 0, 0, 0)],
+        )
+
+        # Color plate keeps Full HUD visible with own-health & viewmodel enabled.
+        ctrl.prepare_pov_recording(pov_proj, plate="color")
+        self.assertEqual(cvars["citadel_hud_visible"], 1.0)
+        self.assertEqual(cvars["citadel_hide_replay_hud"], 1.0)
+        self.assertEqual(cvars["citadel_hud_hide_own_health"], 0.0)
+        self.assertEqual(cvars["r_drawviewmodel"], 1.0)
+        self.assertEqual(ctrl._active_hud_preset, "pov_full")
+        # User's original HUD values remain safely preserved in _game_ui_restore.
+        self.assertEqual(ctrl._game_ui_restore["citadel_hud_visible"], 1.0)
+        self.assertEqual(ctrl._playback_restore["r_drawviewmodel"], 0.0)
+
+        # Auxiliary plate (e.g., players matte) must force clean HUD even with POV=Full HUD.
+        ctrl._pov_active = False
+        ctrl.prepare_pov_recording(pov_proj, plate="players")
+        self.assertEqual(cvars["citadel_hud_visible"], 0.0)
+        self.assertEqual(cvars["citadel_hud_hide_own_health"], 1.0)
+        self.assertEqual(cvars["r_drawviewmodel"], 0.0)
+        self.assertEqual(ctrl._active_hud_preset, "clean")
+
+        # When HUD follows camera mode is OFF, legacy hidden HUD behavior is preserved.
+        ctrl._pov_active = False
+        pov_proj_off = Project(
+            name="Player POV",
+            start_tick=500,
+            hud_presets=hp.with_enabled(False),
+            keyframes=[Keyframe(0, 0, 0, 0, 0, 0, 0), Keyframe(2.0, 0, 0, 0, 0, 0, 0)],
+        )
+        ctrl.prepare_pov_recording(pov_proj_off, plate="color")
+        self.assertEqual(cvars["citadel_hud_visible"], 0.0)
+        self.assertEqual(cvars["citadel_hud_hide_own_health"], 1.0)
+
     def test_attach_cycle_target_honors_direction_and_no_forced_picker(self):
         from types import SimpleNamespace
         from dolly import editor_dispatch

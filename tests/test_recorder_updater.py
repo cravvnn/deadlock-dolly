@@ -51,7 +51,7 @@ def stop_probe(root, mode, *, pov=False):
     controller.clear_export_timing = clear_timing
     controller.clear_export_resolution = clear_scale
     controller.finish_pov_recording = finish_pov
-    controller.prepare_pov_recording = lambda project: setattr(controller, '_pov_active', True)
+    controller.prepare_pov_recording = lambda project, **_kw: setattr(controller, '_pov_active', True)
 
     def start(*args, **kwargs):
         native.update(state='recording', ack=2)
