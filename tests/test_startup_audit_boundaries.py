@@ -275,6 +275,49 @@ class StartupAuditBoundaries(unittest.TestCase):
             self.assertIn(selector, css)
         self.assertIn(b'visibility:collapse', css.replace(b' ', b''))
 
+    def test_ui_override_pack_collapses_panorama_prewarm_notice(self):
+        from dolly import launcher, panorama_assets
+
+        pack = launcher._verified_ui_override_pack()
+        css = panorama_assets.read_vpk_entry(
+            pack, 'panorama/styles/citadel_prewarm_assets_status.vcss_c'
+        )
+        compact = css.replace(b' ', b'').replace(b'\t', b'').replace(b'\r', b'').replace(b'\n', b'')
+        self.assertIn(b'CitadelPrewarmAssetsStatus.StatusNotification.Prewarming{visibility:collapse', compact)
+        self.assertNotIn(b'CitadelPrewarmAssetsStatus.StatusNotification.Prewarming{visibility:visible', compact)
+
+    def test_controller_publishes_shader_loading_on_startup_stages(self):
+        from dolly.controller import Controller
+
+        published = []
+        controller = Controller()
+        bridge = SimpleNamespace(
+            configure_shader_loading=lambda loading, stage=False: published.append((bool(loading), bool(stage)))
+        )
+        controller._native_bridge = lambda: bridge
+
+        for stage in ('waiting_console', 'waiting_hideout', 'initializing_unlocker', 'waiting_preload_intro'):
+            controller._message('stage', startup_stage=stage)
+        self.assertEqual(published, [(False, False)] * 4)
+
+        published.clear()
+        for stage in ('preloading', 'preload_ready', 'loading_replay', 'waiting_replay_camera',
+                      'checking_camera', 'entering_editor'):
+            controller._message('stage', startup_stage=stage)
+        self.assertEqual(published, [(True, False)] * 6)
+
+        published.clear()
+        for stage in ('editing_ready', 'failed', 'preload_unavailable', 'cancelled', 'game_closed'):
+            controller._message('stage', startup_stage=stage)
+        self.assertEqual(published, [(False, False)] * 5)
+
+        published.clear()
+        controller._stage_map = 'dl_midtown'
+        for stage in ('preloading', 'loading_stage', 'entering_editor'):
+            controller._message('stage', startup_stage=stage)
+        controller._message('ready', startup_stage='editing_ready')
+        self.assertEqual(published, [(True, True), (True, True), (True, True), (False, True)])
+
 
 class ConsoleSocketRetirement(unittest.TestCase):
     def connected(self, on_send=None):

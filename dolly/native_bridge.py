@@ -297,6 +297,7 @@ class NativeBridge(MediaTransport):
         self._demo_workspace_sequence = 0
         self._editor_attach_sequence = 0
         self._shader_loading = False
+        self._shader_loading_stage = False
         self._pov = False
         self._capabilities_seen = False
         self._graphics_samples = deque(maxlen=120)
@@ -964,12 +965,19 @@ class NativeBridge(MediaTransport):
                                 lambda odd: wire.pack_camera_list(odd, project, revision, first,
                                                                   can_undo=can_undo, can_redo=can_redo))
 
-    def configure_shader_loading(self, loading):
-        from .lite_mode import REPLAY_INFO, REPLAY_INFO_OFFSET, pack_replay_info
+    def configure_shader_loading(self, loading, *, stage=False):
+        from .lite_mode import (
+            LITE_FLAG_SHADER_LOADING,
+            LITE_FLAG_SHADER_STAGE,
+            REPLAY_INFO,
+            REPLAY_INFO_OFFSET,
+            pack_replay_info,
+        )
         from .path import Project
         with self._lock:
             self._check_open()
             self._shader_loading = bool(loading)
+            self._shader_loading_stage = bool(loading and stage)
 
             def build(odd):
                 data = bytes(self._mapping[REPLAY_INFO_OFFSET:REPLAY_INFO_OFFSET + REPLAY_INFO.size])
@@ -977,7 +985,11 @@ class NativeBridge(MediaTransport):
                     data = pack_replay_info(odd, Project(), 1)
                 values = list(REPLAY_INFO.unpack(data))
                 values[1] = odd
-                values[6] = (values[6] & ~4) | (4 if loading else 0)
+                values[6] = values[6] & ~(LITE_FLAG_SHADER_LOADING | LITE_FLAG_SHADER_STAGE)
+                if self._shader_loading:
+                    values[6] |= LITE_FLAG_SHADER_LOADING
+                    if self._shader_loading_stage:
+                        values[6] |= LITE_FLAG_SHADER_STAGE
                 return REPLAY_INFO.pack(*values)
             self._publish_block(REPLAY_INFO_OFFSET, "_lite_replay_sequence", build)
 
@@ -989,9 +1001,15 @@ class NativeBridge(MediaTransport):
             def build(odd):
                 data = pack_replay_info(odd, project, revision, first, total_ticks)
                 if self._shader_loading:
-                    from .lite_mode import REPLAY_INFO
+                    from .lite_mode import (
+                        LITE_FLAG_SHADER_LOADING,
+                        LITE_FLAG_SHADER_STAGE,
+                        REPLAY_INFO,
+                    )
                     values = list(REPLAY_INFO.unpack(data))
-                    values[6] |= 4
+                    values[6] |= LITE_FLAG_SHADER_LOADING
+                    if self._shader_loading_stage:
+                        values[6] |= LITE_FLAG_SHADER_STAGE
                     data = REPLAY_INFO.pack(*values)
                 return data
             self._publish_block(REPLAY_INFO_OFFSET, "_lite_replay_sequence", build)

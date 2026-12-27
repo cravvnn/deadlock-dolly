@@ -66,6 +66,7 @@ std::atomic<std::uint32_t> scene_transform_keys_mask{0};
 std::atomic<bool> anim_dock_open{false};
 std::atomic<bool> curve_ease_key_live{false};
 bool rail_background_attempted = false; // render-lock-owned, reset with the device
+bool shader_notice_art_attempted = false;
 std::atomic<std::uint64_t> diagnostic_present{0}, diagnostic_panel{0}, diagnostic_init_attempts{0},
     diagnostic_init_successes{0}, diagnostic_releases{0}, diagnostic_resizes{0};
 std::atomic<std::uint64_t> diagnostic_draw{0}, diagnostic_guides{0}, diagnostic_overlay_last_us{0},
@@ -144,6 +145,8 @@ ID3D11ShaderResourceView* picker_portrait_view = nullptr;
 ID3D11ShaderResourceView* rail_background_view = nullptr;
 ID3D11ShaderResourceView* help_card_backdrop_view = nullptr;
 ID3D11ShaderResourceView* help_card_emblem_view = nullptr;
+ID3D11ShaderResourceView* shader_notice_icon_view = nullptr;
+ID3D11ShaderResourceView* shader_notice_chalk_view = nullptr;
 DXGI_FORMAT picker_portrait_format = DXGI_FORMAT_UNKNOWN;
 std::uint32_t picker_portrait_captured_request = 0;
 ImGuiContext* imgui = nullptr;
@@ -451,11 +454,16 @@ void release_device() noexcept {
     scene_transform_keys_mask.store(0, std::memory_order_release);
     sandbox_cancel_requested.store(false, std::memory_order_release);
     rail_background_attempted = false;
+    shader_notice_art_attempted = false;
     release(rail_background_view);
     rail_kit::SetHelpCardArt(0, 0);
     rail_kit::SetHeroPortraitProvider(nullptr);
     release(help_card_backdrop_view);
     release(help_card_emblem_view);
+    panel_ui.set_shader_notice_art(0, 0);
+    panel_ui.reset_shader_notice_clock();
+    release(shader_notice_icon_view);
+    release(shader_notice_chalk_view);
     release_cut_thumbnails();
     release_hero_portraits();
     // Release every thumbnail SRV before the device goes away; a reset must not
@@ -1735,8 +1743,17 @@ void render_overlay(IDXGISwapChain* chain) {
         panel_ui.clear_fx_hover_blink(state);
     if (draw_killfeed)
         panel_ui.draw_native_killfeed(state);
-    if (draw_loading)
-        panel_ui.draw_shader_notice();
+    if (draw_loading) {
+        if (!shader_notice_art_attempted && device) {
+            shader_notice_art_attempted = true;
+            load_shader_notice_art(device, &shader_notice_icon_view, &shader_notice_chalk_view);
+            panel_ui.set_shader_notice_art(reinterpret_cast<ImTextureID>(shader_notice_icon_view),
+                                           reinterpret_cast<ImTextureID>(shader_notice_chalk_view));
+        }
+        panel_ui.draw_shader_notice(state.stage);
+    } else {
+        panel_ui.reset_shader_notice_clock();
+    }
     editor_text_input_active(panel && (ImGui::GetIO().WantTextInput ||
         ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)));
     if (!overlay_draws_cursor(panel, sandbox_drawn,

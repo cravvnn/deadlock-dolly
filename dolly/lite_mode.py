@@ -19,6 +19,7 @@ def launch_options_for_mode(options: str, lite: bool) -> str:
 LITE_FLAG_START_TICK = 1 << 0
 LITE_FLAG_TOTAL_TICKS = 1 << 1
 LITE_FLAG_SHADER_LOADING = 1 << 2
+LITE_FLAG_SHADER_STAGE = 1 << 3
 
 
 def pack_replay_info(sequence, project, revision, first=0, total_ticks=None):

@@ -7,7 +7,8 @@ constexpr std::size_t kEditorLiteReplayOffset = 2 * 1024 * 1024 + 27712;
 constexpr std::uint32_t kLiteFlagStartTick = 1u << 0;
 constexpr std::uint32_t kLiteFlagTotalTicks = 1u << 1;
 constexpr std::uint32_t kLiteFlagShaderLoading = 1u << 2;
-constexpr std::uint32_t kLiteFlagMask = 0x07u;
+constexpr std::uint32_t kLiteFlagShaderStage = 1u << 3;
+constexpr std::uint32_t kLiteFlagMask = 0x0Fu;
 struct EditorLiteReplayInfo {
     char magic[8];
     std::uint32_t sequence, abi, revision, first, count, flags;

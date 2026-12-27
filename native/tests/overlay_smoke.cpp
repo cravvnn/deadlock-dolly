@@ -1885,22 +1885,26 @@ static void shader_notice_regressions(float scale) {
                     notice->Pos.y + notice->Size.y <= viewport.y + 1 &&
                     notice->DrawList->VtxBuffer.Size > 0,
                 "Shader notice is clipped or empty at a supported viewport/DPI");
+        const float card_scale = std::min(viewport.x / 1920.f, viewport.y / 1080.f);
         require(std::abs(notice->Pos.x + notice->Size.x * .5f - viewport.x * .5f) <= 1.5f &&
-                    std::abs(notice->Pos.y + notice->Size.y - viewport.y * .75f) <= 1.5f,
-                "Shader notice no longer uses its established bottom-middle anchor");
+                    std::abs(notice->Pos.y - viewport.y * .16f) <= 1.5f &&
+                    std::abs(notice->Size.x - 420.f * card_scale) <= 1.5f &&
+                    std::abs(notice->Size.y - 112.f * card_scale) <= 1.5f,
+                "Shader notice no longer matches Kara's 420x112 16%-top centered anchor");
         const auto notice_size = notice->Size;
         for (unsigned i = 0; i < 10; ++i)
             frame();
         require(notice->Size.x == notice_size.x && notice->Size.y == notice_size.y,
                 "Static shader notice layout changes as time elapses");
         snapshot.focused = false;
-        require(!panel.shader_notice_visible(snapshot), "Unfocused game retains the loading notice");
+        require(panel.shader_notice_visible(snapshot),
+                "Unfocused game hides the shader loading notice");
         frame();
-        require(!notice->Active, "Loading notice pixels remain after focus is lost");
+        require(notice->Active, "Loading notice disappears while game window is unfocused");
         snapshot.focused = true;
         frame();
         require(notice->Active && ctx->NavWindow == sentinel,
-                "Loading notice does not restore without stealing focus");
+                "Loading notice steals focus when window regains focus");
         shader_loading_stub = false;
         require(!panel.shader_notice_visible(snapshot), "Finished preload retains the loading notice gate");
         frame();
@@ -1919,7 +1923,7 @@ static void shader_notice_regressions(float scale) {
     snapshot = original;
     shader_loading_stub = original_loading;
     camera_first_stub = original_first;
-    std::printf("Shader notice scale %.2f: Kara card anchor, phase/focus gate, no input/focus/persistence passed.\n", scale);
+    std::printf("Shader notice scale %.2f: Kara 420x112 16%%-top card, unfocused visibility, no input/focus/persistence passed.\n", scale);
 }
 #include "rail_regressions.hpp"
 #include "anim_dock_regressions.hpp"
@@ -1929,6 +1933,102 @@ static void shader_notice_regressions(float scale) {
 #include "collab_ui_regressions.hpp"
 #include "kara_overlay_preview.hpp"
 #include "kara_overlay_regressions.hpp"
+static void shader_notice_warp_preview(const char* ppm_out, const char* vpk_arg) {
+    auto* previous = ImGui::GetCurrentContext();
+    const auto original = snapshot;
+    const bool original_loading = shader_loading_stub;
+    auto* ctx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(ctx);
+    auto& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(1920, 1080);
+    io.DeltaTime = 1.f / 60.f;
+    io.IniFilename = nullptr;
+    dolly::OverlayPanel panel;
+    panel.style_panel();
+    panel.load_panel_fonts(1.0f);
+    io.Fonts->Build();
+
+    ID3D11Device* device = nullptr;
+    ID3D11DeviceContext* context = nullptr;
+    D3D_FEATURE_LEVEL level{};
+    require(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+                                        D3D11_SDK_VERSION, &device, &level, &context)),
+            "Shader notice WARP preview: D3D11CreateDevice failed");
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = 1920;
+    desc.Height = 1080;
+    desc.MipLevels = desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+    ID3D11Texture2D* target = nullptr;
+    ID3D11RenderTargetView* view = nullptr;
+    require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &target)) &&
+                SUCCEEDED(device->CreateRenderTargetView(target, nullptr, &view)),
+            "Shader notice WARP preview: render target creation failed");
+    D3D11_VIEWPORT vp{0.f, 0.f, 1920.f, 1080.f, 0.f, 1.f};
+    context->RSSetViewports(1, &vp);
+    require(ImGui_ImplDX11_Init(device, context), "Shader notice WARP preview: ImGui DX11 init failed");
+    ID3D11ShaderResourceView* icon_srv = nullptr;
+    ID3D11ShaderResourceView* chalk_srv = nullptr;
+    const std::filesystem::path vpk_path = vpk_arg && *vpk_arg ? std::filesystem::u8path(vpk_arg) : std::filesystem::path{};
+    dolly::load_shader_notice_art(device, &icon_srv, &chalk_srv, vpk_path);
+    panel.set_shader_notice_art(reinterpret_cast<ImTextureID>(icon_srv),
+                                reinterpret_cast<ImTextureID>(chalk_srv));
+    snapshot.focused = false;
+    snapshot.enabled = false;
+    shader_loading_stub = true;
+
+    for (int i = 0; i < 3; ++i) {
+        ImGui_ImplDX11_NewFrame();
+        ImGui::NewFrame();
+        auto* bg = ImGui::GetBackgroundDrawList();
+        bg->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(1920, 1080),
+                                    IM_COL32(24, 28, 36, 255), IM_COL32(18, 22, 28, 255),
+                                    IM_COL32(12, 14, 18, 255), IM_COL32(16, 18, 24, 255));
+        panel.draw_shader_notice(false);
+        ImGui::Render();
+    }
+    const float clear[] = {0.07f, 0.08f, 0.10f, 1.f};
+    context->ClearRenderTargetView(view, clear);
+    context->OMSetRenderTargets(1, &view, nullptr);
+    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+
+    desc.BindFlags = 0;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ID3D11Texture2D* readback = nullptr;
+    require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &readback)),
+            "Shader notice WARP preview: staging creation failed");
+    context->CopyResource(readback, target);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    require(SUCCEEDED(context->Map(readback, 0, D3D11_MAP_READ, 0, &mapped)),
+            "Shader notice WARP preview: map failed");
+    std::ofstream out(ppm_out, std::ios::binary);
+    out << "P6\n1920 1080\n255\n";
+    for (unsigned y = 0; y < 1080; ++y) {
+        const auto* row = static_cast<const unsigned char*>(mapped.pData) + y * mapped.RowPitch;
+        for (unsigned x = 0; x < 1920; ++x)
+            out.write(reinterpret_cast<const char*>(row + x * 4), 3);
+    }
+    out.close();
+    context->Unmap(readback, 0);
+    readback->Release();
+    if (icon_srv) icon_srv->Release();
+    if (chalk_srv) chalk_srv->Release();
+    ImGui_ImplDX11_Shutdown();
+    view->Release();
+    target->Release();
+    context->Release();
+    device->Release();
+    ImGui::DestroyContext(ctx);
+    ImGui::SetCurrentContext(previous);
+    snapshot = original;
+    shader_loading_stub = original_loading;
+    std::printf("Shader notice WARP preview written to %s (icon=%d chalk=%d).\n", ppm_out,
+                icon_srv ? 1 : 0, chalk_srv ? 1 : 0);
+}
 // The drag-start surface snapshot (no GPU): every depth format decodes row by
 // row with its real pitch and texel stride, sky and invalid texels read as
 // empty, a Ready snapshot answers O(1) lookups, a session without scene depth
@@ -2145,6 +2245,10 @@ int main(int argc, char** argv) {
         }
         if (argc == 2 && std::strcmp(argv[1], "--kara-check") == 0) {
             kara_overlay_spec_regressions(nullptr);
+            return 0;
+        }
+        if ((argc == 3 || argc == 4) && std::strcmp(argv[1], "--shader-notice-preview") == 0) {
+            shader_notice_warp_preview(argv[2], argc == 4 ? argv[3] : nullptr);
             return 0;
         }
         if (argc == 3 && std::strcmp(argv[1], "--kara-preview") == 0) {

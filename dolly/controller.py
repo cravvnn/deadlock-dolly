@@ -515,19 +515,35 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                            startup_stage="not_launched",
                            message="Launch the hideout, connect and initialize the unlocker before loading your replay.")
 
+    _SHADER_LOADING_STAGES = frozenset((
+        "preloading",
+        "preload_ready",
+        "loading_replay",
+        "waiting_replay_camera",
+        "checking_camera",
+        "loading_stage",
+        "entering_editor",
+    ))
+
+    def _publish_shader_loading(self, loading):
+        bridge = self._native_bridge()
+        publish = getattr(bridge, "configure_shader_loading", None)
+        if callable(publish):
+            try:
+                try:
+                    publish(bool(loading), stage=bool(self._stage_map))
+                except TypeError:
+                    publish(bool(loading))
+            except (RuntimeError, ValueError, OSError):
+                LOG.debug("Startup notice unavailable", exc_info=True)
+
     def _message(self, message, **changes):
         if changes.get("playing"):
             changes.setdefault("shot_finished", False)
         with self._state_lock:
             self._state.update(message=message, **changes)
         if "startup_stage" in changes:
-            bridge = self._native_bridge()
-            publish = getattr(bridge, "configure_shader_loading", None)
-            if callable(publish):
-                try:
-                    publish(False)
-                except (RuntimeError, ValueError, OSError):
-                    LOG.debug("Startup notice unavailable", exc_info=True)
+            self._publish_shader_loading(changes["startup_stage"] in self._SHADER_LOADING_STAGES)
         LOG.info(message)
         if self._log_callback:
             self._log_callback(message)
@@ -1410,6 +1426,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._request("citadel_hud_visible 1")
             consecutive = 0
             last_message = None
+            intro_notice_published = False
             observed_at = time.monotonic()
             trace = {"first": None, "changes": [], "dropped_changes": 0,
                      "observed_started": False, "observed_ready": False,
@@ -1438,7 +1455,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 return sample
 
             def ready():
-                nonlocal consecutive, last_message
+                nonlocal consecutive, last_message, intro_notice_published
                 sample = observe()
                 if not sample.get("coherent"):
                     consecutive = 0
@@ -1474,6 +1491,11 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 if message != last_message:
                     self._message(message[1], startup_stage=message[0])
                     last_message = message
+                if (not sample["started"] and not intro_notice_published
+                        and (sample.get("intro_phase") == 3
+                             or "intro_action" in self._startup_evidence)):
+                    intro_notice_published = True
+                    self._publish_shader_loading(True)
                 consecutive = consecutive + 1 if sample["ready"] else 0
                 if consecutive < 3:
                     return None

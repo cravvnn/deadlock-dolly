@@ -76,7 +76,12 @@ public:
     bool blocking_visible(const EditorSnapshot& state) noexcept;
     void draw_blocking_overlays(const EditorSnapshot& state);
     bool shader_notice_visible(const EditorSnapshot& state) const noexcept;
-    void draw_shader_notice();
+    void draw_shader_notice(bool stage = false);
+    void set_shader_notice_art(ImTextureID icon, ImTextureID chalk) noexcept {
+        shader_notice_icon_ = icon;
+        shader_notice_chalk_ = chalk;
+    }
+    void reset_shader_notice_clock() noexcept { shader_notice_start_ = -1.0; }
     bool native_killfeed_visible(const EditorSnapshot& state) const noexcept;
     void draw_native_killfeed(const EditorSnapshot& state, ImDrawList* target_dl = nullptr);
     void set_test_killfeed_preview(bool on) noexcept;
@@ -735,6 +740,9 @@ private:
     ImFont* rail_chip_ = nullptr;
     ImFont* rail_label_ = nullptr;
     ImFont* rail_loading_title_ = nullptr;
+    ImTextureID shader_notice_icon_ = 0;
+    ImTextureID shader_notice_chalk_ = 0;
+    double shader_notice_start_ = -1.0;
     float rail_font_px_[6]{};
     float rail_font_dpi_=1;
     float rail_display_dpi_ = 0.0f;

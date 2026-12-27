@@ -8,7 +8,7 @@ CitadelPrewarmAssetsStatus.StatusNotification
 
 CitadelPrewarmAssetsStatus.StatusNotification.Prewarming
 {
-	visibility: visible;
+	visibility: collapse;
 }
 
 CitadelPrewarmAssetsStatus.StatusNotification .IconContainer
