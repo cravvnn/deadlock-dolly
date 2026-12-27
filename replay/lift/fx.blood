@@ -1,0 +1,77 @@
+namespace dolly_replay.lift
+
+/// HERO_TRACER_PATHS maps lowercase hero slugs to stock weapon tracer .vpcf paths.
+priv const HERO_TRACER_PATHS: [(str, str); 26] = [
+    ("abrams", "particles/weapon_fx/atlas/atlas_tracer.vpcf"),
+    ("atlas", "particles/weapon_fx/atlas/atlas_tracer.vpcf"),
+    ("archer", "particles/weapon_fx/orion/orion_tracer.vpcf"),
+    ("astro", "particles/weapon_fx/astro/astro_tracer.vpcf"),
+    ("bebop", "particles/weapon_fx/bebop/bebop_tracer.vpcf"),
+    ("chrono", "particles/weapon_fx/chrono/chrono_tracer.vpcf"),
+    ("digger", "particles/weapon_fx/krill/krill_tracer.vpcf"),
+    ("dynamo", "particles/weapon_fx/dynamo/dynamo_tracer.vpcf"),
+    ("geist", "particles/weapon_fx/ghost/ghost_tracer.vpcf"),
+    ("gigawatt", "particles/weapon_fx/gigawatt/gigawatt_tracer.vpcf"),
+    ("haze", "particles/weapon_fx/haze/haze_tracer.vpcf"),
+    ("hornet", "particles/weapon_fx/hornet/hornet_tracer.vpcf"),
+    ("inferno", "particles/weapon_fx/inferno/inferno_tracer.vpcf"),
+    ("ivy", "particles/weapon_fx/tengu/tengu_tracer.vpcf"),
+    ("kelvin", "particles/weapon_fx/kelvin/kelvin_tracer.vpcf"),
+    ("lash", "particles/weapon_fx/lash/lash_tracer.vpcf"),
+    ("mcginnis", "particles/weapon_fx/forge/forge_tracer.vpcf"),
+    ("mirage", "particles/weapon_fx/mirage/mirage_tracer.vpcf"),
+    ("nano", "particles/weapon_fx/nano/nano_tracer.vpcf"),
+    ("pocket", "particles/weapon_fx/synth/synth_tracer.vpcf"),
+    ("shiv", "particles/weapon_fx/shiv/shiv_tracer.vpcf"),
+    ("viper", "particles/weapon_fx/viper/viper_tracer.vpcf"),
+    ("viscous", "particles/weapon_fx/viscous/viscous_tracer.vpcf"),
+    ("warden", "particles/weapon_fx/warden/warden_tracer.vpcf"),
+    ("wraith", "particles/weapon_fx/wraith/wraith_tracer.vpcf"),
+    ("yamato", "particles/weapon_fx/yamato/yamato_tracer.vpcf"),
+]
+
+/// map_replay_attachment_to_anchor converts a Source 2 attachment name and attach_type to a Stage FX anchor.
+pub fn map_replay_attachment_to_anchor(
+    attachment_name: str, attach_type: i32, is_character: bool,
+) -> str {
+    // Non-character entities always anchor at origin.
+    if !is_character { return "origin" }
+    let name = std.text.lower(std.text.trim(attachment_name))
+    if name.contains("muzzle_l") || name.contains("muzzle_left") || name.contains("left_muzzle") { return "muzzle_l" }
+    if name.contains("muzzle_r") || name.contains("muzzle_right") || name.contains("right_muzzle") { return "muzzle_r" }
+    if name.contains("muzzle") || name.contains("weapon") || name.contains("barrel") || name.contains("gun") { return "muzzle" }
+    if name.contains("hand_l") || name.contains("left_hand") || name.contains("l_hand") { return "hand_l" }
+
+    // Fall back from specific bone keywords to PATTACH_POINT (4/5) chest default.
+    if name.contains("hand_r") || name.contains("right_hand") || name.contains("r_hand") { return "hand_r" }
+    if name.contains("head") || name.contains("eye") || name.contains("face") || name.contains("mouth") { return "head" }
+    if name.contains("chest") || name.contains("spine") || name.contains("torso") || name.contains("hitloc") || name.contains("body") { return "chest" }
+    if name.contains("pelvis") || name.contains("hip") || name.contains("waist") { return "pelvis" }
+    if attach_type == 4 || attach_type == 5 { return "chest" }
+    "origin"
+}
+
+/// forward_from_qangles returns the unit forward direction vector for Source 2 QAngle [pitch, yaw, roll].
+pub fn forward_from_qangles(angles: [f64; 3]) -> [f64; 3] {
+    // Convert pitch and yaw degrees into a Source 2 unit forward vector.
+    let pi = 3.141592653589793
+    let pitch_rad = angles[0] * (pi / 180.0)
+    let yaw_rad = angles[1] * (pi / 180.0)
+    let cp = pitch_rad.cos()
+    let sp = pitch_rad.sin()
+    let cy = yaw_rad.cos()
+    let sy = yaw_rad.sin()
+    [cp * cy, cp * sy, -sp]
+}
+
+/// resolve_tracer_vpcf_path selects the stock tracer .vpcf path from explicit path, shooter model, or default.
+pub fn resolve_tracer_vpcf_path(explicit_path: str, shooter_model_path: str) -> str {
+    // Prefer an explicit .vpcf path, then hero slug lookup, then default stock tracer.
+    let exp = std.text.trim(explicit_path)
+    if !exp.is_empty() && std.text.lower(exp).ends_with(".vpcf") { return exp.clone() }
+    let model = std.text.lower(shooter_model_path)
+    for (slug, tracer) in HERO_TRACER_PATHS {
+        if model.contains("/$slug/") || model.contains("/${slug}_") { return tracer.clone() }
+    }
+    DEFAULT_TRACER_PATH
+}

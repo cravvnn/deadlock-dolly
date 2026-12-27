@@ -1,0 +1,555 @@
+namespace dolly_replay.particles
+
+/// FIRE_BULLETS_KIND is the message kind number for GE_FireBullets (450).
+pub const FIRE_BULLETS_KIND: u32 = 450
+
+/// DEFAULT_LIFT_MAX_PARTICLES caps particles returned by one lift_fx_span call.
+pub const DEFAULT_LIFT_MAX_PARTICLES: u64 = 145
+
+/// DEFAULT_LIFT_MAX_TRACERS caps bullet tracer records returned by one lift_fx_span call.
+pub const DEFAULT_LIFT_MAX_TRACERS: u64 = 450
+
+/// MAX_CP_SAMPLES_PER_PARTICLE caps total CP0..CP3 samples emitted per lifted particle.
+pub const MAX_CP_SAMPLES_PER_PARTICLE: u64 = 64
+
+/// EVENT_UPDATE is GAME_PARTICLE_MANAGER_EVENT_UPDATE.
+pub const EVENT_UPDATE: i32 = 1
+
+/// EVENT_UPDATE_FALLBACK is GAME_PARTICLE_MANAGER_EVENT_UPDATE_FALLBACK.
+pub const EVENT_UPDATE_FALLBACK: i32 = 4
+
+/// EVENT_UPDATE_ENT is GAME_PARTICLE_MANAGER_EVENT_UPDATE_ENT.
+pub const EVENT_UPDATE_ENT: i32 = 5
+
+/// EVENT_UPDATE_OFFSET is GAME_PARTICLE_MANAGER_EVENT_UPDATE_OFFSET.
+pub const EVENT_UPDATE_OFFSET: i32 = 6
+
+/// EVENT_UPDATE_ENTITY_POSITION is GAME_PARTICLE_MANAGER_EVENT_UPDATE_ENTITY_POSITION.
+pub const EVENT_UPDATE_ENTITY_POSITION: i32 = 14
+
+/// EVENT_UPDATE_TRANSFORM is GAME_PARTICLE_MANAGER_EVENT_UPDATE_TRANSFORM.
+pub const EVENT_UPDATE_TRANSFORM: i32 = 27
+
+/// BulletEvent is a compact decoded GE_FireBullets (450) record indexed per tick.
+@derive(Copy, Eq)
+pub struct BulletEvent {
+    /// tick is the replay tick at which the bullet fired.
+    pub tick: u32 = 0,
+    /// origin is the world-space muzzle origin [x, y, z].
+    pub origin: [f32; 3] = [0.0; 3],
+    /// angles is the bullet fire direction QAngle [pitch, yaw, roll].
+    pub angles: [f32; 3] = [0.0; 3],
+    /// shooter_entity is the firing entity handle (0 when unset).
+    pub shooter_entity: u32 = 0,
+    /// tracer_hash is the tracer resource id (0 when default).
+    pub tracer_hash: u64 = 0,
+    /// max_range is the projectile range reported by the event.
+    pub max_range: f32 = 0.0,
+    /// muzzle_number identifies which muzzle fired.
+    pub muzzle_number: i32 = 0,
+}
+
+/// CpSample is one timestamped world-space sample for a particle control point (CP0..CP3).
+@derive(Copy, Eq)
+pub struct CpSample {
+    /// tick is the replay tick of the sample.
+    pub tick: u32,
+    /// cp is the control point index in 0..=3.
+    pub cp: i32,
+    /// pos is the world-space position [x, y, z].
+    pub pos: [f32; 3],
+}
+
+/// LiftParticle is one resolved stock particle instance active during a lifted span.
+@derive(Eq)
+pub struct LiftParticle {
+    /// index is the replay particle index.
+    pub index: u32,
+    /// name_hash is the particle resource id.
+    pub name_hash: u64,
+    /// path is the normalized stock .vpcf path.
+    pub path: str,
+    /// start_tick is the particle creation tick.
+    pub start_tick: u32,
+    /// end_tick is the particle end tick.
+    pub end_tick: u32,
+    /// entity_handle is the attached entity handle, or NO_ENTITY when unattached.
+    pub entity_handle: u32,
+    /// attach_type is the Source 2 PATTACH_* value.
+    pub attach_type: i32 = 0,
+    /// attachment_name is the optional control_point_configuration name.
+    pub attachment_name: str = "",
+    /// offset is the optional CP0 offset vector [x, y, z].
+    pub offset: [f32; 3] = [0.0; 3],
+    /// cp_samples stores decimated CP0..CP3 world-space samples.
+    pub cp_samples: Vec<CpSample> = [],
+}
+
+/// LiftTracer is one decoded GE_FireBullets (450) shot within a lifted span.
+@derive(Eq)
+pub struct LiftTracer {
+    /// tick is the replay tick of the shot.
+    pub tick: u32,
+    /// origin is the world-space muzzle origin.
+    pub origin: [f32; 3],
+    /// angles is the bullet direction QAngle.
+    pub angles: [f32; 3],
+    /// shooter_entity is the firing entity handle.
+    pub shooter_entity: u32,
+    /// tracer_hash is the tracer resource id (0 when unset).
+    pub tracer_hash: u64 = 0,
+    /// tracer_path is the resolved stock .vpcf tracer path when known and permitted.
+    pub tracer_path: str = "",
+    /// max_range is the reported range.
+    pub max_range: f32 = 0.0,
+    /// muzzle_number identifies which muzzle fired.
+    pub muzzle_number: i32 = 0,
+}
+
+/// LiftSpanResult is returned by lift_fx_span for Replay-to-Stage FX lifting.
+@derive(Eq)
+pub struct LiftSpanResult {
+    /// start_tick is the inclusive start tick of the lifted span.
+    pub start_tick: u32,
+    /// end_tick is the inclusive end tick of the lifted span.
+    pub end_tick: u32,
+    /// tick_rate is the demo tick rate in ticks per second.
+    pub tick_rate: f64,
+    /// particles holds prioritized stock particle instances active in the span.
+    pub particles: Vec<LiftParticle> = [],
+    /// tracers holds decoded GE_FireBullets tracer events in the span.
+    pub tracers: Vec<LiftTracer> = [],
+}
+
+/// EXCLUDED_LIFT_PREFIXES lists .vpcf prefixes never lifted onto Stage.
+priv const EXCLUDED_LIFT_PREFIXES: [str; 8] = [
+    "particles/ui/", "particles/hud/", "particles/skybox/", "particles/ambient/",
+    "particles/weather/", "particles/dev/", "particles/editor/", "particles/map_",
+]
+
+/// EXCLUDED_LIFT_SUBSTRINGS lists .vpcf path substrings never lifted onto Stage.
+priv const EXCLUDED_LIFT_SUBSTRINGS: [str; 10] = [
+    "/ui/", "/hud/", "/skybox", "skybox_", "/ambient/",
+    "_ambient", "minimap", "overhead_", "healthbar", "ping_",
+]
+
+/// is_excluded_lift_path rejects non-.vpcf, unsafe, UI, HUD, skybox, and ambient particle paths.
+pub fn is_excluded_lift_path(path: str) -> bool {
+    // Require a normalized particles/*.vpcf path without traversal or double slashes.
+    let p = normalize_path(path)
+    if !p.starts_with("particles/") || !p.ends_with(".vpcf") { return true }
+    if p.contains("..") || p.contains("//") { return true }
+    for pref in EXCLUDED_LIFT_PREFIXES {
+        if p.starts_with(pref) { return true }
+    }
+    for sub in EXCLUDED_LIFT_SUBSTRINGS {
+        if p.contains(sub) { return true }
+    }
+    false
+}
+
+/// finite_vec3 checks that all three components are finite and within [-1e6, 1e6].
+priv fn finite_vec3(v: [f32; 3]) -> bool {
+    for c in v {
+        if !c.is_finite() || c.abs() > 1_000_000.0 { return false }
+    }
+    true
+}
+
+/// same_vec3 reports whether two vectors lie within 0.01 units on every axis.
+priv fn same_vec3(a: [f32; 3], b: [f32; 3]) -> bool {
+    (a[0] - b[0]).abs() <= 0.01 && (a[1] - b[1]).abs() <= 0.01 && (a[2] - b[2]).abs() <= 0.01
+}
+
+/// valid_handle reports whether handle references a live entity (not 0, NO_ENTITY, or all-ones).
+pub fn valid_handle(h: u32) -> bool { h != 0 && h != NO_ENTITY && h != 0xFFFFFFFF }
+
+/// read_msg_vec3 decodes a CMsgVector or CMsgQAngle (fields 1=x, 2=y, 3=z as Fixed32).
+priv fn read_msg_vec3(data: [u8]) -> Option<[f32; 3]> {
+    // Walk Fixed32 fields 1..3 and verify all components stay finite.
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    let z: f32 = 0.0
+    let at: u64 = 0
+    while at < data.len() {
+        let .Ok(field) = try dolly_replay.wire.read_field(data, at) else { return .None }
+        if field.wire == .Fixed32 {
+            let v = std.f32.from_bits(field.value.to_u32())
+            match field.number {
+                1 => x = v,
+                2 => y = v,
+                3 => z = v,
+                _ => {},
+            }
+        }
+        at = field.end
+    }
+    let out: [f32; 3] = [x, y, z]
+    if finite_vec3(out) { .Some(out) } else { .None }
+}
+
+/// read_tracer_id extracts tracer_resource_id (field 1, varint) from a TracerAssignment submessage.
+priv fn read_tracer_id(data: [u8]) -> u64 { dolly_replay.wire.first_varint(data, 1) ?? 0 }
+
+/// decode_fire_bullets decodes a raw GE_FireBullets (450) CMsgFireBullets payload.
+pub fn decode_fire_bullets(tick: u32, data: [u8]) -> BulletEvent fails { dolly_replay.wire.WireError } {
+    // Walk top-level fields using verified Deadlock citadel_gameevents.proto tags.
+    let ev = BulletEvent { tick }
+    let has_angles = false
+    let orig_angles: Option<[f32; 3]> = .None
+    let extra_tracer: u64 = 0
+    let at: u64 = 0
+    while at < data.len() {
+        let field = dolly_replay.wire.read_field(data, at)?
+        let body = data[field.body..field.end]
+        match field.number {
+            1 => if field.wire == .Bytes { if read_msg_vec3(body) is .Some(v) { ev.origin = v } },
+            2 => if field.wire == .Bytes { if read_msg_vec3(body) is .Some(v) { ev.angles = v; has_angles = true } },
+            5 => if field.wire == .Varint {
+                let s = dolly_replay.wire.low_i32(field.value)
+                if s != -1 { ev.shooter_entity = s.cast_unsigned() }
+            },
+            12 => if field.wire == .Bytes { ev.tracer_hash = read_tracer_id(body) },
+            13 => if field.wire == .Bytes && extra_tracer == 0 { extra_tracer = read_tracer_id(body) },
+            14 => if field.wire == .Bytes { orig_angles = read_msg_vec3(body) },
+            18 => if field.wire == .Fixed32 { ev.max_range = std.f32.from_bits(field.value.to_u32()) },
+            24 => if field.wire == .Varint { ev.muzzle_number = dolly_replay.wire.low_i32(field.value) },
+            _ => {},
+        }
+        at = field.end
+    }
+
+    // Apply fallback angles_original and tracer_additional when primary fields are absent.
+    if !has_angles { if orig_angles is .Some(a) { ev.angles = a } }
+    if ev.tracer_hash == 0 && extra_tracer != 0 { ev.tracer_hash = extra_tracer }
+    ev
+}
+
+/// ScoredParticle pairs an extracted LiftParticle with its ranking keys for LiftSpan selection.
+priv struct ScoredParticle {
+    /// item is the extracted particle record.
+    item: LiftParticle,
+    /// cat ranks Abilities (0), Combat (1), and World (2).
+    cat: i32,
+    /// in_span is true when the particle was created inside [start_tick, end_tick].
+    in_span: bool,
+    /// has_in_span is true when created or updated inside [start_tick, end_tick].
+    has_in_span: bool,
+    /// is_preview is true when attachment_name equals "preview".
+    is_preview: bool,
+}
+
+/// category_rank maps Category to its lift priority rank (lower comes first).
+priv fn category_rank(c: Category) -> i32 {
+    match c {
+        .Abilities => 0,
+        .Combat => 1,
+        .World => 2,
+    }
+}
+
+/// cmp_scored compares two ScoredParticle records using the Go LiftSpan priority order.
+priv fn cmp_scored(a: ScoredParticle, b: ScoredParticle) -> std.Ordering {
+    // Prefer non-preview, actively updated, entity-attached particles first.
+    if a.is_preview != b.is_preview { return if !a.is_preview { .Less } else { .Greater } }
+    if a.has_in_span != b.has_in_span { return if a.has_in_span { .Less } else { .Greater } }
+    let a_att = valid_handle(a.item.entity_handle)
+    let b_att = valid_handle(b.item.entity_handle)
+    if a_att != b_att { return if a_att { .Less } else { .Greater } }
+
+    // Break ties by category, in-span creation, start tick, and particle index.
+    if a.cat != b.cat { return a.cat.cmp(b.cat) }
+    if a.in_span != b.in_span { return if a.in_span { .Less } else { .Greater } }
+    if a.item.start_tick != b.item.start_tick {
+        return if a.in_span { a.item.start_tick.cmp(b.item.start_tick) } else { b.item.start_tick.cmp(a.item.start_tick) }
+    }
+    a.item.index.cmp(b.item.index)
+}
+
+/// lift_span extracts non-hidden resolvable particles with CP0..CP3 samples and GE_FireBullets tracers.
+pub fn Index.lift_span(
+    ix: Index,
+    raw_start: u32,
+    raw_end: u32,
+    names: Names,
+    filter: Filter,
+    bullets: [BulletEvent],
+    raw_tick_rate: f64,
+    raw_max_particles: u64 = DEFAULT_LIFT_MAX_PARTICLES,
+    raw_max_tracers: u64 = DEFAULT_LIFT_MAX_TRACERS,
+) -> LiftSpanResult {
+    // Normalize tick span, caps, and tick rate defaults.
+    let start_tick = if raw_end < raw_start { raw_end } else { raw_start }
+    let end_tick = if raw_end < raw_start { raw_start } else { raw_end }
+    let max_particles = if raw_max_particles == 0 { DEFAULT_LIFT_MAX_PARTICLES } else { raw_max_particles }
+    let max_tracers = if raw_max_tracers == 0 { DEFAULT_LIFT_MAX_TRACERS } else { raw_max_tracers }
+    let tick_rate = if raw_tick_rate.is_finite() && raw_tick_rate > 1.0 { raw_tick_rate } else { 64.0 }
+
+    // Collect, filter, extract, and rank active particle records within [start_tick, end_tick].
+    let scored: Vec<ScoredParticle> = []
+    for at in ix.seen(start_tick, end_tick) {
+        let r: view Record = ix.records[at]
+        if r.signon || filter.hides(r.system) { continue }
+        let path = names.path(r.system)
+        if is_excluded_lift_path(path) { continue }
+        let lp = extract_lift_particle(r, path, start_tick, end_tick)
+        let info = label_for(path)
+        let in_span = r.create >= start_tick && r.create <= end_tick
+        let has_in_span = in_span || r.events.any({ ev => ev.tick >= start_tick && ev.tick <= end_tick })
+        let is_preview = lp.attachment_name.lower() == "preview"
+        scored.push(ScoredParticle { item: lp, cat: category_rank(info.category), in_span, has_in_span, is_preview })
+    }
+    scored.sort_by(cmp_scored)
+    let particles: Vec<LiftParticle> = []
+    let p_limit = std.num.min(scored.len(), max_particles)
+    for i in 0..p_limit { particles.push(scored[i].item.clone()) }
+
+    // Collect and uniformly stride-sample GE_FireBullets tracer records inside [start_tick, end_tick].
+    let tracers = select_lift_tracers(bullets, start_tick, end_tick, names, filter, max_tracers)
+    LiftSpanResult { start_tick, end_tick, tick_rate, particles, tracers }
+}
+
+/// select_lift_tracers filters and stride-samples bullet tracer records within [start_tick, end_tick].
+priv fn select_lift_tracers(
+    bullets: [BulletEvent], start_tick: u32, end_tick: u32, names: Names, filter: Filter, max_tracers: u64,
+) -> Vec<LiftTracer> {
+    // Filter bullets within the tick window with valid vectors and allowed tracer paths.
+    let matched: Vec<LiftTracer> = []
+    for b in bullets {
+        if b.tick < start_tick { continue }
+        if b.tick > end_tick { break }
+        if !finite_vec3(b.origin) || !finite_vec3(b.angles) { continue }
+        if b.tracer_hash != 0 && filter.hides(b.tracer_hash) { continue }
+        let tracer_path = if b.tracer_hash != 0 {
+            let p = names.path(b.tracer_hash)
+            if is_excluded_lift_path(p) { "" } else { p }
+        } else { "" }
+        matched.push(LiftTracer {
+            tick: b.tick,
+            origin: b.origin,
+            angles: b.angles,
+            shooter_entity: b.shooter_entity,
+            tracer_hash: b.tracer_hash,
+            tracer_path,
+            max_range: b.max_range,
+            muzzle_number: b.muzzle_number,
+        })
+    }
+
+    // Uniformly stride-sample when the matched count exceeds max_tracers.
+    if matched.len() <= max_tracers { return matched }
+    let sampled: Vec<LiftTracer> = []
+    let denom = if max_tracers > 1 { (max_tracers - 1).to_f64() } else { 1.0 }
+    let step = (matched.len() - 1).to_f64() / denom
+    for i in 0..max_tracers {
+        let idx = std.num.min(matched.len() - 1, std.f64.round_ties_even(i.to_f64() * step).to_u64())
+        sampled.push(matched[idx].clone())
+    }
+    sampled
+}
+
+/// CpBuffer accumulates pre-span, in-span, and fallback samples for CP0..CP3.
+priv struct CpBuffer {
+    /// has_pre tracks whether a sample arrived before start_tick for each CP.
+    has_pre: [bool; 4] = [false; 4],
+    /// pre stores the latest pre-span sample clamped to start_tick.
+    pre: [CpSample; 4],
+    /// has_fb tracks whether a fallback position exists for each CP.
+    has_fb: [bool; 4] = [false; 4],
+    /// fb stores the latest fallback sample per CP.
+    fb: [CpSample; 4],
+    /// in0 stores in-span samples for CP0.
+    in0: Vec<CpSample> = [],
+    /// in1 stores in-span samples for CP1.
+    in1: Vec<CpSample> = [],
+    /// in2 stores in-span samples for CP2.
+    in2: Vec<CpSample> = [],
+    /// in3 stores in-span samples for CP3.
+    in3: Vec<CpSample> = [],
+}
+
+/// push_in_sample appends or deduplicates an in-span sample for one control point list.
+priv fn push_in_sample(mut list: Vec<CpSample>, tick: u32, cp: i32, pos: [f32; 3]) {
+    if !list.is_empty() {
+        let last = list.len() - 1
+        if list[last].tick == tick {
+            list[last].pos = pos
+            return ()
+        }
+        if same_vec3(list[last].pos, pos) { return () }
+    }
+    list.push(CpSample { tick, cp, pos })
+}
+
+/// record stores one CP sample into the pre-span slot or in-span list for cp in 0..=3.
+priv fn CpBuffer.record(mut buf: CpBuffer, tick: u32, cp: i32, pos: [f32; 3], start_tick: u32, end_tick: u32) {
+    if cp < 0 || cp > 3 || !finite_vec3(pos) { return () }
+    if tick < start_tick {
+        buf.pre[cp.to_u64()] = CpSample { tick: start_tick, cp, pos }
+        buf.has_pre[cp.to_u64()] = true
+        return ()
+    }
+    if tick > end_tick { return () }
+    match cp {
+        0 => push_in_sample(mut buf.in0, tick, cp, pos),
+        1 => push_in_sample(mut buf.in1, tick, cp, pos),
+        2 => push_in_sample(mut buf.in2, tick, cp, pos),
+        _ => push_in_sample(mut buf.in3, tick, cp, pos),
+    }
+}
+
+/// decimate_cp merges pre-span, in-span, and fallback samples for one CP and caps to per_cap.
+priv fn decimate_cp(
+    has_pre: bool, pre: CpSample, list: [CpSample], has_fb: bool, fb: CpSample, start_tick: u32, per_cap: u64,
+) -> Vec<CpSample> {
+    // Combine pre-span, in-span, and fallback samples in tick order.
+    let per_cp: Vec<CpSample> = []
+    if has_pre && (list.is_empty() || list[0].tick > start_tick) { per_cp.push(pre) }
+    for s in list { per_cp.push(s) }
+    if per_cp.is_empty() && has_fb { per_cp.push(fb) }
+    if per_cp.len() <= per_cap { return per_cp }
+
+    // Uniformly stride-sample down to per_cap when oversized.
+    let dec: Vec<CpSample> = []
+    let step = (per_cp.len() - 1).to_f64() / (per_cap - 1).to_f64()
+    for i in 0..per_cap {
+        let idx = std.num.min(per_cp.len() - 1, std.f64.round_ties_even(i.to_f64() * step).to_u64())
+        dec.push(per_cp[idx])
+    }
+    dec
+}
+
+/// find_part returns a cloned submessage byte slice at field number inside a particle manager message.
+priv fn find_part(data: [u8], field_no: u64) -> Option<Vec<u8>> {
+    let .Ok(.Some(field)) = try dolly_replay.wire.last_field(data, field_no, .Bytes) else { return .None }
+    .Some(data[field.body..field.end].to_vec())
+}
+
+/// parse_create reads attach_type, entity_handle, control_point_configuration, and aggregation_position.
+priv fn parse_create(mut lp: LiftParticle, mut cbuf: CpBuffer, create_data: [u8], create_tick: u32, start_tick: u32) {
+    // Extract attach_type, entity handle, configuration name, and fallback aggregation position.
+    let .Some(part) = find_part(create_data, 4) else { return () }
+    if dolly_replay.wire.first_varint(part, 2) is .Some(att) { lp.attach_type = dolly_replay.wire.low_i32(att) }
+    if dolly_replay.wire.first_varint(part, 3) is .Some(ent) {
+        let h = (ent & 0xFFFFFFFF).to_u32()
+        if valid_handle(h) { lp.entity_handle = h }
+    }
+    if find_part(part, 7) is .Some(cfg) {
+        let trimmed = std.text.trim(std.text.from_utf8_lossy(cfg))
+        if !trimmed.is_empty() { lp.attachment_name = trimmed }
+    }
+    if find_part(part, 10) is .Some(agg_bytes) {
+        if read_msg_vec3(agg_bytes) is .Some(agg) && (agg[0] != 0.0 || agg[1] != 0.0 || agg[2] != 0.0) {
+            let t = std.num.max(create_tick, start_tick)
+            cbuf.fb[0] = CpSample { tick: t, cp: 0, pos: agg }
+            cbuf.has_fb[0] = true
+        }
+    }
+}
+
+/// apply_lift_event decodes one particle manager event into lp and cbuf.
+priv fn apply_lift_event(mut lp: LiftParticle, mut cbuf: CpBuffer, ev: Event, start_tick: u32, end_tick: u32) {
+    match ev.event_type {
+        EVENT_UPDATE => {
+            if find_part(ev.data, 7) is .Some(p) {
+                let cp = dolly_replay.wire.low_i32(dolly_replay.wire.first_varint(p, 1) ?? 0)
+                if find_part(p, 2) is .Some(vb) { if read_msg_vec3(vb) is .Some(pos) { cbuf.record(ev.tick, cp, pos, start_tick, end_tick) } }
+            }
+        },
+        EVENT_UPDATE_TRANSFORM => {
+            if find_part(ev.data, 30) is .Some(p) {
+                let cp = dolly_replay.wire.low_i32(dolly_replay.wire.first_varint(p, 1) ?? 0)
+                if find_part(p, 2) is .Some(vb) { if read_msg_vec3(vb) is .Some(pos) { cbuf.record(ev.tick, cp, pos, start_tick, end_tick) } }
+            }
+        },
+        EVENT_UPDATE_ENT => apply_update_ent(mut lp, mut cbuf, ev, start_tick),
+        EVENT_UPDATE_OFFSET => {
+            if find_part(ev.data, 11) is .Some(p) {
+                let cp = dolly_replay.wire.low_i32(dolly_replay.wire.first_varint(p, 1) ?? 0)
+                if find_part(p, 2) is .Some(vb) {
+                    if read_msg_vec3(vb) is .Some(off) {
+                        if cp == 0 { lp.offset = off }
+                        if !valid_handle(lp.entity_handle) { cbuf.record(ev.tick, cp, off, start_tick, end_tick) }
+                    }
+                }
+            }
+        },
+        EVENT_UPDATE_ENTITY_POSITION => {
+            if find_part(ev.data, 17) is .Some(p) {
+                if !valid_handle(lp.entity_handle) {
+                    if dolly_replay.wire.first_varint(p, 1) is .Some(ent) {
+                        let h = (ent & 0xFFFFFFFF).to_u32()
+                        if valid_handle(h) { lp.entity_handle = h }
+                    }
+                }
+                if find_part(p, 2) is .Some(vb) { if read_msg_vec3(vb) is .Some(pos) { cbuf.record(ev.tick, 0, pos, start_tick, end_tick) } }
+            }
+        },
+        EVENT_UPDATE_FALLBACK => {
+            if find_part(ev.data, 10) is .Some(p) {
+                let cp = dolly_replay.wire.low_i32(dolly_replay.wire.first_varint(p, 1) ?? 0)
+                if cp >= 0 && cp <= 3 {
+                    if find_part(p, 2) is .Some(vb) {
+                        if read_msg_vec3(vb) is .Some(pos) {
+                            cbuf.fb[cp.to_u64()] = CpSample { tick: std.num.max(ev.tick, start_tick), cp, pos }
+                            cbuf.has_fb[cp.to_u64()] = true
+                        }
+                    }
+                }
+            }
+        },
+        _ => {},
+    }
+}
+
+/// apply_update_ent handles EVENT_UPDATE_ENT (field 12) attachment and fallback positions.
+priv fn apply_update_ent(mut lp: LiftParticle, mut cbuf: CpBuffer, ev: Event, start_tick: u32) {
+    let .Some(p) = find_part(ev.data, 12) else { return () }
+    let cp = dolly_replay.wire.low_i32(dolly_replay.wire.first_varint(p, 1) ?? 0)
+    if cp == 0 {
+        if dolly_replay.wire.first_varint(p, 2) is .Some(ent) {
+            let h = (ent & 0xFFFFFFFF).to_u32()
+            if valid_handle(h) { lp.entity_handle = h }
+        }
+        if dolly_replay.wire.first_varint(p, 3) is .Some(att) { lp.attach_type = dolly_replay.wire.low_i32(att) }
+        if find_part(p, 7) is .Some(ob) { if read_msg_vec3(ob) is .Some(off) { lp.offset = off } }
+    }
+    if cp >= 0 && cp <= 3 {
+        if find_part(p, 5) is .Some(fb_bytes) {
+            if read_msg_vec3(fb_bytes) is .Some(fb) && (fb[0] != 0.0 || fb[1] != 0.0 || fb[2] != 0.0) {
+                cbuf.fb[cp.to_u64()] = CpSample { tick: std.num.max(ev.tick, start_tick), cp, pos: fb }
+                cbuf.has_fb[cp.to_u64()] = true
+            }
+        }
+    }
+}
+
+/// extract_lift_particle builds a LiftParticle and decimated CP0..CP3 samples from one Record.
+priv fn extract_lift_particle(r: Record, path: str, start_tick: u32, end_tick: u32) -> LiftParticle {
+    // Clamp lifetime bounds so unreleased particles stay finite within the lifted span.
+    let raw_end = r.end()
+    let end = if raw_end == NEVER || raw_end > end_tick.saturating_add(LIFETIME) { end_tick.saturating_add(1) } else { raw_end }
+    if end <= r.create { end = r.create.saturating_add(1) }
+    let lp = LiftParticle {
+        index: r.index, name_hash: r.system, path: path.clone(), start_tick: r.create, end_tick: end, entity_handle: r.entity,
+    }
+
+    // Decode creation metadata and every particle event up to end_tick.
+    let zero_sample = CpSample { tick: start_tick, cp: 0, pos: [0.0; 3] }
+    let cbuf = CpBuffer { pre: [zero_sample; 4], fb: [zero_sample; 4] }
+    if !r.data.is_empty() { parse_create(mut lp, mut cbuf, r.data, r.create, start_tick) }
+    for ev in r.events {
+        if ev.tick > end_tick { break }
+        apply_lift_event(mut lp, mut cbuf, ev, start_tick, end_tick)
+    }
+
+    // Merge and cap each control point list to MAX_CP_SAMPLES_PER_PARTICLE / 4.
+    let per_cap = MAX_CP_SAMPLES_PER_PARTICLE / 4
+    let all: Vec<CpSample> = []
+    for s in decimate_cp(cbuf.has_pre[0], cbuf.pre[0], cbuf.in0, cbuf.has_fb[0], cbuf.fb[0], start_tick, per_cap) { all.push(s) }
+    for s in decimate_cp(cbuf.has_pre[1], cbuf.pre[1], cbuf.in1, cbuf.has_fb[1], cbuf.fb[1], start_tick, per_cap) { all.push(s) }
+    for s in decimate_cp(cbuf.has_pre[2], cbuf.pre[2], cbuf.in2, cbuf.has_fb[2], cbuf.fb[2], start_tick, per_cap) { all.push(s) }
+    for s in decimate_cp(cbuf.has_pre[3], cbuf.pre[3], cbuf.in3, cbuf.has_fb[3], cbuf.fb[3], start_tick, per_cap) { all.push(s) }
+    lp.cp_samples = all
+    lp
+}

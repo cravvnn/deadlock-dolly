@@ -1,0 +1,24 @@
+namespace dolly_replay.lift
+
+test "replay lift v2 accepts format v1 and v2, anchors attachments, and resolves tracer paths" {
+    assert FORMAT_VERSION == 2
+    assert is_supported_format_version(1) && is_supported_format_version(2) && !is_supported_format_version(3)
+    assert map_replay_attachment_to_anchor("muzzle_left", 4, true) == "muzzle_l"
+    assert map_replay_attachment_to_anchor("unknown", 4, true) == "chest"
+    assert map_replay_attachment_to_anchor("muzzle", 4, false) == "origin"
+    assert resolve_tracer_vpcf_path("", "models/heroes_wip/bebop/bebop.vmdl_c") == "particles/weapon_fx/bebop/bebop_tracer.vpcf"
+    assert resolve_tracer_vpcf_path("particles/custom.vpcf", "models/heroes_wip/bebop/bebop.vmdl_c") == "particles/custom.vpcf"
+    assert resolve_tracer_vpcf_path("", "models/unknown.vmdl_c") == DEFAULT_TRACER_PATH
+    let fwd = forward_from_qangles([0.0, 0.0, 0.0])
+    assert (fwd[0] - 1.0).abs() < 1e-6 && fwd[1].abs() < 1e-6 && fwd[2].abs() < 1e-6
+}
+
+test "rdp_decimate_move_samples preserves ragdoll pitch and roll keyframes" {
+    let samples = [
+        LiftSample { tick: 0, time_s: 0.0, angles: [0.0, 0.0, 0.0], is_ragdoll: true },
+        LiftSample { tick: 10, time_s: 0.5, angles: [60.0, 0.0, 45.0], is_ragdoll: true },
+        LiftSample { tick: 20, time_s: 1.0, angles: [0.0, 0.0, 0.0], is_ragdoll: true },
+    ]
+    let kept = rdp_decimate_move_samples(samples)
+    assert kept.len() == 3 && kept[1] == 1
+}

@@ -1,0 +1,242 @@
+namespace dolly_ui.film
+
+/// FilmAction enumerates every user intent emitted by the Film Strip panel or card.
+@derive(Eq)
+pub enum FilmAction {
+    /// NewFilm clears shots and starts a fresh Untitled Film.
+    NewFilm,
+    /// SelectShot selects a shot row and populates transition draft fields.
+    SelectShot(Option<str>),
+    /// AddShot appends a new shot row and selects it.
+    AddShot(FilmShotRow),
+    /// RemoveShot removes the named shot row.
+    RemoveShot(str),
+    /// MoveShotUp swaps the named shot one slot earlier.
+    MoveShotUp(str),
+    /// MoveShotDown swaps the named shot one slot later.
+    MoveShotDown(str),
+    /// SetTransitionDraft updates the pending transition kind and duration inputs.
+    SetTransitionDraft {
+        /// transition_in is the chosen transition name.
+        transition_in: str,
+        /// transition_duration_s is the requested duration in seconds.
+        transition_duration_s: f64,
+    },
+    /// ApplyTransition commits the transition draft onto the selected shot.
+    ApplyTransition,
+    /// ToggleEnabled toggles a shot's enabled flag.
+    ToggleEnabled(str),
+    /// SetPreflight updates preflight error count and missing shot IDs.
+    SetPreflight {
+        /// error_count is the count of preflight errors.
+        error_count: u64,
+        /// missing_ids lists shot IDs whose backing assets are missing.
+        missing_ids: Vec<str>,
+    },
+    /// SetActiveShot highlights the currently loaded shot with the active marker.
+    SetActiveShot(Option<str>),
+    /// RequestLoad asks the host to open a .dlyfilm file picker.
+    RequestLoad,
+    /// RequestSave asks the host to save the current .dlyfilm file.
+    RequestSave,
+    /// RequestJump asks the host to hot-switch into the selected shot.
+    RequestJump,
+    /// RequestQueueStitch asks the host to compile the film DAG and enqueue stitch.
+    RequestQueueStitch,
+    /// RequestExportTimeline asks the host to export EDL/OTIO timelines.
+    RequestExportTimeline,
+}
+
+/// FilmCommand names the host side effect requested by a FilmAction.
+@derive(Copy, Eq)
+pub enum FilmCommand {
+    /// None means only pure UI state changed.
+    None,
+    /// OpenLoadDialog asks the host to show a film open dialog.
+    OpenLoadDialog,
+    /// OpenSaveDialog asks the host to show a film save dialog.
+    OpenSaveDialog,
+    /// JumpToSelected asks the host to load the selected shot session.
+    JumpToSelected,
+    /// QueueStitch asks the host to compile and enqueue film shot and stitch jobs.
+    QueueStitch,
+    /// ExportTimeline asks the host to export CMX 3600 EDL / OTIO files.
+    ExportTimeline,
+}
+
+/// FilmStripState holds the complete pure state of the Multi-Shot Film UI card.
+@derive(Eq)
+pub struct FilmStripState {
+    /// name is the current film title.
+    pub name: str = "Untitled Film",
+    /// fps is the target film frame rate.
+    pub fps: i64 = 60,
+    /// dirty is true when edits have not yet been saved.
+    pub dirty: bool = false,
+    /// shots stores the ordered shot rows.
+    pub shots: Vec<FilmShotRow> = [],
+    /// selected_id highlights the selected shot row.
+    pub selected_id: Option<str> = .None,
+    /// active_shot_id highlights the currently loaded shot.
+    pub active_shot_id: Option<str> = .None,
+    /// transition_draft holds the selected transition dropdown value.
+    pub transition_draft: str = "cut",
+    /// transition_duration_draft holds the selected transition duration input.
+    pub transition_duration_draft: f64 = 0.5,
+    /// preflight_errors holds the latest preflight error count.
+    pub preflight_errors: u64 = 0,
+}
+
+/// index_of locates a shot row index by shot_id.
+priv fn index_of(shots: [FilmShotRow], shot_id: str) -> Option<u64> {
+    for i in 0..shots.len() {
+        if shots[i].shot_id == shot_id { return .Some(i) }
+    }
+    .None
+}
+
+/// title_text returns the film title with a trailing dirty marker when unsaved.
+pub fn FilmStripState.title_text(state: FilmStripState) -> str {
+    if state.dirty { "${state.name} *" } else { state.name.clone() }
+}
+
+/// total_duration_s computes total stitched timeline duration across enabled shots.
+pub fn FilmStripState.total_duration_s(state: FilmStripState) -> f64 {
+    // Accumulate shot lengths minus non-cut overlaps across enabled rows.
+    let cursor = 0.0
+    let enabled_seen = 0u64
+    for shot in state.shots {
+        if !shot.enabled { continue }
+        let overlap = if enabled_seen > 0 && shot.transition_in != "cut" { shot.transition_duration_s } else { 0.0 }
+        let start = if cursor - overlap > 0.0 { cursor - overlap } else { 0.0 }
+        cursor = start + shot.duration_s
+        enabled_seen += 1
+    }
+    cursor
+}
+
+/// enabled_count counts enabled shots in the strip.
+pub fn FilmStripState.enabled_count(state: FilmStripState) -> u64 {
+    let n = 0u64
+    for shot in state.shots {
+        if shot.enabled { n += 1 }
+    }
+    n
+}
+
+/// summary_text formats the compact header summary matching film_gui.py.
+pub fn FilmStripState.summary_text(state: FilmStripState) -> str {
+    let count = state.enabled_count()
+    let dur = std.text.fmt_f64_fixed_ties_even(state.total_duration_s(), 2)
+    "$count shots · ${dur}s · ${state.fps}fps"
+}
+
+/// preflight_badge returns the concise badge text matching film_gui.py.
+pub fn FilmStripState.preflight_badge(state: FilmStripState) -> str {
+    if state.shots.is_empty() { return "No shots" }
+    if state.preflight_errors == 0 { return "Preflight OK" }
+    if state.preflight_errors == 1 { return "1 issue" }
+    "${state.preflight_errors} issues"
+}
+
+/// display_label prefixes the active shot indicator matching film_gui.py.
+pub fn FilmStripState.display_label(state: FilmStripState, row: FilmShotRow) -> str {
+    if state.active_shot_id == .Some(row.shot_id.clone()) { "▶ ${row.label}" } else { row.label.clone() }
+}
+
+/// transition_label formats the transition column cell matching film_gui.py.
+pub fn transition_label(row_index: u64, row: FilmShotRow) -> str {
+    if row_index == 0 || row.transition_in == "cut" { return "cut" }
+    "${row.transition_in} ${std.text.fmt_f64_fixed_ties_even(row.transition_duration_s, 2)}s"
+}
+
+/// dispatch applies one FilmAction and returns the requested FilmCommand.
+pub fn FilmStripState.dispatch(mut state: FilmStripState, action: FilmAction) -> FilmCommand {
+    match action {
+        .NewFilm => {
+            state.name = "Untitled Film"
+            state.fps = 60
+            state.dirty = false
+            state.shots = []
+            state.selected_id = .None
+            state.active_shot_id = .None
+            state.preflight_errors = 0
+            .None
+        },
+        .SelectShot(id) => {
+            state.selected_id = id.clone()
+            if id is .Some(sid) && index_of(state.shots, sid) is .Some(idx) {
+                let row = state.shots[idx].clone()
+                state.transition_draft = row.transition_in.clone()
+                state.transition_duration_draft = if row.transition_in != "cut" { row.transition_duration_s } else { 0.5 }
+            }
+            .None
+        },
+        .AddShot(row) => {
+            if row.shot_id.is_empty() || index_of(state.shots, row.shot_id).is_some() { return .None }
+            let id = row.shot_id.clone()
+            state.shots.push(row.clone())
+            state.selected_id = .Some(id)
+            state.dirty = true
+            .None
+        },
+        .RemoveShot(id) => {
+            let .Some(idx) = index_of(state.shots, id) else { return .None }
+            let _ = try state.shots.remove(idx)
+            if state.selected_id == .Some(id.clone()) { state.selected_id = .None }
+            if state.active_shot_id == .Some(id.clone()) { state.active_shot_id = .None }
+            state.dirty = true
+            .None
+        },
+        .MoveShotUp(id) => {
+            let .Some(idx) = index_of(state.shots, id) else { return .None }
+            if idx == 0 { return .None }
+            state.shots.swap(idx, idx - 1)
+            state.dirty = true
+            .None
+        },
+        .MoveShotDown(id) => {
+            let .Some(idx) = index_of(state.shots, id) else { return .None }
+            if idx + 1 >= state.shots.len() { return .None }
+            state.shots.swap(idx, idx + 1)
+            state.dirty = true
+            .None
+        },
+        .SetTransitionDraft { transition_in, transition_duration_s } => {
+            state.transition_draft = transition_in.clone()
+            state.transition_duration_draft = transition_duration_s
+            .None
+        },
+        .ApplyTransition => {
+            let .Some(sid) = state.selected_id else { return .None }
+            let .Some(idx) = index_of(state.shots, sid) else { return .None }
+            state.shots[idx].transition_in = state.transition_draft.clone()
+            state.shots[idx].transition_duration_s = if state.transition_draft == "cut" { 0.0 } else { state.transition_duration_draft }
+            state.dirty = true
+            .None
+        },
+        .ToggleEnabled(id) => {
+            let .Some(idx) = index_of(state.shots, id) else { return .None }
+            state.shots[idx].enabled = !state.shots[idx].enabled
+            state.dirty = true
+            .None
+        },
+        .SetPreflight { error_count, missing_ids } => {
+            state.preflight_errors = error_count
+            for i in 0..state.shots.len() {
+                let sid = state.shots[i].shot_id.clone()
+                state.shots[i].missing = missing_ids.any({ m => m == sid })
+            }
+            .None
+        },
+        .SetActiveShot(id) => {
+            state.active_shot_id = id.clone()
+            .None
+        },
+        .RequestLoad => .OpenLoadDialog,
+        .RequestSave => .OpenSaveDialog,
+        .RequestJump => if state.selected_id.is_some() { .JumpToSelected } else { .None },
+        .RequestQueueStitch => if state.enabled_count() > 0 && state.preflight_errors == 0 { .QueueStitch } else { .None },
+        .RequestExportTimeline => if state.enabled_count() > 0 { .ExportTimeline } else { .None },
+    }
+}

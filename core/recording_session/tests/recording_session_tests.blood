@@ -65,3 +65,47 @@ test "recording session builds options, skips resumed items, guards resolution, 
     crashed.status = .PausedAfterCrash
     assert run_queue_all(mut ok_host, mut crashed) == EXIT_OK && ok_host.runs == 0
 }
+
+/// FakeFilmSessionHost records hot-switch and film-stitch invocations in memory.
+struct FakeFilmSessionHost {
+    /// switches logs (mode, demo_path, stage_map) tuples requested before film shots.
+    switches: Vec<(str, str, str)> = [],
+    /// stitched logs item IDs passed to film_stitch_output.
+    stitched: Vec<str> = [],
+}
+
+impl FilmSessionHost for FakeFilmSessionHost {
+    /// film_switch_session appends the requested target session parameters.
+    fn film_switch_session(mut host: Self, target_mode: str, demo_path: str, stage_map: str) fails { RecordingError } {
+        host.switches.push((target_mode.clone(), demo_path.clone(), stage_map.clone()))
+    }
+    /// film_stitch_output records the stitch item id and reports completion.
+    fn film_stitch_output(mut host: Self, spec: dolly_core.render_queue.QueueItemSpec) -> RecordingOutcome fails { RecordingError } {
+        host.stitched.push(spec.item_id.clone())
+        RecordingOutcome { state: "completed", output_path: spec.output_path.clone() }
+    }
+}
+
+test "execute_film_item hot-switches film shots and delegates film_stitch items" {
+    let rec = FakeRecordingHost {}
+    let film = FakeFilmSessionHost {}
+    let shot_spec = dolly_core.render_queue.QueueItemSpec {
+        item_id: "film-shot-001-a",
+        shot_path: "/s/a.dolly.json",
+        output_path: "/out/a.mp4",
+        kind: "film_shot",
+        mode: "stage",
+    }
+    let out1 = execute_film_item(mut rec, mut film, shot_spec, [])?
+    assert out1.state == "completed" && film.switches.len() == 1
+    assert film.switches[0].2 == "dl_midtown"
+
+    let stitch_spec = dolly_core.render_queue.QueueItemSpec {
+        item_id: "film-stitch-reel",
+        output_path: "/out/reel.mp4",
+        kind: "film_stitch",
+    }
+    let out2 = execute_film_item(mut rec, mut film, stitch_spec, [])?
+    assert out2.state == "completed" && film.stitched.len() == 1
+    assert film.stitched[0] == "film-stitch-reel"
+}

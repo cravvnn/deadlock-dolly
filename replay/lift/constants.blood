@@ -1,7 +1,14 @@
 namespace dolly_replay.lift
 
-/// FORMAT_VERSION is the supported .dlylift JSON artifact format version.
-pub const FORMAT_VERSION: i64 = 1
+/// FORMAT_VERSION is the current .dlylift JSON artifact format version (v2 adds ragdolls and FX).
+pub const FORMAT_VERSION: i64 = 2
+/// TRACER_BURST_SECONDS is the default display duration of one lifted bullet tracer cue.
+pub const TRACER_BURST_SECONDS: f64 = 0.15
+/// DEFAULT_TRACER_PATH is the fallback stock tracer .vpcf path when hero/event hash is unknown.
+pub const DEFAULT_TRACER_PATH: str = "particles/weapon_fx/default_tracer.vpcf"
+
+/// is_supported_format_version reports whether version is readable (.dlylift v1 or v2).
+pub fn is_supported_format_version(version: i64) -> bool { version == 1 || version == 2 }
 /// DEFAULT_SPAN_SECONDS is the default capture span length in seconds.
 pub const DEFAULT_SPAN_SECONDS: f64 = 3.0
 /// MIN_SPAN_SECONDS is the shortest capture span length in seconds.

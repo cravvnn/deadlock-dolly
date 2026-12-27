@@ -1,0 +1,46 @@
+namespace dolly_ui.film
+
+/// FilmShotMode labels whether a shot row runs in Replay or Stage.
+@derive(Copy, Eq)
+pub enum FilmShotMode {
+    /// Replay runs the shot inside a Deadlock demo replay.
+    Replay,
+    /// Stage runs the shot inside a Stage sandbox map.
+    Stage,
+}
+
+/// badge returns the compact row badge matching film_gui.py ("[R]" or "[S]").
+pub fn FilmShotMode.badge(mode: FilmShotMode) -> str {
+    match mode {
+        .Replay => "[R]",
+        .Stage => "[S]",
+    }
+}
+
+/// FilmShotRow holds display and edit state for one shot entry in the Film strip.
+@derive(Eq)
+pub struct FilmShotRow {
+    /// shot_id uniquely identifies the shot in the strip.
+    pub shot_id: str,
+    /// label is the human-readable shot title.
+    pub label: str,
+    /// mode identifies Replay or Stage execution.
+    pub mode: FilmShotMode = .Replay,
+    /// duration_s is the trimmed effective shot duration in seconds.
+    pub duration_s: f64 = 1.0,
+    /// transition_in is "cut", "dissolve", "fade", "wipeleft", or "wiperight".
+    pub transition_in: str = "cut",
+    /// transition_duration_s is the overlap duration in seconds (0.0 for cut).
+    pub transition_duration_s: f64 = 0.0,
+    /// enabled controls whether the shot participates in duration and export.
+    pub enabled: bool = true,
+    /// missing marks shots whose backing asset was reported missing by preflight.
+    pub missing: bool = false,
+}
+
+/// row_status returns the status cell label matching film_gui.py ("Missing", "Disabled", or "OK").
+pub fn FilmShotRow.row_status(row: FilmShotRow) -> str {
+    if row.missing { return "Missing" }
+    if !row.enabled { return "Disabled" }
+    "OK"
+}

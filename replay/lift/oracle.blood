@@ -22,6 +22,8 @@ pub struct LiftSample {
     pub angles: [f64; 3] = [0.0, 0.0, 0.0],
     /// pose_bones holds the sampled bone rotations for this frame.
     pub pose_bones: Vec<LiftBone> = [],
+    /// is_ragdoll marks samples belonging to a lifted death ragdoll (preserving pitch and roll).
+    pub is_ragdoll: bool = false,
 }
 
 /// LiftRawValidation summarizes raw bone readback health for a hero capture.
@@ -186,7 +188,7 @@ pub fn parse_lift_json(text: str) -> LiftPayload fails { LiftError } {
     }
     if !doc.is_object() { fail lift_err("Invalid .dlylift payload: expected JSON object") }
     let version = opt_i64(doc, "version") ?? 0
-    if version != FORMAT_VERSION { fail lift_err("Unsupported .dlylift version: $version") }
+    if !is_supported_format_version(version) { fail lift_err("Unsupported .dlylift version: $version") }
 
     // Parse metadata, camera track, heroes and scene entities.
     let payload = LiftPayload {

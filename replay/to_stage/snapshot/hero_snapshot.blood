@@ -24,6 +24,8 @@ pub struct HeroSnapshot {
     pub clip_path: Option<str> = .None,
     /// clip_time is the time inside the animation in seconds.
     pub clip_time: Option<f64> = .None,
+    /// preserve_pitch_roll retains pitch and roll angles (used for lifted death ragdolls).
+    pub preserve_pitch_roll: bool = false,
 }
 
 /// hero_query returns what the snapshot says about which hero this is.
@@ -48,6 +50,7 @@ pub fn HeroSnapshot.to_json(hero: HeroSnapshot) -> std.json.Value {
     if !is_empty_object(hero.pose) { out.push("pose_patch", hero.pose) }
     if hero.clip_path is .Some(path) && !path.is_empty() { out.push("clip_path", text_value(path)) }
     if hero.clip_time is .Some(time) { out.push("clip_time", std.json.Value.from_f64(time)) }
+    if hero.preserve_pitch_roll { out.push("preserve_pitch_roll", flag_value(true)) }
     std.json.ObjectBuilder.finish(move out)
 }
 
@@ -70,6 +73,7 @@ pub fn HeroSnapshot.from_json(value: std.json.Value) -> HeroSnapshot fails { Sta
         position: triple(member(value, "position")),
         angles: triple(member(value, "angles")),
         is_alive: !has_member(value, "alive") || is_set(member(value, "alive")),
+        preserve_pitch_roll: has_member(value, "preserve_pitch_roll") && is_set(member(value, "preserve_pitch_roll")),
         pose: set_object(member(value, "pose_patch")),
         clip_path: if trim_space(clip).is_empty() { .None } else { .Some(clip) },
         clip_time: if time.is_null() { .None } else { .Some(decimal_number(time) ?? 0.0) },

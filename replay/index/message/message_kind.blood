@@ -27,6 +27,9 @@ pub const UPDATE_STRING_TABLE: u32 = 45
 /// PACKET_ENTITIES is svc_PacketEntities.
 pub const PACKET_ENTITIES: u32 = 55
 
+/// FIRE_BULLETS is GE_FireBullets (450).
+pub const FIRE_BULLETS: u32 = 450
+
 /// is_stripped says whether a client that watches a replay does better without messages of a kind.
 /// These are the players' inputs and two user messages.
 pub fn is_stripped(kind: u32) -> bool { kind is dolly_replay.stream.STRIPPED_MESSAGE | 326 | 345 }

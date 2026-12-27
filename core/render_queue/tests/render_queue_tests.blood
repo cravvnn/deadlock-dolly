@@ -93,3 +93,32 @@ test "render queue enforces AttemptsBounded retry guard and crash recovery" {
     let clean = load_and_recover(mut corrupt_store, [spec], 888, "t3", "20261226T000000Z", "def456", "queue.state.json")?
     assert clean.status == .Idle && corrupt_store.quarantined == "queue.state.corrupt-20261226T000000Z-def456.json"
 }
+
+test "append_specs and enqueue_film commit film DAG atomically in one WAL bump" {
+    let engine = new_engine([], "film-run")?
+    let film = dolly_core.film.Film { name: "Reel", fps: 60 }
+    let _ = dolly_core.film.add_shot(mut film, dolly_core.film.FilmShot {
+        shot_id: "a",
+        shot_path: "shots/a.dolly.json",
+        mode: .Replay,
+        demo_path: "demos/a.dem",
+        duration_s: 3.0,
+    })?
+    let _ = dolly_core.film.add_shot(mut film, dolly_core.film.FilmShot {
+        shot_id: "b",
+        shot_path: "shots/b.dolly.json",
+        mode: .Stage,
+        stage_map: "dl_midtown",
+        duration_s: 4.0,
+        transition_in: .Dissolve,
+        transition_duration_s: 0.5,
+    })?
+    let added = engine.enqueue_film(film, "out/reel.mp4", "films/reel.dlyfilm", "", ["color"], "t1")?
+    assert added.len() == 3 && engine.wal_generation == 1
+    assert engine.items.len() == 3
+    // Duplicate batch is rejected atomically without changing WAL generation.
+    let dup = QueueItemSpec { item_id: added[0].clone(), shot_path: "x.dolly.json", output_path: "x.mp4" }
+    let extra = QueueItemSpec { item_id: "extra", shot_path: "y.dolly.json", output_path: "y.mp4" }
+    assert (try engine.append_specs([extra, dup], "t2")).is_err()
+    assert engine.items.len() == 3 && engine.wal_generation == 1
+}

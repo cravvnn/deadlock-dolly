@@ -1,0 +1,128 @@
+namespace dolly_core.film
+
+/// sample_shot builds a valid replay FilmShot with minimal boilerplate for tests.
+priv fn sample_shot(
+    shot_id: str, duration_s: f64, transition_in: TransitionKind = .Cut, transition_duration_s: f64 = 0.0,
+) -> FilmShot {
+    FilmShot {
+        shot_id: shot_id.clone(),
+        shot_path: "shots/$shot_id.dolly.json",
+        label: shot_id.clone(),
+        mode: .Replay,
+        demo_path: "demos/match.dem",
+        duration_s,
+        transition_in,
+        transition_duration_s,
+    }
+}
+
+test "film validation rejects traversal, bad shot ids, and invalid transitions" {
+    assert (try validate_path_string("../secret.dem")).is_err()
+    assert (try validate_path_string("a\\..\\b.dem")).is_err()
+    assert (try validate_path_string("bad\u{0}name")).is_err()
+    assert validate_path_string("demos/match.dem")? == "demos/match.dem"
+    assert (try validate_shot_id("")).is_err()
+    assert (try validate_shot_id("-bad")).is_err()
+    assert validate_shot_id("shot_01.a-b")? == "shot_01.a-b"
+    assert validate_resolution("1920X1080")? == "1920x1080"
+    assert (try validate_resolution("0x1080")).is_err()
+    assert (try normalize_shot(sample_shot("s1", 4.0, .Cut, 0.5))).is_err()
+    assert (try normalize_shot(sample_shot("s1", 4.0, .Dissolve, 0.01))).is_err()
+}
+
+test "film cut points, total duration, lookup, and mutations maintain invariants" {
+    let film = Film { name: "Montage", fps: 60 }
+    let _ = add_shot(mut film, sample_shot("intro", 4.0))?
+    let _ = add_shot(mut film, sample_shot("action", 6.0, .Dissolve, 1.0))?
+    let _ = add_shot(mut film, sample_shot("outro", 2.0, .Fade, 0.5))?
+    assert film.total_duration_s()? == 10.5
+    let cuts = film.cut_points()?
+    assert cuts.len() == 3
+    assert cuts[1].timeline_start_s == 3.0 && cuts[1].timeline_end_s == 9.0
+    assert (film.lookup_shot_at(3.5)?).is_some()
+    assert (film.lookup_shot_at(20.0)?).is_none()
+
+    // Overlap rejection when transition >= min(prev, cur) * 0.5.
+    assert (try add_shot(mut film, sample_shot("too_long", 1.0, .Dissolve, 0.5))).is_err()
+
+    // Removing the middle shot clamps outro transition safely below half of remaining shots.
+    assert remove_shot(mut film, "action")?
+    let _ = validate_film(film)?
+    assert move_shot(mut film, "outro", -1)?
+    let _ = validate_film(film)?
+}
+
+test "film JSON round trip preserves fields and rejects bad schema" {
+    let film = Film { name: "Demo Reel", fps: 60, resolution: "1920x1080", codec: "h264" }
+    let _ = add_shot(mut film, sample_shot("s1", 5.0))?
+    let stage = FilmShot {
+        shot_id: "s2",
+        shot_path: "shots/s2.dolly.json",
+        mode: .Stage,
+        stage_map: "dl_midtown",
+        duration_s: 4.0,
+        trim_in_s: 0.5,
+        trim_out_s: .Some(3.5),
+        transition_in: .WipeLeft,
+        transition_duration_s: 0.5,
+    }
+    let _ = add_shot(mut film, stage)?
+    let encoded = film.to_json()
+    let decoded = film_from_json(encoded)?
+    assert decoded.name == "Demo Reel"
+    assert decoded.shots.len() == 2
+    assert decoded.shots[1].mode == .Stage
+    assert decoded.shots[1].stage_map == "dl_midtown"
+    assert decoded.shots[1].transition_in == .WipeLeft
+    assert (try film_from_json("{\"format\":\"wrong\",\"version\":1}")).is_err()
+}
+
+test "film hot switch satisfies FilmHotSwitch invariants across all four transitions" {
+    let st = init_hot_switch(.Replay, 1)
+    assert st.check_invariants()
+    assert run_full_switch(mut st, .Replay, 1)
+    assert st.check_invariants()
+    assert run_full_switch(mut st, .Replay, 2)
+    assert st.cur_mode == .Replay && st.cur_asset == 2 && st.check_invariants()
+    assert run_full_switch(mut st, .Stage, 1)
+    assert st.cur_mode == .Stage && st.sv_cheats == 1 && st.check_invariants()
+    assert run_full_switch(mut st, .Stage, 2)
+    assert st.cur_mode == .Stage && st.cur_asset == 2 && st.check_invariants()
+    assert run_full_switch(mut st, .Replay, 1)
+    assert st.cur_mode == .Replay && !st.stage_sandbox_dirty && st.check_invariants()
+
+    // Fault unwinding leaves bridge released, unlocked, and hero unhidden.
+    assert begin_switch(mut st, .Stage, 1)
+    assert teardown_active(mut st)
+    assert cancel_or_fault_switch(mut st)
+    assert st.switch_pc == .Faulted && st.check_invariants()
+}
+
+test "film export planning builds queue DAG, filtergraph, timecode, and EDL" {
+    let film = Film { name: "Finals Cut", fps: 60, resolution: "1920x1080", codec: "h264" }
+    let _ = add_shot(mut film, sample_shot("open", 4.0))?
+    let _ = add_shot(mut film, sample_shot("clutch", 6.0, .Dissolve, 1.0))?
+    let specs = compile_film_to_queue_specs(film, "out/finals.mp4", "films/finals.dlyfilm")?
+    assert specs.len() == 3
+    assert specs[0].kind == "film_shot" && specs[1].kind == "film_shot"
+    assert specs[2].kind == "film_stitch" && specs[2].depends_on.len() == 2
+
+    let clips = [
+        StitchClip { shot_id: "open", label: "open", path: "c1.mp4", duration_s: 4.0 },
+        StitchClip { shot_id: "clutch", label: "clutch", path: "c2.mp4", transition_in: .Dissolve, transition_duration_s: 1.0, duration_s: 6.0 },
+    ]
+    let probes = [
+        ClipMediaInfo {
+            path: "c1.mp4", has_video: true, has_audio: true, video_codec: "h264", audio_codec: "aac",
+            width: 1920, height: 1080, fps: 60.0, duration_s: 4.0,
+        },
+        ClipMediaInfo { path: "c2.mp4", has_video: true, has_audio: false, video_codec: "h264", width: 1920, height: 1080, fps: 60.0, duration_s: 6.0 },
+    ]
+    assert !can_stream_copy(clips, probes, .Some(60), "1920x1080")
+    let graph = build_xfade_filtergraph(clips, probes, 60, "1920x1080")?
+    assert graph.include_audio && graph.filter_complex.contains("xfade=transition=dissolve")
+    assert graph.filter_complex.contains("anullsrc=")
+    assert seconds_to_timecode(61.5, 60) == "00:01:01:30"
+    let edl = format_edl(film, ["c1.mp4", "c2.mp4"])?
+    assert edl.contains("TITLE: Finals Cut") && edl.contains("* DOLLY TRANSITION: dissolve")
+}

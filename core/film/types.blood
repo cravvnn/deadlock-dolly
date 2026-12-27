@@ -1,0 +1,451 @@
+namespace dolly_core.film
+
+/// FILM_FORMAT identifies the .dlyfilm v1 JSON document schema.
+pub const FILM_FORMAT: str = "dolly-film"
+
+/// FILM_VERSION is the supported .dlyfilm schema version.
+pub const FILM_VERSION: i64 = 1
+
+/// FILM_EXTENSION is the canonical filename extension for film documents.
+pub const FILM_EXTENSION: str = ".dlyfilm"
+
+/// MAX_FILM_BYTES caps .dlyfilm document reads at 512 KiB.
+pub const MAX_FILM_BYTES: u64 = 512 * 1024
+
+/// MAX_FILM_SHOTS bounds the number of shots in one film document.
+pub const MAX_FILM_SHOTS: u64 = 500
+
+/// MIN_TRANSITION_S is the shortest allowed non-cut transition duration in seconds.
+pub const MIN_TRANSITION_S: f64 = 0.05
+
+/// MAX_TRANSITION_S is the longest allowed non-cut transition duration in seconds.
+pub const MAX_TRANSITION_S: f64 = 5.0
+
+/// MIN_AUDIO_GAIN is the lowest allowed per-shot audio gain multiplier.
+pub const MIN_AUDIO_GAIN: f64 = 0.0
+
+/// MAX_AUDIO_GAIN is the highest allowed per-shot audio gain multiplier.
+pub const MAX_AUDIO_GAIN: f64 = 2.0
+
+/// MIN_FPS is the lowest allowed film frame rate.
+pub const MIN_FPS: i64 = 1
+
+/// MAX_FPS is the highest allowed film frame rate.
+pub const MAX_FPS: i64 = 240
+
+/// MAX_LABEL_CHARS caps shot and film display names.
+pub const MAX_LABEL_CHARS: u64 = 128
+
+/// MAX_CODEC_CHARS caps film codec identifiers.
+pub const MAX_CODEC_CHARS: u64 = 48
+
+/// FilmError reports a validation, path, overlap, or serialization error in a film document.
+@derive(Eq)
+pub struct FilmError {
+    /// message explains the refusal for callers and logs.
+    pub message: str,
+}
+
+/// film_err constructs a FilmError with the given message.
+priv fn film_err(message: str) -> FilmError { FilmError { message: message.clone() } }
+
+/// FilmMode names the game session mode required to record one film shot.
+@derive(Copy, Eq)
+pub enum FilmMode {
+    /// Replay records the shot inside a Deadlock demo replay session.
+    Replay,
+    /// Stage records the shot inside an authored Stage sandbox map session.
+    Stage,
+}
+
+/// name returns the canonical .dlyfilm string for a FilmMode.
+pub fn FilmMode.name(mode: FilmMode) -> str {
+    match mode {
+        .Replay => "replay",
+        .Stage => "stage",
+    }
+}
+
+/// parse_film_mode parses a canonical FilmMode string.
+pub fn parse_film_mode(raw: str) -> Option<FilmMode> {
+    match raw {
+        "replay" => .Some(.Replay),
+        "stage" => .Some(.Stage),
+        _ => .None,
+    }
+}
+
+/// TransitionKind names the visual transition entering a film shot.
+@derive(Copy, Eq)
+pub enum TransitionKind {
+    /// Cut joins shots back-to-back with zero overlap.
+    Cut,
+    /// Dissolve cross-fades directly between shots.
+    Dissolve,
+    /// Fade transitions through black between shots.
+    Fade,
+    /// WipeLeft reveals the next shot sweeping right to left.
+    WipeLeft,
+    /// WipeRight reveals the next shot sweeping left to right.
+    WipeRight,
+}
+
+/// name returns the canonical .dlyfilm and FFmpeg xfade string for a TransitionKind.
+pub fn TransitionKind.name(kind: TransitionKind) -> str {
+    match kind {
+        .Cut => "cut",
+        .Dissolve => "dissolve",
+        .Fade => "fade",
+        .WipeLeft => "wipeleft",
+        .WipeRight => "wiperight",
+    }
+}
+
+/// parse_transition_kind parses a canonical TransitionKind string.
+pub fn parse_transition_kind(raw: str) -> Option<TransitionKind> {
+    match raw {
+        "cut" => .Some(.Cut),
+        "dissolve" => .Some(.Dissolve),
+        "fade" => .Some(.Fade),
+        "wipeleft" => .Some(.WipeLeft),
+        "wiperight" => .Some(.WipeRight),
+        _ => .None,
+    }
+}
+
+/// CutPoint records one enabled shot's placement on the stitched film timeline.
+@derive(Eq)
+pub struct CutPoint {
+    /// shot_id identifies the placed shot.
+    pub shot_id: str,
+    /// timeline_start_s is the shot's start timestamp on the stitched timeline in seconds.
+    pub timeline_start_s: f64,
+    /// timeline_end_s is the shot's end timestamp on the stitched timeline in seconds.
+    pub timeline_end_s: f64,
+    /// transition_in names the effective transition entering this shot.
+    pub transition_in: TransitionKind,
+    /// transition_duration_s is the effective overlap duration in seconds.
+    pub transition_duration_s: f64,
+}
+
+/// FilmShot stores one shot entry in a multi-shot .dlyfilm sequence.
+@derive(Eq)
+pub struct FilmShot {
+    /// shot_id uniquely identifies the shot within its parent film.
+    pub shot_id: str,
+    /// shot_path points to the source .dolly.json file.
+    pub shot_path: str,
+    /// label is the human-readable shot title.
+    pub label: str = "",
+    /// mode selects Replay or Stage session execution.
+    pub mode: FilmMode = .Replay,
+    /// demo_path optionally overrides the .dem file path for replay shots.
+    pub demo_path: str = "",
+    /// stage_map optionally names a built-in or custom map for stage shots.
+    pub stage_map: str = "",
+    /// duration_s is the untrimmed source duration in seconds (> 0).
+    pub duration_s: f64 = 1.0,
+    /// trim_in_s is the playable trim start offset in seconds (>= 0).
+    pub trim_in_s: f64 = 0.0,
+    /// trim_out_s optionally caps the playable trim end offset in seconds.
+    pub trim_out_s: Option<f64> = .None,
+    /// transition_in selects the transition entering this shot from the previous shot.
+    pub transition_in: TransitionKind = .Cut,
+    /// transition_duration_s is the transition overlap in seconds (0.0 for Cut).
+    pub transition_duration_s: f64 = 0.0,
+    /// audio_gain scales per-shot audio within [MIN_AUDIO_GAIN, MAX_AUDIO_GAIN].
+    pub audio_gain: f64 = 1.0,
+    /// enabled controls whether the shot participates in timeline calculation and export.
+    pub enabled: bool = true,
+}
+
+/// Film holds a validated multi-shot .dlyfilm v1 sequence.
+@derive(Eq)
+pub struct Film {
+    /// name is the human-readable film title.
+    pub name: str = "Untitled Film",
+    /// fps is the target stitched frame rate in [MIN_FPS, MAX_FPS].
+    pub fps: i64 = 60,
+    /// resolution is an optional WxH target such as "1920x1080".
+    pub resolution: str = "",
+    /// codec is the target encoder name or "auto".
+    pub codec: str = "auto",
+    /// output_path is the optional default stitched output path.
+    pub output_path: str = "",
+    /// shots holds the ordered list of FilmShot entries.
+    pub shots: Vec<FilmShot> = [],
+    /// format is always FILM_FORMAT ("dolly-film").
+    pub format: str = FILM_FORMAT,
+    /// version is always FILM_VERSION (1).
+    pub version: i64 = FILM_VERSION,
+}
+
+/// FilmPreflightIssue records one error or warning found during film preflight inspection.
+@derive(Eq)
+pub struct FilmPreflightIssue {
+    /// severity is "error" or "warning".
+    pub severity: str,
+    /// shot_id identifies the affected shot, or "" for film-wide issues.
+    pub shot_id: str,
+    /// message explains the issue for the user.
+    pub message: str,
+}
+
+/// FilmPreflightReport summarizes film preflight readiness before queueing or stitching.
+@derive(Eq)
+pub struct FilmPreflightReport {
+    /// ok is true when zero error-severity issues were found.
+    pub ok: bool = true,
+    /// issues lists all recorded errors and warnings in discovery order.
+    pub issues: Vec<FilmPreflightIssue> = [],
+    /// resolved_durations caches resolved durations keyed by shot_id.
+    pub resolved_durations: Map<str, f64> = Map.new(),
+}
+
+/// error_messages extracts the message text of all error-severity preflight issues.
+pub fn FilmPreflightReport.error_messages(report: FilmPreflightReport) -> Vec<str> {
+    let out: Vec<str> = []
+    for issue in report.issues {
+        if issue.severity == "error" { out.push(issue.message.clone()) }
+    }
+    out
+}
+
+/// summary builds a concise status string describing the preflight result.
+pub fn FilmPreflightReport.summary(report: FilmPreflightReport) -> str {
+    // Count errors and warnings separately so the summary highlights blockers first.
+    let err_count: u64 = 0
+    let warn_count: u64 = 0
+    for issue in report.issues {
+        if issue.severity == "error" { err_count += 1 }
+        if issue.severity == "warning" { warn_count += 1 }
+    }
+
+    // Return the most compact phrasing matching the counts.
+    if err_count == 0 && warn_count == 0 { return "Ready" }
+    if err_count == 0 { return "$warn_count warning(s)" }
+    "$err_count error(s), $warn_count warning(s)"
+}
+
+/// has_control_or_nul reports whether text contains a NUL byte or ASCII control character.
+pub fn has_control_or_nul(text: str) -> bool {
+    for b in std.bytes.of_str(text) {
+        if b < 32 || b == 127 { return true }
+    }
+    false
+}
+
+/// is_builtin_stage_map reports whether map_name matches one of the built-in Deadlock Stage maps.
+pub fn is_builtin_stage_map(map_name: str) -> bool {
+    let lower = std.text.lower(map_name)
+    lower == "dl_hideout" || lower == "dl_midtown"
+}
+
+/// is_alnum reports whether byte b is an ASCII letter or digit.
+priv fn is_alnum(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+}
+
+/// round_6 rounds value to six decimal places matching Python's round(x, 6).
+pub fn round_6(value: f64) -> f64 {
+    std.f64.round_ties_even(value * 1_000_000.0) / 1_000_000.0
+}
+
+/// round_4 rounds value to four decimal places matching Python's round(x, 4).
+pub fn round_4(value: f64) -> f64 {
+    std.f64.round_ties_even(value * 10_000.0) / 10_000.0
+}
+
+/// validate_path_string validates a film path string, rejecting NUL bytes, control chars, and .. traversal.
+pub fn validate_path_string(
+    raw: str, field_name: str = "path", allow_empty: bool = false,
+) -> str fails { FilmError } {
+    // Handle empty values according to allow_empty and reject control characters.
+    let cleaned = std.text.trim(raw)
+    if cleaned.is_empty() {
+        if allow_empty { return "" }
+        fail film_err("$field_name must be a non-empty path.")
+    }
+    if has_control_or_nul(raw) { fail film_err("$field_name contains NUL or control characters.") }
+
+    // Reject parent traversal segments across both POSIX and Windows separators.
+    let normalized = std.text.replace(cleaned, "\\", "/")
+    for seg in std.text.split(normalized, "/") {
+        if seg == ".." {
+            fail film_err("$field_name must not contain '..' path traversal: '$cleaned'")
+        }
+    }
+    cleaned.clone()
+}
+
+/// validate_shot_id checks that shot_id matches ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$.
+pub fn validate_shot_id(shot_id: str) -> str fails { FilmError } {
+    // Require a non-empty identifier within 64 bytes starting with ASCII alphanumeric.
+    let cleaned = std.text.trim(shot_id)
+    let bytes = std.bytes.of_str(cleaned)
+    if bytes.is_empty() || bytes.len() > 64 || !is_alnum(bytes[0]) {
+        fail film_err("Invalid shot_id: '$shot_id'")
+    }
+
+    // Permit only ASCII alphanumeric, dot, underscore, and hyphen characters.
+    for b in bytes {
+        if !is_alnum(b) && b != '.' && b != '_' && b != '-' {
+            fail film_err("Invalid shot_id: '$shot_id'")
+        }
+    }
+    cleaned.clone()
+}
+
+/// validate_resolution validates an optional WxH resolution string (empty allowed).
+pub fn validate_resolution(raw: str) -> str fails { FilmError } {
+    // Allow empty string to mean inherit source resolution.
+    let cleaned = std.text.trim(raw)
+    if cleaned.is_empty() { return "" }
+    let lower = std.text.lower(cleaned)
+    let parts = std.text.split(lower, "x")
+    if parts.len() != 2 { fail film_err("Invalid resolution '$raw'; expected WxH.") }
+
+    // Require 2..5 digit positive integers with no leading zero.
+    let w_ok = is_res_dim(parts[0])
+    let h_ok = is_res_dim(parts[1])
+    if !w_ok || !h_ok { fail film_err("Invalid resolution '$raw'; expected WxH.") }
+    "${parts[0]}x${parts[1]}"
+}
+
+/// is_res_dim reports whether text is 2..5 ASCII digits starting with 1..9.
+priv fn is_res_dim(text: str) -> bool {
+    // Reject lengths outside 2..5 digits or leading zeros.
+    let bytes = std.bytes.of_str(text)
+    if bytes.len() < 2 || bytes.len() > 5 || bytes[0] < '1' || bytes[0] > '9' { return false }
+    for b in bytes {
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+/// clean_text trims text, rejects control bytes, falls back to default when empty, and caps length.
+pub fn clean_text(raw: str, field_name: str, fallback: str = "", max_len: u64 = MAX_LABEL_CHARS) -> str fails { FilmError } {
+    // Reject control bytes, fall back when empty, and enforce max_len.
+    if has_control_or_nul(raw) { fail film_err("$field_name contains NUL or control characters.") }
+    let cleaned = std.text.trim(raw)
+    if cleaned.is_empty() { return fallback.clone() }
+    if cleaned.len() > max_len { fail film_err("$field_name exceeds $max_len characters.") }
+    cleaned.clone()
+}
+
+/// normalize_shot validates and normalizes every field of a FilmShot.
+pub fn normalize_shot(shot: FilmShot) -> FilmShot fails { FilmError } {
+    // Validate identity, paths, label, and optional stage map name.
+    let shot_id = validate_shot_id(shot.shot_id)?
+    let shot_path = validate_path_string(shot.shot_path, "shot_path")?
+    let label = clean_text(shot.label, "label", shot_id)?
+    let demo_path = if std.text.trim(shot.demo_path).is_empty() { "" } else { validate_path_string(shot.demo_path, "demo_path")? }
+    let stage_map = normalize_stage_map(shot_id, shot.stage_map)?
+
+    // Validate duration and trim bounds against finite floating-point rules.
+    if !shot.duration_s.is_finite() || shot.duration_s <= 0.0 {
+        fail film_err("Shot '$shot_id' duration_s must be > 0.")
+    }
+    if !shot.trim_in_s.is_finite() || shot.trim_in_s < 0.0 {
+        fail film_err("Shot '$shot_id' trim_in_s must be >= 0.")
+    }
+    validate_trim_bounds(shot_id, shot.duration_s, shot.trim_in_s, shot.trim_out_s)?
+
+    // Validate transition overlap window and audio gain multiplier.
+    if !shot.transition_duration_s.is_finite() {
+        fail film_err("Shot '$shot_id' transition_duration_s must be a finite number.")
+    }
+    validate_shot_transition(shot_id, shot.transition_in, shot.transition_duration_s)?
+    if !shot.audio_gain.is_finite() || shot.audio_gain < MIN_AUDIO_GAIN || shot.audio_gain > MAX_AUDIO_GAIN {
+        fail film_err("Shot '$shot_id' audio_gain must be in [$MIN_AUDIO_GAIN, $MAX_AUDIO_GAIN].")
+    }
+
+    // Construct the normalized shot record.
+    FilmShot {
+        shot_id,
+        shot_path,
+        label,
+        mode: shot.mode,
+        demo_path,
+        stage_map,
+        duration_s: shot.duration_s,
+        trim_in_s: shot.trim_in_s,
+        trim_out_s: shot.trim_out_s,
+        transition_in: shot.transition_in,
+        transition_duration_s: shot.transition_duration_s,
+        audio_gain: shot.audio_gain,
+        enabled: shot.enabled,
+    }
+}
+
+/// normalize_stage_map validates a shot's optional built-in or custom Stage map name.
+priv fn normalize_stage_map(shot_id: str, raw: str) -> str fails { FilmError } {
+    // Allow empty names and built-in maps; delegate custom slugs to custom_maps validation.
+    let smap = std.text.trim(raw)
+    if smap.is_empty() { return "" }
+    if has_control_or_nul(smap) { fail film_err("Shot '$shot_id' stage_map contains control characters.") }
+    if is_builtin_stage_map(smap) { return std.text.lower(smap) }
+    try { dolly_core.custom_maps.validate_custom_map_name(smap)? } catch {
+        err => fail film_err(err.message)
+    }
+}
+
+/// validate_trim_bounds verifies trim_out_s > trim_in_s and within duration_s.
+priv fn validate_trim_bounds(
+    shot_id: str, duration_s: f64, trim_in_s: f64, trim_out_s: Option<f64>,
+) fails { FilmError } {
+    match trim_out_s {
+        .Some(out_s) => {
+            if !out_s.is_finite() { fail film_err("Shot '$shot_id' trim_out_s must be finite.") }
+            if out_s <= trim_in_s { fail film_err("Shot '$shot_id' trim_out_s must exceed trim_in_s.") }
+            if out_s > duration_s + 1e-6 { fail film_err("Shot '$shot_id' trim_out_s exceeds duration_s.") }
+        },
+        .None => {
+            if trim_in_s >= duration_s { fail film_err("Shot '$shot_id' trim_in_s must be less than duration_s.") }
+        },
+    }
+}
+
+/// validate_shot_transition checks transition duration bounds against TransitionKind.
+priv fn validate_shot_transition(
+    shot_id: str, kind: TransitionKind, duration_s: f64,
+) fails { FilmError } {
+    if kind == .Cut {
+        if duration_s != 0.0 {
+            fail film_err("Shot '$shot_id' transition_duration_s must be 0.0 when transition_in is 'cut'.")
+        }
+        return ()
+    }
+    if duration_s < MIN_TRANSITION_S || duration_s > MAX_TRANSITION_S {
+        fail film_err("Shot '$shot_id' transition_duration_s must be in [$MIN_TRANSITION_S, $MAX_TRANSITION_S].")
+    }
+}
+
+/// effective_duration_s returns the trimmed playable duration of shot in seconds (> 0).
+pub fn effective_duration_s(shot: FilmShot, resolved_duration_s: Option<f64> = .None) -> f64 fails { FilmError } {
+    // Subtract trim_in_s from trim_out_s (or resolved duration) and reject non-positive spans.
+    let base_dur = resolved_duration_s ?? shot.duration_s
+    let end_s = shot.trim_out_s ?? base_dur
+    let eff = end_s - shot.trim_in_s
+    if !eff.is_finite() || eff <= 0.0 {
+        fail film_err("Shot '${shot.shot_id}' has non-positive effective duration.")
+    }
+    round_6(eff)
+}
+
+/// max_transition_duration_s returns the strict exclusive upper bound between two adjacent shots.
+pub fn max_transition_duration_s(prev_shot: FilmShot, cur_shot: FilmShot) -> f64 fails { FilmError } {
+    let prev_eff = effective_duration_s(prev_shot)?
+    let cur_eff = effective_duration_s(cur_shot)?
+    (if prev_eff < cur_eff { prev_eff } else { cur_eff }) * 0.5
+}
+
+/// clamp_transition_duration_s clamps requested_s strictly below min(eff(prev), eff(cur)) * 0.5.
+pub fn clamp_transition_duration_s(prev_shot: FilmShot, cur_shot: FilmShot, requested_s: f64) -> f64 fails { FilmError } {
+    // Reserve a 5ms safety margin below the strict half-duration overlap ceiling.
+    let limit = max_transition_duration_s(prev_shot, cur_shot)?
+    let safe_raw = if limit - 0.005 > 0.0 { limit - 0.005 } else { 0.0 }
+    let safe_max = if safe_raw < MAX_TRANSITION_S { safe_raw } else { MAX_TRANSITION_S }
+    if safe_max < MIN_TRANSITION_S { return 0.0 }
+    round_4(std.num.clamp(requested_s, MIN_TRANSITION_S, safe_max))
+}

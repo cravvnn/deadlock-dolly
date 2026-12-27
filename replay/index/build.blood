@@ -24,6 +24,8 @@ priv struct Collector {
     priv baselines: Baselines = Baselines {},
     /// particles follows the particles.
     priv particles: dolly_replay.particles.Builder,
+    /// bullets collects decoded GE_FireBullets (450) events.
+    priv bullets: Vec<dolly_replay.particles.BulletEvent> = [],
 }
 
 /// build reads a replay and returns its index. The caller can run it in the background, because it only reads the file.
@@ -55,8 +57,10 @@ priv fn fill<F: ReplayFile>(mut ix: Index, mut file: F) fails { IndexError } {
     if followed is .Err(error) { fail error.clone() }
 
     // Put the lists in order.
-    let Collector { particles, .. } = collector
+    let Collector { particles, bullets, .. } = collector
     ix.particles = particles.build()
+    bullets.sort_by({ (a: dolly_replay.particles.BulletEvent, b: dolly_replay.particles.BulletEvent) -> std.Ordering => a.tick.cmp(b.tick) })
+    ix.fire_bullets = bullets
     ix.spawn_groups.sort_by({ (a: Dated, b: Dated) -> std.Ordering => a.tick.cmp(b.tick) })
     ix.stats.keyframes = ix.keyframes.len_linear()
     fill_slots(mut ix)?
@@ -149,6 +153,11 @@ priv fn note_message(
     if message.kind == dolly_replay.particles.KIND {
         ix.stats.particle_messages += 1
         collector.particles.add(tick, message.data, false) catch { error => fail wire_error(error, tick) }
+    }
+    if message.kind == FIRE_BULLETS {
+        if (try dolly_replay.particles.decode_fire_bullets(tick, message.data)) is .Ok(ev) {
+            collector.bullets.push(ev)
+        }
     }
 
     // Changes belong to the last stride that starts before their tick.

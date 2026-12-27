@@ -13,6 +13,14 @@ pub struct Message {
     pub digest: str = "",
     /// tick is the tick for seek and fx_list.
     pub tick: Option<u32> = .None,
+    /// start_tick is the inclusive start tick for lift_fx_span.
+    pub start_tick: Option<u32> = .None,
+    /// end_tick is the inclusive end tick for lift_fx_span.
+    pub end_tick: Option<u32> = .None,
+    /// max_particles caps particles returned by lift_fx_span.
+    pub max_particles: Option<u32> = .None,
+    /// max_tracers caps bullet tracers returned by lift_fx_span.
+    pub max_tracers: Option<u32> = .None,
     /// is_jump is for seek.
     pub is_jump: Option<bool> = .None,
     /// is_full is for seek.
@@ -91,6 +99,12 @@ pub fn Message.command(m: Message) -> dolly_replay.stream.Command fails { Comman
             .SetFxFilter(filter)
         },
         "fx_list" => .ListFx(m.tick),
+        "lift_fx_span" => .LiftFxSpan {
+            start_tick: m.start_tick,
+            end_tick: m.end_tick,
+            max_particles: m.max_particles ?? 0,
+            max_tracers: m.max_tracers ?? 0,
+        },
         "set_export" => .SetExport(m.is_enabled ?? false),
         _ => fail CommandError.UnknownOp(m.op.clone()),
     }
@@ -110,6 +124,10 @@ priv fn read_object(line: [u8]) -> Message fails { std.json.Bad } {
             "epoch" => message.epoch = value.decode<u32>()?,
             "replay_sha256" => message.digest = value.as_str()?,
             "replay_tick" => message.tick = .Some(value.decode<u32>()?),
+            "start_tick" => message.start_tick = .Some(value.decode<u32>()?),
+            "end_tick" => message.end_tick = .Some(value.decode<u32>()?),
+            "max_particles" => message.max_particles = .Some(value.decode<u32>()?),
+            "max_tracers" => message.max_tracers = .Some(value.decode<u32>()?),
             "snap" => message.is_jump = .Some(value.as_bool()?),
             "full" => message.is_full = .Some(value.as_bool()?),
             "rate" => message.rate = .Some(value.as_f64()?),

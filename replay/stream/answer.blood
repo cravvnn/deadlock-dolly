@@ -8,6 +8,8 @@ priv struct Outcome {
     priv seek: Option<SeekResult> = .None,
     /// fx holds the particle systems.
     priv fx: Option<FxList> = .None,
+    /// lift_fx holds lifted particles and bullet tracers.
+    priv lift_fx: Option<dolly_replay.particles.LiftSpanResult> = .None,
     /// must_fill says whether the ring needs new records before the reply.
     priv must_fill: bool = false,
 }
@@ -22,8 +24,8 @@ priv fn answer<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>, reque
     // Carry it out.
     let outcome = run(mut s, request.command, request.seq)?
     if outcome.must_fill { let _ = fill(mut s)? }
-    let Outcome { is_pending, seek, fx, .. } = outcome
-    Reply { is_pending, seek, fx, status: s.status() }
+    let Outcome { is_pending, seek, fx, lift_fx, .. } = outcome
+    Reply { is_pending, seek, fx, lift_fx, status: s.status() }
 }
 
 /// take_turn says whether a request comes after the last one, and remembers it then.
@@ -60,6 +62,15 @@ priv fn run<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>, command:
         .ListFx(tick) => {
             let at = std.num.min(tick ?? shown_tick(s), s.live.last_tick())
             Outcome { fx: .Some(list_fx(s, at)) }
+        },
+        .LiftFxSpan { start_tick, end_tick, .. } => {
+            let last = s.live.last_tick()
+            let start = std.num.min(start_tick ?? shown_tick(s), last)
+            let end = std.num.min(end_tick ?? start.saturating_add(192), last)
+            let ti = s.live.tick_interval().to_f64()
+            let rate = if ti > 0.0 && ti.is_finite() { 1.0 / ti } else { 64.0 }
+            let empty = dolly_replay.particles.LiftSpanResult { start_tick: start, end_tick: end, tick_rate: rate }
+            Outcome { lift_fx: .Some(empty) }
         },
         .SetExport(is_export) => run_set_export(mut s, is_export, seq)?,
     }

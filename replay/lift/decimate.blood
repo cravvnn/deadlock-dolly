@@ -72,12 +72,15 @@ priv fn worst_move_sample(samples: [LiftSample], lo: u64, hi: u64, pos_epsilon: 
     let dt = if samples[hi].time_s - t0 > 1e-6 { samples[hi].time_s - t0 } else { 1e-6 }
     let p0 = samples[lo].origin
     let p1 = samples[hi].origin
-    let y0 = samples[lo].angles[1]
-    let y1 = samples[hi].angles[1]
+    let a0 = samples[lo].angles
+    let a1 = samples[hi].angles
+
+    // Check whether any sample is a ragdoll and clamp tolerance floors.
+    let has_ragdoll = samples.any({ s => s.is_ragdoll })
     let pos_tol = if pos_epsilon > 1e-3 { pos_epsilon } else { 1e-3 }
     let yaw_tol = if yaw_epsilon > 1e-3 { yaw_epsilon } else { 1e-3 }
 
-    // Scan all interior samples for the peak normalized error.
+    // Scan all interior samples for the peak normalized error (including pitch/roll for ragdolls).
     let best_idx = lo
     let best_score = 0.0
     for idx in lo + 1..hi {
@@ -88,7 +91,15 @@ priv fn worst_move_sample(samples: [LiftSample], lo: u64, hi: u64, pos_epsilon: 
             p0[2] + (p1[2] - p0[2]) * frac,
         ]
         let pos_err = dist3(samples[idx].origin, interp) / pos_tol
-        let yaw_err = angle_diff_deg(samples[idx].angles[1], lerp_angle_deg(y0, y1, frac)) / yaw_tol
+        let ai = samples[idx].angles
+        let ang_diff = angle_diff_deg(ai[1], lerp_angle_deg(a0[1], a1[1], frac))
+        if has_ragdoll || samples[idx].is_ragdoll {
+            let p_diff = angle_diff_deg(ai[0], lerp_angle_deg(a0[0], a1[0], frac))
+            let r_diff = angle_diff_deg(ai[2], lerp_angle_deg(a0[2], a1[2], frac))
+            if p_diff > ang_diff { ang_diff = p_diff }
+            if r_diff > ang_diff { ang_diff = r_diff }
+        }
+        let yaw_err = ang_diff / yaw_tol
         let score = if pos_err > yaw_err { pos_err } else { yaw_err }
         if score > best_score {
             best_score = score

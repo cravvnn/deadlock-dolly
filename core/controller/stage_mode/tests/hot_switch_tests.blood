@@ -1,0 +1,21 @@
+namespace dolly_core.controller
+
+test "plan_switch_route resolves all four film hot-switch directions and reuse fast paths" {
+    assert plan_switch_route(false, "a.dem", "replay", "a.dem")? == .ReuseReplay
+    assert plan_switch_route(false, "a.dem", "replay", "")? == .ReuseReplay
+    assert plan_switch_route(false, "a.dem", "replay", "b.dem")? == .SwitchReplayDemo
+    assert plan_switch_route(false, "a.dem", "stage", "", "dl_midtown")? == .ReplayToStage
+    assert plan_switch_route(true, "dl_midtown", "stage", "", "")? == .ReuseStage
+    assert plan_switch_route(true, "dl_midtown", "stage", "", "dl_hideout")? == .SwitchStageMap
+    assert plan_switch_route(true, "dl_midtown", "replay", "b.dem")? == .StageToReplay
+    assert (try plan_switch_route(true, "dl_midtown", "replay", "")).is_err()
+    assert (try plan_switch_route(false, "a.dem", "bogus", "")).is_err()
+}
+
+test "effective_lift_timeout_s and expected_native_effect_count match v0.9.29 formulas" {
+    assert effective_lift_timeout_s(5.0, 640, 64.0) == 44.0
+    assert effective_lift_timeout_s(60.0, 64, 64.0) == 60.0
+    assert expected_native_effect_count(3, true, false, true) == 4
+    assert expected_native_effect_count(3, true, true, true) == 3
+    assert expected_native_effect_count(3, true, false, false) == 3
+}

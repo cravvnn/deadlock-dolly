@@ -13,10 +13,56 @@ pub const MOMENT_VERSION: i64 = 1
 pub const MAX_ACTORS: u64 = 64
 
 /// MOMENT_FIELDS lists the members that the saved form can have.
-priv const MOMENT_FIELDS: [str; 12] = [
+priv const MOMENT_FIELDS: [str; 13] = [
     "version", "source_demo", "source_tick", "source_map", "stage_map", "match_time_s", "heroes", "bone_strips_attached", "source_start_tick",
-    "source_end_tick", "camera_source", "scene_entities",
+    "source_end_tick", "camera_source", "scene_entities", "lift_summary",
 ]
+
+/// LIFT_SUMMARY_FIELDS lists the allowed counters inside lift_summary.
+priv const LIFT_SUMMARY_FIELDS: [str; 5] = ["heroes", "ragdolls", "scene_entities", "fx_cues", "tracer_cues"]
+
+/// LiftSummary counts actors, ragdolls, scene entities, and FX/tracer cues created by a replay lift.
+@derive(Copy, Eq, Show)
+pub struct LiftSummary {
+    /// heroes counts lifted hero actors.
+    pub heroes: i64 = 0,
+    /// ragdolls counts lifted death ragdolls.
+    pub ragdolls: i64 = 0,
+    /// scene_entities counts lifted NPCs and props.
+    pub scene_entities: i64 = 0,
+    /// fx_cues counts lifted stock ability/world .vpcf cues.
+    pub fx_cues: i64 = 0,
+    /// tracer_cues counts lifted bullet tracer cues.
+    pub tracer_cues: i64 = 0,
+}
+
+/// read_lift_summary validates and parses an optional lift_summary JSON object.
+priv fn read_lift_summary(value: std.json.Value, label: str) -> Option<LiftSummary> fails { StageError } {
+    // Skip absent or null lift_summary blocks and reject unknown field names.
+    if !has_member(value, "lift_summary") || member(value, "lift_summary").is_null() { return .None }
+    let ls = member(value, "lift_summary")
+    let .Object { keys, .. } = ls else { fail refused("$label lift_summary must be a JSON object") }
+    let extra: Vec<str> = []
+    for at in 0..ls.len() { if !has_text(LIFT_SUMMARY_FIELDS, keys[at]) { extra.push(keys[at].clone()) } }
+    extra.sort()
+    if !extra.is_empty() { fail refused("$label lift_summary has unknown fields: ${std.text.join(extra, ", ")}") }
+
+    // Parse each nonnegative summary counter.
+    let summary = LiftSummary {}
+    summary.heroes = summary_count(ls, "heroes", label)?
+    summary.ragdolls = summary_count(ls, "ragdolls", label)?
+    summary.scene_entities = summary_count(ls, "scene_entities", label)?
+    summary.fx_cues = summary_count(ls, "fx_cues", label)?
+    summary.tracer_cues = summary_count(ls, "tracer_cues", label)?
+    .Some(summary)
+}
+
+/// summary_count parses one nonnegative integer counter inside lift_summary.
+priv fn summary_count(ls: std.json.Value, key: str, label: str) -> i64 fails { StageError } {
+    if !has_member(ls, key) { return 0 }
+    if whole_number(member(ls, key)) is .Some(n) && n >= 0 { return n }
+    fail refused("$label lift_summary.$key must be a nonnegative integer")
+}
 
 /// CAMERA_SOURCES lists where the camera of a stage can come from.
 priv const CAMERA_SOURCES: [str; 3] = ["live_f9", "campath", "static"]
@@ -66,6 +112,8 @@ pub struct ReplayMoment {
     pub camera_source: Option<str> = .None,
     /// scene_entities links everything else, if the project has such a list.
     pub scene_entities: Option<Vec<EntityRecord>> = .None,
+    /// lift_summary optionally records counts produced by Replay Lift v2.
+    pub lift_summary: Option<LiftSummary> = .None,
 }
 
 /// tick_of returns a member with a tick, or refuses the document.
@@ -145,11 +193,12 @@ pub fn ReplayMoment.from_json(value: std.json.Value, label: str = "Replay moment
         for item in record_list(value, "scene_entities", label)? ?? [] { records.push(EntityRecord.from_json(item, "$label scene_entity ${records.len()}")?) }
         scene_entities = .Some(records)
     }
+    let lift_summary = read_lift_summary(value, label)?
 
     // Put it together.
     .Some(ReplayMoment {
         source_demo, source_tick, source_map, stage_map: text_of(stage_map), match_time_s: time, heroes, has_bone_strips, source_start_tick, source_end_tick,
-        camera_source: camera.as_str(), scene_entities,
+        camera_source: camera.as_str(), scene_entities, lift_summary,
     })
 }
 
@@ -176,6 +225,17 @@ pub fn ReplayMoment.to_json(moment: ReplayMoment) -> std.json.Value {
     if moment.scene_entities is .Some(entities) {
         let records: Vec<std.json.Value> = [entity.to_json() for entity in entities]
         out.push("scene_entities", list_value(records))
+    }
+
+    // Include optional Replay Lift v2 summary counters when present.
+    if moment.lift_summary is .Some(ls) {
+        let ls_obj = std.json.object()
+        ls_obj.push("heroes", std.json.Value.from_i64(ls.heroes))
+        ls_obj.push("ragdolls", std.json.Value.from_i64(ls.ragdolls))
+        ls_obj.push("scene_entities", std.json.Value.from_i64(ls.scene_entities))
+        ls_obj.push("fx_cues", std.json.Value.from_i64(ls.fx_cues))
+        ls_obj.push("tracer_cues", std.json.Value.from_i64(ls.tracer_cues))
+        out.push("lift_summary", std.json.ObjectBuilder.finish(move ls_obj))
     }
     std.json.ObjectBuilder.finish(move out)
 }

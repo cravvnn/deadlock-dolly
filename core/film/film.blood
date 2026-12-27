@@ -1,0 +1,387 @@
+namespace dolly_core.film
+
+/// normalize_film validates and normalizes every header field and shot entry in film.
+pub fn normalize_film(film: Film) -> Film fails { FilmError } {
+    // Validate film format, version, name, fps, resolution, codec, and output path.
+    if film.format != FILM_FORMAT { fail film_err("Unsupported film format '${film.format}'; expected '$FILM_FORMAT'.") }
+    if film.version != FILM_VERSION { fail film_err("Unsupported film version ${film.version}; expected $FILM_VERSION.") }
+    let name = clean_text(film.name, "name", "Untitled Film")?
+    if film.fps < MIN_FPS || film.fps > MAX_FPS { fail film_err("fps must be an integer in [$MIN_FPS, $MAX_FPS].") }
+    let resolution = validate_resolution(film.resolution)?
+    let codec = clean_text(film.codec, "codec", "auto", MAX_CODEC_CHARS)?
+    let output_path = if std.text.trim(film.output_path).is_empty() { "" } else { validate_path_string(film.output_path, "output_path")? }
+
+    // Enforce shot count limit and unique normalized shot identifiers.
+    if film.shots.len() > MAX_FILM_SHOTS { fail film_err("Film exceeds maximum shot count ($MAX_FILM_SHOTS).") }
+    let seen: Map<str, bool> = Map.new()
+    let shots: Vec<FilmShot> = []
+    for raw_shot in film.shots {
+        let shot = normalize_shot(raw_shot)?
+        if seen.contains(shot.shot_id) { fail film_err("Duplicate shot_id in film: '${shot.shot_id}'.") }
+        seen.insert(shot.shot_id.clone(), true)
+        shots.push(shot)
+    }
+
+    Film { name, fps: film.fps, resolution, codec, output_path, shots, format: FILM_FORMAT, version: FILM_VERSION }
+}
+
+/// enabled_shots returns all enabled FilmShot entries in sequence order.
+pub fn Film.enabled_shots(film: Film) -> Vec<FilmShot> {
+    let out: Vec<FilmShot> = []
+    for shot in film.shots {
+        if shot.enabled { out.push(shot.clone()) }
+    }
+    out
+}
+
+/// get_shot returns a cloned FilmShot matching shot_id, if present.
+pub fn Film.get_shot(film: Film, shot_id: str) -> Option<FilmShot> {
+    for shot in film.shots {
+        if shot.shot_id == shot_id { return .Some(shot.clone()) }
+    }
+    .None
+}
+
+/// cut_points computes stitched timeline cut points accounting for xfade overlaps.
+pub fn Film.cut_points(film: Film) -> Vec<CutPoint> fails { FilmError } {
+    // Walk enabled shots and subtract each non-cut transition overlap from the running cursor.
+    let points: Vec<CutPoint> = []
+    let cursor = 0.0
+    let enabled = film.enabled_shots()
+    for idx in 0..enabled.len() {
+        let shot = enabled[idx].clone()
+        let eff = effective_duration_s(shot)?
+        let trans = if idx > 0 { shot.transition_in } else { TransitionKind.Cut }
+        let tdur = if idx > 0 && trans != .Cut { shot.transition_duration_s } else { 0.0 }
+
+        // Clamp start to zero and advance cursor to the end of this shot.
+        let raw_start = round_6(cursor - tdur)
+        let start = if raw_start > 0.0 { raw_start } else { 0.0 }
+        let end = round_6(start + eff)
+        points.push(CutPoint {
+            shot_id: shot.shot_id.clone(),
+            timeline_start_s: start,
+            timeline_end_s: end,
+            transition_in: trans,
+            transition_duration_s: tdur,
+        })
+        cursor = end
+    }
+    points
+}
+
+/// total_duration_s returns the total stitched timeline duration in seconds.
+pub fn Film.total_duration_s(film: Film) -> f64 fails { FilmError } {
+    let pts = film.cut_points()?
+    if pts.is_empty() { return 0.0 }
+    pts[pts.len() - 1].timeline_end_s
+}
+
+/// lookup_shot_at returns the shot CutPoint active at timeline timestamp time_s, if any.
+pub fn Film.lookup_shot_at(film: Film, time_s: f64) -> Option<CutPoint> fails { FilmError } {
+    if !time_s.is_finite() || time_s < 0.0 { return .None }
+    let pts = film.cut_points()?
+    for i in 0..pts.len() {
+        let cp = pts[i].clone()
+        let is_last = i + 1 == pts.len()
+        if time_s >= cp.timeline_start_s && (time_s < cp.timeline_end_s || (is_last && time_s <= cp.timeline_end_s)) {
+            return .Some(cp)
+        }
+    }
+    .None
+}
+
+/// validate_transition_overlaps enforces transition_duration_s < min(eff(prev), eff(cur)) * 0.5 on enabled shots.
+pub fn validate_transition_overlaps(film: Film) fails { FilmError } {
+    let enabled = film.enabled_shots()
+    if enabled.len() < 2 { return () }
+    for idx in 1..enabled.len() {
+        let prev = enabled[idx - 1].clone()
+        let cur = enabled[idx].clone()
+        if cur.transition_in == .Cut { continue }
+        let limit = max_transition_duration_s(prev, cur)?
+        if cur.transition_duration_s >= limit {
+            fail film_err("Shot '${cur.shot_id}' transition exceeds half of the shorter adjacent shot.")
+        }
+    }
+}
+
+/// validate_film runs structural, path, duration, and transition-overlap validation on film.
+pub fn validate_film(film: Film) -> Film fails { FilmError } {
+    let normalized = normalize_film(film)?
+    for shot in normalized.shots {
+        let _ = effective_duration_s(shot)?
+    }
+    validate_transition_overlaps(normalized)?
+    normalized
+}
+
+/// clamp_adjacent_transitions clamps any transition whose neighbor became shorter after reorder or removal.
+priv fn clamp_adjacent_transitions(shots: [FilmShot]) -> Vec<FilmShot> fails { FilmError } {
+    // Track the most recent enabled shot so disabled entries do not break adjacency.
+    let adjusted: Vec<FilmShot> = []
+    let prev_enabled: Option<FilmShot> = .None
+    for raw in shots {
+        let cur = raw.clone()
+        if cur.enabled && cur.transition_in != .Cut {
+            if prev_enabled is .Some(prev) {
+                let limit = max_transition_duration_s(prev, cur)?
+                if cur.transition_duration_s >= limit {
+                    let clamped = clamp_transition_duration_s(prev, cur, cur.transition_duration_s)?
+                    if clamped <= 0.0 {
+                        cur.transition_in = .Cut
+                        cur.transition_duration_s = 0.0
+                    } else {
+                        cur.transition_duration_s = clamped
+                    }
+                }
+            }
+        }
+        adjusted.push(cur.clone())
+        if cur.enabled { prev_enabled = .Some(cur) }
+    }
+    adjusted
+}
+
+/// add_shot inserts shot into film at index (or end), validating uniqueness and transition overlaps atomically.
+pub fn add_shot(mut film: Film, shot: FilmShot, index: Option<u64> = .None) -> FilmShot fails { FilmError } {
+    // Enforce cap, uniqueness, and field normalization before mutating film.
+    if film.shots.len() >= MAX_FILM_SHOTS { fail film_err("Film exceeds maximum shot count ($MAX_FILM_SHOTS).") }
+    let clean = normalize_shot(shot)?
+    if film.get_shot(clean.shot_id).is_some() { fail film_err("Duplicate shot_id: '${clean.shot_id}'") }
+
+    // Build candidate shot slice and validate overlaps atomically.
+    let candidate = film.shots.clone()
+    match index {
+        .Some(pos) => {
+            if pos >= candidate.len() { candidate.push(clean.clone()) } else { let _ = try candidate.insert(pos, clean.clone()) }
+        },
+        .None => candidate.push(clean.clone()),
+    }
+    let probe = film.clone()
+    probe.shots = candidate.clone()
+    validate_transition_overlaps(probe)?
+    film.shots = candidate
+    clean
+}
+
+/// remove_shot deletes shot_id from film and clamps neighboring transitions so film remains valid.
+pub fn remove_shot(mut film: Film, shot_id: str) -> bool fails { FilmError } {
+    // Return false when missing, otherwise drop the shot and clamp neighbor transitions.
+    let found = film.get_shot(shot_id).is_some()
+    if !found { return false }
+    let candidate: Vec<FilmShot> = []
+    for shot in film.shots {
+        if shot.shot_id != shot_id { candidate.push(shot.clone()) }
+    }
+    film.shots = clamp_adjacent_transitions(candidate)?
+    true
+}
+
+/// move_shot shifts shot_id by delta slots and clamps neighboring transitions so film remains valid.
+pub fn move_shot(mut film: Film, shot_id: str, delta: i64) -> bool fails { FilmError } {
+    // Locate the current index and confirm the shifted target stays in bounds.
+    let idx: i64 = -1
+    for i in 0..film.shots.len() {
+        if film.shots[i].shot_id == shot_id { idx = i.to_i64() }
+    }
+    if idx < 0 { return false }
+    let target = idx + delta
+    if target < 0 || target >= film.shots.len().to_i64() || target == idx { return false }
+
+    // Move the shot entry and clamp any shortened neighbor transitions.
+    let candidate = film.shots.clone()
+    let .Ok(moved) = try candidate.remove(idx.to_u64()) else { return false }
+    let _ = try candidate.insert(target.to_u64(), moved)
+    film.shots = clamp_adjacent_transitions(candidate)?
+    true
+}
+
+/// update_shot replaces shot_id atomically after normalizing and checking transition overlaps.
+pub fn update_shot(mut film: Film, shot_id: str, updated: FilmShot) -> FilmShot fails { FilmError } {
+    // Locate the existing shot slot to replace.
+    let idx: Option<u64> = .None
+    for i in 0..film.shots.len() {
+        if film.shots[i].shot_id == shot_id { idx = .Some(i) }
+    }
+    let .Some(slot) = idx else { fail film_err("Unknown shot_id: '$shot_id'") }
+
+    // Normalize and validate uniqueness of the replacement shot.
+    let clean = normalize_shot(updated)?
+    if clean.shot_id != shot_id && film.get_shot(clean.shot_id).is_some() {
+        fail film_err("Duplicate shot_id: '${clean.shot_id}'")
+    }
+
+    // Apply replacement on a cloned sequence and validate overlaps before committing.
+    let candidate = film.shots.clone()
+    candidate[slot] = clean.clone()
+    let probe = film.clone()
+    probe.shots = candidate.clone()
+    validate_transition_overlaps(probe)?
+    film.shots = candidate
+    clean
+}
+
+/// slugify_id normalizes a display name into a valid ASCII shot identifier.
+pub fn slugify_id(name: str, fallback: str = "shot") -> str {
+    // Keep only ASCII alphanumeric, dot, underscore, and hyphen characters.
+    let out: Vec<u8> = []
+    let prev_dash = true
+    for b in std.bytes.of_str(name) {
+        if is_alnum(b) || b == '.' || b == '_' || b == '-' {
+            out.push(b)
+            prev_dash = false
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-')
+            prev_dash = true
+        }
+        if out.len() >= 64 { break }
+    }
+
+    // Trim trailing hyphens and fall back when empty or invalid leading character.
+    while !out.is_empty() && out[out.len() - 1] == '-' { let _ = try out.pop() }
+    if out.is_empty() || !is_alnum(out[0]) { return fallback.clone() }
+    std.text.from_utf8_lossy(out)
+}
+
+/// json_str wraps text in a std.json.Value.Str.
+priv fn json_str(text: str) -> std.json.Value { std.json.Value.Str { value: text.clone() } }
+
+/// to_json_value serializes a FilmShot into a .dlyfilm v1 JSON object value.
+pub fn FilmShot.to_json_value(shot: FilmShot) -> std.json.Value {
+    // Encode required identity, path, mode, and optional asset reference fields.
+    let obj = std.json.object()
+    obj.push("shot_id", json_str(shot.shot_id))
+    obj.push("shot_path", json_str(shot.shot_path))
+    obj.push("label", json_str(shot.label))
+    obj.push("mode", json_str(shot.mode.name()))
+    obj.push("demo_path", if shot.demo_path.is_empty() { std.json.Value.Null } else { json_str(shot.demo_path) })
+    obj.push("stage_map", if shot.stage_map.is_empty() { std.json.Value.Null } else { json_str(shot.stage_map) })
+
+    // Encode timing, transition, gain, and enablement fields.
+    obj.push("duration_s", std.json.Value.from_f64(shot.duration_s))
+    obj.push("trim_in_s", std.json.Value.from_f64(shot.trim_in_s))
+    obj.push("trim_out_s", match shot.trim_out_s {
+        .Some(v) => std.json.Value.from_f64(v),
+        .None => std.json.Value.Null,
+    })
+    obj.push("transition_in", json_str(shot.transition_in.name()))
+    obj.push("transition_duration_s", std.json.Value.from_f64(shot.transition_duration_s))
+    obj.push("audio_gain", std.json.Value.from_f64(shot.audio_gain))
+    obj.push("enabled", std.json.Value.Bool { value: shot.enabled })
+    std.json.ObjectBuilder.finish(move obj)
+}
+
+/// read_opt_str extracts a string field or "" when missing or null.
+priv fn read_opt_str(obj: std.json.Value, key: str) -> str fails { FilmError } {
+    let .Some(val) = obj.get_view(key) else { return "" }
+    if val.is_null() { return "" }
+    val.as_str() ?? fail film_err("Field '$key' must be a string or null.")
+}
+
+/// read_f64 extracts a finite numeric field or fallback when missing.
+priv fn read_f64(obj: std.json.Value, key: str, fallback: f64) -> f64 fails { FilmError } {
+    let .Some(val) = obj.get_view(key) else { return fallback }
+    val.as_f64() ?? fail film_err("Field '$key' must be a finite number.")
+}
+
+/// shot_from_json_value parses and validates a FilmShot from a .dlyfilm v1 JSON object.
+pub fn shot_from_json_value(raw: std.json.Value) -> FilmShot fails { FilmError } {
+    // Reject non-object entries and parse identity, mode, and path fields.
+    if !raw.is_object() { fail film_err("Each film shot entry must be a JSON object.") }
+    let shot_id = read_opt_str(raw, "shot_id")?
+    let shot_path = read_opt_str(raw, "shot_path")?
+    let label = read_opt_str(raw, "label")?
+    let mode_raw = if raw.get_view("mode").is_some() { read_opt_str(raw, "mode")? } else { "replay" }
+    let .Some(mode) = parse_film_mode(mode_raw) else { fail film_err("Invalid shot mode: '$mode_raw'") }
+    let demo_path = read_opt_str(raw, "demo_path")?
+    let stage_map = read_opt_str(raw, "stage_map")?
+
+    // Parse timing, optional trim_out_s, transition, audio gain, and enabled flag.
+    let duration_s = read_f64(raw, "duration_s", 1.0)?
+    let trim_in_s = read_f64(raw, "trim_in_s", 0.0)?
+    let trim_out_s: Option<f64> = match raw.get_view("trim_out_s") {
+        .Some(v) => if v.is_null() { .None } else { .Some(v.as_f64() ?? fail film_err("Field 'trim_out_s' must be numeric.")) },
+        .None => .None,
+    }
+    let trans_raw = if raw.get_view("transition_in").is_some() { read_opt_str(raw, "transition_in")? } else { "cut" }
+    let .Some(transition_in) = parse_transition_kind(trans_raw) else { fail film_err("Invalid transition_in: '$trans_raw'") }
+    let transition_duration_s = read_f64(raw, "transition_duration_s", 0.0)?
+    let audio_gain = read_f64(raw, "audio_gain", 1.0)?
+    let enabled = match raw.get_view("enabled") {
+        .Some(v) => v.as_bool() ?? fail film_err("Field 'enabled' must be a boolean."),
+        .None => true,
+    }
+
+    // Return the fully validated and normalized shot record.
+    normalize_shot(FilmShot {
+        shot_id,
+        shot_path,
+        label,
+        mode,
+        demo_path,
+        stage_map,
+        duration_s,
+        trim_in_s,
+        trim_out_s,
+        transition_in,
+        transition_duration_s,
+        audio_gain,
+        enabled,
+    })?
+}
+
+/// to_json serializes film into its canonical .dlyfilm v1 JSON string.
+pub fn Film.to_json(film: Film) -> str {
+    // Encode each shot entry and populate the film header fields.
+    let shots_buf: buf<std.json.Value> = std.buf.new()
+    for shot in film.shots { shots_buf.push(shot.to_json_value()) }
+    let root = std.json.object()
+    root.push("format", json_str(FILM_FORMAT))
+    root.push("version", std.json.Value.from_i64(FILM_VERSION))
+    root.push("name", json_str(film.name))
+
+    // Attach encoding settings, output path, and serialized shots array.
+    root.push("fps", std.json.Value.from_i64(film.fps))
+    root.push("resolution", json_str(film.resolution))
+    root.push("codec", json_str(film.codec))
+    root.push("output_path", json_str(film.output_path))
+    root.push("shots", std.json.Value.List { items: move shots_buf })
+    std.json.Value.encode(std.json.ObjectBuilder.finish(move root))
+}
+
+/// film_from_json parses and validates a .dlyfilm v1 JSON document string.
+pub fn film_from_json(raw: str) -> Film fails { FilmError } {
+    // Reject oversized payloads and parse the JSON document tree.
+    if raw.len() > MAX_FILM_BYTES { fail film_err("Film document exceeds MAX_FILM_BYTES.") }
+    let doc = try { std.json.Value.parse(raw)? } catch { _ => fail film_err("Invalid film JSON document.") }
+    if !doc.is_object() { fail film_err("Film document must be a JSON object.") }
+
+    // Validate required format and version header fields.
+    let fmt = read_opt_str(doc, "format")?
+    if fmt != FILM_FORMAT { fail film_err("Invalid film format: '$fmt'") }
+    let version = match doc.get_view("version") {
+        .Some(v) => v.as_i64() ?? fail film_err("Field 'version' must be an integer."),
+        .None => -1,
+    }
+    if version != FILM_VERSION { fail film_err("Unsupported film version: $version") }
+
+    // Parse film metadata fields and shots array.
+    let name = if doc.get_view("name").is_some() { read_opt_str(doc, "name")? } else { "Untitled Film" }
+    let fps = match doc.get_view("fps") {
+        .Some(v) => v.as_i64() ?? fail film_err("Field 'fps' must be an integer."),
+        .None => 60,
+    }
+    let resolution = read_opt_str(doc, "resolution")?
+    let codec = if doc.get_view("codec").is_some() { read_opt_str(doc, "codec")? } else { "auto" }
+    let output_path = read_opt_str(doc, "output_path")?
+    let shots: Vec<FilmShot> = []
+    if doc.get_view("shots") is .Some(shots_val) {
+        let .List { items } = shots_val else { fail film_err("Film 'shots' must be a list.") }
+        let item_list = Vec { items: items.clone() }
+        for item in item_list { shots.push(shot_from_json_value(item)?) }
+    }
+
+    // Validate uniqueness, paths, durations, and transition overlaps.
+    validate_film(Film { name, fps, resolution, codec, output_path, shots, format: FILM_FORMAT, version: FILM_VERSION })?
+}

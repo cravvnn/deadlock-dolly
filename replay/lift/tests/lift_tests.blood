@@ -111,7 +111,7 @@ test "load_lift_file validates version and evaluates oracle report" {
     assert report.ok && report.hero_count == 2 && report.passing_heroes.len() == 1
     assert report.passing_heroes[0].handle == 7 && report.max_bone_motion_u == 18.5
 
-    host.files.insert("/bad.dlylift", r#"{"version":2}"#)
+    host.files.insert("/bad.dlylift", r#"{"version":3}"#)
     assert (try load_lift_file(mut host, "/bad.dlylift")).is_err()
 }
 

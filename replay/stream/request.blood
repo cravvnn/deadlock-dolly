@@ -39,6 +39,17 @@ pub enum Command {
     SetFxFilter(dolly_replay.particles.Filter),
     /// ListFx asks for the particle systems around a tick, or around the client's tick.
     ListFx(Option<u32>),
+    /// LiftFxSpan queries stock particles and bullet tracers inside [start_tick, end_tick].
+    LiftFxSpan {
+        /// start_tick is the optional inclusive start tick (defaults to handed tick).
+        start_tick: Option<u32> = .None,
+        /// end_tick is the optional inclusive end tick (defaults to start_tick + 192).
+        end_tick: Option<u32> = .None,
+        /// max_particles caps returned particles (0 uses default 145).
+        max_particles: u32 = 0,
+        /// max_tracers caps returned tracers (0 uses default 450).
+        max_tracers: u32 = 0,
+    },
     /// SetExport says whether the session only advances by steps.
     SetExport(bool),
 }
@@ -54,4 +65,4 @@ pub struct Request {
 }
 
 /// is_ordered says whether the session ignores the request when it arrives late.
-priv fn is_ordered(r: Request) -> bool { !(r.command is .Status | .Close | .ListFx(_)) }
+priv fn is_ordered(r: Request) -> bool { !(r.command is .Status | .Close | .ListFx(_) | .LiftFxSpan { .. }) }

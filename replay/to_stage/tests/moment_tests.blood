@@ -82,3 +82,19 @@ test "the limits themselves are fine" {
     assert verdict(full().replace("a.dem", "é".repeat(512))) == "fine" && verdict(full().replace("street_test", "m".repeat(128))) == "fine"
     assert verdict(full().replace("'uid':1", "'uid':4294967295")) == "fine" && verdict(full().replace(":3.5", ":0")) == "fine"
 }
+
+test "replay_to_stage v2 preserves ragdoll tilt, labels ragdolls, and round-trips lift_summary" {
+    assert entity_display_name(EntityQuery { kind: "ragdoll", model_path: "models/heroes_wip/bebop/bebop.vmdl_c" }).contains("Ragdoll")
+    assert entity_display_name(EntityQuery { kind: "ragdoll" }) == "Ragdoll"
+    let hero = HeroSnapshot { slot: 0, hero_name: "Bebop", angles: [35.0, 90.0, 20.0], preserve_pitch_roll: true }
+    let hero_rt = HeroSnapshot.from_json(hero.to_json())?
+    assert hero_rt.preserve_pitch_roll
+    let moment = ReplayMoment {
+        source_demo: "match.dem",
+        source_tick: 120,
+        stage_map: MIDTOWN_MAP,
+        lift_summary: .Some(LiftSummary { heroes: 3, ragdolls: 1, scene_entities: 5, fx_cues: 12, tracer_cues: 40 }),
+    }
+    let .Some(rt) = ReplayMoment.from_json(moment.to_json())? else { assert false; return }
+    assert rt.lift_summary == .Some(LiftSummary { heroes: 3, ragdolls: 1, scene_entities: 5, fx_cues: 12, tracer_cues: 40 })
+}

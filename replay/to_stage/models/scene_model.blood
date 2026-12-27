@@ -96,8 +96,17 @@ pub fn entity_display_name(query: EntityQuery) -> str {
     let path = plain_lower(query.model_path)
     for (word, name) in MODEL_WORDS { if path.contains(word) { return name.clone() } }
 
-    // Use the kind.
+    // Use the kind, labelling lifted ragdolls with their hero name when known.
     let kind = std.text.lower(trim_space(query.kind))
+    if kind == "ragdoll" {
+        if !query.model_path.is_empty() {
+            let hero_label = hero_display_name(HeroQuery { model_path: query.model_path.clone() })
+            if !hero_label.is_empty() && hero_label != "Hero" {
+                return first_characters("$hero_label (Ragdoll)", NAME_MAX)
+            }
+        }
+        return "Ragdoll"
+    }
     for (known, name, _) in SCENE_KINDS { if known == kind { return name.clone() } }
 
     // Turn the file or the class into words.

@@ -123,7 +123,8 @@ pub fn build_stage<R: StageRules>(rules: R, snapshot: MomentSnapshot, options: S
         let (uid, name) = (next_uid(actors), unique_name(hero_display_name(query), mut used))
         let pose = hero_pose(rules, hero, options)?
         actors.push(StageActor {
-            uid, name: name.clone(), model: model.clone(), position: hero.position, angles: upright(hero.angles, options.keep_tilt), is_player: true, pose,
+            uid, name: name.clone(), model: model.clone(), position: hero.position,
+            angles: upright(hero.angles, options.keep_tilt || hero.preserve_pitch_roll), is_player: true, pose,
         })
         heroes.push(HeroRecord { uid, slot: hero.slot, hero_id: hero.hero_id.clone(), hero_name: name, model_path: model, team: hero.team })
     }
@@ -143,7 +144,7 @@ pub fn build_stage<R: StageRules>(rules: R, snapshot: MomentSnapshot, options: S
             name: name.clone(),
             model: model.clone(),
             position: entity.position,
-            angles: upright(entity.angles, options.keep_tilt || !is_character(model)),
+            angles: upright(entity.angles, options.keep_tilt || !is_character(model) || std.text.lower(entity.kind) == "ragdoll"),
             scale: clamped_scale(entity.scale),
             pose: if has_pose { rules.read_pose(entity.pose, true)? } else { .Null },
         })

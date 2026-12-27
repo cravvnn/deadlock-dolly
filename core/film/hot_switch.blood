@@ -1,0 +1,297 @@
+namespace dolly_core.film
+
+/// SwitchPc names the phase of the 4-way FilmHotSwitch state machine.
+@derive(Copy, Eq)
+pub enum SwitchPc {
+    /// Ready means the active session is settled and unlocked.
+    Ready,
+    /// Released means the armed bridge command was released and op_lock is held.
+    Released,
+    /// TornDown means active Fast Replay stream or Stage sandbox wire state was cleared.
+    TornDown,
+    /// JournalsClean means both replay and Stage journals were flushed.
+    JournalsClean,
+    /// WorldStopped means the previous demo or map was stopped with sv_cheats updated.
+    WorldStopped,
+    /// WorldLoaded means the target demo or Stage map is loaded.
+    WorldLoaded,
+    /// Configured means native editor_stage_bit matches target_mode.
+    Configured,
+    /// Faulted means a transition was cancelled or timed out in a clean stopped state.
+    Faulted,
+}
+
+/// JournalState tracks whether replay or Stage journals still hold live entries.
+@derive(Copy, Eq)
+pub enum JournalState {
+    /// Clean means no stale entries remain in the journal.
+    Clean,
+    /// Dirty means active session state is recorded in the journal.
+    Dirty,
+}
+
+/// CmdMode names the active bridge command mode.
+@derive(Copy, Eq)
+pub enum CmdMode {
+    /// PlayReplay arms camera playback inside a replay session.
+    PlayReplay,
+    /// StageArmed arms camera playback inside a Stage session.
+    StageArmed,
+    /// Release drops the active camera lease so world switches cannot fault the view.
+    Release,
+}
+
+/// ViewState names the native on_view lifecycle state.
+@derive(Copy, Eq)
+pub enum ViewState {
+    /// Armed means the view lease is active.
+    Armed,
+    /// Stopped means the view lease is released cleanly.
+    Stopped,
+    /// Fault means stop_world ran while a command lease was still armed.
+    Fault,
+}
+
+/// HotSwitchState holds the bounded state mirroring dolly/FilmHotSwitch.tla.
+@derive(Copy, Eq)
+pub struct HotSwitchState {
+    /// cur_mode is the currently loaded session mode.
+    pub cur_mode: FilmMode,
+    /// cur_asset is the currently loaded demo or map id.
+    pub cur_asset: u32,
+    /// target_mode is the requested session mode during a switch.
+    pub target_mode: FilmMode,
+    /// target_asset is the requested demo or map id during a switch.
+    pub target_asset: u32,
+    /// switch_pc is the active transition step.
+    pub switch_pc: SwitchPc,
+    /// fast_on tracks whether Fast Replay streaming is attached.
+    pub fast_on: bool,
+    /// replay_journals tracks whether replay journals hold live state.
+    pub replay_journals: JournalState,
+    /// stage_journals tracks whether Stage journals hold live state.
+    pub stage_journals: JournalState,
+    /// stage_sandbox_dirty tracks whether Stage sandbox wire state is active.
+    pub stage_sandbox_dirty: bool,
+    /// sv_cheats tracks the simulated sv_cheats cvar (0 or 1).
+    pub sv_cheats: u32,
+    /// cmd_mode is the active native bridge command mode.
+    pub cmd_mode: CmdMode,
+    /// editor_stage_bit mirrors the native editor stage session bit.
+    pub editor_stage_bit: bool,
+    /// demo_playing tracks whether a demo is actively playing.
+    pub demo_playing: bool,
+    /// view_state tracks the native view lease state.
+    pub view_state: ViewState,
+    /// editor_ready reports whether the native editor admits the current mode.
+    pub editor_ready: bool,
+    /// stage_hero_hidden tracks whether the Stage hero hide handle is held.
+    pub stage_hero_hidden: bool,
+    /// op_lock tracks whether an in-place transition holds the controller op lock.
+    pub op_lock: bool,
+}
+
+/// init_hot_switch constructs the initial ready state for mode and asset.
+pub fn init_hot_switch(mode: FilmMode, asset: u32) -> HotSwitchState {
+    let is_stage = mode == .Stage
+    HotSwitchState {
+        cur_mode: mode,
+        cur_asset: asset,
+        target_mode: mode,
+        target_asset: asset,
+        switch_pc: .Ready,
+        fast_on: !is_stage,
+        replay_journals: if is_stage { .Clean } else { .Dirty },
+        stage_journals: if is_stage { .Dirty } else { .Clean },
+        stage_sandbox_dirty: is_stage,
+        sv_cheats: if is_stage { 1 } else { 0 },
+        cmd_mode: if is_stage { .StageArmed } else { .PlayReplay },
+        editor_stage_bit: is_stage,
+        demo_playing: !is_stage,
+        view_state: .Armed,
+        editor_ready: true,
+        stage_hero_hidden: is_stage,
+        op_lock: false,
+    }
+}
+
+/// fast_same_asset_switch releases the camera lease without tearing down an identical session.
+pub fn fast_same_asset_switch(mut st: HotSwitchState) -> bool {
+    // Require a settled unlocked session before releasing the camera lease in place.
+    if st.switch_pc != .Ready || st.op_lock { return false }
+    st.cmd_mode = .Release
+    st.view_state = .Stopped
+    st.stage_hero_hidden = false
+    st.editor_ready = true
+    true
+}
+
+/// begin_switch starts a cross-asset or cross-mode switch, acquiring op_lock and releasing the bridge.
+pub fn begin_switch(mut st: HotSwitchState, target_mode: FilmMode, target_asset: u32) -> bool {
+    // Reject no-op or overlapping switch requests.
+    let can_start = st.switch_pc == .Ready || st.switch_pc == .Faulted
+    if !can_start || st.op_lock { return false }
+    if target_mode == st.cur_mode && target_asset == st.cur_asset { return false }
+
+    // Lock the transition and release the active camera lease immediately.
+    st.target_mode = target_mode
+    st.target_asset = target_asset
+    st.op_lock = true
+    st.cmd_mode = .Release
+    st.view_state = .Stopped
+    st.stage_hero_hidden = false
+    st.switch_pc = .Released
+    true
+}
+
+/// teardown_active clears Fast Replay streaming and Stage sandbox wire state.
+pub fn teardown_active(mut st: HotSwitchState) -> bool {
+    // Clear Fast Replay stream and Stage sandbox flags after lease release.
+    if st.switch_pc != .Released { return false }
+    st.fast_on = false
+    st.stage_sandbox_dirty = false
+    st.switch_pc = .TornDown
+    true
+}
+
+/// clean_journals flushes replay and Stage journals before stopping the world.
+pub fn clean_journals(mut st: HotSwitchState) -> bool {
+    // Flush both replay and Stage journals before stopping the world.
+    if st.switch_pc != .TornDown { return false }
+    st.replay_journals = .Clean
+    st.stage_journals = .Clean
+    st.switch_pc = .JournalsClean
+    true
+}
+
+/// stop_world stops demo playback and asserts sv_cheats when targeting Stage.
+pub fn stop_world(mut st: HotSwitchState) -> bool {
+    // Stop demo playback and assert sv_cheats when switching into Stage.
+    if st.switch_pc != .JournalsClean { return false }
+    st.demo_playing = false
+    if st.target_mode == .Stage { st.sv_cheats = 1 }
+    if st.cmd_mode != .Release { st.view_state = .Fault }
+    st.switch_pc = .WorldStopped
+    true
+}
+
+/// load_target_world switches cur_mode/cur_asset and initializes target session state.
+pub fn load_target_world(mut st: HotSwitchState) -> bool {
+    // Switch active mode and asset identifiers after world teardown.
+    if st.switch_pc != .WorldStopped { return false }
+    let to_stage = st.target_mode == .Stage
+    st.cur_mode = st.target_mode
+    st.cur_asset = st.target_asset
+
+    // Initialize journal, stream, and sandbox flags for the target session.
+    st.demo_playing = !to_stage
+    st.fast_on = !to_stage
+    st.replay_journals = if to_stage { .Clean } else { .Dirty }
+    st.stage_journals = if to_stage { .Dirty } else { .Clean }
+    st.stage_sandbox_dirty = to_stage
+    st.switch_pc = .WorldLoaded
+    true
+}
+
+/// configure_editor updates native editor_stage_bit to match target_mode.
+pub fn configure_editor(mut st: HotSwitchState) -> bool {
+    if st.switch_pc != .WorldLoaded { return false }
+    st.editor_stage_bit = st.target_mode == .Stage
+    st.switch_pc = .Configured
+    true
+}
+
+/// cancel_or_fault_switch unwinds an in-flight switch safely to a clean Faulted state.
+pub fn cancel_or_fault_switch(mut st: HotSwitchState) -> bool {
+    // Allow unwinding only while a switch is actively in flight.
+    let active = match st.switch_pc {
+        .Released | .TornDown | .JournalsClean | .WorldStopped | .WorldLoaded => true,
+        _ => false,
+    }
+    if !active { return false }
+
+    // Drop the camera lease, unlock the controller, and mark Faulted.
+    st.cmd_mode = .Release
+    st.view_state = .Stopped
+    st.stage_hero_hidden = false
+    st.editor_ready = false
+    st.op_lock = false
+    st.switch_pc = .Faulted
+    true
+}
+
+/// on_view evaluates native view readiness and completes a configured switch when admitted.
+pub fn on_view(mut st: HotSwitchState) {
+    // Compute admission and lease visibility matching bridge_win.cpp on_view.
+    let active_cmd = st.cmd_mode != .Release
+    let stage_session = if active_cmd { st.cmd_mode == .StageArmed } else { st.editor_stage_bit }
+    let admitted = if stage_session { !st.demo_playing } else { st.demo_playing }
+    let faulted = st.view_state == .Fault
+    let lease_active = st.view_state == .Armed && active_cmd
+    st.editor_ready = admitted && !faulted
+    st.stage_hero_hidden = stage_session && admitted && !faulted && lease_active
+    if st.switch_pc == .Configured && admitted && !faulted {
+        st.switch_pc = .Ready
+        st.op_lock = false
+    }
+}
+
+/// arm_active_camera arms the camera lease once the session is ready and admitted.
+pub fn arm_active_camera(mut st: HotSwitchState) -> bool {
+    // Arm the mode-appropriate camera command once admitted and ready.
+    if st.switch_pc != .Ready || st.op_lock || !st.editor_ready { return false }
+    st.cmd_mode = if st.cur_mode == .Stage { .StageArmed } else { .PlayReplay }
+    st.view_state = .Armed
+    st.stage_hero_hidden = st.cur_mode == .Stage
+    true
+}
+
+/// release_active_camera drops the active camera lease cleanly without unloading the session.
+pub fn release_active_camera(mut st: HotSwitchState) -> bool {
+    // Drop the active camera lease while leaving the underlying session loaded.
+    if st.switch_pc != .Ready || st.op_lock || st.cmd_mode == .Release { return false }
+    st.cmd_mode = .Release
+    st.view_state = .Stopped
+    st.stage_hero_hidden = false
+    true
+}
+
+/// run_full_switch executes begin_switch through on_view for one transition.
+pub fn run_full_switch(mut st: HotSwitchState, target_mode: FilmMode, target_asset: u32) -> bool {
+    // Reuse identical sessions in place without unloading the world.
+    if target_mode == st.cur_mode && target_asset == st.cur_asset {
+        return fast_same_asset_switch(mut st)
+    }
+
+    // Drive every transition step from lease release through native on_view.
+    if !begin_switch(mut st, target_mode, target_asset) { return false }
+    let _ = teardown_active(mut st)
+    let _ = clean_journals(mut st)
+    let _ = stop_world(mut st)
+    let _ = load_target_world(mut st)
+    let _ = configure_editor(mut st)
+    on_view(mut st)
+    st.switch_pc == .Ready
+}
+
+/// check_invariants verifies all safety invariants from dolly/FilmHotSwitch.tla.
+pub fn HotSwitchState.check_invariants(st: HotSwitchState) -> bool {
+    // Verify no faulted view state and no orphan Stage hero hide handle.
+    if st.view_state == .Fault { return false }
+    if (st.view_state != .Armed || st.cmd_mode != .StageArmed) && st.stage_hero_hidden { return false }
+
+    // Verify ready state consistency across journals, sv_cheats, mode bits, and lock.
+    if st.switch_pc == .Ready {
+        if st.cur_mode == .Stage && (st.replay_journals != .Clean || st.sv_cheats != 1) { return false }
+        if st.cur_mode == .Replay && (st.stage_journals != .Clean || st.stage_sandbox_dirty) { return false }
+        if st.editor_stage_bit != (st.cur_mode == .Stage) { return false }
+        if st.demo_playing != (st.cur_mode == .Replay) { return false }
+        if st.op_lock { return false }
+    }
+
+    // Verify faulted state leaves everything released and unlocked.
+    if st.switch_pc == .Faulted {
+        if st.cmd_mode != .Release || st.view_state != .Stopped || st.stage_hero_hidden || st.op_lock { return false }
+    }
+    true
+}

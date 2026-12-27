@@ -1,0 +1,102 @@
+namespace dolly_replay.particles
+
+/// encode_vec3 encodes a CMsgVector with fields 1=x, 2=y, 3=z.
+priv fn encode_vec3(x: f32, y: f32, z: f32) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    dolly_replay.wire.push_f32_field(mut out, 1, x)
+    dolly_replay.wire.push_f32_field(mut out, 2, y)
+    dolly_replay.wire.push_f32_field(mut out, 3, z)
+    std.bytes.Bytes.into_vec(out)
+}
+
+/// encode_create_attach builds a CREATE CUserMsg_ParticleManager message.
+priv fn encode_create_attach(idx: u32, system: u64, ent: u32, attach_type: i32, cfg: str) -> Vec<u8> {
+    let cp = std.bytes.Bytes.new()
+    dolly_replay.wire.push_fixed64_field(mut cp, 1, system)
+    dolly_replay.wire.push_varint_field(mut cp, 2, dolly_replay.wire.i32_varint(attach_type))
+    dolly_replay.wire.push_varint_field(mut cp, 3, ent.to_u64())
+    if !cfg.is_empty() { dolly_replay.wire.push_bytes_field(mut cp, 7, std.bytes.of_str(cfg)) }
+    let msg = std.bytes.Bytes.new()
+    dolly_replay.wire.push_varint_field(mut msg, 1, dolly_replay.wire.i32_varint(CREATE))
+    dolly_replay.wire.push_varint_field(mut msg, 2, idx.to_u64())
+    dolly_replay.wire.push_bytes_field(mut msg, 4, std.bytes.Bytes.into_vec(cp))
+    std.bytes.Bytes.into_vec(msg)
+}
+
+/// encode_update_transform builds an UPDATE_TRANSFORM message with CP position.
+priv fn encode_update_transform(idx: u32, cp_idx: i32, x: f32, y: f32, z: f32) -> Vec<u8> {
+    let sub = std.bytes.Bytes.new()
+    dolly_replay.wire.push_varint_field(mut sub, 1, dolly_replay.wire.i32_varint(cp_idx))
+    dolly_replay.wire.push_bytes_field(mut sub, 2, encode_vec3(x, y, z))
+    let msg = std.bytes.Bytes.new()
+    dolly_replay.wire.push_varint_field(mut msg, 1, dolly_replay.wire.i32_varint(EVENT_UPDATE_TRANSFORM))
+    dolly_replay.wire.push_varint_field(mut msg, 2, idx.to_u64())
+    dolly_replay.wire.push_bytes_field(mut msg, 30, std.bytes.Bytes.into_vec(sub))
+    std.bytes.Bytes.into_vec(msg)
+}
+
+/// encode_fire_bullets builds a CMsgFireBullets payload with origin, angles, shooter, tracer, range, muzzle.
+priv fn encode_fire_bullets(
+    origin: [f32; 3], angles: [f32; 3], shooter: i32, tracer_hash: u64, max_range: f32, muzzle: i32,
+) -> Vec<u8> {
+    let msg = std.bytes.Bytes.new()
+    dolly_replay.wire.push_bytes_field(mut msg, 1, encode_vec3(origin[0], origin[1], origin[2]))
+    dolly_replay.wire.push_bytes_field(mut msg, 2, encode_vec3(angles[0], angles[1], angles[2]))
+    dolly_replay.wire.push_varint_field(mut msg, 5, dolly_replay.wire.i32_varint(shooter))
+    if tracer_hash != 0 {
+        let tr = std.bytes.Bytes.new()
+        dolly_replay.wire.push_varint_field(mut tr, 1, tracer_hash)
+        dolly_replay.wire.push_bytes_field(mut msg, 12, std.bytes.Bytes.into_vec(tr))
+    }
+    dolly_replay.wire.push_f32_field(mut msg, 18, max_range)
+    dolly_replay.wire.push_varint_field(mut msg, 24, dolly_replay.wire.i32_varint(muzzle))
+    std.bytes.Bytes.into_vec(msg)
+}
+
+test "lift_span filters excluded paths, respects filter, ranks abilities first, and extracts CP samples" {
+    let beam_path = "particles/abilities/bebop/bebop_beam.vpcf"
+    let ui_path = "particles/ui/hud_warning.vpcf"
+    let hidden_path = "particles/abilities/dynamo/dynamo_singularity.vpcf"
+    let sky_path = "particles/skybox/clouds_ambient.vpcf"
+    let beam_hash = resource_id(beam_path)
+    let ui_hash = resource_id(ui_path)
+    let hidden_hash = resource_id(hidden_path)
+    let sky_hash = resource_id(sky_path)
+    let names = Names.read("$beam_path\n$ui_path\n$hidden_path\n$sky_path\n")?
+
+    let b = Builder.new()
+    b.add(80, encode_create_attach(1, beam_hash, 42, 4, "muzzle_fx"), false)?
+    b.add(90, encode_update_transform(1, 1, 100.0, 200.0, 50.0), false)?
+    b.add(110, encode_update_transform(1, 1, 150.0, 220.0, 60.0), false)?
+    b.add(150, encode_create_attach(2, ui_hash, 42, 0, ""), false)?
+    b.add(105, encode_create_attach(3, sky_hash, NO_ENTITY, 0, ""), false)?
+    b.add(105, encode_create_attach(4, hidden_hash, 42, 0, ""), false)?
+    let ix = b.build()
+
+    let filter = Filter.hiding([hidden_hash])
+    let res = ix.lift_span(100, 140, names, filter, [], 64.0)
+    assert res.particles.len() == 1
+    assert res.particles[0].path == beam_path
+    assert res.particles[0].attachment_name == "muzzle_fx"
+    assert res.particles[0].cp_samples.len() == 2
+    assert res.particles[0].cp_samples[0].tick == 100
+    assert res.particles[0].cp_samples[1].tick == 110
+}
+
+test "decode_fire_bullets and lift_span extract and stride-sample tracers" {
+    let tracer_path = "particles/weapon_fx/bebop/bebop_tracer.vpcf"
+    let tracer_hash = resource_id(tracer_path)
+    let names = Names.read("$tracer_path\n")?
+    let payload = encode_fire_bullets([10.0, 20.0, 30.0], [5.0, 90.0, 0.0], 77, tracer_hash, 4096.0, 1)
+    let ev = decode_fire_bullets(120, payload)?
+    assert ev.tick == 120 && ev.shooter_entity == 77 && ev.tracer_hash == tracer_hash
+    assert ev.max_range == 4096.0 && ev.muzzle_number == 1
+
+    let bullets: Vec<BulletEvent> = []
+    for t in 100u32..120u32 { bullets.push(BulletEvent { tick: t, origin: [t.to_f32(), 0.0, 0.0], angles: [0.0, 0.0, 0.0], shooter_entity: 77, tracer_hash }) }
+    let ix = Index.new([], 0)
+    let res = ix.lift_span(100, 119, names, Filter {}, bullets, 64.0, 145, 5)
+    assert res.tracers.len() == 5
+    assert res.tracers[0].tick == 100 && res.tracers[4].tick == 119
+    assert res.tracers[0].tracer_path == tracer_path
+}

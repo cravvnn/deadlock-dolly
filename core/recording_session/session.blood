@@ -9,6 +9,44 @@ pub const EXIT_RUNTIME_ERROR: i64 = 4
 /// EXIT_CANCELLED reports that the user cancelled queue execution.
 pub const EXIT_CANCELLED: i64 = 130
 
+/// FilmSessionHost abstracts 4-way hot switching and film stitching callbacks for film queue items.
+pub trait FilmSessionHost {
+    /// film_switch_session switches the live game session to Replay or Stage before a film_shot take.
+    fn film_switch_session(mut host: Self, target_mode: str, demo_path: str, stage_map: str) fails { RecordingError }
+    /// film_stitch_output stitches rendered shot clips into spec.output_path and returns the outcome.
+    fn film_stitch_output(mut host: Self, spec: dolly_core.render_queue.QueueItemSpec) -> RecordingOutcome fails { RecordingError }
+}
+
+/// resolve_film_shot_stage_map returns the Stage map name for a film_shot spec, defaulting Stage shots to dl_midtown.
+pub fn resolve_film_shot_stage_map(mode: str, requested_map: str) -> str {
+    let cleaned = std.text.trim(requested_map)
+    if !cleaned.is_empty() { return cleaned.clone() }
+    if std.text.lower(std.text.trim(mode)) == "stage" { return "dl_midtown" }
+    ""
+}
+
+/// execute_film_item dispatches film_stitch items to the stitcher and hot-switches film_shot items before recording.
+pub fn execute_film_item<H: RecordingHost, F: FilmSessionHost>(
+    mut host: H,
+    mut film_host: F,
+    spec: dolly_core.render_queue.QueueItemSpec,
+    completed_passes: [str],
+    requested_stage_map: str = "",
+) -> RecordingOutcome fails { RecordingError } {
+    // Delegate film_stitch items directly to the stitcher without loading a shot project.
+    if spec.kind == "film_stitch" {
+        return film_host.film_stitch_output(spec)?
+    }
+
+    // Hot-switch the live game session across Replay/Stage before recording a film_shot item.
+    if spec.kind == "film_shot" {
+        let stage_map = resolve_film_shot_stage_map(spec.mode, requested_stage_map)
+        film_host.film_switch_session(spec.mode.clone(), spec.demo_path.clone(), stage_map)?
+    }
+
+    execute_recording_item(mut host, spec, completed_passes)?
+}
+
 /// execute_recording_item runs one validated queue item with resume-skip, resolution guard, and recovery.
 pub fn execute_recording_item<H: RecordingHost>(
     mut host: H,

@@ -1,0 +1,399 @@
+namespace dolly_core.film
+
+/// ClipMediaInfo holds probed container, stream, and timing metadata for one rendered clip.
+@derive(Eq)
+pub struct ClipMediaInfo {
+    /// path is the clip file path.
+    pub path: str,
+    /// has_video is true when a video stream is present.
+    pub has_video: bool = false,
+    /// has_audio is true when an audio stream is present.
+    pub has_audio: bool = false,
+    /// video_codec is the codec name (e.g. "h264", "hevc").
+    pub video_codec: str = "",
+    /// audio_codec is the audio codec name (e.g. "aac").
+    pub audio_codec: str = "",
+    /// width is the video width in pixels.
+    pub width: i64 = 0,
+    /// height is the video height in pixels.
+    pub height: i64 = 0,
+    /// fps is the video frame rate.
+    pub fps: f64 = 0.0,
+    /// duration_s is the probed duration in seconds.
+    pub duration_s: f64 = 0.0,
+}
+
+/// StitchClip describes one input clip and its transition into the stitched film.
+@derive(Eq)
+pub struct StitchClip {
+    /// shot_id identifies the source film shot.
+    pub shot_id: str,
+    /// label is the human-readable shot label.
+    pub label: str,
+    /// path is the rendered clip file path.
+    pub path: str,
+    /// transition_in names the transition entering this clip.
+    pub transition_in: TransitionKind = .Cut,
+    /// transition_duration_s is the transition overlap duration in seconds.
+    pub transition_duration_s: f64 = 0.0,
+    /// audio_gain scales clip audio inside [MIN_AUDIO_GAIN, MAX_AUDIO_GAIN].
+    pub audio_gain: f64 = 1.0,
+    /// duration_s is the planned clip duration fallback when probe duration is zero.
+    pub duration_s: f64 = 1.0,
+}
+
+/// XfadeGraph holds the generated FFmpeg filter_complex graph and summary metadata.
+@derive(Eq)
+pub struct XfadeGraph {
+    /// filter_complex is the complete FFmpeg filtergraph string.
+    pub filter_complex: str,
+    /// include_audio is true when any input clip contains an audio stream.
+    pub include_audio: bool,
+    /// estimated_duration_s is the expected stitched timeline duration in seconds.
+    pub estimated_duration_s: f64,
+}
+
+/// xfade_transition_name maps a non-cut TransitionKind to its FFmpeg xfade transition name.
+pub fn xfade_transition_name(kind: TransitionKind) -> Option<str> {
+    match kind {
+        .Cut => .None,
+        .Dissolve => .Some("dissolve"),
+        .Fade => .Some("fade"),
+        .WipeLeft => .Some("wipeleft"),
+        .WipeRight => .Some("wiperight"),
+    }
+}
+
+/// safe_stem produces an ASCII-safe filename stem matching film_export path conventions.
+pub fn safe_stem(raw: str, fallback: str = "shot") -> str {
+    // Keep ASCII word chars, dots, and collapse other runs into single hyphens.
+    let out: Vec<u8> = []
+    let prev_dash = true
+    for b in std.bytes.of_str(raw) {
+        let ok = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '.'
+        if ok {
+            out.push(b)
+            prev_dash = false
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-')
+            prev_dash = true
+        }
+        if out.len() >= 64 { break }
+    }
+    while !out.is_empty() && (out[out.len() - 1] == '-' || out[out.len() - 1] == '.') { let _ = try out.pop() }
+    if out.is_empty() { return fallback.clone() }
+    std.text.from_utf8_lossy(out)
+}
+
+/// parse_resolution_tuple parses "WxH" into positive (width, height), or None when unset or invalid.
+pub fn parse_resolution_tuple(resolution: str) -> Option<(i64, i64)> {
+    // Normalize and split the optional WxH specification.
+    let cleaned = std.text.lower(std.text.trim(resolution))
+    if cleaned.is_empty() { return .None }
+    let parts = std.text.split(cleaned, "x")
+    if parts.len() != 2 { return .None }
+
+    // Parse positive width and height integers.
+    let w_opt: Option<i64> = try std.num.parse_i64(parts[0])
+    let h_opt: Option<i64> = try std.num.parse_i64(parts[1])
+    let .Some(w) = w_opt else { return .None }
+    let .Some(h) = h_opt else { return .None }
+    if w > 0 && h > 0 { .Some((w, h)) } else { .None }
+}
+
+/// can_stream_copy reports whether clips can be concatenated losslessly without re-encoding.
+pub fn can_stream_copy(
+    clips: [StitchClip], probes: [ClipMediaInfo], target_fps: Option<i64> = .None, resolution: str = "",
+) -> bool {
+    // Reject empty or mismatched inputs, non-cut transitions, and non-unit audio gain.
+    if clips.is_empty() || clips.len() != probes.len() { return false }
+    for idx in 0..clips.len() {
+        if idx > 0 && clips[idx].transition_in != .Cut { return false }
+        if (clips[idx].audio_gain - 1.0).abs() > 1e-3 { return false }
+    }
+
+    // Validate the reference stream against requested resolution and frame rate.
+    let first = probes[0].clone()
+    if !first.has_video || first.video_codec.is_empty() { return false }
+    if parse_resolution_tuple(resolution) is .Some((rw, rh)) {
+        if first.width != rw || first.height != rh { return false }
+    }
+    if target_fps is .Some(fps_val) {
+        if fps_val > 0 && first.fps > 0.0 && (first.fps - fps_val.to_f64()).abs() > 0.25 { return false }
+    }
+
+    // Ensure every subsequent clip matches video/audio codecs, dimensions, and fps.
+    for idx in 1..probes.len() {
+        let info = probes[idx].clone()
+        if !info.has_video || info.video_codec != first.video_codec { return false }
+        if info.width != first.width || info.height != first.height { return false }
+        if first.fps > 0.0 && info.fps > 0.0 && (info.fps - first.fps).abs() > 0.25 { return false }
+        if info.has_audio != first.has_audio { return false }
+        if first.has_audio && info.audio_codec != first.audio_codec { return false }
+    }
+    true
+}
+
+/// resolve_target_even_dims selects even output dimensions for yuv420p compatibility.
+priv fn resolve_target_even_dims(probes: [ClipMediaInfo], resolution: str) -> (i64, i64) {
+    // Prefer the requested resolution, otherwise fall back to the largest probe dimensions.
+    let base_w: i64 = 0
+    let base_h: i64 = 0
+    if parse_resolution_tuple(resolution) is .Some((rw, rh)) {
+        base_w = rw
+        base_h = rh
+    } else {
+        for p in probes {
+            if p.width > base_w { base_w = p.width }
+            if p.height > base_h { base_h = p.height }
+        }
+        if base_w <= 0 { base_w = 1280 }
+        if base_h <= 0 { base_h = 720 }
+    }
+    let tw = if base_w - (base_w % 2) >= 2 { base_w - (base_w % 2) } else { 2 }
+    let th = if base_h - (base_h % 2) >= 2 { base_h - (base_h % 2) } else { 2 }
+    (tw, th)
+}
+
+/// build_xfade_filtergraph constructs the FFmpeg video xfade and audio acrossfade/anullsrc filtergraph.
+pub fn build_xfade_filtergraph(
+    clips: [StitchClip], probes: [ClipMediaInfo], fps: i64 = 60, resolution: str = "",
+) -> XfadeGraph fails { FilmError } {
+    // Reject empty or mismatched inputs and resolve even yuv420p target dimensions.
+    if clips.is_empty() { fail film_err("Cannot build filtergraph with zero clips.") }
+    if clips.len() != probes.len() { fail film_err("Clip count must match probe count.") }
+    let (target_w, target_h) = resolve_target_even_dims(probes, resolution)
+    let any_audio = probes.any({ p => p.has_audio })
+
+    // Emit normalized per-clip video and audio streams (synthesizing silence when mixed).
+    let durations: Vec<f64> = []
+    let parts: Vec<str> = []
+    for idx in 0..clips.len() {
+        let clip = clips[idx].clone()
+        let info = probes[idx].clone()
+        let raw_d = if info.duration_s > 0.0 { info.duration_s } else if clip.duration_s > 0.0 { clip.duration_s } else { 1.0 }
+        let dur = if raw_d > 0.05 { raw_d } else { 0.05 }
+        durations.push(dur)
+        let dur_s = std.text.fmt_f64_fixed_ties_even(dur, 6)
+        let v_pad = "pad=$target_w:$target_h:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p,setpts=PTS-STARTPTS,fps=$fps[v$idx]"
+        parts.push("[$idx:v]scale=$target_w:$target_h:force_original_aspect_ratio=decrease,$v_pad")
+        if any_audio {
+            if info.has_audio {
+                let gain = std.num.clamp(clip.audio_gain, MIN_AUDIO_GAIN, MAX_AUDIO_GAIN)
+                let gain_s = std.text.fmt_f64_fixed_ties_even(gain, 4)
+                let a_tail = "volume=$gain_s,apad=whole_dur=$dur_s,atrim=0:$dur_s,asetpts=PTS-STARTPTS[a$idx]"
+                parts.push("[$idx:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,$a_tail")
+            } else {
+                parts.push("anullsrc=channel_layout=stereo:sample_rate=48000,atrim=0:$dur_s,asetpts=PTS-STARTPTS[a$idx]")
+            }
+        }
+    }
+
+    // Chain clips together via concat (cuts) or xfade/acrossfade (transitions).
+    let cur_v = "v0"
+    let cur_a = "a0"
+    let acc_dur = durations[0]
+    for idx in 1..clips.len() {
+        let clip = clips[idx].clone()
+        let next_dur = durations[idx]
+        let next_v = "vx$idx"
+        let next_a = "ax$idx"
+        let tdur = if clip.transition_in != .Cut { clip.transition_duration_s } else { 0.0 }
+        if xfade_transition_name(clip.transition_in) is .Some(xf_name) && tdur > 0.0 {
+            let max_tdur = (if acc_dur < next_dur { acc_dur } else { next_dur }) * 0.49
+            let safe_tdur = if tdur < max_tdur { tdur } else { max_tdur }
+            let offset = if acc_dur - safe_tdur > 0.0 { acc_dur - safe_tdur } else { 0.0 }
+            let td_s = std.text.fmt_f64_fixed_ties_even(safe_tdur, 6)
+            let off_s = std.text.fmt_f64_fixed_ties_even(offset, 6)
+            parts.push("[$cur_v][v$idx]xfade=transition=$xf_name:duration=$td_s:offset=$off_s,fps=$fps[$next_v]")
+            if any_audio { parts.push("[$cur_a][a$idx]acrossfade=d=$td_s:c1=tri:c2=tri[$next_a]") }
+            acc_dur = offset + next_dur
+        } else {
+            parts.push("[$cur_v][v$idx]concat=n=2:v=1:a=0,setpts=PTS-STARTPTS,fps=$fps[$next_v]")
+            if any_audio { parts.push("[$cur_a][a$idx]concat=n=2:v=0:a=1[$next_a]") }
+            acc_dur += next_dur
+        }
+        cur_v = next_v
+        cur_a = next_a
+    }
+
+    // Alias final video and optional audio streams to [vout] and [aout].
+    parts.push("[$cur_v]null[vout]")
+    if any_audio { parts.push("[$cur_a]anull[aout]") }
+    XfadeGraph { filter_complex: std.text.join(parts, ";"), include_audio: any_audio, estimated_duration_s: acc_dur }
+}
+
+/// pad2 formats a non-negative integer as at least two ASCII digits.
+priv fn pad2(value: i64) -> str {
+    if value < 10 { "0$value" } else { "$value" }
+}
+
+/// pad3 formats a non-negative integer as at least three ASCII digits.
+priv fn pad3(value: i64) -> str {
+    if value < 10 { "00$value" } else if value < 100 { "0$value" } else { "$value" }
+}
+
+/// seconds_to_timecode converts seconds to frame-accurate non-drop-frame SMPTE HH:MM:SS:FF.
+pub fn seconds_to_timecode(seconds: f64, fps: i64) -> str {
+    // Convert clamped seconds to rounded total frames at the target frame rate.
+    let rate = if fps > 0 { fps } else { 1 }
+    let clamped = if seconds > 0.0 && seconds.is_finite() { seconds } else { 0.0 }
+    let total_frames = std.f64.round_ties_even(clamped * rate.to_f64()).to_i64()
+
+    // Decompose total frames into HH:MM:SS:FF components.
+    let ff = total_frames % rate
+    let total_secs = total_frames / rate
+    let ss = total_secs % 60
+    let mm = (total_secs / 60) % 60
+    let hh = total_secs / 3600
+    "${pad2(hh)}:${pad2(mm)}:${pad2(ss)}:${pad2(ff)}"
+}
+
+/// edl_reel_name builds an uppercase alphanumeric CMX 3600 reel name (max 8 chars).
+pub fn edl_reel_name(shot_id: str, idx: u64) -> str {
+    let out: Vec<u8> = []
+    for b in std.bytes.of_str(shot_id) {
+        if b >= 'a' && b <= 'z' { out.push(b - 32) }
+        else if (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') { out.push(b) }
+        if out.len() >= 8 { break }
+    }
+    if out.is_empty() { return "AX${pad3(idx.to_i64())}" }
+    std.text.from_utf8_lossy(out)
+}
+
+/// path_basename returns the final path segment across POSIX and Windows separators.
+priv fn path_basename(path: str) -> str {
+    let norm = std.text.replace(path, "\\", "/")
+    let parts = std.text.split(norm, "/")
+    if parts.is_empty() { return path.clone() }
+    parts[parts.len() - 1].clone()
+}
+
+/// format_edl generates a CMX 3600 non-drop-frame EDL document string for film.
+pub fn format_edl(
+    film: Film, clip_paths: [str], fps: Option<i64> = .None, clips_are_trimmed: bool = true,
+) -> str fails { FilmError } {
+    // Validate clip count and collect cut points at the chosen frame rate.
+    let rate = fps ?? film.fps
+    let enabled = film.enabled_shots()
+    if clip_paths.len() < enabled.len() {
+        fail film_err("format_edl requires at least ${enabled.len()} clip paths.")
+    }
+    let cuts = film.cut_points()?
+    let lines: Vec<str> = ["TITLE: ${film.name}", "FCM: NON-DROP FRAME", ""]
+
+    // Emit one CMX 3600 event block per enabled shot.
+    for idx in 0..enabled.len() {
+        let shot = enabled[idx].clone()
+        let cp = cuts[idx].clone()
+        let num = pad3((idx + 1).to_i64())
+        let reel = edl_reel_name(shot.shot_id, idx + 1)
+        let track = if shot.audio_gain <= 0.0 { "V    " } else { "AA/V " }
+        let eff_dur = effective_duration_s(shot)?
+        let src_start = if clips_are_trimmed { 0.0 } else { shot.trim_in_s }
+        let src_in = seconds_to_timecode(src_start, rate)
+        let src_out = seconds_to_timecode(src_start + eff_dur, rate)
+        let rec_in = seconds_to_timecode(cp.timeline_start_s, rate)
+        let rec_out = seconds_to_timecode(cp.timeline_end_s, rate)
+        let clip_name = path_basename(clip_paths[idx])
+        if idx > 0 && cp.transition_in != .Cut && cp.transition_duration_s > 0.0 {
+            let dur_frames_raw = std.f64.round_ties_even(cp.transition_duration_s * rate.to_f64()).to_i64()
+            let dur_frames = if dur_frames_raw > 1 { dur_frames_raw } else { 1 }
+            lines.push("$num  $reel $track D    ${pad3(dur_frames)} $src_in $src_out $rec_in $rec_out")
+            lines.push("* FROM CLIP NAME: $clip_name")
+            lines.push("* DOLLY TRANSITION: ${cp.transition_in.name()} (${std.text.fmt_f64_fixed_ties_even(cp.transition_duration_s, 3)}s)")
+        } else {
+            lines.push("$num  $reel $track C        $src_in $src_out $rec_in $rec_out")
+            lines.push("* FROM CLIP NAME: $clip_name")
+        }
+        lines.push("")
+    }
+    std.text.join(lines, "
+")
+}
+
+/// strip_extension removes the trailing filename extension from path if present.
+priv fn strip_extension(path: str) -> (str, str) {
+    // Scan normalized path bytes for the last directory separator and extension dot.
+    let norm = std.text.replace(path, "\\", "/")
+    let slash_pos: i64 = -1
+    let dot_pos: i64 = -1
+    let bytes = std.bytes.of_str(norm)
+    for i in 0..bytes.len() {
+        if bytes[i] == '/' { slash_pos = i.to_i64() }
+        if bytes[i] == '.' { dot_pos = i.to_i64() }
+    }
+    if dot_pos > slash_pos && dot_pos >= 0 {
+        let ext = std.text.lower(norm[(dot_pos + 1).to_u64()..].clone())
+        return (norm[..dot_pos.to_u64()].clone(), if ext.is_empty() { "mp4" } else { ext })
+    }
+    (norm, "mp4")
+}
+
+/// compile_film_to_queue_specs compiles a validated Film into N film_shot specs plus 1 film_stitch spec.
+pub fn compile_film_to_queue_specs(
+    film: Film,
+    output_path: str,
+    film_path: str = "",
+    clips_dir: str = "",
+    passes: [str] = ["color"],
+) -> Vec<dolly_core.render_queue.QueueItemSpec> fails { FilmError } {
+    // Validate film structure, transitions, and require at least one enabled shot.
+    let valid = validate_film(film)?
+    let enabled = valid.enabled_shots()
+    if enabled.is_empty() { fail film_err("Film '${valid.name}' has no enabled shots to compile.") }
+    let out_clean = validate_path_string(output_path, "output_path")?
+    let (out_stem, ext) = strip_extension(out_clean)
+    let cdir = if std.text.trim(clips_dir).is_empty() { "${out_stem}_clips" } else { validate_path_string(clips_dir, "clips_dir")? }
+    let norm_passes: Vec<str> = if passes.is_empty() { ["color"] } else { passes.to_vec() }
+
+    // Emit one film_shot QueueItemSpec per enabled shot.
+    let specs: Vec<dolly_core.render_queue.QueueItemSpec> = []
+    let shot_item_ids: Vec<str> = []
+    for idx in 0..enabled.len() {
+        let shot = enabled[idx].clone()
+        let num = pad3((idx + 1).to_i64())
+        let stem = safe_stem(shot.shot_id, "shot")
+        let item_id = "film-shot-$num-$stem"
+        let clip_out = "$cdir/${num}_$stem.$ext"
+        shot_item_ids.push(item_id.clone())
+        let has_trim = shot.trim_in_s > 0.0 || shot.trim_out_s.is_some()
+        specs.push(dolly_core.render_queue.QueueItemSpec {
+            item_id,
+            shot_path: shot.shot_path.clone(),
+            output_path: clip_out,
+            shot_name: if shot.label.is_empty() { shot.shot_id.clone() } else { shot.label.clone() },
+            kind: "film_shot",
+            mode: shot.mode.name(),
+            film_path: film_path.clone(),
+            demo_path: shot.demo_path.clone(),
+            codec: valid.codec.clone(),
+            fps: valid.fps,
+            resolution: valid.resolution.clone(),
+            passes: norm_passes.clone(),
+            trim_in_s: if has_trim { .Some(shot.trim_in_s) } else { .None },
+            trim_out_s: shot.trim_out_s,
+            enabled: true,
+        })
+    }
+
+    // Append the final film_stitch spec depending on every shot item.
+    let stitch_id = "film-stitch-${safe_stem(valid.name, "film")}"
+    if shot_item_ids.any({ id => id == stitch_id }) { stitch_id = "$stitch_id-final" }
+    specs.push(dolly_core.render_queue.QueueItemSpec {
+        item_id: stitch_id,
+        shot_path: "",
+        output_path: out_clean,
+        shot_name: valid.name.clone(),
+        kind: "film_stitch",
+        mode: "stitch",
+        film_path: film_path.clone(),
+        codec: valid.codec.clone(),
+        fps: valid.fps,
+        resolution: valid.resolution.clone(),
+        passes: norm_passes,
+        depends_on: shot_item_ids,
+        enabled: true,
+    })
+    specs
+}

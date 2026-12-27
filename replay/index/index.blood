@@ -99,6 +99,8 @@ pub struct Index {
     pub tail: Vec<dolly_replay.demofile.Record> = [],
     /// particles holds the particles of the match.
     pub particles: dolly_replay.particles.Index,
+    /// fire_bullets holds decoded GE_FireBullets (450) records sorted by tick.
+    pub fire_bullets: Vec<dolly_replay.particles.BulletEvent> = [],
     /// spawn_groups holds the messages that load or change spawn groups, by tick.
     pub spawn_groups: Vec<Dated> = [],
     /// stats counts what the index holds.

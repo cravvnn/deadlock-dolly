@@ -76,25 +76,60 @@ pub fn RenderQueueEngine.bump(mut engine: RenderQueueEngine, now_utc: str) {
 pub fn RenderQueueEngine.add_item(
     mut engine: RenderQueueEngine, spec: QueueItemSpec, now_utc: str = "",
 ) fails { RenderQueueError } {
-    // Reject duplicates and dependencies that introduce cycles.
-    if find_spec_index(engine.specs, spec.item_id).is_some() {
-        fail rq_err("Duplicate queue item id: ${spec.item_id}")
+    let _ = engine.append_specs([spec.clone()], now_utc)?
+}
+
+/// append_specs atomically validates and appends a batch of specs (e.g. a compiled film DAG) in one WAL bump.
+pub fn RenderQueueEngine.append_specs(
+    mut engine: RenderQueueEngine, specs: [QueueItemSpec], now_utc: str = "",
+) -> Vec<str> fails { RenderQueueError } {
+    // Return early when empty and reject duplicates against existing items or the batch itself.
+    if specs.is_empty() { return [] }
+    let seen_batch: Map<str, bool> = Map.new()
+    for spec in specs {
+        if find_spec_index(engine.specs, spec.item_id).is_some() || seen_batch.contains(spec.item_id) {
+            fail rq_err("Duplicate queue item id: ${spec.item_id}")
+        }
+        seen_batch.insert(spec.item_id.clone(), true)
     }
+
+    // Validate the combined dependency graph before mutating engine state.
     let candidate = engine.specs.clone()
-    candidate.push(spec.clone())
+    for spec in specs { candidate.push(spec.clone()) }
     validate_dag(candidate)?
 
-    // Register the validated item and clear Completed status if new work was appended.
-    engine.specs.push(spec.clone())
-    engine.order.push(spec.item_id.clone())
-    engine.items.push(QueueItemState {
-        item_id: spec.item_id.clone(),
-        status: if spec.enabled { .Pending } else { .Skipped },
-        spec_sha256: spec.canonical_spec_key(),
-        max_retries: if spec.max_retries > MAX_RETRIES_LIMIT { MAX_RETRIES_LIMIT } else { spec.max_retries },
-    })
+    // Register every validated spec and reset Completed status if new work was appended.
+    let added_ids: Vec<str> = []
+    for spec in specs {
+        engine.specs.push(spec.clone())
+        engine.order.push(spec.item_id.clone())
+        engine.items.push(QueueItemState {
+            item_id: spec.item_id.clone(),
+            status: if spec.enabled { .Pending } else { .Skipped },
+            spec_sha256: spec.canonical_spec_key(),
+            max_retries: if spec.max_retries > MAX_RETRIES_LIMIT { MAX_RETRIES_LIMIT } else { spec.max_retries },
+        })
+        added_ids.push(spec.item_id.clone())
+    }
     if engine.status == .Completed { engine.status = .Idle }
     engine.bump(now_utc)
+    added_ids
+}
+
+/// enqueue_film compiles a Film into shot and stitch specs and appends them atomically in one WAL bump.
+pub fn RenderQueueEngine.enqueue_film(
+    mut engine: RenderQueueEngine,
+    film: dolly_core.film.Film,
+    output_path: str,
+    film_path: str = "",
+    clips_dir: str = "",
+    passes: [str] = ["color"],
+    now_utc: str = "",
+) -> Vec<str> fails { RenderQueueError } {
+    let specs = try { dolly_core.film.compile_film_to_queue_specs(film, output_path, film_path, clips_dir, passes)? } catch {
+        err => fail rq_err(err.message)
+    }
+    engine.append_specs(specs, now_utc)?
 }
 
 /// remove_item removes an inactive item that no other item depends on.

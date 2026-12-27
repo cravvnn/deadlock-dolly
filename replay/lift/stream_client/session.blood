@@ -175,6 +175,26 @@ pub fn StreamClient.fx_list<H: StreamClientHost>(
     if reply.get_view("fx") is .Some(fx) { fx.to_owned() } else { std.json.object().finish() }
 }
 
+/// lift_fx_span queries read-only stock particles (145) and bullet tracers (450) in [start_tick, end_tick].
+pub fn StreamClient.lift_fx_span<H: StreamClientHost>(
+    mut client: StreamClient,
+    mut host: H,
+    start_tick: u32,
+    end_tick: u32,
+    max_particles: u32 = 145,
+    max_tracers: u32 = 450,
+) -> std.json.Value fails { StreamClientError } {
+    // Clamp end_tick to at least start_tick and send an unordered lift_fx_span request.
+    let end_clamped = if end_tick < start_tick { start_tick } else { end_tick }
+    let fields = std.json.object()
+    fields.push("start_tick", std.json.Value.from_u64(start_tick.to_u64()))
+    fields.push("end_tick", std.json.Value.from_u64(end_clamped.to_u64()))
+    fields.push("max_particles", std.json.Value.from_u64(max_particles.to_u64()))
+    fields.push("max_tracers", std.json.Value.from_u64(max_tracers.to_u64()))
+    let reply = client.request(mut host, "lift_fx_span", false, fields)?
+    if reply.get_view("lift_fx") is .Some(fx) { fx.to_owned() } else { reply }
+}
+
 /// set_export toggles lockstep export mode on the server.
 pub fn StreamClient.set_export<H: StreamClientHost>(
     mut client: StreamClient, mut host: H, enabled: bool,

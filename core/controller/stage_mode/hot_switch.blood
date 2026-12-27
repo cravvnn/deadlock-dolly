@@ -1,0 +1,79 @@
+namespace dolly_core.controller
+
+/// SwitchRoute names the action selected by the 4-way film hot-switch router.
+@derive(Copy, Eq)
+pub enum SwitchRoute {
+    /// ReuseReplay keeps the currently loaded replay demo in place.
+    ReuseReplay,
+    /// SwitchReplayDemo switches in-place to a different replay demo.
+    SwitchReplayDemo,
+    /// StageToReplay transitions from Stage mode into a replay demo.
+    StageToReplay,
+    /// ReuseStage keeps the currently loaded Stage map in place.
+    ReuseStage,
+    /// SwitchStageMap switches in-place to a different Stage map.
+    SwitchStageMap,
+    /// ReplayToStage transitions from Replay mode into a Stage map.
+    ReplayToStage,
+}
+
+/// resolve_target_stage_map normalizes an optional Stage map name, defaulting empty values to dl_midtown.
+pub fn resolve_target_stage_map(stage_map: str) -> str {
+    let cleaned = std.text.trim(stage_map)
+    if cleaned.is_empty() { return "dl_midtown" }
+    cleaned.clone()
+}
+
+/// plan_switch_route chooses the 4-way hot-switch route from current and target session state.
+pub fn plan_switch_route(
+    current_is_stage: bool,
+    current_asset: str,
+    target_mode: str,
+    target_demo_path: str,
+    target_stage_map: str = "dl_midtown",
+) -> SwitchRoute fails { GameFault } {
+    // Validate the target mode and route Stage targets first.
+    let mode = std.text.lower(std.text.trim(target_mode))
+    if mode != "replay" && mode != "stage" {
+        fail refused("Unsupported target session mode: '$target_mode'")
+    }
+    if mode == "stage" {
+        let resolved_map = resolve_target_stage_map(target_stage_map)
+        if !current_is_stage { return .ReplayToStage }
+        if current_asset == resolved_map { return .ReuseStage }
+        return .SwitchStageMap
+    }
+
+    // Require a demo path unless reusing the active replay session.
+    let demo = if !std.text.trim(target_demo_path).is_empty() {
+        std.text.trim(target_demo_path)
+    } else if !current_is_stage && !current_asset.is_empty() {
+        current_asset.clone()
+    } else {
+        fail refused("Switching to a Replay shot requires a demo_path.")
+    }
+    if current_is_stage { return .StageToReplay }
+    if current_asset == demo { return .ReuseReplay }
+    .SwitchReplayDemo
+}
+
+/// effective_lift_timeout_s scales replay lift wait timeouts with span duration (span_s * 3 + 14).
+pub fn effective_lift_timeout_s(timeout_s: f64, span_ticks: i64, tick_rate: f64) -> f64 {
+    // Clamp span ticks and tick rate, then scale timeout with span duration.
+    let ticks = if span_ticks > 1 { span_ticks } else { 1 }
+    let rate = if tick_rate > 1.0 && tick_rate.is_finite() { tick_rate } else { 1.0 }
+    let span_s = ticks.to_f64() / rate
+    let scaled = span_s * 3.0 + 14.0
+    let base = if timeout_s > scaled { timeout_s } else { scaled }
+    if base > 5.0 { base } else { 5.0 }
+}
+
+/// expected_native_effect_count counts native effect bindings including auto-bound Citadel DOF focus distance.
+pub fn expected_native_effect_count(
+    cvar_count: u64,
+    has_dof_enable: bool,
+    has_focus_distance: bool,
+    focus_enabled: bool,
+) -> u64 {
+    if has_dof_enable && !has_focus_distance && focus_enabled { cvar_count + 1 } else { cvar_count }
+}

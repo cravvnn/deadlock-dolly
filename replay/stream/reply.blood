@@ -129,6 +129,8 @@ pub struct Reply {
     pub seek: Option<SeekResult> = .None,
     /// fx holds the particle systems that the request asked for, or none.
     pub fx: Option<FxList> = .None,
+    /// lift_fx holds lifted particles and bullet tracers for a LiftFxSpan request, or none.
+    pub lift_fx: Option<dolly_replay.particles.LiftSpanResult> = .None,
     /// status is the status after the request.
     pub status: Status,
 }

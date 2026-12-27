@@ -20,6 +20,10 @@ pub fn reply_line(message: Message, reply: dolly_replay.stream.Reply, info: Opti
         w.key("fx")
         write_fx(mut w, fx)
     }
+    if reply.lift_fx is .Some(lift_fx) {
+        w.key("lift_fx")
+        write_lift_fx(mut w, lift_fx)
+    }
     end_line(w)
 }
 
@@ -67,6 +71,85 @@ priv fn write_seek(mut w: std.json.Writer, seek: dolly_replay.stream.SeekResult)
     write_mark(mut w, "full", seek.is_full)
     write_mark(mut w, "flushed", seek.was_flushed)
     write_mark(mut w, "post_flushed", seek.is_flushed_after)
+    w.end_object()
+}
+
+/// write_vec3_field writes a 3-element float32 vector as a JSON array field.
+priv fn write_vec3_field(mut w: std.json.Writer, key: str, v: [f32; 3]) {
+    let items: Vec<f64> = [v[0].to_f64(), v[1].to_f64(), v[2].to_f64()]
+    w.field(key, items)
+}
+
+/// write_lift_fx writes a LiftSpanResult JSON object matching native/replay_server lift_fx.
+priv fn write_lift_fx(mut w: std.json.Writer, res: dolly_replay.particles.LiftSpanResult) {
+    // Write span bounds and tick rate.
+    w.begin_object()
+    w.field_u64("start_tick", res.start_tick.to_u64())
+    w.field_u64("end_tick", res.end_tick.to_u64())
+    w.field_f64("tick_rate", res.tick_rate)
+
+    // Write prioritized particle instances and their CP samples.
+    w.key("particles")
+    w.begin_array()
+    for p in res.particles { write_lift_particle(mut w, p) }
+    w.end_array()
+
+    // Write bullet tracer events.
+    w.key("tracers")
+    w.begin_array()
+    for t in res.tracers { write_lift_tracer(mut w, t) }
+    w.end_array()
+    w.end_object()
+}
+
+/// write_lift_particle writes one LiftParticle JSON object.
+priv fn write_lift_particle(mut w: std.json.Writer, p: dolly_replay.particles.LiftParticle) {
+    // Write core identity and lifetime fields.
+    w.begin_object()
+    w.field_u64("index", p.index.to_u64())
+    w.field_u64("name_hash", p.name_hash)
+    w.field_str("path", p.path)
+    w.field_u64("start_tick", p.start_tick.to_u64())
+    w.field_u64("end_tick", p.end_tick.to_u64())
+
+    // Write entity attachment metadata and optional offset vector.
+    w.field_u64("entity_handle", p.entity_handle.to_u64())
+    w.field_i64("attach_type", p.attach_type.to_i64())
+    if !p.attachment_name.is_empty() { w.field_str("attachment_name", p.attachment_name) }
+    if p.offset[0] != 0.0 || p.offset[1] != 0.0 || p.offset[2] != 0.0 {
+        write_vec3_field(mut w, "offset", p.offset)
+    }
+
+    // Write decimated CP0..CP3 samples when present.
+    if !p.cp_samples.is_empty() {
+        w.key("cp_samples")
+        w.begin_array()
+        for s in p.cp_samples {
+            w.begin_object()
+            w.field_u64("tick", s.tick.to_u64())
+            w.field_i64("cp", s.cp.to_i64())
+            write_vec3_field(mut w, "pos", s.pos)
+            w.end_object()
+        }
+        w.end_array()
+    }
+    w.end_object()
+}
+
+/// write_lift_tracer writes one LiftTracer JSON object.
+priv fn write_lift_tracer(mut w: std.json.Writer, t: dolly_replay.particles.LiftTracer) {
+    // Write shot tick, muzzle origin, and bullet direction vectors.
+    w.begin_object()
+    w.field_u64("tick", t.tick.to_u64())
+    write_vec3_field(mut w, "origin", t.origin)
+    write_vec3_field(mut w, "angles", t.angles)
+
+    // Write shooter, tracer identity, range, and muzzle index.
+    w.field_u64("shooter_entity", t.shooter_entity.to_u64())
+    if t.tracer_hash != 0 { w.field_u64("tracer_hash", t.tracer_hash) }
+    if !t.tracer_path.is_empty() { w.field_str("tracer_path", t.tracer_path) }
+    w.field_f64("max_range", t.max_range.to_f64())
+    w.field_i64("muzzle_number", t.muzzle_number.to_i64())
     w.end_object()
 }
 

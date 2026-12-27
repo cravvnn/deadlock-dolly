@@ -1,0 +1,40 @@
+/// Unit tests for the Multi-Shot Film UI pure reducer and display formatting.
+namespace dolly_ui.film
+
+test "film strip reducer manages shots, transitions, preflight badges, and commands" {
+    let st = FilmStripState {}
+    assert st.preflight_badge() == "No shots"
+    assert st.title_text() == "Untitled Film"
+    assert st.dispatch(.RequestQueueStitch) == .None
+
+    let s1 = FilmShotRow { shot_id: "open", label: "Opener", mode: .Replay, duration_s: 4.0 }
+    let s2 = FilmShotRow { shot_id: "push", label: "Mid Push", mode: .Stage, duration_s: 6.0 }
+    assert st.dispatch(.AddShot(s1)) == .None
+    assert st.dispatch(.AddShot(s2)) == .None
+    assert st.dirty && st.title_text() == "Untitled Film *"
+    assert st.preflight_badge() == "Preflight OK"
+    assert st.shots[0].mode.badge() == "[R]" && st.shots[1].mode.badge() == "[S]"
+
+    assert st.dispatch(.SetTransitionDraft { transition_in: "dissolve", transition_duration_s: 1.0 }) == .None
+    assert st.dispatch(.ApplyTransition) == .None
+    assert st.summary_text() == "2 shots · 9.00s · 60fps"
+    assert transition_label(1, st.shots[1]) == "dissolve 1.00s"
+
+    assert st.dispatch(.SetPreflight { error_count: 1, missing_ids: ["push"] }) == .None
+    assert st.preflight_badge() == "1 issue"
+    assert st.shots[1].row_status() == "Missing"
+    assert st.dispatch(.RequestQueueStitch) == .None
+
+    assert st.dispatch(.SetPreflight { error_count: 0, missing_ids: [] }) == .None
+    assert st.dispatch(.RequestQueueStitch) == .QueueStitch
+    assert st.dispatch(.RequestJump) == .JumpToSelected
+    assert st.dispatch(.SetActiveShot(.Some("push"))) == .None
+    assert st.display_label(st.shots[1]) == "▶ Mid Push"
+
+    assert st.dispatch(.MoveShotUp("push")) == .None
+    assert st.shots[0].shot_id == "push"
+    assert st.dispatch(.RemoveShot("open")) == .None
+    assert st.shots.len() == 1
+    assert st.dispatch(.NewFilm) == .None
+    assert st.shots.is_empty() && !st.dirty
+}
