@@ -1,0 +1,93 @@
+namespace dolly_native.unlocker
+
+/// OWNED_COMMAND_NAMES lists the console commands owned by the pinned cvar unlocker source.
+pub const OWNED_COMMAND_NAMES: [str; 2] = ["cvar_unhide", "cvarlist_md"]
+
+/// UnlockerDecision captures the fail-closed admission verdict for loading the cvar unlocker.
+@derive(Eq)
+pub enum UnlockerDecision {
+    /// Allowed grants loading with the exact matched build pair specification.
+    Allowed(BuildPairSpec),
+    /// DeniedFlags rejects launch lines missing `-dev`, missing `-insecure`, or passing `-secure`.
+    DeniedFlags,
+    /// DeniedUnknownPair rejects module digest pairs that do not match a reviewed build.
+    DeniedUnknownPair,
+    /// DeniedMissingBinary rejects requests where `server.dll` or `tier0.dll` digest is missing.
+    DeniedMissingBinary,
+}
+
+/// evaluate_unlocker_load decides whether the cvar unlocker may activate for a command line and module digest pair.
+pub fn evaluate_unlocker_load(cmdline: str, server_sha256: str, tier0_sha256: str) -> UnlockerDecision {
+    // Reject secure or non-development launches before inspecting binaries.
+    if !has_development_flags(cmdline) { return UnlockerDecision.DeniedFlags }
+
+    // Reject missing module digests before table matching.
+    if std.text.trim(server_sha256).is_empty() || std.text.trim(tier0_sha256).is_empty() {
+        return UnlockerDecision.DeniedMissingBinary
+    }
+
+    // Permit only exact reviewed server.dll and tier0.dll pairs.
+    match match_build_pair(server_sha256, tier0_sha256) {
+        .Some(spec) => UnlockerDecision.Allowed(spec),
+        .None => UnlockerDecision.DeniedUnknownPair,
+    }
+}
+
+/// OwnedCommandTracker records unlocker-owned console commands so shutdown unregisters them cleanly once.
+@derive(Eq)
+pub struct OwnedCommandTracker {
+    /// commands stores the currently registered command names in registration order.
+    priv commands: Vec<str>,
+}
+
+/// new creates an empty tracker with no registered commands.
+pub fn OwnedCommandTracker.new() -> OwnedCommandTracker {
+    OwnedCommandTracker { commands: [] }
+}
+
+/// is_registered reports whether `name` is currently tracked as registered.
+pub fn OwnedCommandTracker.is_registered(tracker: OwnedCommandTracker, name: str) -> bool {
+    tracker.commands.any({ entry => entry == name })
+}
+
+/// count returns the number of currently registered commands.
+pub fn OwnedCommandTracker.count(tracker: OwnedCommandTracker) -> u64 {
+    tracker.commands.len()
+}
+
+/// register records `name` as registered and returns true only on first registration.
+pub fn OwnedCommandTracker.register(mut tracker: OwnedCommandTracker, name: str) -> bool {
+    if name.is_empty() || tracker.is_registered(name) { return false }
+    tracker.commands.push(name.clone())
+    true
+}
+
+/// unregister removes `name` from the tracker and returns true if it was registered.
+pub fn OwnedCommandTracker.unregister(mut tracker: OwnedCommandTracker, name: str) -> bool {
+    // Copy remaining entries so registration order stays intact for shutdown.
+    let kept: Vec<str> = []
+    let removed = false
+    for entry in tracker.commands {
+        if entry == name {
+            removed = true
+            continue
+        }
+        kept.push(entry.clone())
+    }
+    tracker.commands = kept
+    removed
+}
+
+/// drain returns every remaining registered command in reverse registration order and clears the tracker.
+pub fn OwnedCommandTracker.drain(mut tracker: OwnedCommandTracker) -> Vec<str> {
+    // Emit commands in LIFO order to unwind registrations cleanly.
+    let out: Vec<str> = []
+    let index = tracker.commands.len()
+    loop (remaining: u64 = index) {
+        if remaining == 0 { break }
+        out.push(tracker.commands[remaining - 1].clone())
+        continue(remaining - 1)
+    }
+    tracker.commands = []
+    out
+}

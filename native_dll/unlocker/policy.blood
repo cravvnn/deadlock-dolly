@@ -1,0 +1,78 @@
+namespace dolly_native.unlocker
+
+/// FCVAR_DEVELOPMENTONLY restricts a ConVar or command to developer builds.
+pub const FCVAR_DEVELOPMENTONLY: u64 = 1 << 1
+
+/// FCVAR_HIDDEN hides a ConVar or command from autocomplete and listing.
+pub const FCVAR_HIDDEN: u64 = 1 << 4
+
+/// FCVAR_CHEAT restricts a ConVar or command unless cheats are enabled.
+pub const FCVAR_CHEAT: u64 = 1 << 14
+
+/// FCVAR_RELEASE marks a ConVar or command as exposed in release builds.
+pub const FCVAR_RELEASE: u64 = 1 << 19
+
+/// UNLOCK_CLEAR_MASK selects the restriction bits cleared when unlocking ConVars.
+pub const UNLOCK_CLEAR_MASK: u64 = FCVAR_DEVELOPMENTONLY | FCVAR_HIDDEN | FCVAR_CHEAT
+
+/// is_cmd_space reports whether `byte` separates command-line tokens.
+priv fn is_cmd_space(byte: u8) -> bool {
+    byte == ' ' || byte == '\t' || byte == '\r' || byte == '\n'
+}
+
+/// split_command_tokens splits a command line into whitespace-delimited tokens while honoring double quotes.
+priv fn split_command_tokens(cmdline: str) -> Vec<str> {
+    // Walk the command-line bytes and accumulate token slices.
+    let bytes = std.bytes.of_str(cmdline)
+    let tokens: Vec<str> = []
+    let current: Vec<u8> = []
+    let in_quotes = false
+    let has_token = false
+
+    // Flush the active token when unquoted whitespace ends it.
+    for byte in bytes {
+        if byte == '"' {
+            in_quotes = !in_quotes
+            has_token = true
+            continue
+        }
+        if !in_quotes && is_cmd_space(byte) {
+            if has_token {
+                tokens.push(std.text.from_utf8_lossy(current))
+                current = []
+                has_token = false
+            }
+            continue
+        }
+        current.push(byte)
+        has_token = true
+    }
+
+    // Append the trailing token if the input ended inside one.
+    if has_token { tokens.push(std.text.from_utf8_lossy(current)) }
+    tokens
+}
+
+/// has_development_flags reports whether `cmdline` carries both `-dev` and `-insecure` tokens without `-secure`.
+pub fn has_development_flags(cmdline: str) -> bool {
+    // Inspect each distinct token case-insensitively.
+    let has_dev = false
+    let has_insecure = false
+    let has_secure = false
+    for token in split_command_tokens(cmdline) {
+        if std.text.eq_ignore_ascii_case(token, "-dev") { has_dev = true }
+        if std.text.eq_ignore_ascii_case(token, "-insecure") { has_insecure = true }
+        if std.text.eq_ignore_ascii_case(token, "-secure") { has_secure = true }
+    }
+    has_dev && has_insecure && !has_secure
+}
+
+/// unlock_cvar_flags clears hidden, development-only, and cheat lock bits while preserving all other flags.
+pub fn unlock_cvar_flags(flags: u64) -> u64 {
+    flags & ~UNLOCK_CLEAR_MASK
+}
+
+/// format_unlocker_report formats the `DOLLY_UNLOCKER_LOAD_1` diagnostic report text.
+pub fn format_unlocker_report(stage: str, win_error: u32) -> str {
+    "DOLLY_UNLOCKER_LOAD_1\nstage ${stage}\nerror ${win_error}\n"
+}

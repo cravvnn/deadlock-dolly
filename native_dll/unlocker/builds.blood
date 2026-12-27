@@ -1,0 +1,204 @@
+namespace dolly_native.unlocker
+
+/// TIER0_SHA256_6938 is the reviewed Tier0 SHA-256 shared by Deadlock builds 6938 through 6965.
+pub const TIER0_SHA256_6938: str = "f5567818eacdbf9643a76f3e15ea7acb345b3f4593f95971e5261e146643e0f0"
+
+/// CCVAR_TABLE_RVA_6938 is the reviewed CCvar vtable RVA in `tier0.dll` for builds 6938 through 6965.
+pub const CCVAR_TABLE_RVA_6938: u64 = 0x313208
+
+/// SHA256_HEX_LEN is the exact character length of a hexadecimal SHA-256 digest.
+priv const SHA256_HEX_LEN: u64 = 64
+
+/// BuildPairSpec pins an exact reviewed server.dll and tier0.dll pair and its verified RVAs.
+@derive(Eq)
+pub struct BuildPairSpec {
+    /// build is the numeric Deadlock build identifier.
+    pub build: u32,
+    /// server_sha256 is the lowercase hexadecimal SHA-256 digest of `server.dll`.
+    pub server_sha256: str,
+    /// tier0_sha256 is the lowercase hexadecimal SHA-256 digest of `tier0.dll`.
+    pub tier0_sha256: str,
+    /// config_table_rva is the Config001 secondary vtable RVA in `server.dll`.
+    pub config_table_rva: u64,
+    /// config_slot0_rva is the reviewed `table[0]` (`Connect`) RVA in `server.dll`.
+    pub config_slot0_rva: u64,
+    /// config_slot1_rva is the reviewed `table[1]` (`Disconnect`) RVA in `server.dll`.
+    pub config_slot1_rva: u64,
+    /// config_slot2_rva is the reviewed `table[13]` (`GetTickInterval`) RVA in `server.dll`.
+    pub config_slot2_rva: u64,
+    /// ccvar_table_rva is the reviewed CCvar vtable RVA in `tier0.dll`.
+    pub ccvar_table_rva: u64,
+    /// slot_profile selects the ICvar adapter slot mapping table for this build pair.
+    pub slot_profile: CvarSlotProfile,
+}
+
+/// REVIEWED_BUILD_PAIRS lists the reviewed Deadlock build pairs from 6965 down to 6938.
+pub const REVIEWED_BUILD_PAIRS: [BuildPairSpec; 12] = [
+    BuildPairSpec {
+        build: 6965,
+        server_sha256: "ca17da04420939b6a752098b6c7ec4cffda152d620c510a1ba6cc426d82b6bbd",
+        tier0_sha256: TIER0_SHA256_6938,
+        config_table_rva: 0x2d1fcb8,
+        config_slot0_rva: 0xa94df4,
+        config_slot1_rva: 0xa94e00,
+        config_slot2_rva: 0xa90070,
+        ccvar_table_rva: CCVAR_TABLE_RVA_6938,
+        slot_profile: CvarSlotProfile.Slots6938,
+    },
+    BuildPairSpec {
+        build: 6962,
+        server_sha256: "cf9e8cf4db29d44468cb1ee57a6db90dfa4eef0412c3939a55c43d8d9b62daf1",
+        tier0_sha256: TIER0_SHA256_6938,
+        config_table_rva: 0x2d1ec10,
+        config_slot0_rva: 0xa94e84,
+        config_slot1_rva: 0xa94e90,
+        config_slot2_rva: 0xa90100,
+        ccvar_table_rva: CCVAR_TABLE_RVA_6938,
+        slot_profile: CvarSlotProfile.Slots6938,
+    },
+    BuildPairSpec {
+        build: 6961,
+        server_sha256: "3f2673571a877880e2f6c11c1e8bca47f155aedca72162603555d455fba0ef47",
+        tier0_sha256: TIER0_SHA256_6938,
+        config_table_rva: 0x2d1ebf0,
+        config_slot0_rva: 0xa94ee4,
+        config_slot1_rva: 0xa94ef0,
+        config_slot2_rva: 0xa90160,
+        ccvar_table_rva: CCVAR_TABLE_RVA_6938,
+        slot_profile: CvarSlotProfile.Slots6938,
+    },
+    BuildPairSpec {
+        build: 6960,
+        server_sha256: "501ae26fdb5925c0e3679ab16cd4f32a8e2bc3a3e10359809f1ffc811543d1c7",
+        tier0_sha256: TIER0_SHA256_6938,
+        config_table_rva: 0x2d1ec10,
+        config_slot0_rva: 0xa94c34,
+        config_slot1_rva: 0xa94c40,
+        config_slot2_rva: 0xa8feb0,
+        ccvar_table_rva: CCVAR_TABLE_RVA_6938,
+        slot_profile: CvarSlotProfile.Slots6938,
+    },
+    BuildPairSpec {
+        build: 6959,
+        server_sha256: "08a7f8b3bf56fd79468f39e81e63ff1dd9acb6e83ec6a3a2415e6a48ea19334f",
+        tier0_sha256: TIER0_SHA256_6938,
+        config_table_rva: 0x2d1ab68,
+        config_slot0_rva: 0xa93d34,
+        config_slot1_rva: 0xa93d40,
+        config_slot2_rva: 0xa8f3d0,
+        ccvar_table_rva: CCVAR_TABLE_RVA_6938,
+        slot_profile: CvarSlotProfile.Slots6938,
+    },
+    BuildPairSpec {
+        build: 6954,
+        server_sha256: "6430c0a743478c4106fa2a573a93eaadae21ad0e1b1b1f3f2c54b9fcddc3479e",
+        tier0_sha256: TIER0_SHA256_6938,
+        config_table_rva: 0x2d19bb8,
+        config_slot0_rva: 0xa93764,
+        config_slot1_rva: 0xa93770,
+        config_slot2_rva: 0xa8ee00,
+        ccvar_table_rva: CCVAR_TABLE_RVA_6938,
+        slot_profile: CvarSlotProfile.Slots6938,
+    },
+    BuildPairSpec {
+        build: 6953,
+        server_sha256: "d9535e4a5c97344e6d9cac0ea67cbdc95504f25b2c3ae6604facf7dad6c17c0e",
+        tier0_sha256: TIER0_SHA256_6938,
+        config_table_rva: 0x2d19b28,
+        config_slot0_rva: 0xa937a4,
+        config_slot1_rva: 0xa937b0,
+        config_slot2_rva: 0xa8ee40,
+        ccvar_table_rva: CCVAR_TABLE_RVA_6938,
+        slot_profile: CvarSlotProfile.Slots6938,
+    },
+    BuildPairSpec {
+        build: 6950,
+        server_sha256: "1853e33930ca56ac0a61a990f01b2e1676453695d0ab93483b24bfbf6abf68f1",
+        tier0_sha256: TIER0_SHA256_6938,
+        config_table_rva: 0x2d18b08,
+        config_slot0_rva: 0xa92e24,
+        config_slot1_rva: 0xa92e30,
+        config_slot2_rva: 0xa8e4c0,
+        ccvar_table_rva: CCVAR_TABLE_RVA_6938,
+        slot_profile: CvarSlotProfile.Slots6938,
+    },
+    BuildPairSpec {
+        build: 6947,
+        server_sha256: "70984c5ebf2f74f0fae70a29bca611cd9f9956f60f65ea9b10f8da1b3529f041",
+        tier0_sha256: TIER0_SHA256_6938,
+        config_table_rva: 0x2d15248,
+        config_slot0_rva: 0xa91324,
+        config_slot1_rva: 0xa91330,
+        config_slot2_rva: 0xa8c9c0,
+        ccvar_table_rva: CCVAR_TABLE_RVA_6938,
+        slot_profile: CvarSlotProfile.Slots6938,
+    },
+    BuildPairSpec {
+        build: 6942,
+        server_sha256: "c8f5dd38ac303c32b174d98b652579322669579957bd184ce9a852ffc1b69860",
+        tier0_sha256: TIER0_SHA256_6938,
+        config_table_rva: 0x2d15288,
+        config_slot0_rva: 0xa911b4,
+        config_slot1_rva: 0xa911c0,
+        config_slot2_rva: 0xa8c850,
+        ccvar_table_rva: CCVAR_TABLE_RVA_6938,
+        slot_profile: CvarSlotProfile.Slots6938,
+    },
+    BuildPairSpec {
+        build: 6940,
+        server_sha256: "5d996fe0109819f0404a2fba896b2bfb26d21cb79a281e5a8690c4e6fd5c2523",
+        tier0_sha256: TIER0_SHA256_6938,
+        config_table_rva: 0x2d152a8,
+        config_slot0_rva: 0xa91184,
+        config_slot1_rva: 0xa91190,
+        config_slot2_rva: 0xa8c820,
+        ccvar_table_rva: CCVAR_TABLE_RVA_6938,
+        slot_profile: CvarSlotProfile.Slots6938,
+    },
+    BuildPairSpec {
+        build: 6938,
+        server_sha256: "fe5914a7aab9c4e9f2088e3ddb918d09be5f7138f12ba2e4c77176e3c4f40fd8",
+        tier0_sha256: TIER0_SHA256_6938,
+        config_table_rva: 0x2d15298,
+        config_slot0_rva: 0xa91064,
+        config_slot1_rva: 0xa91070,
+        config_slot2_rva: 0xa8c700,
+        ccvar_table_rva: CCVAR_TABLE_RVA_6938,
+        slot_profile: CvarSlotProfile.Slots6938,
+    },
+]
+
+/// is_lower_sha256 reports whether `value` contains exactly 64 lowercase hexadecimal digits.
+priv fn is_lower_sha256(value: str) -> bool {
+    if value.len() != SHA256_HEX_LEN { return false }
+    std.bytes.of_str(value).all({ byte => byte >= '0' && byte <= '9' || byte >= 'a' && byte <= 'f' })
+}
+
+/// clone_spec copies a reviewed build specification out of the static table.
+priv fn clone_spec(spec: BuildPairSpec) -> BuildPairSpec {
+    BuildPairSpec {
+        build: spec.build,
+        server_sha256: spec.server_sha256.clone(),
+        tier0_sha256: spec.tier0_sha256.clone(),
+        config_table_rva: spec.config_table_rva,
+        config_slot0_rva: spec.config_slot0_rva,
+        config_slot1_rva: spec.config_slot1_rva,
+        config_slot2_rva: spec.config_slot2_rva,
+        ccvar_table_rva: spec.ccvar_table_rva,
+        slot_profile: spec.slot_profile,
+    }
+}
+
+/// match_build_pair returns the reviewed build specification matching both SHA-256 digests case-insensitively.
+pub fn match_build_pair(server_sha256: str, tier0_sha256: str) -> Option<BuildPairSpec> {
+    // Normalize both digests and reject malformed inputs before scanning.
+    let server = std.text.ascii_lower_str(server_sha256)
+    let tier0 = std.text.ascii_lower_str(tier0_sha256)
+    if !is_lower_sha256(server) || !is_lower_sha256(tier0) { return .None }
+
+    // Return the unique reviewed entry whose server and tier0 digests both match.
+    for spec in REVIEWED_BUILD_PAIRS {
+        if spec.server_sha256 == server && spec.tier0_sha256 == tier0 { return .Some(clone_spec(spec)) }
+    }
+    .None
+}

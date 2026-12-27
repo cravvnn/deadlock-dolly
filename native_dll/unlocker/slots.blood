@@ -1,0 +1,88 @@
+namespace dolly_native.unlocker
+
+/// INVALID_CONVAR_INDEX is the Source 2 sentinel handle index for an empty ConVar slot.
+pub const INVALID_CONVAR_INDEX: u32 = 0xffff
+
+/// CvarSlotMapping maps one legacy ICvar vtable slot index to its reviewed target slot and RVA.
+@derive(Copy, Eq)
+pub struct CvarSlotMapping {
+    /// src_slot is the ICvar slot index expected by the pinned unlocker SDK.
+    pub src_slot: u32,
+    /// dst_slot is the matching CCvar vtable slot index in the reviewed Tier0 binary.
+    pub dst_slot: u32,
+    /// rva is the reviewed method RVA inside `tier0.dll` for that slot.
+    pub rva: u64,
+}
+
+/// CvarSlotProfile identifies which reviewed Tier0 ICvar slot table a build pair uses.
+@derive(Copy, Eq)
+pub enum CvarSlotProfile {
+    /// Legacy uses the original unshifted SDK layout prior to build 6861.
+    Legacy,
+    /// Slots6861 selects the 14-slot table from `cvar_slots_6861.inc`.
+    Slots6861,
+    /// Slots6864 selects the 14-slot table from `cvar_slots_6864.inc`.
+    Slots6864,
+    /// Slots6938 selects the 14-slot table from `cvar_slots_6938.inc`.
+    Slots6938,
+}
+
+/// SLOTS_6861 lists the 14 reviewed ICvar slot mappings for Deadlock build 6861.
+pub const SLOTS_6861: [CvarSlotMapping; 14] = [
+    CvarSlotMapping { src_slot: 11, dst_slot: 11, rva: 0x6c710 },
+    CvarSlotMapping { src_slot: 14, dst_slot: 14, rva: 0x6af90 },
+    CvarSlotMapping { src_slot: 16, dst_slot: 16, rva: 0x6b2f0 },
+    CvarSlotMapping { src_slot: 17, dst_slot: 17, rva: 0x6cb70 },
+    CvarSlotMapping { src_slot: 20, dst_slot: 20, rva: 0x6d090 },
+    CvarSlotMapping { src_slot: 23, dst_slot: 23, rva: 0x6d8e0 },
+    CvarSlotMapping { src_slot: 34, dst_slot: 32, rva: 0x77dc0 },
+    CvarSlotMapping { src_slot: 40, dst_slot: 38, rva: 0x6b7a0 },
+    CvarSlotMapping { src_slot: 41, dst_slot: 39, rva: 0x6c350 },
+    CvarSlotMapping { src_slot: 43, dst_slot: 41, rva: 0x6c650 },
+    CvarSlotMapping { src_slot: 44, dst_slot: 42, rva: 0x6a050 },
+    CvarSlotMapping { src_slot: 45, dst_slot: 43, rva: 0x6a550 },
+    CvarSlotMapping { src_slot: 46, dst_slot: 44, rva: 0x6cf80 },
+    CvarSlotMapping { src_slot: 47, dst_slot: 45, rva: 0x6b4c0 },
+]
+
+/// SLOTS_6864 lists the 14 reviewed ICvar slot mappings for Deadlock builds 6864 through 6915.
+pub const SLOTS_6864: [CvarSlotMapping; 14] = [
+    CvarSlotMapping { src_slot: 11, dst_slot: 11, rva: 0x6c710 },
+    CvarSlotMapping { src_slot: 14, dst_slot: 14, rva: 0x6af90 },
+    CvarSlotMapping { src_slot: 16, dst_slot: 16, rva: 0x6b2f0 },
+    CvarSlotMapping { src_slot: 17, dst_slot: 17, rva: 0x6cb70 },
+    CvarSlotMapping { src_slot: 20, dst_slot: 20, rva: 0x6d090 },
+    CvarSlotMapping { src_slot: 23, dst_slot: 23, rva: 0x6d8e0 },
+    CvarSlotMapping { src_slot: 34, dst_slot: 32, rva: 0x77dc0 },
+    CvarSlotMapping { src_slot: 40, dst_slot: 38, rva: 0x6b7a0 },
+    CvarSlotMapping { src_slot: 41, dst_slot: 39, rva: 0x6c350 },
+    CvarSlotMapping { src_slot: 43, dst_slot: 41, rva: 0x6c650 },
+    CvarSlotMapping { src_slot: 44, dst_slot: 42, rva: 0x6a050 },
+    CvarSlotMapping { src_slot: 45, dst_slot: 43, rva: 0x6a550 },
+    CvarSlotMapping { src_slot: 46, dst_slot: 44, rva: 0x6cf80 },
+    CvarSlotMapping { src_slot: 47, dst_slot: 45, rva: 0x6b4c0 },
+]
+
+/// SLOTS_6938 lists the 14 reviewed ICvar slot mappings for Deadlock builds 6938 through 6965.
+pub const SLOTS_6938: [CvarSlotMapping; 14] = [
+    CvarSlotMapping { src_slot: 11, dst_slot: 11, rva: 0x6c730 },
+    CvarSlotMapping { src_slot: 14, dst_slot: 14, rva: 0x6afb0 },
+    CvarSlotMapping { src_slot: 16, dst_slot: 16, rva: 0x6b310 },
+    CvarSlotMapping { src_slot: 17, dst_slot: 17, rva: 0x6cb90 },
+    CvarSlotMapping { src_slot: 20, dst_slot: 20, rva: 0x6d0b0 },
+    CvarSlotMapping { src_slot: 23, dst_slot: 23, rva: 0x6d900 },
+    CvarSlotMapping { src_slot: 34, dst_slot: 32, rva: 0x77de0 },
+    CvarSlotMapping { src_slot: 40, dst_slot: 38, rva: 0x6b7c0 },
+    CvarSlotMapping { src_slot: 41, dst_slot: 39, rva: 0x6c370 },
+    CvarSlotMapping { src_slot: 43, dst_slot: 41, rva: 0x6c670 },
+    CvarSlotMapping { src_slot: 44, dst_slot: 42, rva: 0x6a070 },
+    CvarSlotMapping { src_slot: 45, dst_slot: 43, rva: 0x6a570 },
+    CvarSlotMapping { src_slot: 46, dst_slot: 44, rva: 0x6cfa0 },
+    CvarSlotMapping { src_slot: 47, dst_slot: 45, rva: 0x6b4e0 },
+]
+
+/// safe_convar_index_ok checks whether a ConVar list index is non-sentinel and in bounds.
+/// Mirrors the index guard inside `DollySafeGetConVarData` for ICvar slot 43.
+pub fn safe_convar_index_ok(index: u32, count: u32) -> bool {
+    index < INVALID_CONVAR_INDEX && index < count
+}

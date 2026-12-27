@@ -1,0 +1,140 @@
+namespace dolly_native.unlocker
+
+/// BUILD_6965_SERVER is the reviewed `server.dll` SHA-256 digest for Deadlock build 6965.
+priv const BUILD_6965_SERVER: str = "ca17da04420939b6a752098b6c7ec4cffda152d620c510a1ba6cc426d82b6bbd"
+
+/// BUILD_6962_SERVER is the reviewed `server.dll` SHA-256 digest for Deadlock build 6962.
+priv const BUILD_6962_SERVER: str = "cf9e8cf4db29d44468cb1ee57a6db90dfa4eef0412c3939a55c43d8d9b62daf1"
+
+/// BUILD_6915_SERVER is the predecessor `server.dll` digest paired with an older Tier0 binary.
+priv const BUILD_6915_SERVER: str = "d111f9d47fa0e350aee4f67f3e9424f02aa4dab16da747b4ff0e6147df259826"
+
+/// TIER0_6897_SHA256 is the older Tier0 digest incompatible with builds 6938 through 6965.
+priv const TIER0_6897_SHA256: str = "d6c5b1b7bde73d50c622689203f45d966bef05d0ad7641b520a5233c71ec1b1e"
+
+test "build 6965 matches exact and uppercase digests" {
+    let exact = match_build_pair(BUILD_6965_SERVER, TIER0_SHA256_6938)
+    assert exact.is_some()
+    let .Some(spec) = exact else { return }
+    assert spec.build == 6965
+    assert spec.config_table_rva == 0x2d1fcb8
+    assert spec.config_slot0_rva == 0xa94df4
+    assert spec.config_slot1_rva == 0xa94e00
+    assert spec.config_slot2_rva == 0xa90070
+    assert spec.ccvar_table_rva == 0x313208
+    assert spec.slot_profile == CvarSlotProfile.Slots6938
+
+    // Case-insensitive hex matching accepts uppercase digests.
+    let upper = match_build_pair(std.text.upper(BUILD_6965_SERVER), std.text.upper(TIER0_SHA256_6938))
+    assert upper == .Some(spec)
+}
+
+test "build 6962 matches reviewed config offsets" {
+    let found = match_build_pair(BUILD_6962_SERVER, TIER0_SHA256_6938)
+    assert found.is_some()
+    let .Some(spec) = found else { return }
+    assert spec.build == 6962
+    assert spec.config_table_rva == 0x2d1ec10
+    assert spec.config_slot0_rva == 0xa94e84
+    assert spec.config_slot1_rva == 0xa94e90
+    assert spec.config_slot2_rva == 0xa90100
+    assert spec.ccvar_table_rva == 0x313208
+    assert spec.slot_profile == CvarSlotProfile.Slots6938
+}
+
+test "reviewed build table covers 6965 down to 6938" {
+    assert REVIEWED_BUILD_PAIRS.len() == 12
+    assert REVIEWED_BUILD_PAIRS[0].build == 6965
+    assert REVIEWED_BUILD_PAIRS[11].build == 6938
+    for spec in REVIEWED_BUILD_PAIRS {
+        assert match_build_pair(spec.server_sha256, spec.tier0_sha256) == .Some(spec.clone())
+    }
+}
+
+test "mismatched and mutant pairs are refused" {
+    assert match_build_pair(BUILD_6965_SERVER, TIER0_6897_SHA256) == .None
+    assert match_build_pair(BUILD_6915_SERVER, TIER0_SHA256_6938) == .None
+    assert match_build_pair(BUILD_6962_SERVER, "0".repeat(64)) == .None
+    assert match_build_pair("ca17da04", TIER0_SHA256_6938) == .None
+    let mutant = "ca17da04420939b6a752098b6c7ec4cffda152d620c510a1ba6cc426d82b6bbc"
+    assert match_build_pair(mutant, TIER0_SHA256_6938) == .None
+}
+
+test "slot tables match reviewed 14-slot inc files" {
+    assert SLOTS_6861.len() == 14
+    assert SLOTS_6864.len() == 14
+    assert SLOTS_6938.len() == 14
+    assert SLOTS_6861[0] == CvarSlotMapping { src_slot: 11, dst_slot: 11, rva: 0x6c710 }
+    assert SLOTS_6864[9] == CvarSlotMapping { src_slot: 43, dst_slot: 41, rva: 0x6c650 }
+    assert SLOTS_6938[9] == CvarSlotMapping { src_slot: 43, dst_slot: 41, rva: 0x6c670 }
+    for index in 0..14 {
+        assert SLOTS_6861[index] == SLOTS_6864[index]
+        assert SLOTS_6938[index].src_slot == SLOTS_6864[index].src_slot
+        assert SLOTS_6938[index].dst_slot == SLOTS_6864[index].dst_slot
+        assert SLOTS_6938[index].rva == SLOTS_6864[index].rva + 0x20
+    }
+}
+
+test "safe_convar_index_ok enforces sentinel and bounds" {
+    assert safe_convar_index_ok(0, 100)
+    assert safe_convar_index_ok(99, 100)
+    assert !safe_convar_index_ok(100, 100)
+    assert !safe_convar_index_ok(0, 0)
+    assert !safe_convar_index_ok(0xffff, 0x10000)
+    assert !safe_convar_index_ok(0x10000, 0x20000)
+}
+
+test "development flag policy requires distinct -dev and -insecure tokens" {
+    assert has_development_flags("deadlock.exe -dev -insecure")
+    assert has_development_flags("\"C:\\Program Files\\Deadlock\\deadlock.exe\" -INSECURE -DEV")
+    assert has_development_flags("-dev\t-insecure")
+    assert !has_development_flags("")
+    assert !has_development_flags("deadlock.exe -dev")
+    assert !has_development_flags("deadlock.exe -insecure")
+    assert !has_development_flags("deadlock.exe -devfoo -insecure")
+    assert !has_development_flags("deadlock.exe -dev -insecure2")
+    assert !has_development_flags("deadlock.exe -dev -secure")
+    assert !has_development_flags("deadlock.exe -dev -insecure -secure")
+}
+
+test "unlock_cvar_flags clears lock bits and preserves release bits" {
+    assert FCVAR_DEVELOPMENTONLY == 2
+    assert FCVAR_HIDDEN == 16
+    assert FCVAR_CHEAT == 16384
+    assert FCVAR_RELEASE == 524288
+    let locked = FCVAR_DEVELOPMENTONLY | FCVAR_HIDDEN | FCVAR_CHEAT | FCVAR_RELEASE | 1
+    let unlocked = unlock_cvar_flags(locked)
+    assert unlocked == (FCVAR_RELEASE | 1)
+    assert unlock_cvar_flags(unlocked) == unlocked
+}
+
+test "format_unlocker_report emits DOLLY_UNLOCKER_LOAD_1 text" {
+    assert format_unlocker_report("flags", 0) == "DOLLY_UNLOCKER_LOAD_1\nstage flags\nerror 0\n"
+    assert format_unlocker_report("load", 126) == "DOLLY_UNLOCKER_LOAD_1\nstage load\nerror 126\n"
+}
+
+test "evaluate_unlocker_load enforces flags, presence, and pair checks" {
+    let flags = "deadlock.exe -dev -insecure"
+    let allowed = evaluate_unlocker_load(flags, BUILD_6965_SERVER, TIER0_SHA256_6938)
+    assert allowed is .Allowed(spec) && spec.build == 6965
+    assert evaluate_unlocker_load("deadlock.exe -dev", BUILD_6965_SERVER, TIER0_SHA256_6938) == .DeniedFlags
+    assert evaluate_unlocker_load(flags, "", TIER0_SHA256_6938) == .DeniedMissingBinary
+    assert evaluate_unlocker_load(flags, BUILD_6965_SERVER, "   ") == .DeniedMissingBinary
+    assert evaluate_unlocker_load(flags, BUILD_6965_SERVER, TIER0_6897_SHA256) == .DeniedUnknownPair
+}
+
+test "OwnedCommandTracker tracks registration and LIFO shutdown drain" {
+    let tracker = OwnedCommandTracker.new()
+    assert tracker.count() == 0
+    assert tracker.register(OWNED_COMMAND_NAMES[0])
+    assert !tracker.register(OWNED_COMMAND_NAMES[0])
+    assert tracker.register(OWNED_COMMAND_NAMES[1])
+    assert tracker.count() == 2
+    assert tracker.is_registered("cvar_unhide")
+    assert tracker.unregister("cvar_unhide")
+    assert !tracker.unregister("cvar_unhide")
+    assert tracker.register("cvar_unhide")
+    assert tracker.drain() == ["cvar_unhide", "cvarlist_md"]
+    assert tracker.count() == 0
+    assert tracker.drain() == []
+}
