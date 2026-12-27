@@ -265,7 +265,7 @@ KaraCurveLayout compute_kara_curve_layout(ImVec2 o, float s, float win_w, float 
     L.cams_h = L.show_cams ? std::clamp(lane_h, 24.f, 64.f) : 0.f;
     L.show_sculpt = want_sculpt;
     L.sculpt_y = L.cams_y + L.cams_h;
-    L.sculpt_h = L.show_sculpt ? 28.f : 0.f;
+    L.sculpt_h = L.show_sculpt ? 32.f : 0.f;
     L.graph_y = L.sculpt_y + L.sculpt_h;
     L.show_preview = rail_part_visible(mask, kPartPreview);
     L.bottom_y = L.win_h - 48.f;
@@ -366,35 +366,24 @@ SculptBarResult kara_draw_sculpt_bar(ImDrawList* dl, const KaraCurveLayout& L,
     const float s = L.s;
     const float y = L.sculpt_y;
     const float h = L.sculpt_h;
-    const ImVec4 teal = t::Rgb(0x58B5A6);
+    const ImVec4 acc = t::accent_default;
     const ImVec2 bar0 = L.pt(L.left_x, y), bar1 = L.pt(L.track_end, y + h);
-    dl->AddRectFilled(bar0, bar1, t::U32(t::Mix(t::bg_field_soft, teal, 0.06f)));
+    dl->AddRectFilled(bar0, bar1, t::U32(t::bg_field_soft));
     dl->AddLine(L.pt(L.left_x, y + h), L.pt(L.track_end, y + h), t::U32(t::border_default), s);
-
-    // 1. SCULPT badge (x = 24..74, 50 px)
-    {
-        const ImVec2 b0 = L.pt(L.left_x + 4.f, y + 4.f), b1 = L.pt(L.left_x + 54.f, y + h - 4.f);
-        dl->AddRectFilled(b0, b1, t::U32(t::Mix(t::bg_field, teal, 0.22f)), 3.f * s);
-        dl->AddRect(b0, b1, t::U32(t::Mix(t::border_default, teal, 0.72f)), 3.f * s, 0, s);
-        const float tw = k::TextWidth("SCULPT", k::Role::Small);
-        k::PaintText(dl, k::Role::Small, "SCULPT",
-                     L.pt(L.left_x + 4.f + (50.f - tw) * 0.5f, y + (h - 12.f) * 0.5f), 12.f,
-                     t::U32(t::text_primary));
-    }
 
     auto draw_compact_drop = [&](const char* id, const char* pop_id, float x, float w,
                                  const char* const* items, int count, int& current,
                                  const char* tip) {
-        const ImVec2 p0 = L.pt(x, y + 3.f), p1 = L.pt(x + w, y + h - 3.f);
+        const ImVec2 p0 = L.pt(x, y + 4.f), p1 = L.pt(x + w, y + h - 4.f);
         ImGui::SetCursorScreenPos(p0);
-        const bool clk = ImGui::InvisibleButton(id, ImVec2(w * s, (h - 6.f) * s));
+        const bool clk = ImGui::InvisibleButton(id, ImVec2(w * s, (h - 8.f) * s));
         const bool hov = ImGui::IsItemHovered();
         const bool open = ImGui::IsPopupOpen(pop_id);
         dl->AddRectFilled(p0, p1, t::U32(open || hov ? t::button_default : t::bg_field), 4.f * s);
         dl->AddRect(p0, p1, t::U32(open || hov ? t::text_muted : t::border_default), 4.f * s, 0, s);
         const char* lbl = items[std::clamp(current, 0, count - 1)];
         const std::string fit = k::FitText(lbl, std::max(20.f, w - 22.f), k::Role::Small, "\xE2\x80\xA6");
-        k::PaintText(dl, k::Role::Small, fit.c_str(), L.pt(x + 7.f, y + (h - 12.f) * 0.5f), 12.f,
+        k::PaintText(dl, k::Role::Small, fit.c_str(), L.pt(x + 8.f, y + (h - 12.f) * 0.5f), 12.f,
                      t::U32(open || hov ? t::text_primary : t::text_hover));
         const float chx = p1.x - 9.f * s, chy = (p0.y + p1.y) * 0.5f;
         const ImVec2 ch[3]{ImVec2(chx - 2.6f * s, chy - 1.2f * s), ImVec2(chx, chy + 1.6f * s),
@@ -416,28 +405,28 @@ SculptBarResult kara_draw_sculpt_bar(ImDrawList* dl, const KaraCurveLayout& L,
         }
     };
 
-    // 2. Falloff dropdown (x = 80..186, 106 px)
+    // 1. Falloff dropdown aligned flush with L.left_x (110 px)
     int falloff_i = int(sc.win.falloff);
-    draw_compact_drop("##kara-sculpt-falloff", "##kara-sculpt-falloff-pop", L.left_x + 60.f, 106.f,
+    draw_compact_drop("##kara-sculpt-falloff", "##kara-sculpt-falloff-pop", L.left_x, 110.f,
                       curve_sculpt::kFalloffLabels, int(curve_sculpt::FalloffKind::Count),
                       falloff_i, "Feather falloff shape for [t0..t1] and [t2..t3].");
     sc.win.falloff = curve_sculpt::FalloffKind(
         std::clamp(falloff_i, 0, int(curve_sculpt::FalloffKind::Count) - 1));
 
-    // 3. Filter dropdown (x = 194..318, 124 px)
+    // 2. Filter dropdown (126 px)
     int filter_i = int(sc.filter);
-    draw_compact_drop("##kara-sculpt-filter", "##kara-sculpt-filter-pop", L.left_x + 174.f, 124.f,
+    draw_compact_drop("##kara-sculpt-filter", "##kara-sculpt-filter-pop", L.left_x + 118.f, 126.f,
                       curve_sculpt::kFilterLabels, int(curve_sculpt::FilterKind::Count), filter_i,
                       "SO(3) quaternion / scalar curve filter.");
     sc.filter = curve_sculpt::FilterKind(
         std::clamp(filter_i, 0, int(curve_sculpt::FilterKind::Count) - 1));
 
-    // 4. Strength / Tolerance interactive fill slider (x = 326..492, 166 px)
+    // 3. Strength / Tolerance interactive fill slider (158 px, Kara Cobalt Blue fill)
     {
-        const float sx = L.left_x + 306.f, sw = 166.f;
-        const ImVec2 p0 = L.pt(sx, y + 3.f), p1 = L.pt(sx + sw, y + h - 3.f);
+        const float sx = L.left_x + 252.f, sw = 158.f;
+        const ImVec2 p0 = L.pt(sx, y + 4.f), p1 = L.pt(sx + sw, y + h - 4.f);
         ImGui::SetCursorScreenPos(p0);
-        ImGui::InvisibleButton("##kara-sculpt-strength", ImVec2(sw * s, (h - 6.f) * s));
+        ImGui::InvisibleButton("##kara-sculpt-strength", ImVec2(sw * s, (h - 8.f) * s));
         const bool hov = ImGui::IsItemHovered();
         const bool is_rdp = sc.filter == curve_sculpt::FilterKind::GeodesicRdp;
         if (hov && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
@@ -459,13 +448,13 @@ SculptBarResult kara_draw_sculpt_bar(ImDrawList* dl, const KaraCurveLayout& L,
         dl->AddRectFilled(p0, p1, t::U32(t::bg_field), 4.f * s);
         if (frac > 0.005f)
             dl->AddRectFilled(p0, ImVec2(p0.x + (p1.x - p0.x) * frac, p1.y),
-                              t::U32(t::Mix(t::bg_field, teal, sc.slider_dragging || hov ? 0.50f : 0.34f)),
+                              t::U32(t::Mix(t::bg_field, acc, sc.slider_dragging || hov ? 0.56f : 0.40f)),
                               4.f * s);
         dl->AddRect(p0, p1, t::U32(sc.slider_dragging || hov ? t::text_muted : t::border_default),
                     4.f * s, 0, s);
         char slbl[48];
         if (is_rdp)
-            std::snprintf(slbl, sizeof(slbl), "Tol  %.1f\xC2\xB0", double(sc.rdp_tol_deg));
+            std::snprintf(slbl, sizeof(slbl), "Tolerance  %.1f\xC2\xB0", double(sc.rdp_tol_deg));
         else
             std::snprintf(slbl, sizeof(slbl), "Strength  %.0f%%", double(sc.strength * 100.f));
         const float tw = k::TextWidth(slbl, k::Role::Small);
@@ -480,49 +469,26 @@ SculptBarResult kara_draw_sculpt_bar(ImDrawList* dl, const KaraCurveLayout& L,
         }
     }
 
-    // 5. Feather window readout [t0 | t1 - t2 | t3] (only when horizontal space permits)
-    const float cancel_w = 60.f, apply_w = 64.f;
-    const float cancel_x = L.track_end - 4.f - cancel_w;
-    const float apply_x = cancel_x - 6.f - apply_w;
-    const float read_x = L.left_x + 482.f;
-    if (apply_x - read_x >= 130.f) {
+    // 4. Clean Kara muted range summary + right-aligned Cancel + Primary Apply (above Play cinematic)
+    const float apply_w = 66.f, cancel_w = 62.f;
+    const float apply_x = L.track_end - apply_w;
+    const float cancel_x = apply_x - 8.f - cancel_w;
+    const float read_x = L.left_x + 422.f;
+    if (cancel_x - read_x >= 130.f) {
+        const double feather_s = std::max(0.0, (sc.win.t1 - sc.win.t0 + sc.win.t3 - sc.win.t2) * 0.5);
         char rbuf[64];
-        std::snprintf(rbuf, sizeof(rbuf), "[%.2f | %.2f - %.2f | %.2f s]",
-                      sc.win.t0, sc.win.t1, sc.win.t2, sc.win.t3);
-        const std::string rfit = k::FitText(rbuf, apply_x - read_x - 8.f, k::Role::Small, "\xE2\x80\xA6");
+        std::snprintf(rbuf, sizeof(rbuf), "%.2fs - %.2fs \xC2\xB7 feather %.2fs",
+                      sc.win.t1, sc.win.t2, feather_s);
+        const std::string rfit = k::FitText(rbuf, cancel_x - read_x - 10.f, k::Role::Small, "\xE2\x80\xA6");
         k::PaintText(dl, k::Role::Small, rfit.c_str(), L.pt(read_x, y + (h - 12.f) * 0.5f), 12.f,
                      t::U32(t::text_muted));
     }
 
-    // 6. Apply + Cancel buttons
+    // 5. Secondary Cancel button
     {
-        const ImVec2 a0 = L.pt(apply_x, y + 3.f), a1 = L.pt(apply_x + apply_w, y + h - 3.f);
-        ImGui::SetCursorScreenPos(a0);
-        const bool aclk = ImGui::InvisibleButton("##kara-sculpt-apply", ImVec2(apply_w * s, (h - 6.f) * s));
-        const bool ahov = ImGui::IsItemHovered();
-        dl->AddRectFilled(a0, a1,
-                          t::U32(!can_apply ? t::bg_field
-                                 : ahov     ? t::Mix(t::bg_field, teal, 0.58f)
-                                            : t::Mix(t::bg_field, teal, 0.38f)),
-                          4.f * s);
-        dl->AddRect(a0, a1,
-                    t::U32(!can_apply ? t::border_default : t::Mix(t::border_default, teal, 0.90f)),
-                    4.f * s, 0, s);
-        const float aw = k::TextWidth("Apply", k::Role::Small);
-        k::PaintText(dl, k::Role::Small, "Apply",
-                     L.pt(apply_x + (apply_w - aw) * 0.5f, y + (h - 12.f) * 0.5f), 12.f,
-                     t::U32(!can_apply ? t::text_dim : t::text_primary));
-        if (ahov && can_apply) {
-            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            k::ShowTooltip("Commit this feathered sculpt as one atomic Undo step.");
-        }
-        if (aclk && can_apply)
-            res.apply_clicked = true;
-    }
-    {
-        const ImVec2 c0 = L.pt(cancel_x, y + 3.f), c1 = L.pt(cancel_x + cancel_w, y + h - 3.f);
+        const ImVec2 c0 = L.pt(cancel_x, y + 4.f), c1 = L.pt(cancel_x + cancel_w, y + h - 4.f);
         ImGui::SetCursorScreenPos(c0);
-        const bool cclk = ImGui::InvisibleButton("##kara-sculpt-cancel", ImVec2(cancel_w * s, (h - 6.f) * s));
+        const bool cclk = ImGui::InvisibleButton("##kara-sculpt-cancel", ImVec2(cancel_w * s, (h - 8.f) * s));
         const bool chov = ImGui::IsItemHovered();
         dl->AddRectFilled(c0, c1, t::U32(chov ? t::button_hover : t::bg_field), 4.f * s);
         dl->AddRect(c0, c1, t::U32(chov ? t::text_muted : t::border_default), 4.f * s, 0, s);
@@ -540,6 +506,33 @@ SculptBarResult kara_draw_sculpt_bar(ImDrawList* dl, const KaraCurveLayout& L,
             res.cancel_clicked = true;
         }
     }
+
+    // 6. Primary Kara Cobalt Blue Apply button (aligned directly above Play cinematic)
+    {
+        const ImVec2 a0 = L.pt(apply_x, y + 4.f), a1 = L.pt(apply_x + apply_w, y + h - 4.f);
+        ImGui::SetCursorScreenPos(a0);
+        const bool aclk = ImGui::InvisibleButton("##kara-sculpt-apply", ImVec2(apply_w * s, (h - 8.f) * s));
+        const bool ahov = ImGui::IsItemHovered();
+        const bool aheld = ImGui::IsItemActive();
+        dl->AddRectFilled(a0, a1,
+                          t::U32(!can_apply ? t::bg_field
+                                 : aheld    ? t::accent_pressed
+                                 : ahov     ? t::accent_hover
+                                            : t::accent_default),
+                          4.f * s);
+        if (!can_apply)
+            dl->AddRect(a0, a1, t::U32(t::border_default), 4.f * s, 0, s);
+        const float aw = k::TextWidth("Apply", k::Role::Small);
+        k::PaintText(dl, k::Role::Small, "Apply",
+                     L.pt(apply_x + (apply_w - aw) * 0.5f, y + (h - 12.f) * 0.5f), 12.f,
+                     t::U32(!can_apply ? t::text_dim : t::text_on_accent));
+        if (ahov && can_apply) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            k::ShowTooltip("Commit this feathered sculpt as one atomic Undo step.");
+        }
+        if (aclk && can_apply)
+            res.apply_clicked = true;
+    }
     return res;
 }
 
@@ -553,27 +546,27 @@ void kara_draw_feather_overlay(ImDrawList* dl, const KaraCurveLayout& L, CurveSc
         return;
     const float s = L.s;
     const auto& io = ImGui::GetIO();
-    const ImVec4 teal = t::Rgb(0x58B5A6);
+    const ImVec4 acc = t::accent_default;
     const float x_t0 = time_x(sc.win.t0);
     const float x_t1 = time_x(sc.win.t1);
     const float x_t2 = time_x(sc.win.t2);
     const float x_t3 = time_x(sc.win.t3);
 
-    // 1. Canvas feather shading + falloff profile silhouette.
+    // 1. Canvas feather shading + falloff profile silhouette (Kara Cobalt Blue).
     dl->PushClipRect(box0, box1, true);
     const int steps = 48;
     const double span_w = std::max(1e-6, sc.win.t3 - sc.win.t0);
     std::vector<ImVec2> top_curve;
     top_curve.reserve(std::size_t(steps + 1));
     const float y_bot = box1.y;
-    const float y_top = box0.y + 8.f * s;
+    const float y_top = box0.y + 14.f * s;
     for (int i = 0; i <= steps; ++i) {
         const double ts = sc.win.t0 + span_w * (double(i) / double(steps));
         const float fw = std::clamp(curve_sculpt::feather_weight(ts, sc.win), 0.f, 1.f);
         top_curve.emplace_back(time_x(ts), y_bot - fw * (y_bot - y_top));
     }
-    const ImU32 core_fill = t::U32(ImVec4(teal.x, teal.y, teal.z, 0.12f));
-    const ImU32 skirt_fill = t::U32(ImVec4(teal.x, teal.y, teal.z, 0.09f));
+    const ImU32 core_fill = t::U32(ImVec4(acc.x, acc.y, acc.z, 0.13f));
+    const ImU32 skirt_fill = t::U32(ImVec4(acc.x, acc.y, acc.z, 0.07f));
     for (std::size_t i = 0; i + 1 < top_curve.size(); ++i) {
         const double ts_mid = sc.win.t0 + span_w * ((double(i) + 0.5) / double(steps));
         const bool in_core = ts_mid >= sc.win.t1 && ts_mid <= sc.win.t2;
@@ -582,55 +575,53 @@ void kara_draw_feather_overlay(ImDrawList* dl, const KaraCurveLayout& L, CurveSc
         dl->AddConvexPolyFilled(quad, 4, in_core ? core_fill : skirt_fill);
     }
     dl->AddPolyline(top_curve.data(), int(top_curve.size()),
-                    t::U32(ImVec4(teal.x, teal.y, teal.z, 0.65f)), ImDrawFlags_None, 1.35f * s);
+                    t::U32(ImVec4(acc.x, acc.y, acc.z, 0.62f)), ImDrawFlags_None, 1.35f * s);
     const float xs[4]{x_t0, x_t1, x_t2, x_t3};
     for (int hi = 0; hi < 4; ++hi) {
         const bool inner = (hi == 1 || hi == 2);
         dl->AddLine(ImVec2(xs[hi], box0.y), ImVec2(xs[hi], box1.y),
-                    t::U32(ImVec4(teal.x, teal.y, teal.z, inner ? 0.55f : 0.30f)), s);
+                    t::U32(ImVec4(acc.x, acc.y, acc.z, inner ? 0.52f : 0.28f)), s);
     }
-    dl->PopClipRect();
 
-    // 2. Draggable [t0, t1, t2, t3] handles on the ruler!
+    // 2. Draggable [t0, t1, t2, t3] tab handles along the top edge of the graph
+    // (clear of time ruler labels so 0 s / 1 s / 4 s / 5 s stay 100% legible).
     const float time_left_px = L.pt(L.time_left, 0.f).x;
     const float time_right_px = L.pt(L.time_right, 0.f).x;
     auto px_to_time = [&](float px) {
         const double u = double(px - time_left_px) / std::max(1.f, time_right_px - time_left_px);
         return std::clamp(view_t0 + u * view_span, range_start, range_end);
     };
-    const float ry0 = L.pt(0.f, L.ruler_y + 2.f).y;
-    const float ry1 = L.pt(0.f, L.ruler_y + L.ruler_h).y;
+    const float hy0 = box0.y + 1.f * s;
+    const float hy1 = box0.y + 12.f * s;
     static constexpr const char* kHandleNames[4]{"t0", "t1", "t2", "t3"};
     static constexpr const char* kHandleTips[4]{
         "t0: outer left feather boundary", "t1: inner left core boundary",
         "t2: inner right core boundary", "t3: outer right feather boundary"};
-    dl->PushClipRect(L.pt(L.track_x, L.ruler_y), L.pt(L.track_end, L.ruler_y + L.ruler_h + 2.f), true);
     for (int hi = 0; hi < 4; ++hi) {
         const float hx = xs[hi];
         const bool inner = (hi == 1 || hi == 2);
         const float hw = 5.5f * s;
-        const ImVec2 h0(hx - hw, ry0), h1(hx + hw, ry1);
+        const ImVec2 h0(hx - hw, hy0), h1(hx + hw, hy1);
         ImGui::SetCursorScreenPos(h0);
         char hid[32];
         std::snprintf(hid, sizeof(hid), "##kara-feather-h%d", hi);
-        ImGui::InvisibleButton(hid, ImVec2(hw * 2.f, ry1 - ry0));
+        ImGui::InvisibleButton(hid, ImVec2(hw * 2.f, hy1 - hy0));
         const bool hov = ImGui::IsItemHovered();
         const bool drag = sc.drag_handle == hi;
         if (hov && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
             sc.drag_handle = hi;
         const ImU32 fill =
-            inner ? t::U32(drag || hov ? t::text_primary : teal)
-                  : t::U32(drag || hov ? t::Mix(t::bg_field, teal, 0.60f) : t::bg_field);
-        const ImU32 rim = t::U32(drag || hov ? t::text_primary : teal);
-        dl->AddRectFilled(ImVec2(hx - 4.5f * s, ry0 + 3.f * s), ImVec2(hx + 4.5f * s, ry1 - 1.f * s),
-                          fill, 2.5f * s);
-        dl->AddRect(ImVec2(hx - 4.5f * s, ry0 + 3.f * s), ImVec2(hx + 4.5f * s, ry1 - 1.f * s),
-                    rim, 2.5f * s, 0, 1.25f * s);
+            inner ? t::U32(drag || hov ? t::text_primary : acc)
+                  : t::U32(drag || hov ? t::Mix(t::bg_field, acc, 0.55f) : t::bg_field);
+        const ImU32 rim = t::U32(drag || hov ? t::text_primary : acc);
+        dl->AddRectFilled(ImVec2(hx - 3.5f * s, hy0), ImVec2(hx + 3.5f * s, hy1), fill, 2.f * s);
+        dl->AddRect(ImVec2(hx - 3.5f * s, hy0), ImVec2(hx + 3.5f * s, hy1), rim, 2.f * s, 0,
+                    1.2f * s);
         if (hov || drag) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
             char tip[96];
             const double val = hi == 0 ? sc.win.t0 : hi == 1 ? sc.win.t1 : hi == 2 ? sc.win.t2 : sc.win.t3;
-            std::snprintf(tip, sizeof(tip), "%s (%.2f s) \xE2\x80\x94 %s", kHandleNames[hi], val,
+            std::snprintf(tip, sizeof(tip), "%s (%.2f s) - %s", kHandleNames[hi], val,
                           kHandleTips[hi]);
             k::ShowTooltip(tip);
         }
@@ -720,8 +711,15 @@ void kara_draw_playhead(ImDrawList* dl, const KaraCurveLayout& L, float playhead
     dl->PushClipRect(L.pt(L.track_x, L.ruler_y), L.pt(L.track_end, L.graph_bot), true);
     const float cx = std::round(playhead_x) + 0.5f;
     const ImU32 ph = rail_theme::U32(rail_theme::playhead);
-    dl->AddLine(ImVec2(cx, L.pt(0.f, L.ruler_y).y), ImVec2(cx, L.pt(0.f, L.graph_bot).y),
-                ph, 2.f * L.s);
+    if (L.show_sculpt && L.sculpt_h > 1.f) {
+        dl->AddLine(ImVec2(cx, L.pt(0.f, L.ruler_y).y), ImVec2(cx, L.pt(0.f, L.sculpt_y).y),
+                    ph, 2.f * L.s);
+        dl->AddLine(ImVec2(cx, L.pt(0.f, L.graph_y).y), ImVec2(cx, L.pt(0.f, L.graph_bot).y),
+                    ph, 2.f * L.s);
+    } else {
+        dl->AddLine(ImVec2(cx, L.pt(0.f, L.ruler_y).y), ImVec2(cx, L.pt(0.f, L.graph_bot).y),
+                    ph, 2.f * L.s);
+    }
     curve_playhead_cap(dl, cx, L.pt(0.f, L.ruler_y).y, L.s, ph);
     dl->PopClipRect();
 }
@@ -1522,9 +1520,23 @@ KaraCurveTopActions kara_draw_curve_top(ImDrawList* dl, const KaraCurveLayout& L
         auto& sc = curve_sculpt_ui();
         rx -= 66.f;
         const ImVec2 sc0 = L.pt(rx, y), sc1 = L.pt(rx + 66.f, y + 34.f);
-        if (kara_box_btn(dl, sc0, sc1, s, 66.f, "##kara-curve-sculpt", "Sculpt", true, sc.active,
-                         true, false,
-                         "Sculpt: S2FM feathered [t0, t1, t2, t3] SO(3) curve filters with live preview.")) {
+        ImGui::SetCursorScreenPos(sc0);
+        const bool sc_clk = ImGui::InvisibleButton("##kara-curve-sculpt", ImVec2(66.f * s, 34.f * s));
+        const bool sc_hov = ImGui::IsItemHovered();
+        const ImVec4 sc_bg = sc.active
+                                 ? t::Mix(t::bg_field, t::accent_default, sc_hov ? 0.34f : 0.24f)
+                                 : (sc_hov ? t::bg_field_soft : t::bg_field);
+        const ImVec4 sc_rim = sc.active ? t::accent_default
+                                        : (sc_hov ? t::text_muted : t::border_default);
+        dl->AddRectFilled(sc0, sc1, t::U32(sc_bg), 4.f * s);
+        dl->AddRect(sc0, sc1, t::U32(sc_rim), 4.f * s, 0, s);
+        const float sc_tw = k::TextWidth("Sculpt", k::Role::BodyMedium);
+        k::PaintText(dl, k::Role::BodyMedium, "Sculpt",
+                     ImVec2(sc0.x + (66.f - sc_tw) * 0.5f * s, sc0.y + 9.5f * s), 15.f,
+                     t::U32(sc.active || sc_hov ? t::text_primary : t::text_hover));
+        if (sc_hov)
+            k::ShowTooltip("Sculpt: S2FM feathered [t0, t1, t2, t3] SO(3) curve filters with live preview.");
+        if (sc_clk) {
             sc.active = !sc.active;
             sc.drag_handle = -1;
         }

@@ -309,10 +309,10 @@ struct Lane {
     std::uint32_t layer_id = 0;
 };
 
-constexpr float kLayerHeaderH = 22.0f;
-constexpr float kLayerSubLaneH = 34.0f;
+constexpr float kLayerHeaderH = 26.0f;
+constexpr float kLayerSubLaneH = 42.0f;
 constexpr const char* kLayerMaskShort[6] = {"Full", "Upp", "Low", "Arm", "Hd", "Fac"};
-const ImVec4 kLayerTeal = t::Rgb(0x58B5A6);
+const ImVec4 kLayerAccent = t::accent_default;
 
 struct AnimLayersUiState {
     ImGuiContext* ctx = nullptr;
@@ -2989,7 +2989,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             }
         } else if (lane_hit && lane_hit->kind == LaneLayersHeader && lane_hit->uid &&
                    mouse_x >= 20.0f && mouse_x < kTrackX) {
-            if (mouse_x >= 116.0f && mouse_x <= 136.0f) {
+            if (mouse_x >= 96.0f && mouse_x <= 150.0f) {
                 if (char_layers(lane_hit->uid).size() < anim_layers::kMaxLayersPerChar)
                     send_layer_op(lane_hit->uid, kAnimLayerOpAdd, 0,
                                   double(anim_layers::LayerMode::Additive),
@@ -3006,36 +3006,36 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 layers_snap ? layers_snap->find_layer(lane_hit->uid, lane_hit->layer_id) : nullptr;
             if (ly) {
                 const float local_y = mouse_y - lane_top(*lane_hit);
-                if (local_y <= 17.0f) {
-                    if (mouse_x >= 87.0f && mouse_x <= 101.0f) {
-                        const auto next_mode = ly->mode == anim_layers::LayerMode::Override
-                                                   ? anim_layers::LayerMode::Additive
-                                                   : anim_layers::LayerMode::Override;
-                        send_layer_op(ly->uid, kAnimLayerOpSetMode, ly->layer_id,
-                                      double(next_mode));
-                    } else if (mouse_x >= 103.0f && mouse_x <= 117.0f) {
+                if (local_y <= 21.0f) {
+                    if (mouse_x >= 98.0f && mouse_x <= 113.0f) {
                         send_layer_op(ly->uid, kAnimLayerOpToggleMute, ly->layer_id);
-                    } else if (mouse_x >= 119.0f && mouse_x <= 133.0f) {
+                    } else if (mouse_x >= 116.0f && mouse_x <= 131.0f) {
                         send_layer_op(ly->uid, kAnimLayerOpToggleSolo, ly->layer_id);
                     } else {
                         send_layer_op(ly->uid, kAnimLayerOpSelect, ly->layer_id);
                     }
                 } else {
-                    if (mouse_x >= 26.0f && mouse_x <= 56.0f) {
+                    if (mouse_x >= 28.0f && mouse_x <= 52.0f) {
+                        const auto next_mode = ly->mode == anim_layers::LayerMode::Override
+                                                   ? anim_layers::LayerMode::Additive
+                                                   : anim_layers::LayerMode::Override;
+                        send_layer_op(ly->uid, kAnimLayerOpSetMode, ly->layer_id,
+                                      double(next_mode));
+                    } else if (mouse_x >= 55.0f && mouse_x <= 79.0f) {
                         const std::uint8_t next_mask =
                             std::uint8_t((std::uint8_t(ly->mask) + 1u) %
                                          std::uint8_t(anim_layers::LayerMask::Count));
                         send_layer_op(ly->uid, kAnimLayerOpSetMask, ly->layer_id,
                                       double(next_mask));
-                    } else if (mouse_x >= 60.0f && mouse_x <= 118.0f) {
+                    } else if (mouse_x >= 83.0f && mouse_x <= 120.0f) {
                         layers_ui.weight_dragging = true;
                         layers_ui.weight_uid = ly->uid;
                         layers_ui.weight_layer_id = ly->layer_id;
                         layers_ui.weight_orig = ly->weight;
-                        layers_ui.weight_x0 = 60.0f;
-                        layers_ui.weight_x1 = 118.0f;
+                        layers_ui.weight_x0 = 83.0f;
+                        layers_ui.weight_x1 = 120.0f;
                         layers_ui.weight_val =
-                            std::clamp((mouse_x - 60.0f) / 58.0f, 0.0f, 1.0f);
+                            std::clamp((mouse_x - 83.0f) / 37.0f, 0.0f, 1.0f);
                     } else if (mouse_x >= 122.0f && mouse_x <= 135.0f) {
                         double existing_t = -1.0;
                         for (const auto& wk : ly->weight_keys)
@@ -6725,11 +6725,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         } else if (lane.kind == LaneLayersHeader && lane.uid != 0) {
             const auto c_layers = char_layers(lane.uid);
             const bool ly_collapsed = layers_ui.collapsed_groups.count(lane.uid) != 0;
-            const bool hdr_hot = hovered && lane_hit == &lane && mouse_x >= 20.0f && mouse_x < 116.0f;
-            const bool plus_hot = hovered && lane_hit == &lane && mouse_x >= 116.0f && mouse_x <= 136.0f;
+            const bool hdr_hot = hovered && lane_hit == &lane && mouse_x >= 20.0f && mouse_x < 96.0f;
+            const bool plus_hot = hovered && lane_hit == &lane && mouse_x >= 96.0f && mouse_x <= 150.0f;
             const float cy = top + lane.h * 0.5f;
             dl->AddRectFilled(screen(20.0f, top), screen(track_end, top + lane.h),
-                              rail_theme::U32(18, 19, 22, 160));
+                              t::U32(t::bg_field_soft));
             const ImVec2 cc = screen(29.0f, cy);
             const float cx = std::round(cc.x) + 0.5f, scy = std::round(cc.y) + 0.5f;
             const float arm = 2.4f * s, tip = 1.3f * s;
@@ -6750,16 +6750,16 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             k::PaintText(dl, k::Role::Small, lbl, screen(38.0f, top + (lane.h - 13.0f) * 0.5f),
                          13, t::U32(hdr_hot ? t::text_primary : t::text_muted));
             const bool can_add = c_layers.size() < anim_layers::kMaxLayersPerChar;
-            const ImVec2 p0 = screen(116.0f, cy - 7.5f), p1 = screen(135.0f, cy + 7.5f);
+            const ImVec2 p0 = screen(96.0f, cy - 9.0f), p1 = screen(150.0f, cy + 9.0f);
             dl->AddRectFilled(p0, p1,
                               t::U32(plus_hot && can_add ? t::button_hover : t::bg_field),
-                              3.0f * s);
+                              4.0f * s);
             dl->AddRect(p0, p1,
                         t::U32(plus_hot && can_add ? t::text_muted : t::border_default),
-                        3.0f * s, 0, s);
-            const float pw = k::TextWidth("+", k::Role::Small);
-            k::PaintText(dl, k::Role::Small, "+",
-                         screen(116.0f + (19.0f - pw) * 0.5f, cy - 6.8f), 13,
+                        4.0f * s, 0, s);
+            const float pw = k::TextWidth("+ Layer", k::Role::Small);
+            k::PaintText(dl, k::Role::Small, "+ Layer",
+                         screen(96.0f + (54.0f - pw) * 0.5f, cy - 6.5f), 13,
                          t::U32(!can_add ? t::text_dim : plus_hot ? t::text_primary : t::text_hover));
             if (plus_hot) {
                 ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
@@ -6775,29 +6775,29 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 const bool is_add = ly->mode == anim_layers::LayerMode::Additive;
                 const bool any_solo = char_has_solo(ly->uid);
                 const bool suppressed = ly->muted || (any_solo && !ly->solo);
-                const ImVec4 mode_col = is_add ? kLayerTeal : t::key_gold;
+                const ImVec4 mode_col = is_add ? kLayerAccent : t::key_gold;
                 if (ly->active) {
                     dl->AddRectFilled(screen(20.0f, top + 0.5f),
                                       screen(kTrackX - 1.0f, top + lane.h - 0.5f),
-                                      t::U32(ImVec4(mode_col.x, mode_col.y, mode_col.z, 0.11f)));
+                                      t::U32(t::list_selected));
                     dl->AddRectFilled(screen(20.0f, top + 1.0f),
-                                      screen(23.0f, top + lane.h - 1.0f), t::U32(mode_col));
+                                      screen(22.0f, top + lane.h - 1.0f), t::U32(mode_col));
                 }
                 const bool row_hot = hovered && lane_hit == &lane && mouse_x >= 20.0f &&
                                      mouse_x < kRowLockX0 - 2.0f && anim_.drag == DragNone;
                 const float local_y = mouse_y - top;
-                const bool top_tier = row_hot && local_y <= 17.0f;
-                const bool bot_tier = row_hot && local_y > 17.0f;
+                const bool top_tier = row_hot && local_y <= 21.0f;
+                const bool bot_tier = row_hot && local_y > 21.0f;
 
-                // Top tier (y + 2..16): Name (26..85), O/A (87..101), M (103..117), S (119..133).
+                // Top row (y + 5..20): Name (28..94), quiet borderless M (98..113) & S (116..131).
                 const char* ly_name = ly->name.empty() ? "Layer" : ly->name.c_str();
                 const std::string fitted =
-                    k::FitText(ly_name, 59.0f, k::Role::Small, "\xE2\x80\xA6");
-                k::PaintText(dl, k::Role::Small, fitted.c_str(), screen(26.0f, top + 2.5f), 13,
+                    k::FitText(ly_name, 66.0f, k::Role::Small, "\xE2\x80\xA6");
+                k::PaintText(dl, k::Role::Small, fitted.c_str(), screen(28.0f, top + 5.0f), 13,
                              t::U32(suppressed ? t::text_dim
-                                    : ly->active || (top_tier && mouse_x < 87.0f) ? t::text_primary
+                                    : ly->active || (top_tier && mouse_x < 96.0f) ? t::text_primary
                                                                                   : t::text_hover));
-                if (top_tier && mouse_x >= 24.0f && mouse_x < 87.0f) {
+                if (top_tier && mouse_x >= 24.0f && mouse_x < 96.0f) {
                     ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                     char tip[128];
                     std::snprintf(tip, sizeof(tip), "%s (%s \xC2\xB7 %s)\nClick to select; right-click for actions.",
@@ -6808,77 +6808,96 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     k::ShowTooltip(tip);
                 }
 
-                auto draw_micro_chip = [&](float x0, float x1, float y0, float y1, const char* txt,
-                                           bool on, const ImVec4& tint, bool hot, const char* tip) {
-                    const ImVec2 c0 = screen(x0, top + y0), c1 = screen(x1, top + y1);
-                    const ImVec4 bg = on    ? t::Mix(t::bg_field, tint, hot ? 0.42f : 0.28f)
-                                      : hot ? t::button_hover
-                                            : t::bg_field;
-                    const ImVec4 bd = on    ? t::Mix(t::border_default, tint, 0.85f)
-                                      : hot ? t::text_muted
-                                            : t::border_default;
-                    dl->AddRectFilled(c0, c1, t::U32(bg), 2.5f * s);
-                    dl->AddRect(c0, c1, t::U32(bd), 2.5f * s, 0, s);
+                auto draw_quiet_toggle = [&](float x0, float x1, const char* txt, bool on,
+                                             const ImVec4& tint, bool hot, const char* tip) {
+                    const ImVec2 c0 = screen(x0, top + 4.0f), c1 = screen(x1, top + 19.0f);
+                    if (on) {
+                        dl->AddRectFilled(c0, c1,
+                                          t::U32(t::Mix(t::bg_field, tint, hot ? 0.36f : 0.24f)),
+                                          3.0f * s);
+                        dl->AddRect(c0, c1, t::U32(t::Mix(t::border_default, tint, 0.72f)),
+                                    3.0f * s, 0, s);
+                    } else if (hot) {
+                        dl->AddRectFilled(c0, c1, t::U32(t::button_hover), 3.0f * s);
+                    }
                     const float tw = k::TextWidth(txt, k::Role::Small);
                     k::PaintText(dl, k::Role::Small, txt,
-                                 screen(x0 + (x1 - x0 - tw) * 0.5f,
-                                        top + y0 + (y1 - y0 - 12.0f) * 0.5f),
-                                 12, t::U32(on || hot ? t::text_primary : t::text_muted));
+                                 screen(x0 + (x1 - x0 - tw) * 0.5f, top + 5.0f), 12,
+                                 t::U32(on || hot ? t::text_primary : t::text_dim));
                     if (hot) {
                         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                         if (tip)
                             k::ShowTooltip(tip);
                     }
                 };
-                draw_micro_chip(87.0f, 101.0f, 2.0f, 15.0f, is_add ? "A" : "O", true, mode_col,
-                                top_tier && mouse_x >= 87.0f && mouse_x <= 101.0f,
-                                is_add ? "Additive layer (click to switch to Override)"
-                                       : "Override layer (click to switch to Additive)");
-                draw_micro_chip(103.0f, 117.0f, 2.0f, 15.0f, "M", ly->muted, t::danger,
-                                top_tier && mouse_x >= 103.0f && mouse_x <= 117.0f,
-                                ly->muted ? "Unmute layer" : "Mute layer");
-                draw_micro_chip(119.0f, 133.0f, 2.0f, 15.0f, "S", ly->solo, t::key_gold,
-                                top_tier && mouse_x >= 119.0f && mouse_x <= 133.0f,
-                                ly->solo ? "Unsolo layer" : "Solo layer");
+                draw_quiet_toggle(98.0f, 113.0f, "M", ly->muted, t::danger,
+                                  top_tier && mouse_x >= 98.0f && mouse_x <= 113.0f,
+                                  ly->muted ? "Unmute layer" : "Mute layer");
+                draw_quiet_toggle(116.0f, 131.0f, "S", ly->solo, t::key_gold,
+                                  top_tier && mouse_x >= 116.0f && mouse_x <= 131.0f,
+                                  ly->solo ? "Unsolo layer" : "Solo layer");
 
-                // Bottom tier (y + 18..31): Mask chip (26..56), Weight bar (60..118), Weight key (122..134).
+                // Bottom row (y + 23..37): calm neutral Mode (28..52), Mask (55..79), Weight (83..120), Key (128).
+                auto draw_neutral_chip = [&](float x0, float x1, const char* txt, bool emphasized,
+                                             bool hot, const char* tip) {
+                    const ImVec2 c0 = screen(x0, top + 23.0f), c1 = screen(x1, top + 37.0f);
+                    dl->AddRectFilled(c0, c1,
+                                      t::U32(hot ? t::button_hover : t::bg_field), 3.0f * s);
+                    dl->AddRect(c0, c1,
+                                t::U32(hot ? t::text_muted : t::border_default), 3.0f * s, 0, s);
+                    const float tw = k::TextWidth(txt, k::Role::Small);
+                    k::PaintText(dl, k::Role::Small, txt,
+                                 screen(x0 + (x1 - x0 - tw) * 0.5f, top + 24.0f), 11,
+                                 t::U32(suppressed ? t::text_dim
+                                        : hot || emphasized ? t::text_hover
+                                                            : t::text_muted));
+                    if (hot) {
+                        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                        if (tip)
+                            k::ShowTooltip(tip);
+                    }
+                };
+                draw_neutral_chip(28.0f, 52.0f, is_add ? "Add" : "Ovr", ly->active,
+                                  bot_tier && mouse_x >= 28.0f && mouse_x <= 52.0f,
+                                  is_add ? "Additive layer (click to switch to Override)"
+                                         : "Override layer (click to switch to Additive)");
                 const std::size_t mi = std::min<std::size_t>(
                     std::size_t(ly->mask), std::size_t(anim_layers::LayerMask::Count) - 1);
                 char mtip[64];
                 std::snprintf(mtip, sizeof(mtip), "Mask: %s (click to cycle)",
                               anim_layers::kMaskLabels[mi]);
-                draw_micro_chip(26.0f, 56.0f, 18.0f, 31.0f, kLayerMaskShort[mi],
-                                ly->mask != anim_layers::LayerMask::Full, mode_col,
-                                bot_tier && mouse_x >= 26.0f && mouse_x <= 56.0f, mtip);
+                draw_neutral_chip(55.0f, 79.0f, kLayerMaskShort[mi],
+                                  ly->mask != anim_layers::LayerMask::Full,
+                                  bot_tier && mouse_x >= 55.0f && mouse_x <= 79.0f, mtip);
 
                 const bool w_drag = layers_ui.weight_dragging && layers_ui.weight_uid == ly->uid &&
                                     layers_ui.weight_layer_id == ly->layer_id;
                 const float shown_w = std::clamp(w_drag ? layers_ui.weight_val : ly->weight, 0.0f, 1.0f);
-                const bool w_hot = bot_tier && mouse_x >= 60.0f && mouse_x <= 118.0f;
-                const ImVec2 wb0 = screen(60.0f, top + 18.5f), wb1 = screen(118.0f, top + 30.5f);
-                dl->AddRectFilled(wb0, wb1, t::U32(t::bg_field), 2.5f * s);
+                const bool w_hot = bot_tier && mouse_x >= 83.0f && mouse_x <= 120.0f;
+                const ImVec2 wb0 = screen(83.0f, top + 23.0f), wb1 = screen(120.0f, top + 37.0f);
+                dl->AddRectFilled(wb0, wb1, t::U32(t::bg_field), 3.0f * s);
                 if (shown_w > 0.005f) {
-                    const float fill_x = 60.0f + 58.0f * shown_w;
+                    const float fill_x = 83.0f + 37.0f * shown_w;
                     dl->AddRectFilled(
-                        wb0, screen(fill_x, top + 30.5f),
-                        t::U32(ImVec4(mode_col.x, mode_col.y, mode_col.z,
-                                      suppressed ? 0.22f : (w_hot || w_drag ? 0.55f : 0.38f))),
-                        2.5f * s);
+                        wb0, screen(fill_x, top + 37.0f),
+                        t::U32(ImVec4(kLayerAccent.x, kLayerAccent.y, kLayerAccent.z,
+                                      suppressed ? 0.16f : (w_hot || w_drag ? 0.52f : 0.34f))),
+                        3.0f * s);
                 }
                 dl->AddRect(wb0, wb1, t::U32(w_hot || w_drag ? t::text_muted : t::border_default),
-                            2.5f * s, 0, s);
+                            3.0f * s, 0, s);
                 char wpct[16];
                 std::snprintf(wpct, sizeof(wpct), "%.0f%%", double(shown_w * 100.0f));
                 const float wtw = k::TextWidth(wpct, k::Role::Small);
                 k::PaintText(dl, k::Role::Small, wpct,
-                             screen(60.0f + (58.0f - wtw) * 0.5f, top + 18.5f), 12,
+                             screen(83.0f + (37.0f - wtw) * 0.5f, top + 24.0f), 11,
                              t::U32(suppressed ? t::text_dim : t::text_primary));
                 if (w_hot && !w_drag) {
                     ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
                     k::ShowTooltip("Drag to adjust layer weight (Shift snaps to 5%)");
                 }
 
-                // Weight-key diamond at x = 128, cy = top + 24.5.
+                // Weight-key diamond at x = 128, cy = top + 30.0.
                 bool has_wk_here = false;
                 for (const auto& wk : ly->weight_keys)
                     if (std::abs(wk.time - now) < 0.05) {
@@ -6886,8 +6905,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                         break;
                     }
                 const bool dk_hot = bot_tier && mouse_x >= 122.0f && mouse_x <= 135.0f;
-                const ImVec2 dc = screen(128.0f, top + 24.5f);
-                const float dr = (dk_hot ? 4.3f : 3.7f) * s;
+                const ImVec2 dc = screen(128.0f, top + 30.0f);
+                const float dr = (dk_hot ? 4.2f : 3.6f) * s;
                 const ImVec2 dpts[4]{ImVec2(dc.x, dc.y - dr), ImVec2(dc.x + dr, dc.y),
                                      ImVec2(dc.x, dc.y + dr), ImVec2(dc.x - dr, dc.y)};
                 if (has_wk_here) {
@@ -7715,10 +7734,10 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             const bool is_add = ly->mode == anim_layers::LayerMode::Additive;
             const bool any_solo = char_has_solo(ly->uid);
             const bool suppressed = ly->muted || (any_solo && !ly->solo);
-            const ImVec4 mode_col = suppressed ? t::Rgb(0x6C6C73) : (is_add ? kLayerTeal : t::key_gold);
+            const ImVec4 mode_col = suppressed ? t::Rgb(0x6C6C73) : (is_add ? kLayerAccent : t::key_gold);
             if (ly->active) {
                 dl->AddRectFilled(screen(kTrackX, top + 0.5f), screen(track_end, bot - 0.5f),
-                                  t::U32(ImVec4(mode_col.x, mode_col.y, mode_col.z, 0.08f)));
+                                  t::U32(ImVec4(mode_col.x, mode_col.y, mode_col.z, 0.06f)));
             }
             // Translucent weight-curve polyline across the lane.
             {
