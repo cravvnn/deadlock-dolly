@@ -7731,19 +7731,19 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             const anim_layers::Layer* ly = layers_snap->find_layer(lane.uid, lane.layer_id);
             if (!ly)
                 continue;
-            const bool is_add = ly->mode == anim_layers::LayerMode::Additive;
             const bool any_solo = char_has_solo(ly->uid);
             const bool suppressed = ly->muted || (any_solo && !ly->solo);
-            const ImVec4 mode_col = suppressed ? t::Rgb(0x6C6C73) : (is_add ? kLayerAccent : t::key_gold);
+            const ImVec4 weight_col = suppressed ? t::Rgb(0x6C6C73) : kLayerAccent;
+            const ImVec4 pose_col = suppressed ? t::Rgb(0x6C6C73) : t::key_gold;
             if (ly->active) {
                 dl->AddRectFilled(screen(kTrackX, top + 0.5f), screen(track_end, bot - 0.5f),
-                                  t::U32(ImVec4(mode_col.x, mode_col.y, mode_col.z, 0.06f)));
+                                  t::U32(ImVec4(kLayerAccent.x, kLayerAccent.y, kLayerAccent.z, 0.04f)));
             }
-            // Translucent weight-curve polyline across the lane.
+            // Subtle translucent cobalt-blue layer weight opacity band rising from the bottom.
             {
                 const int segs = 48;
-                const float y_hi = top + 5.0f;
-                const float y_lo = bot - 3.0f;
+                const float y_hi = top + 7.0f;
+                const float y_lo = bot - 2.0f;
                 const float x_l = std::max(kTrackX, x_of(0.0));
                 const float x_r = std::min(track_end, x_of(double(duration)));
                 if (x_r > x_l + 2.0f) {
@@ -7766,8 +7766,10 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                         const float yd = y_lo - std::clamp(ew, 0.0f, 1.0f) * (y_lo - y_hi);
                         wpts.push_back(screen(xd, yd));
                     }
-                    const ImU32 area_col = t::U32(
-                        ImVec4(mode_col.x, mode_col.y, mode_col.z, suppressed ? 0.05f : 0.12f));
+                    const float fill_a = suppressed ? 0.03f : (w_drag ? 0.14f : (ly->active ? 0.09f : 0.05f));
+                    const float line_a = suppressed ? 0.18f : (w_drag ? 0.72f : (ly->active ? 0.42f : 0.26f));
+                    const float dot_a = suppressed ? 0.30f : (w_drag ? 0.90f : (ly->active ? 0.62f : 0.38f));
+                    const ImU32 area_col = t::U32(ImVec4(weight_col.x, weight_col.y, weight_col.z, fill_a));
                     const float base_y_px = screen(0.0f, y_lo).y;
                     for (std::size_t pi = 0; pi + 1 < wpts.size(); ++pi) {
                         const ImVec2 quad[4]{wpts[pi], wpts[pi + 1],
@@ -7776,25 +7778,23 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                         dl->AddConvexPolyFilled(quad, 4, area_col);
                     }
                     dl->AddPolyline(wpts.data(), int(wpts.size()),
-                                    t::U32(ImVec4(mode_col.x, mode_col.y, mode_col.z,
-                                                  suppressed ? 0.35f : 0.65f)),
-                                    ImDrawFlags_None, 1.25f * s);
+                                    t::U32(ImVec4(weight_col.x, weight_col.y, weight_col.z, line_a)),
+                                    ImDrawFlags_None, (w_drag ? 1.35f : 1.0f) * s);
                     for (const auto& wk : ly->weight_keys) {
                         const float wx = x_of(wk.time);
                         if (wx < kTrackX - 4.0f || wx > track_end + 4.0f)
                             continue;
                         const float wy =
                             y_lo - std::clamp(wk.weight * ly->weight, 0.0f, 1.0f) * (y_lo - y_hi);
-                        dl->AddCircleFilled(screen(wx, wy), 2.5f * s,
-                                            t::U32(ImVec4(mode_col.x, mode_col.y, mode_col.z,
-                                                          suppressed ? 0.45f : 0.90f)),
+                        dl->AddCircleFilled(screen(wx, wy), (w_drag ? 2.8f : 2.1f) * s,
+                                            t::U32(ImVec4(weight_col.x, weight_col.y, weight_col.z, dot_a)),
                                             10);
                     }
                 }
             }
-            // Pose key diamonds (gold for Override, teal for Additive, muted gray when suppressed).
+            // Pose key diamonds (consistent Kara keyframe gold, muted gray when suppressed).
             const float cy = top + lane.h * 0.5f;
-            const ImU32 fill = t::U32(mode_col);
+            const ImU32 fill = t::U32(pose_col);
             const ImU32 rim_col = rail_theme::U32(15, 16, 18, 255);
             for (const auto& pk : ly->pose_keys) {
                 const float kx = x_of(pk.time);
