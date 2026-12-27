@@ -1,9 +1,27 @@
 Package {
     name: "dolly_native"
-    caps: [.Fs, .Clock, .Env]
-    allow_ffi: true
-    deps: {
-        dolly_common: { path: "../common" }
-        dolly_bridge: { path: "../bridge" }
-    }
+    caps: [.Clock, .Env, .Fs]
+    deps: [
+        Dep { name: "dolly_common" }
+        Dep { name: "dolly_bridge" }
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["dolly_native_win_*"]
+        common: Link { include_dirs: ["win"] }
+        macos: Link {
+            c_sources: ["win/dolly_native_win.c"]
+            include_dirs: ["win"]
+            c_flags: ["-std=c23"]
+        }
+        linux: Link {
+            c_sources: ["win/dolly_native_win.c"]
+            include_dirs: ["win"]
+            c_flags: ["-std=c23"]
+        }
+        windows: Link {
+            c_sources: ["win/dolly_native_win.c"]
+            include_dirs: ["win"]
+            c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE"]
+        }
+    } }
 }
