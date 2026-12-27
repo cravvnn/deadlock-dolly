@@ -658,9 +658,28 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     const auto clock = sr::anim_clock();
     const bool has_tracks = timeline && timeline->active();
     const bool transport = timeline != nullptr;
-    const auto fx = editor_stage_fx_snapshot();
+    const auto fx_base = editor_stage_fx_snapshot();
+    const auto fx_ext = editor_stage_fx_ext_snapshot();
+    std::shared_ptr<const stage_fx::Config> fx;
+    if (fx_base) {
+        if (!fx_ext || fx_ext->count == 0u) {
+            fx = fx_base;
+        } else {
+            static std::shared_ptr<const stage_fx::Config> s_last_base;
+            static std::shared_ptr<const stage_fx::ExtConfig> s_last_ext;
+            static std::shared_ptr<const stage_fx::Config> s_merged;
+            if (fx_base != s_last_base || fx_ext != s_last_ext || !s_merged) {
+                auto combined = std::make_shared<stage_fx::Config>(*fx_base);
+                stage_fx::merge_ext(*combined, *fx_ext);
+                s_last_base = fx_base;
+                s_last_ext = fx_ext;
+                s_merged = std::move(combined);
+            }
+            fx = s_merged;
+        }
+    }
     const std::uint32_t fx_count =
-        fx ? std::min<std::uint32_t>(fx->count, std::uint32_t(stage_fx::kMaxCues)) : 0u;
+        fx ? std::min<std::uint32_t>(fx->count, std::uint32_t(stage_fx::kMaxCuesTotal)) : 0u;
     auto fx_lane_uid = [&](const stage_fx::Cue& cue) -> std::uint32_t {
         return cue.uid && scene && scene->find(cue.uid) ? cue.uid : 0u;
     };
@@ -4011,7 +4030,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             const std::uint32_t uid = anim_.fx_lane_menu_uid;
             char label[64];
             std::snprintf(label, sizeof(label), "Add FX here (%.2f s)...", menu_at);
-            if (kara_menu_item(label, false, fx_count < stage_fx::kMaxCues))
+            if (kara_menu_item(label, false, fx_count < stage_fx::kMaxCuesTotal))
                 add_fx_for(uid, menu_at);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                 k::ShowTooltip(kAddFxHereTip);
@@ -4024,7 +4043,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             }
             char muzzle[64];
             std::snprintf(muzzle, sizeof(muzzle), "+ Muzzle flash (%.2f s)", menu_at);
-            if (kara_menu_item(muzzle, false, fx_count < stage_fx::kMaxCues)) {
+            if (kara_menu_item(muzzle, false, fx_count < stage_fx::kMaxCuesTotal)) {
                 request_fx_tracks(uid, std::max(1, fx_track_count(uid, 0)));
                 send_muzzle_flash(uid, menu_at);
             }
@@ -4046,7 +4065,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             if (lane_owner && lane_owner->rig()) {
                 char muzzle[64];
                 std::snprintf(muzzle, sizeof(muzzle), "+ Muzzle flash (%.2f s)", anim_.menu_time);
-                if (kara_menu_item(muzzle, false, fx_count < stage_fx::kMaxCues))
+                if (kara_menu_item(muzzle, false, fx_count < stage_fx::kMaxCuesTotal))
                     send_muzzle_flash(lane_owner->uid, anim_.menu_time);
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                     k::ShowTooltip(kMuzzleFlashTip);
@@ -4350,7 +4369,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 d.send_pose(EditorAction::SceneAnimClip, double(anim_.menu_index), {4, d.sandbox.chain_blend});
             }
             ImGui::Separator();
-            const bool fx_room = fx_count < stage_fx::kMaxCues;
+            const bool fx_room = fx_count < stage_fx::kMaxCuesTotal;
             char add_here[64];
             std::snprintf(add_here, sizeof(add_here), "Add FX here (%.2f s)...", menu_at);
             if (kara_menu_item(add_here, false, fx_room))
@@ -8431,8 +8450,12 @@ void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
 
     const auto scene = editor_scene_sandbox_snapshot();
     const auto fx_snap = editor_stage_fx_snapshot();
+    const auto fx_ext_snap = editor_stage_fx_ext_snapshot();
     const std::uint32_t fx_cur =
-        fx_snap ? std::min<std::uint32_t>(fx_snap->count, std::uint32_t(stage_fx::kMaxCues)) : 0u;
+        (fx_snap ? std::min<std::uint32_t>(fx_snap->count, std::uint32_t(stage_fx::kMaxCues)) : 0u) +
+        (fx_snap && fx_ext_snap
+             ? std::min<std::uint32_t>(fx_ext_snap->count, std::uint32_t(stage_fx::kExtMaxCues))
+             : 0u);
     const unsigned selected = sandbox_selection();
     const unsigned scene_count =
         scene ? std::min<unsigned>(scene->count, unsigned(scene_sandbox::kMaxItems)) : 0u;
@@ -8449,7 +8472,7 @@ void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
     auto add = [&](const px::ParticleRow& row) {
         CameraPose p{};
         const bool ok = send_fx_add_cue(d, row, chosen, at_time, state.pose, &p);
-        if (ok && anim_.fx_add_override && anim_.fx_add_track > 0 && fx_cur < stage_fx::kMaxCues) {
+        if (ok && anim_.fx_add_override && anim_.fx_add_track > 0 && fx_cur < stage_fx::kMaxCuesTotal) {
             d.send_pose(EditorAction::SceneAnimFxEdit, double(fx_cur), {stage_fx::kEditRetarget, p[0], p[1], 1.0, 0.0, double(std::clamp(anim_.fx_add_track, 0, int(stage_fx::kTrackMax)))});
         }
         return ok;

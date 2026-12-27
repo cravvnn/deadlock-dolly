@@ -19,7 +19,7 @@
 
 namespace dolly::replay_lift {
 
-constexpr int kFormatVersion = 1;
+constexpr int kFormatVersion = 2;
 constexpr std::size_t kMaxBones = 256;
 constexpr int kMinSampleHz = 5;
 constexpr int kMaxSampleHz = 30;
@@ -48,6 +48,7 @@ struct ReplayLiftRequest {
     HeroFilter filter = HeroFilter::NearCamera;
     std::uint32_t selected_handle = 0;
     bool include_scene_entities = true;
+    bool include_ragdolls = true;
     int max_scene_entities = kDefaultMaxSceneEntities;
     float scene_radius = kDefaultSceneRadius;
     std::string output_path;
@@ -68,6 +69,7 @@ struct HeroBoneFrame {
     float origin[3]{};
     float angles[3]{};
     float eye_angles[3]{};
+    bool is_ragdoll = false;
     std::uint32_t bone_count = 0;
     std::vector<RawBoneTransform> transforms;
     std::vector<rig::BoneOverride> pose_bones;
@@ -94,6 +96,8 @@ struct SceneEntityTrack {
     std::string model_path;
     int priority = 3;
     bool has_skeleton = false;
+    double spawn_time_s = -1.0;
+    double despawn_time_s = -1.0;
     std::vector<std::string> bone_names;
     std::vector<std::uint32_t> bone_source_indices;
     std::uint32_t root_index = 0;

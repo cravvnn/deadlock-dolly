@@ -20,6 +20,7 @@
 // spawn, move and release through an injected Backend. The Windows half
 // (dolly_stage_fx_runtime_win.cpp) supplies the Source 2 particle calls and
 // the object anchors.
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -30,6 +31,12 @@ namespace dolly::stage_fx {
 inline constexpr char kWireMagic[8] = {'D', 'L', 'Y', 'F', 'X', '0', '0', '1'};
 inline constexpr std::uint32_t kWireAbi = 1;
 inline constexpr std::size_t kMaxCues = 32;
+inline constexpr char kExtWireMagic[8] = {'D', 'L', 'Y', 'F', 'X', '0', '0', '3'};
+inline constexpr std::uint32_t kExtWireAbi = 1;
+inline constexpr std::size_t kExtMaxCues = 64;
+inline constexpr std::size_t kMaxCuesTotal = kMaxCues + kExtMaxCues;
+inline constexpr std::size_t kExtOffset = 2383872;
+inline constexpr std::size_t kExtPageBytes = 16384;
 inline constexpr std::size_t kPathBytes = 184;
 // The block's offset inside the Anim page (DLYANM01 ends at 56,624).
 inline constexpr std::size_t kPageOffset = 57344;
@@ -143,10 +150,22 @@ struct WireBlock {
     std::uint32_t count;
     WireCue cues[kMaxCues];
 };
+// Additive DLYFX003 cue overflow block (cues 32..95) at kExtOffset (2,383,872).
+struct ExtWireBlock {
+    char magic[8];
+    std::uint32_t sequence;
+    std::uint32_t abi;
+    std::uint32_t flags;
+    std::uint32_t count;
+    WireCue cues[kExtMaxCues];
+};
 #pragma pack(pop)
 static_assert(sizeof(WireHeader) == 24, "DLYFX001 header is 24 bytes");
 static_assert(sizeof(WireCue) == 240, "DLYFX001 cue is 240 bytes");
 static_assert(sizeof(WireBlock) == 7704, "DLYFX001 block is 7,704 bytes");
+static_assert(sizeof(ExtWireBlock) == 15384, "DLYFX003 block is 15,384 bytes");
+static_assert(sizeof(ExtWireBlock) <= kExtPageBytes, "DLYFX003 fits its 16 KiB extension page");
+static_assert(offsetof(ExtWireBlock, sequence) == 8, "DLYFX003 seqlock sequence at offset 8");
 static_assert(kPageOffset >= sizeof(anim::WireBlock), "DLYFX001 follows DLYANM01");
 static_assert(kPageOffset + sizeof(WireBlock) <= anim::kPageBytes,
               "DLYFX001 fits the Anim page's tail");
@@ -180,8 +199,14 @@ bool size_control(const SizeSpec& spec, const Cue& cue, float out[3]) noexcept;
 struct Config {
     std::uint32_t sequence = 0;
     std::uint32_t count = 0;
-    Cue cues[kMaxCues];
+    Cue cues[kMaxCuesTotal];
     const Cue* find(std::uint32_t id) const noexcept;
+};
+
+struct ExtConfig {
+    std::uint32_t sequence = 0;
+    std::uint32_t count = 0;
+    Cue cues[kExtMaxCues];
 };
 
 bool valid_path(const char* path, std::size_t capacity = kPathBytes) noexcept;
@@ -190,8 +215,12 @@ bool valid_path(const char* path, std::size_t capacity = kPathBytes) noexcept;
 // uid 0) rejects the block: the dock's cue index must match the editor's.
 bool decode(const WireBlock& block, Config& out) noexcept;
 bool encode(const Config& config, std::uint32_t sequence, WireBlock& out) noexcept;
+bool decode_ext(const ExtWireBlock& block, ExtConfig& out) noexcept;
+bool encode_ext(const ExtConfig& config, std::uint32_t sequence, ExtWireBlock& out) noexcept;
+void merge_ext(Config& base, const ExtConfig& ext) noexcept;
 
 std::uint32_t active_mask(const Config& config, double t) noexcept;
+std::bitset<kMaxCuesTotal> active_bits(const Config& config, double t) noexcept;
 double content_end(const Config& config) noexcept;
 // Where an attached cue sits on its anchor frame: `base` is the frame's world
 // origin and `rotation` its world rotation (unit quaternion x, y, z, w). The
@@ -375,7 +404,7 @@ private:
         int handle = -1;
         Cue cue{};
     };
-    Slot slots_[kMaxCues]{};
+    Slot slots_[kMaxCuesTotal]{};
     double last_time_ = 0.0;
     bool have_time_ = false;
     std::uintptr_t manager_token_ = 0;
@@ -430,6 +459,8 @@ private:
 // view hook next to the classic camera particles. It reads the editor's
 // decoded scene, timeline and cue snapshots itself (atomic loads, no IPC).
 namespace dolly::stage_fx_runtime {
+stage_fx::Config merge_stage_fx_configs(const stage_fx::Config* base,
+                                        const stage_fx::ExtConfig* ext) noexcept;
 void on_frame(double clock_time, bool active, bool seeking,
               bool paused_game_clock = false, double wall_dt = 0.0) noexcept;
 bool paused_preview_available() noexcept;

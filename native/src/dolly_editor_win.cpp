@@ -85,6 +85,8 @@ std::shared_ptr<const render_queue_wire::Snapshot> gRenderQueueSnapshot;
 std::uint32_t gRenderQueueSequence = 0;
 std::shared_ptr<const custom_mesh_wire::Config> gCustomMeshConfig;
 std::uint32_t gCustomMeshSequence = 0;
+std::shared_ptr<const film_wire::Snapshot> gFilmStripSnapshot;
+std::uint32_t gFilmStripSequence = 0;
 std::shared_ptr<const rig::PoseConfig> gSceneRigConfig;
 std::uint32_t gSceneRigSequence = 0;
 // DLYANM01: the decoded animation timeline (the dock draws it, the runtime
@@ -97,6 +99,9 @@ std::shared_ptr<const anim::Timeline> gSceneAnimDecoded;
 // DLYFX001: the Stage FX cues in the Anim page's tail.
 std::shared_ptr<const stage_fx::Config> gStageFxConfig;
 std::uint32_t gStageFxSequence = 0;
+// DLYFX003: additive Stage FX overflow cue page (cues 32..95).
+std::shared_ptr<const stage_fx::ExtConfig> gStageFxExtConfig;
+std::uint32_t gStageFxExtSequence = 0;
 // DLYFX002: additive multi-CP animation tracks (CP0-CP3) after FX filter page.
 std::shared_ptr<const stage_fx::CpConfig> gStageFxCpConfig;
 std::uint32_t gStageFxCpSequence = 0;
@@ -1522,6 +1527,12 @@ std::shared_ptr<const stage_fx::Config> editor_stage_fx_snapshot() noexcept {
         return {};
     return config;
 }
+std::shared_ptr<const stage_fx::ExtConfig> editor_stage_fx_ext_snapshot() noexcept {
+    auto config = std::atomic_load(&gStageFxExtConfig);
+    if (!config || !gConnected.load())
+        return {};
+    return config;
+}
 std::shared_ptr<const stage_fx::CpConfig> editor_stage_fx_cp_snapshot() noexcept {
     auto config = std::atomic_load(&gStageFxCpConfig);
     if (!config || !gConnected.load())
@@ -1685,6 +1696,20 @@ std::shared_ptr<const custom_mesh_wire::Config> editor_custom_mesh_snapshot() no
 void editor_set_custom_mesh_snapshot_for_test(
     std::shared_ptr<const custom_mesh_wire::Config> snap) noexcept {
     std::atomic_store(&gCustomMeshConfig, std::move(snap));
+}
+film_wire::Snapshot editor_film_strip_snapshot() noexcept {
+    auto snap = std::atomic_load(&gFilmStripSnapshot);
+    if (!snap || !gConnected.load())
+        return film_wire::Snapshot{};
+    return *snap;
+}
+void editor_set_film_strip_snapshot_for_test(const film_wire::Snapshot* snap) noexcept {
+    if (!snap)
+        std::atomic_store(&gFilmStripSnapshot,
+                          std::shared_ptr<const film_wire::Snapshot>{});
+    else
+        std::atomic_store(&gFilmStripSnapshot,
+                          std::make_shared<const film_wire::Snapshot>(*snap));
 }
 EditorBinding editor_replay_key(ReplayKey key) noexcept {
     const unsigned index = unsigned(key);
@@ -2792,6 +2817,15 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                     return false;
         }
     }
+    if (action == EditorAction::FilmStripAction) {
+        if (!std::isfinite(value) || value != std::floor(value) || value < 0.0 || value > 7.0)
+            return false;
+        if (pose_override) {
+            for (int i = 0; i < 7; ++i)
+                if (!std::isfinite((*pose_override)[i]))
+                    return false;
+        }
+    }
     if (action == EditorAction::SetOpticalStillConfig) {
         if (!pose_override || !std::isfinite(value) || value != std::floor(value) || value < 0.0 ||
             value > 5.0)
@@ -3674,6 +3708,62 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                     }
                 }
             }
+            // DLYFLM01: Multi-Shot Film Strip snapshot (Drop 5 C4-5/C4-6).
+            {
+                auto* flm_source = memory + film_wire::kOffset;
+                auto* flm_sequence = reinterpret_cast<volatile LONG*>(flm_source + 8);
+                const LONG flm_first = InterlockedCompareExchange(flm_sequence, 0, 0);
+                if (!(flm_first & 1) && flm_first &&
+                    std::uint32_t(flm_first) != gFilmStripSequence) {
+                    film_wire::WireBlock flm_wire{};
+                    std::memcpy(&flm_wire, flm_source, sizeof(flm_wire));
+                    MemoryBarrier();
+                    if (flm_first == InterlockedCompareExchange(flm_sequence, 0, 0)) {
+                        gFilmStripSequence = std::uint32_t(flm_first);
+                        film_wire::Snapshot dec{};
+                        if (film_wire::decode(flm_wire, dec)) {
+                            try {
+                                std::atomic_store(
+                                    &gFilmStripSnapshot,
+                                    std::make_shared<const film_wire::Snapshot>(dec));
+                            } catch (...) {
+                            }
+                        } else {
+                            std::atomic_store(
+                                &gFilmStripSnapshot,
+                                std::shared_ptr<const film_wire::Snapshot>{});
+                        }
+                    }
+                }
+            }
+            // DLYFX003: Stage FX Extended Cue Overflow (cues 32..95, Drop 5 C4-2).
+            {
+                auto* fxe_source = memory + stage_fx::kExtOffset;
+                auto* fxe_sequence = reinterpret_cast<volatile LONG*>(fxe_source + 8);
+                const LONG fxe_first = InterlockedCompareExchange(fxe_sequence, 0, 0);
+                if (!(fxe_first & 1) && fxe_first &&
+                    std::uint32_t(fxe_first) != gStageFxExtSequence) {
+                    try {
+                        auto fxe_wire = std::make_unique<stage_fx::ExtWireBlock>();
+                        std::memcpy(fxe_wire.get(), fxe_source, sizeof(stage_fx::ExtWireBlock));
+                        MemoryBarrier();
+                        if (fxe_first == InterlockedCompareExchange(fxe_sequence, 0, 0)) {
+                            gStageFxExtSequence = std::uint32_t(fxe_first);
+                            stage_fx::ExtConfig dec{};
+                            if (stage_fx::decode_ext(*fxe_wire, dec)) {
+                                std::atomic_store(
+                                    &gStageFxExtConfig,
+                                    std::make_shared<const stage_fx::ExtConfig>(dec));
+                            } else {
+                                std::atomic_store(
+                                    &gStageFxExtConfig,
+                                    std::shared_ptr<const stage_fx::ExtConfig>{});
+                            }
+                        }
+                    } catch (...) {
+                    }
+                }
+            }
             // DLYRIG01: sparse character pose overrides, keyed by row uid.
             {
                 auto* rig_source = memory + kEditorSceneRigOffset;
@@ -4307,6 +4397,9 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                               std::shared_ptr<const custom_mesh_wire::Config>{});
             gCustomMeshSequence = 0;
             custom_mesh_dx11::clear();
+            std::atomic_store(&gFilmStripSnapshot,
+                              std::shared_ptr<const film_wire::Snapshot>{});
+            gFilmStripSequence = 0;
             scene_sandbox_runtime::submit_desired(SceneSandboxConfig{});
             std::atomic_store(&gSceneRigConfig, std::shared_ptr<const rig::PoseConfig>{});
             scene_sandbox_runtime::submit_pose(rig::PoseConfig{});
@@ -4317,6 +4410,8 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
             gSceneAnimDecoded.reset();
             std::atomic_store(&gStageFxConfig, std::shared_ptr<const stage_fx::Config>{});
             gStageFxSequence = 0;
+            std::atomic_store(&gStageFxExtConfig, std::shared_ptr<const stage_fx::ExtConfig>{});
+            gStageFxExtSequence = 0;
             std::atomic_store(&gStageFxCpConfig, std::shared_ptr<const stage_fx::CpConfig>{});
             gStageFxCpSequence = 0;
             std::atomic_store(&gStageConstraintsConfig,

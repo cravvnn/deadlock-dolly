@@ -226,6 +226,16 @@ stage_fx::SpecState size_spec(const char* path, stage_fx::SizeSpec& out) noexcep
     return stage_fx::SpecState::Failed;
 }
 
+stage_fx::Config merge_stage_fx_configs(const stage_fx::Config* base,
+                                        const stage_fx::ExtConfig* ext) noexcept {
+    stage_fx::Config combined{};
+    if (base)
+        combined = *base;
+    if (ext && ext->count > 0)
+        stage_fx::merge_ext(combined, *ext);
+    return combined;
+}
+
 void on_frame(double clock_time, bool active, bool seeking, bool paused_game_clock,
               double wall_dt) noexcept {
     std::scoped_lock lock(gMutex);
@@ -253,7 +263,10 @@ void on_frame(double clock_time, bool active, bool seeking, bool paused_game_clo
         gPreview.clear(gBackend);
     }
     const auto fx = editor_stage_fx_snapshot();
-    if (!fx || !fx->count) {
+    const auto fx_ext = editor_stage_fx_ext_snapshot();
+    static stage_fx::Config merged;
+    merged = merge_stage_fx_configs(fx.get(), fx_ext.get());
+    if (!merged.count) {
         if (gReconciler.live_handles())
             gReconciler.stop_all(gBackend);
         publish_targets(nullptr, nullptr);
@@ -264,11 +277,11 @@ void on_frame(double clock_time, bool active, bool seeking, bool paused_game_clo
         return;
     }
     const auto fx_cp = editor_stage_fx_cp_snapshot();
-    publish_targets(fx.get(), fx_cp.get());
+    publish_targets(&merged, fx_cp.get());
     const auto scene = editor_scene_sandbox_snapshot();
     const auto timeline = editor_scene_anim_snapshot();
     Context context{scene.get(), timeline.get()};
-    const stage_fx::Config* play = fx.get();
+    const stage_fx::Config* play = &merged;
     static stage_fx::Config filtered;
     const auto filter = editor_fx_filter_snapshot();
     const bool has_filter = filter && filter->stage() && fx_filter::filters_cues(*filter);
@@ -278,9 +291,9 @@ void on_frame(double clock_time, bool active, bool seeking, bool paused_game_clo
     const bool has_blink = !active && !recording && editor_fx_hover_blink_active();
     if (has_filter || has_blink) {
         if (has_filter) {
-            fx_filter::filter_cues(*fx, *filter, filtered);
+            fx_filter::filter_cues(merged, *filter, filtered);
         } else {
-            filtered = *fx;
+            filtered = merged;
         }
         if (has_blink) {
             std::uint32_t out_n = 0;

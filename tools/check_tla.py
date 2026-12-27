@@ -422,7 +422,7 @@ REQUIRED.add("ConsoleReconnect.cfg")
 REQUIRED.update({"CameraSessionModes.cfg", "CameraSessionModes-success.cfg"})
 REQUIRED.add("GameinfoTransaction.cfg")
 REQUIRED.update({"UpdateRollback-fileToDir.cfg", "UpdateRollback-dirToFile.cfg", "CloseFlow.cfg", "GameinfoCleaners.cfg", "LaunchRecovery.cfg", "DialogRule.cfg", "GameinfoTransaction-api.cfg"})
-REQUIRED.update({"ReplayToStageTransition.cfg", "MultiLayerMatteRecovery.cfg", "PlayerCaptureRingCadence.cfg"})
+REQUIRED.update({"ReplayToStageTransition.cfg", "FilmHotSwitch.cfg", "MultiLayerMatteRecovery.cfg", "PlayerCaptureRingCadence.cfg"})
 
 
 REQUIRED.update({'LayerAdmission.cfg', 'ScratchCreate.cfg', 'UpdateStart.cfg', 'HistoryShare.cfg', 'ReaderStart.cfg', 'ReshadeResult.cfg'})

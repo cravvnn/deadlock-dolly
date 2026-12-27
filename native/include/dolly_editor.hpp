@@ -24,6 +24,7 @@
 #include "dolly_killfeed_wire.hpp"
 #include "dolly_render_queue_wire.hpp"
 #include "dolly_custom_mesh_dx11.hpp"
+#include "dolly_film_wire.hpp"
 #include "dolly_hero_portrait.hpp"
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -437,7 +438,12 @@ enum class EditorAction : std::uint32_t {
     //       1 emissive rgb+intensity, 2 roughness/metallic/outline, 3 text3d geom/font,
     //       4 text3d content replace chunks, 5 text3d content append chunks).
     SceneSandboxPlaceMesh,
-    SceneSandboxSetMeshLook
+    SceneSandboxSetMeshLook,
+    // Drop 5 (C4-5/C4-6): Multi-Shot .dlyfilm Strip & 4-Way Hot Switcher:
+    //   274 FilmStripAction: value = op (0 add_current, 1 jump_shot, 2 move_shot,
+    //       3 cycle_transition, 4 remove_shot, 5 queue_stitch, 6 export_nle, 7 toggle_enabled),
+    //       pose[0] = shot_hash (or nle kind for op 6), pose[1..2] = delta / transition params.
+    FilmStripAction
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimClipboard) == 208,
@@ -623,10 +629,11 @@ static_assert(static_cast<std::uint32_t>(EditorAction::ApplyCameraRig) == 247 &&
                   static_cast<std::uint32_t>(EditorAction::SceneSandboxRigFacePins) == 270 &&
                   static_cast<std::uint32_t>(EditorAction::SceneSandboxRigIkSpace) == 271 &&
                   static_cast<std::uint32_t>(EditorAction::SceneSandboxPlaceMesh) == 272 &&
-                  static_cast<std::uint32_t>(EditorAction::SceneSandboxSetMeshLook) == 273,
-              "Stable Wave 1, Wave 2, AOV, Cinema Craft, Drop 2, Drop 3, Drop 4, and Drop 6 editor action IDs");
-constexpr EditorAction kEditorActionLast = EditorAction::SceneSandboxSetMeshLook;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 273, "Last editor action ID");
+                  static_cast<std::uint32_t>(EditorAction::SceneSandboxSetMeshLook) == 273 &&
+                  static_cast<std::uint32_t>(EditorAction::FilmStripAction) == 274,
+              "Stable Wave 1, Wave 2, AOV, Cinema Craft, Drop 2, Drop 3, Drop 4, Drop 5, and Drop 6 editor action IDs");
+constexpr EditorAction kEditorActionLast = EditorAction::FilmStripAction;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 274, "Last editor action ID");
 constexpr unsigned kEditorAovFieldBeautyHdr = 0, kEditorAovFieldPlayersHdr = 1,
                    kEditorAovFieldEmission = 2, kEditorAovFieldShadows = 3,
                    kEditorAovFieldShadowAo = 4, kEditorAovFieldMultipart = 5,
@@ -1000,6 +1007,7 @@ constexpr bool editor_action_accepts_pose(EditorAction a) noexcept {
     case A::SetOpticalStillConfig:
     case A::SceneSandboxPlaceMesh:
     case A::SceneSandboxSetMeshLook:
+    case A::FilmStripAction:
         return true;
     default:
         return false;
@@ -1451,6 +1459,15 @@ static_assert(sizeof(EditorStageFxCpConfig) == 12320 &&
                       kEditorStageFxCpOffset + kEditorStageFxCpPageBytes &&
                   kEditorStageFxCpOffset + sizeof(EditorStageFxCpConfig) <= kMappingBytes,
               "DLYFX002 fits its appended 16 KiB extension page");
+// Editor -> native DLYFLM01 Multi-Shot Film Strip page (8 KiB) strictly after DLYMSH01.
+static_assert(kEditorFilmStripOffset == film_wire::kOffset &&
+                  kEditorFilmStripOffset + film_wire::kPageBytes <= kMappingBytes,
+              "DLYFLM01 offset matches dolly/film_wire.py and fits kMappingBytes");
+// Editor -> native DLYFX003 Stage FX Extended Cue Overflow (16 KiB, cues 32..95).
+static_assert(kEditorStageFxExtOffset == stage_fx::kExtOffset &&
+                  sizeof(stage_fx::ExtWireBlock) <= stage_fx::kExtPageBytes &&
+                  kEditorStageFxExtOffset + stage_fx::kExtPageBytes <= kMappingBytes,
+              "DLYFX003 offset matches dolly/stage_fx.py and fits kMappingBytes");
 // Editor -> native DLYCON01 Stage constraints page strictly after DLYFX002.
 using EditorStageConstraintsConfig = stage_constraints::WireBlock;
 static_assert(sizeof(EditorStageConstraintsConfig) == 13088 &&
@@ -1997,6 +2014,7 @@ std::shared_ptr<const rig::PoseConfig> editor_scene_rig_snapshot() noexcept;
 std::shared_ptr<const anim::Timeline> editor_scene_anim_snapshot() noexcept;
 // The last accepted DLYFX001 Stage FX cues (null before the first block).
 std::shared_ptr<const stage_fx::Config> editor_stage_fx_snapshot() noexcept;
+std::shared_ptr<const stage_fx::ExtConfig> editor_stage_fx_ext_snapshot() noexcept;
 std::shared_ptr<const stage_fx::CpConfig> editor_stage_fx_cp_snapshot() noexcept;
 // The last accepted DLYCON01 Stage constraints (null before the first block).
 std::shared_ptr<const stage_constraints::Config> editor_stage_constraints_snapshot() noexcept;
@@ -2015,6 +2033,8 @@ void editor_set_render_queue_snapshot_for_test(const render_queue_wire::Snapshot
 std::shared_ptr<const custom_mesh_wire::Config> editor_custom_mesh_snapshot() noexcept;
 void editor_set_custom_mesh_snapshot_for_test(
     std::shared_ptr<const custom_mesh_wire::Config> snap) noexcept;
+film_wire::Snapshot editor_film_strip_snapshot() noexcept;
+void editor_set_film_strip_snapshot_for_test(const film_wire::Snapshot* snap) noexcept;
 SceneSandboxRuntimeStatus editor_scene_sandbox_status() noexcept;
 bool editor_camera_list(EditorCameraList& out) noexcept;
 bool editor_bones_snapshot(EditorBones& out) noexcept;

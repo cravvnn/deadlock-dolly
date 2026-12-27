@@ -162,7 +162,7 @@ bool test_raw_validation_and_pose_solving() {
     cap.heroes.push_back(std::move(track));
 
     const std::string json = serialize_lift_json(cap);
-    if (!check(json.find("\"version\":1") != std::string::npos, "json version"))
+    if (!check(json.find("\"version\":2") != std::string::npos, "json version"))
         return false;
     if (!check(json.find("\"request_id\":99") != std::string::npos, "json request_id"))
         return false;

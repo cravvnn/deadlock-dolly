@@ -55,8 +55,18 @@ constexpr std::size_t kEditorRenderQueuePageBytes = 4096;
 constexpr std::size_t kEditorSceneCustomMeshOffset =
     kEditorRenderQueueOffset + kEditorRenderQueuePageBytes;
 constexpr std::size_t kEditorSceneCustomMeshPageBytes = 32768;
-constexpr std::size_t kMappingBytes =
+// Appended 8 KiB Multi-Shot Film Strip page (DLYFLM01, dolly_film_wire.hpp)
+// strictly after DLYMSH01.
+constexpr std::size_t kEditorFilmStripOffset =
     kEditorSceneCustomMeshOffset + kEditorSceneCustomMeshPageBytes;
+constexpr std::size_t kEditorFilmStripPageBytes = 8192;
+// Appended 16 KiB Stage FX Extended Cue Overflow page (DLYFX003,
+// dolly_stage_fx.hpp, cues 32..95) strictly after DLYFLM01.
+constexpr std::size_t kEditorStageFxExtOffset =
+    kEditorFilmStripOffset + kEditorFilmStripPageBytes;
+constexpr std::size_t kEditorStageFxExtPageBytes = 16384;
+constexpr std::size_t kMappingBytes =
+    kEditorStageFxExtOffset + kEditorStageFxExtPageBytes;
 static_assert(kEditorSceneSandboxOffset == 2158592, "Scene sandbox wire offset");
 static_assert(kEditorSceneRigOffset == 2191360, "Scene rig page offset");
 static_assert(kEditorSceneAnimOffset == 2203648, "Anim timeline page offset");
@@ -68,7 +78,9 @@ static_assert(kEditorStageConstraintsOffset == 2314240, "Stage Constraints page 
 static_assert(kEditorSceneLightMountOffset == 2330624, "Light Mount page offset");
 static_assert(kEditorRenderQueueOffset == 2338816, "Render Queue page offset");
 static_assert(kEditorSceneCustomMeshOffset == 2342912, "Custom mesh page offset");
-static_assert(kMappingBytes == 2375680, "Total wire mapping size");
+static_assert(kEditorFilmStripOffset == 2375680, "Film strip page offset");
+static_assert(kEditorStageFxExtOffset == 2383872, "Stage FX ext page offset");
+static_assert(kMappingBytes == 2400256, "Total wire mapping size");
 // The replay loop region and bookmarks (DLYDWS01, dolly_demo_workspace_wire.hpp,
 // 1,360 bytes) sit in the unused tail of the FX filter page (DLYFXF01 uses
 // 13,104 of its 16,384 bytes), so the mapping does not grow.
