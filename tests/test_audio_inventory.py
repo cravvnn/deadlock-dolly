@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import numpy as np
 import soundfile as sf
-from dolly import clip_audio, movie_audio, panorama_assets, dof_preflight
+from dolly import clip_audio, movie_audio, panorama_assets
 from tools import filter_captured_audio_window as filtering
 from tools import export_captured_audio as exporting
 
@@ -127,9 +127,6 @@ class AudioInventoryTests(unittest.TestCase):
         payloads = write(('dof1_general', 'dof1_blur'))
         self.assertEqual(panorama_assets.read_vpk_entries(index, tuple(payloads)), payloads)
         self.assertEqual(set(panorama_assets.list_vpk_entries(index, prefixes=('materials/dev/',))), set(payloads))
-        _, materials, problems = dof_preflight._materials(self.root)
-        self.assertFalse(problems)
-        self.assertTrue(all(materials.values()))
         with self.assertRaisesRegex(ValueError, 'limit'):
             panorama_assets.list_vpk_entries(index, prefixes=('materials/dev/',), max_entries=1)
         write(('dof1_general', 'dof1_general'))

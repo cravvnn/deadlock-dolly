@@ -1925,39 +1925,6 @@ void effect_checks(Fixture& f) {
     status = f.frame();
     read_value(values.address() + 0x100 + 0x58, restored);
     require(restored == 123 && !status.error, "Restore override was lost");
-    // Four authored lanes must become one typed Vector4 write and restore.
-    auto vector_shot = std::make_shared<NativeShot>();
-    vector_shot->camera = *f.path;
-    const std::array<float, 4> original{{-100, 0, 180, 2000}};
-    put(values.address() + 8 * 0x100 + 0x58, original);
-    for (unsigned component = 0; component < 4; ++component) {
-        EffectTrack lane;
-        lane.id = 8;
-        lane.component = component;
-        lane.last_time = 1;
-        lane.first = 10 + component;
-        lane.last = 20 + component;
-        lane.segments.push_back({0, 1, 1, 1, lane.first, lane.last, 0, 0});
-        vector_shot->effects.push_back(lane);
-    }
-    gExtendedCvarSupported = false;
-    require(!gEffects.apply(vector_shot, 0) && gEffects.count == 0,
-            "Unverified Vector4 profile was accepted");
-    gExtendedCvarSupported = true;
-    vector_effect_writes = 0;
-    require(gEffects.apply(vector_shot, .5) && gEffects.count == 1 && vector_effect_writes == 1,
-            "Vector was not written once as a complete value");
-    EffectValue vector_value{};
-    require(gEffects.bindings[0].read(vector_value), "Vector readback failed");
-    for (unsigned component = 0; component < 4; ++component)
-        require(vector_value[component] == 15 + component, "Vector lane order changed");
-    require(gEffects.apply(vector_shot, .5) && vector_effect_writes == 1,
-            "Unchanged vector was rewritten");
-    require(gEffects.restore() && vector_effect_writes == 2,
-            "Vector original was not restored in one call");
-    std::array<float, 4> restored_vector{};
-    read_value(values.address() + 8 * 0x100 + 0x58, restored_vector);
-    require(restored_vector == original, "Vector restore lost a component");
     // Failure diagnostics name the exact cvar and reason without a heap buffer.
     gCvar = 0;
     require(!gEffects.apply(shot, 0) && gEffects.error == 1 &&
@@ -2005,20 +1972,12 @@ void effect_checks(Fixture& f) {
     require(gEffects.bindings[2].read(value) && value == 0,
             "Season 2 int effect did not read");
     require(gEffects.restore(), "Season 2 scalar effects did not restore");
-    vector_effect_writes = 0;
-    require(gEffects.apply(vector_shot, .5) && gEffects.count == 1 && vector_effect_writes == 1,
-            "Season 2 Vector4 was not written once");
-    require(gEffects.bindings[0].read(vector_value) && vector_value[0] == 15,
-            "Season 2 Vector4 did not read");
-    require(gEffects.restore() && vector_effect_writes == 2,
-            "Season 2 Vector4 did not restore");
     // The legacy enum must not be accepted once the Season 2 layout is active.
-    put(values.address() + 8 * 0x100 + 0x28, std::uint16_t(13));
-    require(!gEffects.apply(vector_shot, .5) && gEffects.count == 0,
-            "Legacy Vector4 type was accepted under Season 2");
-    require(std::strstr(gEffects.detail, "type 13, expected 15"),
+    put(values.address() + 1 * 0x100 + 0x28, std::uint16_t(7));
+    require(!gEffects.apply(shot, 0) && gEffects.count == 0,
+            "Legacy float type was accepted under Season 2");
+    require(std::strstr(gEffects.detail, "type 7, expected 9"),
             "Season 2 type mismatch was not explained");
-    put(values.address() + 8 * 0x100 + 0x28, std::uint16_t(15));
     for (unsigned i = 0; i < kEffects.size(); ++i)
         put(values.address() + i * 0x100 + 0x28, static_cast<std::uint16_t>(kEffects[i].type));
     gCvarSeason2Types = false;
@@ -3126,13 +3085,13 @@ void editor_framing_checks() {
         std::atomic_store(&dolly::gAttachConfig, std::shared_ptr<const EditorAttachConfig>{});
         dolly::gAcknowledged = dolly::gLastEvent;
     }
-    require(editor_enqueue(EditorAction::SetDofRangeFarCrisp, 350),
-            "Valid native DOF edit could not enter the event queue");
-    require(!editor_enqueue(EditorAction::SetDofOverride, .5) &&
-                !editor_enqueue(EditorAction::SetDofTilt, 1e39),
-            "Invalid native DOF value entered the event queue");
+    // Legacy r_dof_override* editor actions are removed and always rejected.
+    require(!editor_enqueue(EditorAction::SetDofEnabled, 1) &&
+                !editor_enqueue(EditorAction::SetDofRangeFarCrisp, 350) &&
+                !editor_enqueue(EditorAction::SetDofOverride, 1) &&
+                !editor_enqueue(EditorAction::SetDofTilt, .5),
+            "Removed legacy DOF actions should be rejected");
     editor_set_owner(EditorOwner::Flight);
-    require(!editor_enqueue(EditorAction::SetDofOverride, 1), "DOF edit bypassed panel ownership");
     dof.sequence = 4;
     dof.values[4] = std::numeric_limits<double>::quiet_NaN();
     std::memcpy(dof_memory.data() + kEditorDofOffset, &dof, sizeof(dof));

@@ -160,7 +160,6 @@ def build_look(app):
         debug_view_labels=tuple(DEBUG_VIEW_LABELS[key] for key in DEBUG_VIEW_IDS),
     )
     commands = LookActions(
-        range_dof_preset=app._range_dof_preset,
         citadel_dof_preset=app._dof_preset,
         remove_track=app._remove_track,
         select_track=app._select_track,
@@ -359,7 +358,6 @@ def build_settings(app):
         select_reshade_runtime=app._select_reshade_runtime,
         toggle_log=app._toggle_log,
         show_reshade_keybinds=lambda: app._show_keybinds("reshade"),
-        check_dof=getattr(app, "_check_dof", None),
         refresh_previews=getattr(app, "_refresh_character_previews", None),
         save_ui_scale=getattr(app, "_save_ui_scale_preference", None),
         restart_app=getattr(app, "_restart_for_ui_scale", None),

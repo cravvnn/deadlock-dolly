@@ -96,6 +96,7 @@ bool active_lut_srv(ID3D11Device* device, ID3D11ShaderResourceView*& out_srv,
 bool panel_settings(::post_fx::Settings& out) noexcept;
 bool panel_optics(::post_fx::OpticsSettings& out) noexcept;
 bool panel_optical_dof(::optical_dof::Settings& out) noexcept;
+bool live_rack_focus_distance(float& out_dist) noexcept;
 
 bool lut_error(char* out, std::size_t size) noexcept;
 

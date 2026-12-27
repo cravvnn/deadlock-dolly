@@ -8,7 +8,9 @@ from __future__ import annotations
 import math
 import re
 import struct
-from .editor_dof import ACTIONS as DOF_ACTIONS
+
+# Preserve positional wire action IDs after legacy r_dof_override* removal.
+DOF_ACTIONS = tuple(f"reserved_dof_{index}" for index in range(11))
 
 _BONE_NAME_RE = re.compile(r"(?:[A-Za-z_][A-Za-z0-9_.]{0,63}|\$cloth_m[0-9]+p[0-9]+)")
 

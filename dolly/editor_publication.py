@@ -1091,10 +1091,6 @@ def configure(app):
                 fn(view_index, available=bool(debug_available))
         _publish_cached(app, bridge, "_native_debug_view",
                         (view_index, bool(debug_available), round(exposure_pin, 2)), _send_debug)
-    if callable(fn := getattr(bridge, "configure_editor_dof", None)):
-        from .editor_dof import published_values_at
-        dof = (active, published_values_at(app.project, max(0.0, playhead)))
-        _publish_cached(app, bridge, "_native_dof", dof, fn, dof[1], enabled=active)
     if callable(fn := getattr(bridge, "configure_editor_citadel_dof", None)):
         from .editor_dof import published_citadel_values_at
         enabled, sensor, focus = published_citadel_values_at(app.project, max(0.0, playhead))

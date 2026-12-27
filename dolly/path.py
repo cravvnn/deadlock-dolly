@@ -109,7 +109,7 @@ ASPECT_MAX = 4.0
 # numeric track editor to camera parameters. An allowed name is not a promise
 # that the currently installed game exposes that cvar: the adapter checks it.
 CAMERA_CVAR_PREFIXES = (
-    "r_dof_", "mat_dof_", "dof_", "citadel_camera_", "cam_",
+    "mat_dof_", "dof_", "citadel_camera_", "cam_",
     "r_camera_", "cl_camera_", "fov_", "r_citadel_depthoffield_",
 )
 CAMERA_CVAR_NAMES = frozenset({
@@ -117,7 +117,16 @@ CAMERA_CVAR_NAMES = frozenset({
     "spec_fov", "r_aspectratio", "r_drawviewmodel", "cl_drawhud", "citadel_hud_visible",
     "mat_depth_blur_focal_distance", "mat_depth_blur_strength",
 })
-CVAR_COMPONENTS = {"r_dof_override_ranges": 4}
+LEGACY_REMOVED_CVARS = frozenset({
+    "r_dof_override",
+    "r_dof_override_ranges",
+    "r_dof_override_near_blurry",
+    "r_dof_override_near_crisp",
+    "r_dof_override_far_crisp",
+    "r_dof_override_far_blurry",
+    "r_dof_override_tilt_to_ground",
+})
+CVAR_COMPONENTS: dict[str, int] = {}
 CvarValue = float | tuple[float, ...]
 _CVAR_NUMBER = re.compile(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?\Z", re.ASCII)
 _CVAR_IDENTIFIER = re.compile(r"[a-z][a-z0-9_]{0,95}\Z", re.ASCII)
@@ -1906,9 +1915,13 @@ class Project:
                     raise ValueError(f"Cvar track {i} key {j} is missing required fields") from exc
             if "name" not in track:
                 raise ValueError(f"Cvar track {i} is missing its name")
+            if track["name"] in LEGACY_REMOVED_CVARS:
+                continue
             tracks.append(CvarTrack(name=track["name"], keys=keys,
                                     interpolation=track.get("interpolation", "linear"),
                                     restore_value=track.get("restore_value")))
+        raw_setup = _object(obj.get("setup_values", {}), "Setup values")
+        clean_setup = {k: v for k, v in raw_setup.items() if k not in LEGACY_REMOVED_CVARS}
         objects: list[PlacedObject] = []
         for i, raw in enumerate(_array(obj.get("objects", []), "Placed objects")):
             try:
@@ -1922,7 +1935,7 @@ class Project:
                       rotation_mode=obj.get("rotation_mode", "shortest"),
                       start_tick=obj.get("start_tick", 0), tick_rate=obj.get("tick_rate", 64.0),
                       warmup_seconds=obj.get("warmup_seconds", WARMUP_SECONDS_DEFAULT),
-                      setup_values=obj.get("setup_values", {}),
+                      setup_values=clean_setup,
                       standard_aspect=obj.get("standard_aspect", STANDARD_ASPECT),
                       lens_interpolation=obj.get("lens_interpolation", "smooth"),
                       confetti_enabled=obj.get("confetti_enabled", False),

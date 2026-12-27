@@ -19,8 +19,7 @@ Labels, units and every card button are drawn on the cards' canvases; fields,
 dropdowns, checkboxes, tables and the two DOF sliders are real widgets placed on them.
 
 Where today's Look controls went: the "CAMERA VARIABLES", "PARTICLES" and
-"ANIMATED TRACKS" labels are the header and card titles; the Range DOF help line is
-the Value field's info bubble (same text); the Fixed values dialog stays the app's
+"ANIMATED TRACKS" labels are the header and card titles; the Fixed values dialog stays the app's
 Toplevel, opened by "Fixed values…"; the Citadel DOF card moved here from Camera
 (N12; the app's ``_citadel_*`` helpers read the variables this page creates).
 
@@ -44,7 +43,6 @@ TITLE = "Look"
 SUBTITLE = "Animate camera variables over the shot, set fixed values and add particles."
 LOOK_COLUMNS = ColumnSpec(main=613, side=297, gap=20, main_min=520, side_min=297)
 BENTO_GAP = 20
-RANGE_INFO = "Range DOF: near blurry · near crisp · far crisp · far blurry. Enter four numbers separated by spaces."
 FIXED_INFO = ("Fixed values… opens a separate dialog on Look. These values are applied for the shot; "
               "a track with the same name overrides the fixed value while the shot runs.")
 DEBUG_VIEW_INFO = ("Live rendering overlay for inspecting the replay; stays active during playback and export. "
@@ -80,7 +78,6 @@ class LookState:
 
 @dataclass(frozen=True)
 class LookActions:
-    range_dof_preset: Callable[..., object]
     citadel_dof_preset: Callable[..., object]
     remove_track: Callable[..., object]
     select_track: Callable[..., object]
@@ -115,8 +112,6 @@ class LookPage:
 
         tracks = self.tracks_card = main.add_card("Animated Tracks", bottom=10)
         row = tracks.row()
-        self.range_dof_button = row.button("+ Range DOF", commands.range_dof_preset)
-        row.gap(10)
         self.citadel_dof_button = row.button("+ Citadel DOF", commands.citadel_dof_preset)
         row.push()
         self.remove_track_button = row.button("Remove track", commands.remove_track, kind="quiet")
@@ -152,8 +147,7 @@ class LookPage:
         row.gap(10)
         self.track_time_entry = row.entry(state.track_time, width=80)
         row.gap(20)
-        row.label("Value", info=RANGE_INFO)
-        self.range_info = next(control for control in row.controls() if isinstance(control, CanvasInfoIcon))
+        row.label("Value")
         row.gap(10)
         self.track_value_entry = row.entry(state.track_value)
         row.gap(20)

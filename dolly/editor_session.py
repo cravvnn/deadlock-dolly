@@ -21,7 +21,6 @@ _COALESCABLE_PREFIXES = (
     "set_cinema_",
     "set_post_fx_",
     "set_optical_dof_",
-    "set_dof_",
     "set_citadel_dof_",
     "set_camera_",
     "set_speed_",

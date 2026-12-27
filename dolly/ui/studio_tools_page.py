@@ -70,7 +70,6 @@ class ToolsActions:
     recall_render_take: Callable[[dict], object]
     reveal_render_take: Callable[[dict], object]
     export_diagnostics: Callable[[], object] = lambda: None
-    check_dof: Callable[[], object] = lambda: None
     refresh_previews: Callable[[], object] = lambda: None
     recover_game_config: Callable[[], object] = lambda: None
 

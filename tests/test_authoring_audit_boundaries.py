@@ -76,12 +76,11 @@ def popup_probe():
 
 
 def rebase_probe():
-    scalar, vector = 'r_dof_override_far_crisp', 'r_dof_override_ranges'
+    scalar = 'r_citadel_depthoffield_focus_distance'
     for mode in ('linear', 'step', 'smooth'):
         p = Project(start_tick=64, tick_rate=64, keyframes=[key(0), key(5), key(10)], tracks=[
             CvarTrack(scalar, [TrackKey(0, 100), TrackKey(10, 200)], interpolation=mode, restore_value=75),
-            CvarTrack(vector, [TrackKey(0, (-100, 0, 180, 2000)), TrackKey(10, (-50, 50, 280, 3000))], interpolation=mode),
-            CvarTrack('r_dof_override', [], interpolation='step')])
+            CvarTrack('r_citadel_depthoffield_enable', [], interpolation='step')])
         before = copy.deepcopy(p.to_dict())
         shifted = shot_commands.delete_camera(p, 0)
         expected = 100 if mode == 'step' else 150
@@ -89,7 +88,7 @@ def rebase_probe():
         for t in (0, 1, 2, 5):
             assert shifted.evaluate(t)['cvars'] == p.evaluate(t + 5)['cvars']
         assert shifted.start_tick == 384 and [k.time for k in shifted.keyframes] == [0, 5]
-        assert shifted.tracks[0].restore_value == 75 and not shifted.tracks[2].keys
+        assert shifted.tracks[0].restore_value == 75 and not shifted.tracks[1].keys
         assert p.to_dict() == before
     # General smooth tracks preserve the cut value; later derivatives can change.
     p.tracks[0].keys = [TrackKey(0, 100), TrackKey(4, 160), TrackKey(10, 200)]
@@ -106,7 +105,7 @@ def retime_probe():
                            orientation_mode='rigid' if rigid else 'legacy')
         p = Project(start_tick=64, tick_rate=64, keyframes=[key(0),
             key(10, source='attach', attach=attach, source_blend=2), key(20, source_blend=2)],
-            tracks=[CvarTrack('r_dof_override_far_crisp', [TrackKey(0, 100), TrackKey(20, 200)])])
+            tracks=[CvarTrack('r_citadel_depthoffield_focus_distance', [TrackKey(0, 100), TrackKey(20, 200)])])
         p.keyframes[1].tangents = {'x': CameraTangent('broken', 2, 3)}
         before = copy.deepcopy(p.to_dict())
         original_packet = native_effects.compile_attach(p)

@@ -102,7 +102,6 @@ class SettingsActions:
     select_reshade_runtime: Callable[..., object]
     toggle_log: Callable[..., object]
     show_reshade_keybinds: Callable[..., object]
-    check_dof: Callable[..., object] | None = None
     refresh_previews: Callable[..., object] | None = None
     save_ui_scale: Callable[..., object] | None = None
     restart_app: Callable[..., object] | None = None
@@ -154,8 +153,6 @@ class SettingsPage:
             ("Recover configuration...", commands.recover_game_config),
             ("Export diagnostics", commands.diagnostics),
         ]
-        if commands.check_dof is not None:
-            trouble_buttons.append(("Check Native DOF support", commands.check_dof))
         if commands.refresh_previews is not None:
             trouble_buttons.append(("Refresh 3D character previews", commands.refresh_previews))
         for text, command in trouble_buttons:

@@ -90,6 +90,38 @@ class ViewportPickTests(unittest.TestCase):
         self.assertEqual(len(published), 1)
         self.assertAlmostEqual(published[0].focus_distance, 625.0)
 
+    def test_hero_pick_enables_optical_dof_rack_link(self):
+        from unittest.mock import patch
+        from dolly import cinema, editor_dispatch, optical_dof, path
+
+        model = 0x1122334455667788
+        dispatched = []
+        published = []
+        app = SimpleNamespace(
+            project=path.Project(
+                optical_dof=optical_dof.OpticalDof(enabled=True, rack_link=False, focus_distance=320.0),
+                cinema=cinema.CINEMA_DEFAULT,
+            ),
+            attach_roster={"sequence": 7, "players": [{"handle": 777, "entity_index": 5, "model": model}]},
+            status_text=SimpleNamespace(set=lambda _msg: None),
+            _mark_dirty=lambda: None,
+        )
+        bridge = SimpleNamespace(configure_optical_dof=published.append)
+        head_anchor = vp.ANCHOR_NAMES.index("head")
+        hero_code = vp.INTENT_DOF_FOCUS_TARGET | (vp.KIND_REPLAY_HERO << 8) | (head_anchor << 16)
+        hero_ev = {
+            "value": float(hero_code),
+            "pose": [float(vp.REPLAY_UID_BIT | 5), 777.0, 5.0,
+                     float(model & 0xFFFFFFFF), float(model >> 32), 0.0, 7.0],
+        }
+        with patch.object(editor_dispatch, "dispatch", side_effect=lambda _a, ev, _b, publish=None: dispatched.append(ev)):
+            vp.handle_pick_commit(app, hero_ev, bridge, lambda: None)
+        self.assertTrue(app.project.optical_dof.rack_link)
+        self.assertEqual(len(published), 1)
+        self.assertTrue(published[0].rack_link)
+        self.assertEqual(dispatched[0]["action"], "set_camera_focus_target")
+        self.assertEqual(int(dispatched[0]["value"]), vp.REPLAY_UID_BIT | 5)
+
 
 if __name__ == "__main__":
     unittest.main()

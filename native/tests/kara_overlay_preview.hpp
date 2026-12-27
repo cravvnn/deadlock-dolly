@@ -1518,30 +1518,6 @@ static void install_kara_preview_handlers(dolly::OverlayPanel& panel) {
         case A::SetDebugView:
             snapshot.debug_view = unsigned(std::clamp(int(value), 0, 12));
             break;
-        case A::SetDofEnabled:
-            snapshot.dof[0] = (value >= 0.5) ? 1.0 : 0.0;
-            if (snapshot.dof[0] > 0.5 && snapshot.dof[2] <= snapshot.dof[1]) {
-                snapshot.dof[1] = 40.0;
-                snapshot.dof[2] = 120.0;
-                snapshot.dof[3] = 600.0;
-                snapshot.dof[4] = 1800.0;
-            }
-            break;
-        case A::SetDofNearBlurry:
-            snapshot.dof[1] = std::max(0.0, value);
-            break;
-        case A::SetDofNearCrisp:
-            snapshot.dof[2] = std::max(snapshot.dof[1], value);
-            break;
-        case A::SetDofFarCrisp:
-            snapshot.dof[3] = std::max(snapshot.dof[2], value);
-            break;
-        case A::SetDofFarBlurry:
-            snapshot.dof[4] = std::max(snapshot.dof[3], value);
-            break;
-        case A::SetDofTilt:
-            snapshot.dof[5] = std::clamp(value, -90.0, 90.0);
-            break;
         case A::SetCitadelDofEnabled:
             snapshot.citadel_dof_enabled = (value >= 0.5);
             break;

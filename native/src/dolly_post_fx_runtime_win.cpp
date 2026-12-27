@@ -382,6 +382,16 @@ void publish_rack_focus(double distance, bool active) noexcept {
     }
 }
 
+bool live_rack_focus_distance(float& out_dist) noexcept {
+    if (!gRackFocusActive.load(std::memory_order_acquire))
+        return false;
+    const double d = gRackFocusDist.load(std::memory_order_relaxed);
+    if (!std::isfinite(d) || d < 10.0)
+        return false;
+    out_dist = static_cast<float>(d);
+    return true;
+}
+
 std::uint32_t settings_generation() noexcept {
     static std::shared_ptr<const pfx::Wire> seen;
     static std::shared_ptr<const pfx::OpticsWire> seen_optics;

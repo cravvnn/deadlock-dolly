@@ -23,13 +23,6 @@ EFFECTS = {
     "r_citadel_depthoffield_mode": (4, 0, 2, True),
     "r_citadel_depthoffield_debug": (5, 0, 1, True),
     "r_depth_of_field": (6, 0, 1, True),
-    "r_dof_override": (7, 0, 1, True),
-    "r_dof_override_ranges": (8, -FLOAT32_MAX, FLOAT32_MAX, False),
-    "r_dof_override_near_blurry": (9, -FLOAT32_MAX, FLOAT32_MAX, False),
-    "r_dof_override_near_crisp": (10, -FLOAT32_MAX, FLOAT32_MAX, False),
-    "r_dof_override_far_crisp": (11, -FLOAT32_MAX, FLOAT32_MAX, False),
-    "r_dof_override_far_blurry": (12, -FLOAT32_MAX, FLOAT32_MAX, False),
-    "r_dof_override_tilt_to_ground": (13, -FLOAT32_MAX, FLOAT32_MAX, False),
 }
 SHOT_HEADER = struct.Struct("<8s4I")
 SHOT_HEADER3 = struct.Struct("<8s5I")
@@ -270,10 +263,6 @@ def compile_shot(project, gain=1.0, curve=True):
 
 
 def supported_effects_catalog():
-    defaults = {"r_dof_override": 0, "r_dof_override_ranges": [0, 0, 0, 0],
-                "r_dof_override_near_blurry": -100, "r_dof_override_near_crisp": 0,
-                "r_dof_override_far_crisp": 180, "r_dof_override_far_blurry": 2000,
-                "r_dof_override_tilt_to_ground": .5}
     controls = []
     for name, (effect_id, minimum, maximum, discrete) in EFFECTS.items():
         components = CVAR_COMPONENTS.get(name, 1)
@@ -284,13 +273,6 @@ def supported_effects_catalog():
                 "bounds": [minimum, maximum],
                 "bounds_kind": "float32 representation" if minimum == -FLOAT32_MAX else "native range",
                 "restore": "original full value unless a track restore value is entered"}
-        if effect_id >= 7:
-            item["verified_tier0_sha256"] = "b3192eac3cb8c54ac3f9c7aaf7c725ddfcc2dc46d99ba13d16177b6ebf736ebc"
-            item["game_default"] = defaults[name]
-        if components == 4:
-            item["component_order"] = ["near blurry", "near crisp", "far crisp", "far blurry"]
-            item["input_example"] = "-100 0 180 2000"
-            item["note"] = "Four zeros disables the range override. All four components update together each rendered camera frame."
         controls.append(item)
     return {"format": "deadlock-dolly-supported-camera-cvars", "version": 1,
             "scope": "Native camera effects. Presence and exact native type are checked in the launched replay session; unsupported builds are rejected.",

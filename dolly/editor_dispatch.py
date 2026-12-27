@@ -5061,30 +5061,24 @@ def _sync_live_hud_presets(app, bridge, *, camera_kind=None, hero_verified=None,
                       lambda: sync_fn(camera_kind, hp, hero_verified=hv), bridge)
 
 
-def _set_dof_action(app, action, event, publish, *, citadel=False):
+def _set_citadel_dof_action(app, action, event, publish):
     from . import editor_dof
-    actions = editor_dof.CITADEL_ACTIONS if citadel else editor_dof.ACTIONS
+    actions = editor_dof.CITADEL_ACTIONS
     if action not in actions:
-        raise ValueError("Unsupported Citadel DOF control" if citadel else "Unsupported native DOF control")
+        raise ValueError("Unsupported Citadel DOF control")
     if app.controller.status().get("playing") or getattr(app, "playing", False):
         raise ValueError("Pause shot playback before editing DOF.")
     at = float(_value(app, "shot_time", 0) or 0)
-    edit_fn = editor_dof.edited_citadel_project if citadel else editor_dof.edited_project
-    candidate = edit_fn(app.project, at, actions.index(action), event["value"])
+    candidate = editor_dof.edited_citadel_project(app.project, at, actions.index(action), event["value"])
 
     def complete(_result):
         app.project = candidate
         app._mark_dirty()
-        if citadel:
-            app._refresh_tracks()
-        else:
-            selected = next((i for i, t in enumerate(candidate.tracks) if t.name == editor_dof.RANGE_NAME), None)
-            app._refresh_tracks(selected)
+        app._refresh_tracks()
         app._refresh_fixed()
         publish()
 
-    label = "Applying Citadel DOF" if citadel else "Applying native DOF"
-    app._submit(label, lambda: app.controller.preview_native_effects(candidate, at), complete)
+    app._submit("Applying Citadel DOF", lambda: app.controller.preview_native_effects(candidate, at), complete)
 
 
 def _set_confetti_or_particle(app, action, event, publish):
@@ -5336,10 +5330,8 @@ def _dispatch(app, event, bridge, *, publish):
                 key.aspect_ratio = value
                 app._commit_camera(keys, key.time)
                 app.status_text.set(f"Camera {index + 1} framing set to {value:.4f}.")
-    elif action.startswith("set_dof_"):
-        _set_dof_action(app, action, event, publish, citadel=False)
     elif action.startswith("set_citadel_dof_"):
-        _set_dof_action(app, action, event, publish, citadel=True)
+        _set_citadel_dof_action(app, action, event, publish)
     elif action.startswith("set_confetti_") or action in ("set_particle_preset", "set_particle_intensity"):
         _set_confetti_or_particle(app, action, event, publish)
     elif action in POST_FX_ACTIONS or action == "set_post_fx_optics":

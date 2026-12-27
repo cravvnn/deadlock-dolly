@@ -242,18 +242,18 @@ set_target_properties(native-path-runner PROPERTIES RUNTIME_OUTPUT_DIRECTORY_REL
                         self.assertAlmostEqual(got, want, places=10)
 
     def check_tracks_and_retime(self):
-        name = 'r_dof_override_ranges'
+        name = 'r_citadel_depthoffield_focus_distance'
         project = Project(start_tick=640, tick_rate=64, interpolation='linear', keyframes=[key(0), key(2, x=20)],
-            tracks=[CvarTrack('r_dof_override', [TrackKey(0, 0), TrackKey(1, 1), TrackKey(2, 0)], 'step'),
-                    CvarTrack(name, [TrackKey(0, (-100, 0, 180, 2000)), TrackKey(2, (0, 100, 500, 3000))], 'linear')])
+            tracks=[CvarTrack('r_citadel_depthoffield_enable', [TrackKey(0, 0), TrackKey(1, 1), TrackKey(2, 0)], 'step'),
+                    CvarTrack(name, [TrackKey(0, 100.0), TrackKey(2, 300.0)], 'linear')])
         for t, expected in ((.99, 0), (1, 1), (2, 0), (1, 1)):
-            with self.subTest(time=t): self.assertEqual(project.evaluate(t)['cvars']['r_dof_override'], expected)
-        self.assertEqual(project.evaluate(1)['cvars'][name], (-50, 50, 340, 2500))
+            with self.subTest(time=t): self.assertEqual(project.evaluate(t)['cvars']['r_citadel_depthoffield_enable'], expected)
+        self.assertEqual(project.evaluate(1)['cvars'][name], 200.0)
         project.retime(32)
         self.assertEqual(project.start_tick, 640)
         self.assertEqual([k.time for k in project.keyframes], [0, 4])
         self.assertEqual([k.time for k in project.tracks[0].keys], [0, 2, 4])
-        self.assertEqual(project.evaluate(2)['cvars'][name], (-50, 50, 340, 2500))
+        self.assertEqual(project.evaluate(2)['cvars'][name], 200.0)
         before = project.to_dict()
         for rate in (0, -1, math.inf, math.nan, True):
             with self.subTest(rate=rate), self.assertRaises(ValueError): project.retime(rate)
@@ -357,18 +357,18 @@ set_target_properties(native-path-runner PROPERTIES RUNTIME_OUTPUT_DIRECTORY_REL
         exercise_camera_modes(self, self.root)
 
     def test_p13_shot_persistence_and_validation(self):
-        name = 'r_dof_override_ranges'
+        name = 'r_citadel_depthoffield_focus_distance'
         project = Project(name='Camera ☆', start_tick=640, tick_rate=64, interpolation='spline',
             confetti_enabled=True, particles_preset='snow_heavy', particles_intensity=1.5,
             keyframes=[key(0, x=1), key(1, x=4), key(3, x=-2)],
-            setup_values={name: (0, 0, 0, 0)}, tracks=[CvarTrack(name,
-                [TrackKey(0, (-100, 0, 180, 2000)), TrackKey(2, (0, 100, 500, 3000))],
-                'linear', (0, 0, 0, 0))])
+            setup_values={name: 200.0}, tracks=[CvarTrack(name,
+                [TrackKey(0, 100.0), TrackKey(2, 300.0)],
+                'linear', 200.0)])
         path = self.root / 'shot.dolly.json'
         project.save(path)
         original = path.read_bytes()
         self.assertEqual(Project.load(path).to_dict(), project.to_dict())
-        self.assertEqual(Project.load(path).evaluate(1)['cvars'][name], (-50, 50, 340, 2500))
+        self.assertEqual(Project.load(path).evaluate(1)['cvars'][name], 200.0)
         changed = Project.from_dict(project.to_dict())
         changed.name = 'Changed'
         with patch('os.replace', side_effect=OSError('disk failure')):
@@ -405,13 +405,13 @@ set_target_properties(native-path-runner PROPERTIES RUNTIME_OUTPUT_DIRECTORY_REL
         invalid = [Project(keyframes=[key(0), key(0)]), Project(keyframes=[key(-1)]),
                    Project(keyframes=[key(0, x=math.nan)]), Project(keyframes=[key(0, fov=180)]),
                    Project(tick_rate=0), Project(start_tick=True), Project(interpolation='exec'),
-                   Project(setup_values={'r_dof_override': '1;quit'})]
+                   Project(setup_values={'r_citadel_depthoffield_enable': '1;quit'})]
         for project in invalid:
             with self.subTest(project=project), self.assertRaises(ValueError): project.validate()
-        for name in ('exec', 'r_dof_override;quit', 'r_dof_override\nquit', 'r_dof_override 1'):
+        for name in ('exec', 'r_citadel_depthoffield_enable;quit', 'r_citadel_depthoffield_enable\nquit', 'r_citadel_depthoffield_enable 1'):
             with self.subTest(name=name), self.assertRaises(ValueError): validate_cvar_name(name)
-        for value in ('1 2 3', '1 1 1 1; quit', 'nan 0 0 0'):
-            with self.subTest(value=value), self.assertRaises(ValueError): parse_cvar_value('r_dof_override_ranges', value)
+        for value in ('1 2', '1; quit', 'nan'):
+            with self.subTest(value=value), self.assertRaises(ValueError): parse_cvar_value('r_citadel_depthoffield_focus_distance', value)
 
     def test_p14_settings_preservation(self):
         path = self.root / 'settings.json'

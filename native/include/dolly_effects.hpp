@@ -32,30 +32,19 @@ struct EffectSpec {
     unsigned components = 1;
 };
 inline constexpr double kEffectFloatMax = std::numeric_limits<float>::max();
-inline constexpr std::array<EffectSpec, 14> kEffects{
+inline constexpr std::array<EffectSpec, 7> kEffects{
     {{"r_citadel_depthoffield_enable", 0, 0, 1, true},
      {"r_citadel_depthoffield_focus_distance", 7, 0, 10000, false},
      {"r_citadel_depthoffield_aperture_diameter", 7, 0, 3, false},
      {"r_citadel_depthoffield_sensor_size", 7, .5, 3, false},
      {"r_citadel_depthoffield_mode", 3, 0, 2, true},
      {"r_citadel_depthoffield_debug", 0, 0, 1, true},
-     {"r_depth_of_field", 0, 0, 1, true},
-     {"r_dof_override", 0, 0, 1, true},
-     {"r_dof_override_ranges", 13, -kEffectFloatMax, kEffectFloatMax, false, 4},
-     {"r_dof_override_near_blurry", 7, -kEffectFloatMax, kEffectFloatMax, false},
-     {"r_dof_override_near_crisp", 7, -kEffectFloatMax, kEffectFloatMax, false},
-     {"r_dof_override_far_crisp", 7, -kEffectFloatMax, kEffectFloatMax, false},
-     {"r_dof_override_far_blurry", 7, -kEffectFloatMax, kEffectFloatMax, false},
-     {"r_dof_override_tilt_to_ground", 7, -kEffectFloatMax, kEffectFloatMax, false}}};
+     {"r_depth_of_field", 0, 0, 1, true}}};
 struct EffectSegment {
     double begin, end;
     unsigned kind, flags;
     double left, right, left_derivative, right_derivative;
 };
-inline std::array<double, 4> effective_dof_ranges(const std::array<double, 4>& authored,
-                                                  bool citadel, bool range_override) noexcept {
-    return citadel && !range_override ? std::array<double, 4>{} : authored;
-}
 struct EffectTrack {
     unsigned id = 0;
     bool restore_override = false;

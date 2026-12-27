@@ -5201,10 +5201,11 @@ TargetList cinema_targets(const char* first, std::uint32_t uid) {
 
 template <class Send>
 void cinema_slider(RailDesignState& d, const char* label, double published, float low,
-                   float high, const char* fmt, float reset, Send&& send) {
+                   float high, const char* fmt, float reset, Send&& send, float indent = 0.0f,
+                   float label_w = 96.0f) {
     auto& n = d.number(label, published);
     float value = float(n.value);
-    const auto e = f::SliderLine(label, &value, low, high, fmt, 96, 0, f::Resets(reset));
+    const auto e = f::SliderLine(label, &value, low, high, fmt, label_w, indent, f::Resets(reset));
     n.value = value;
     n.active = e.active;
     if (e.released && send(double(value)))
@@ -5212,14 +5213,17 @@ void cinema_slider(RailDesignState& d, const char* label, double published, floa
 }
 
 bool anchor_pills(const char* id, cinema::Anchor current, cinema::Anchor& chosen,
-                  bool disabled = false) {
-    k::BeginRow(30, 6);
-    k::Label("Anchor", 90);
+                  bool disabled = false, float indent = 0.0f, float label_w = 90.0f) {
+    k::BeginRow(30, indent > 0.0f ? 4.0f : 6.0f);
+    if (indent > 0.0f)
+        k::HGap(indent);
+    k::Label("Anchor", label_w);
     bool pressed = false;
+    const float pill_w = indent > 0.0f ? 56.0f : 62.0f;
     for (std::size_t i = 0; i < 4; ++i) {
         char label[48];
         std::snprintf(label, sizeof(label), "%s##%s-%zu", kAnchorPillLabels[i], id, i);
-        if (k::Tab(label, current == kAnchorPills[i], 62, disabled)) {
+        if (k::Tab(label, current == kAnchorPills[i], pill_w, disabled)) {
             chosen = kAnchorPills[i];
             pressed = true;
         }
@@ -5815,22 +5819,31 @@ void draw_wave2_camera_tools(RailDesignState& d, const EditorSnapshot& /*snap*/,
     }
 }
 
-void draw_focus_target(RailDesignState& d) {
+void draw_focus_target(RailDesignState& d, const char* id_suffix = "", float indent = 0.0f,
+                       float label_w = 90.0f) {
     cinema::Settings c{};
     editor_cinema_config(c);
-    k::VGap(10);
+    k::VGap(indent > 0.0f ? 8.0f : 10.0f);
     auto list = cinema_targets("Manual", c.focus_uid);
     int index = list.index;
     const float dof_pick_w = std::ceil(k::TextWidth("Pick") + 18.0f);
+    char combo_id[48], pick_id[48], anchor_id[48], off_id[64], sm_id[64];
+    std::snprintf(combo_id, sizeof(combo_id), "##dof-focus-target%s", id_suffix);
+    std::snprintf(pick_id, sizeof(pick_id), "Pick##pick-dof-focus%s", id_suffix);
+    std::snprintf(anchor_id, sizeof(anchor_id), "focus-anchor%s", id_suffix);
+    std::snprintf(off_id, sizeof(off_id), "Focus offset###dof-focus-offset%s", id_suffix);
+    std::snprintf(sm_id, sizeof(sm_id), "Pull smoothing###dof-focus-smoothing%s", id_suffix);
     k::BeginRow(30, 8);
-    k::Label("Focus target", 90);
-    if (k::Dropdown("##dof-focus-target", &index, list.items.data(), int(list.items.size()),
+    if (indent > 0.0f)
+        k::HGap(indent);
+    k::Label("Focus target", label_w);
+    if (k::Dropdown(combo_id, &index, list.items.data(), int(list.items.size()),
                     -(dof_pick_w + 8.0f))) {
         auto next = c;
         next.focus_uid = list.uids[std::size_t(index)];
         send_focus(d, next);
     }
-    if (k::Button("Pick##pick-dof-focus", dof_pick_w, k::Btn::Quiet)) {
+    if (k::Button(pick_id, dof_pick_w, k::Btn::Quiet)) {
         d.sandbox.viewport_pick.begin(PickIntent::DofFocusTarget,
                                       kPickReplayHeroes | kPickStageCharacters | kPickStageProps |
                                           kPickWorldSurfaceDepth,
@@ -5840,28 +5853,32 @@ void draw_focus_target(RailDesignState& d) {
     k::EndRow();
     if (list.index <= 0)
         return;
-    k::VGap(10);
+    k::VGap(indent > 0.0f ? 8.0f : 10.0f);
     cinema::Anchor anchor = c.focus_anchor;
-    if (anchor_pills("focus-anchor", c.focus_anchor, anchor)) {
+    if (anchor_pills(anchor_id, c.focus_anchor, anchor, false, indent, label_w)) {
         auto next = c;
         next.focus_anchor = anchor;
         send_focus(d, next);
     }
-    k::VGap(10);
-    cinema_slider(d, "Focus offset###dof-focus-offset", c.focus_offset,
-                  -float(cinema::kFocusOffsetLimit), float(cinema::kFocusOffsetLimit), "%+.0f in",
-                  0, [&](double v) {
-                      auto next = c;
-                      next.focus_offset = v;
-                      return send_focus(d, next);
-                  });
-    k::VGap(10);
-    cinema_slider(d, "Pull smoothing###dof-focus-smoothing", c.focus_smoothing, 0, 2, "%.2f s", 0,
-                  [&](double v) {
-                      auto next = c;
-                      next.focus_smoothing = std::clamp(v, 0.0, cinema::kSmoothingMax);
-                      return send_focus(d, next);
-                  });
+    k::VGap(indent > 0.0f ? 8.0f : 10.0f);
+    cinema_slider(
+        d, off_id, c.focus_offset, -float(cinema::kFocusOffsetLimit),
+        float(cinema::kFocusOffsetLimit), "%+.0f in", 0.0f,
+        [&](double v) {
+            auto next = c;
+            next.focus_offset = v;
+            return send_focus(d, next);
+        },
+        indent, indent > 0.0f ? label_w : 96.0f);
+    k::VGap(indent > 0.0f ? 8.0f : 10.0f);
+    cinema_slider(
+        d, sm_id, c.focus_smoothing, 0.0f, 2.0f, "%.2f s", 0.0f,
+        [&](double v) {
+            auto next = c;
+            next.focus_smoothing = std::clamp(v, 0.0, cinema::kSmoothingMax);
+            return send_focus(d, next);
+        },
+        indent, indent > 0.0f ? label_w : 96.0f);
 }
 
 void shadow_budget_line(const SceneSandboxConfig& scene, unsigned scene_count, ImVec4& rect) {
@@ -5899,8 +5916,13 @@ std::string optical_dof_summary() {
     post_fx_runtime::panel_optical_dof(odof);
     if (!odof.enabled())
         return "Off";
-    char buf[32];
-    std::snprintf(buf, sizeof(buf), "f/%.1f", odof.aperture_fstop);
+    cinema::Settings c{};
+    const bool tracking = odof.rack_link() && editor_cinema_config(c) && c.focus_enabled();
+    char buf[48];
+    if (tracking)
+        std::snprintf(buf, sizeof(buf), "f/%.1f \xC2\xB7 Track", odof.aperture_fstop);
+    else
+        std::snprintf(buf, sizeof(buf), "f/%.1f", odof.aperture_fstop);
     return std::string(buf);
 }
 
@@ -5986,7 +6008,16 @@ void draw_post_fx_optical_dof(RailDesignState& d, const EditorSnapshot& s, bool 
                                       : (odof.flags & ~::optical_dof::kFlagRackLink);
         send_odof_flags(nf, odof.blades, odof.quality);
     }
+    k::ItemTooltip("Follow the selected Focus target (hero, Stage character, or prop) live in "
+                   "Replay, Stage, and Play cinematic.");
     k::EndRow();
+    cinema::Settings cine_cfg{};
+    const bool tracking_target =
+        rack && editor_cinema_config(cine_cfg) && cine_cfg.focus_enabled();
+    if (rack) {
+        f::Greyed target_dim(off);
+        draw_focus_target(d, "-odof", kPostFxIndent, kPostFxLabel);
+    }
     k::VGap(kPostFxGap);
     release_slider(d, "Aperture###odof-fstop", odof.aperture_fstop, 1.2f, 22.f, "f/%.1f",
                    kPostFxLabel, kPostFxIndent, f::Resets(2.8f, off), [&](double v) {
@@ -6000,13 +6031,21 @@ void draw_post_fx_optical_dof(RailDesignState& d, const EditorSnapshot& s, bool 
                                       odof.sensor_width_mm);
                    });
     k::VGap(kPostFxGap);
+    float displayed_focus = odof.focus_distance;
+    float live_track_dist = 0.0f;
+    if (tracking_target && post_fx_runtime::live_rack_focus_distance(live_track_dist))
+        displayed_focus = live_track_dist;
     f::SliderOpts focus_opts = f::Resets(320.f, f::Map::Log1p);
-    focus_opts.disabled = off;
-    release_slider(d, "Focus dist###odof-focus", odof.focus_distance, 10.f, 5000.f, "%.0f in",
-                   kPostFxLabel, kPostFxIndent, focus_opts, [&](double v) {
+    focus_opts.disabled = off || tracking_target;
+    release_slider(d, "Focus dist###odof-focus", displayed_focus, 10.f, 5000.f,
+                   tracking_target ? "%.0f in (track)" : "%.0f in", kPostFxLabel, kPostFxIndent,
+                   focus_opts, [&](double v) {
                        send_odof_lens(odof.aperture_fstop, odof.focal_length_mm, float(v),
                                       odof.sensor_width_mm);
                    });
+    if (tracking_target)
+        k::ItemTooltip("Driven live by Focus target. Set Focus target to Manual or uncheck Link "
+                       "Rack Focus to drag manually.");
     k::VGap(kPostFxGap);
     release_slider(d, "Max blur###odof-coc", odof.max_coc_px, 2.f, 64.f, "%.0f px", kPostFxLabel,
                    kPostFxIndent, f::Resets(24.f, off), [&](double v) {
@@ -8068,66 +8107,6 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
         }
         break;
     }
-    case Sec::LookDof: {
-        f::Greyed dim(!live, !visual_live);
-        if (draw_kara_section_header(
-                d, sec, section_idx, "Depth of field",
-                "Ctrl: fine | Shift: fast | Alt: snap | Double-click: type. Changes save to "
-                "Effects at the playhead.",
-                nullptr, floating, measuring)) {
-            auto focus_inline = [&](int index, const char* label, float label_w, float field_w) {
-                char id[24];
-                std::snprintf(id, sizeof(id), "##dof%d", index);
-                auto& n = d.number(id, s.dof[index]);
-                k::Label(label, label_w);
-                auto e = f::DragField(id, &n.value, index == 10 ? .01 : 1,
-                                      index == 2 || index == 6   ? -100
-                                      : index == 4 || index == 8 ? 180
-                                      : index == 5 || index == 9 ? 2000
-                                      : index == 10              ? .5
-                                                                 : 0,
-                                      field_w);
-                d.finish(n, e, EditorAction(unsigned(EditorAction::SetDofEnabled) + index));
-            };
-            auto pair_inline = [&](int a, const char* la, int b, const char* lb) {
-                k::BeginRow(34, 10);
-                focus_inline(a, la, 64, 98);
-                k::HGap(6);
-                focus_inline(b, lb, 58, 104);
-                k::EndRow();
-            };
-            k::VGap(15);
-            f::Greyed off(!s.dof_available || !s.paused || s.playing || !s.camera_count);
-            bool enabled = s.dof[0] != 0 && s.dof[1] != 0 &&
-                           std::any_of(s.dof.begin() + 2, s.dof.begin() + 6,
-                                       [](double v) { return v != 0; });
-            if (k::Checkbox("Enable lens DOF##lens", &enabled)) {
-                d.send(EditorAction::SetDofEnabled, enabled ? 1 : 0);
-                if (enabled && s.citadel_dof_enabled)
-                    d.send(EditorAction::SetCitadelDofEnabled, 0);
-            }
-            k::VGap(15);
-            f::Greyed fields(!enabled);
-            k::Text("Focus ranges", t::text_dim);
-            k::VGap(10);
-            pair_inline(2, "Near blurry", 4, "Far crisp");
-            k::VGap(15);
-            pair_inline(3, "Near crisp", 5, "Far blurry");
-            k::VGap(15);
-            k::BeginRow(34, 10);
-            focus_inline(10, "Ground tilt", 64, 98);
-            k::EndRow();
-            k::VGap(15);
-            k::Disclosure("Focus overrides", &d.overrides);
-            if (d.overrides) {
-                k::VGap(15);
-                pair_inline(6, "Near blurry", 8, "Far crisp");
-                k::VGap(15);
-                pair_inline(7, "Near crisp", 9, "Far blurry");
-            }
-        }
-        break;
-    }
     case Sec::LookCitadel: {
         f::Greyed dim(!live, !visual_live);
         if (draw_kara_section_header(d, sec, section_idx, "Citadel DOF",
@@ -8138,8 +8117,6 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
             bool cit_on = s.citadel_dof_enabled;
             if (k::Checkbox("Enable Citadel DOF##citadel", &cit_on)) {
                 d.send(EditorAction::SetCitadelDofEnabled, cit_on ? 1 : 0);
-                if (cit_on && s.dof[0] != 0)
-                    d.send(EditorAction::SetDofEnabled, 0);
             }
             k::VGap(15);
             {

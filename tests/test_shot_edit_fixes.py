@@ -206,31 +206,41 @@ class EffectPublicationTests(unittest.TestCase):
         from dolly import editor_dof
         enabled, sensor, focus = editor_dof.published_citadel_values_at(project, playhead)
         editor_wire.pack_citadel_dof(2, True, enabled, sensor, focus)
-        values = editor_dof.published_values_at(project, playhead)
-        editor_wire.pack_dof(2, True, values)
-        return values, sensor, focus
+        return enabled, sensor, focus
 
     def test_out_of_range_effect_values_still_publish(self):
-        from dolly.path import CvarTrack, TrackKey
         keys = [_key(0.0), _key(5.0, 10)]
         far = Project(keyframes=keys, setup_values={
             "r_citadel_depthoffield_focus_distance": 20000.0,
             "r_citadel_depthoffield_sensor_size": 0.1})
         self.assertEqual(self._published(far, 0.0)[1:], (0.5, 10000.0))
-        fade = Project(keyframes=keys, tracks=[
-            CvarTrack("r_dof_override", [TrackKey(0.0, 0.0), TrackKey(5.0, 1.0)], "linear")])
-        self.assertEqual(self._published(fade, 2.5)[0][1], 1.0)
-        self.assertEqual(self._published(fade, 0.0)[0][1], 0.0)
 
     def test_in_range_effect_values_publish_unchanged(self):
         from dolly import editor_dof
         project = Project(keyframes=[_key(0.0), _key(5.0, 10)], setup_values={
-            "r_depth_of_field": 1.0, "r_citadel_depthoffield_focus_distance": 350.0,
-            "r_dof_override_near_blurry": -40.0})
-        self.assertEqual(editor_dof.published_values_at(project, 1.0),
-                         editor_dof.values_at(project, 1.0))
+            "r_depth_of_field": 1.0, "r_citadel_depthoffield_focus_distance": 350.0})
         self.assertEqual(editor_dof.published_citadel_values_at(project, 1.0),
                          editor_dof.citadel_values_at(project, 1.0))
+
+    def test_legacy_r_dof_override_stripped_on_load(self):
+        raw = Project(keyframes=[_key(0.0), _key(5.0, 10)], setup_values={
+            "r_depth_of_field": 1.0,
+            "r_citadel_depthoffield_enable": 1.0,
+            "r_citadel_depthoffield_focus_distance": 350.0,
+        }).to_dict()
+        raw["setup_values"]["r_dof_override"] = 1.0
+        raw["setup_values"]["r_dof_override_near_blurry"] = -40.0
+        raw["tracks"].append({
+            "name": "r_dof_override_ranges",
+            "interpolation": "smooth",
+            "keys": [{"time": 0.0, "value": [-100.0, 0.0, 180.0, 2000.0]}],
+            "restore_value": None,
+        })
+        loaded = Project.from_dict(raw)
+        self.assertNotIn("r_dof_override", loaded.setup_values)
+        self.assertNotIn("r_dof_override_near_blurry", loaded.setup_values)
+        self.assertFalse(any(t.name.startswith("r_dof_override") for t in loaded.tracks))
+        self.assertEqual(loaded.setup_values["r_citadel_depthoffield_focus_distance"], 350.0)
 
 
 class BankDragHistoryTests(unittest.TestCase):

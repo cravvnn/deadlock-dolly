@@ -413,24 +413,10 @@ class FollowHud(unittest.TestCase):
 class SmallHudOwners(unittest.TestCase):
     def test_dof_shader_original_is_journaled_before_the_write(self):
         c, console = controller()
-        console.values["mat_disable_dynamic_shader_compile"] = 1.0
-        reads = {"count": 0}
-
-        def request(command, **kwargs):
-            if command == "mat_disable_dynamic_shader_compile":
-                reads["count"] += 1
-                if reads["count"] == 2:
-                    raise RuntimeError("Console timed out")
-            return console.request(command)
-        c._request = request
-        c.dof_preflight = lambda *args, **kwargs: {"status": "ready", "dynamic_compile": {"missing": ["vfx_dx11.dll"]}}
-        project = Mock()
-        project.setup_values = {"r_dof_override": 1}
-        project.tracks = []
-        c.ensure_native_dof_shader_support(project)
-        self.assertEqual(c._dof_shader_restore.get("mat_disable_dynamic_shader_compile"), 1.0)
+        console.values["r_citadel_depthoffield_enable"] = 1.0
+        c._dof_shader_restore["r_citadel_depthoffield_enable"] = 1.0
         self.assertIsNone(c._restore_dof_shader_settings())
-        self.assertEqual(console.values["mat_disable_dynamic_shader_compile"], 1.0)
+        self.assertEqual(console.values["r_citadel_depthoffield_enable"], 1.0)
 
     def test_failed_dof_preview_drops_the_paused_camera(self):
         c, console = controller()
@@ -441,7 +427,7 @@ class SmallHudOwners(unittest.TestCase):
         c._native_bridge = lambda: bridge
         c.status = lambda: {}
         for name in ("_validate_project", "_require_probe", "_require_demo",
-                     "_require_native_dof_support", "_require_native_demo", "_snapshot"):
+                     "_require_native_demo", "_snapshot"):
             setattr(c, name, Mock())
         c._shot_time = lambda project, shot_time: shot_time
         c._native_pose = lambda status: dict(x=0, y=0, z=0, pitch=0, yaw=0, roll=0, aspect_ratio=16 / 9)

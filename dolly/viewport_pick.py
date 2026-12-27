@@ -188,10 +188,23 @@ def handle_pick_commit(app, event: dict[str, Any], bridge, publish) -> None:
 
     if commit.intent in (INTENT_DOF_FOCUS_TARGET, INTENT_WORLD_FOCUS_POINT):
         from . import editor_dispatch
+        proj = getattr(app, "project", None)
+        odof = getattr(proj, "optical_dof", None) if proj is not None else None
         if commit.kind == KIND_WORLD_SURFACE:
-            proj = getattr(app, "project", None)
-            odof = getattr(proj, "optical_dof", None) if proj is not None else None
             if odof is not None and getattr(odof, "enabled", False):
+                # Picking a world surface switches focus to Manual at that exact distance.
+                cur_cine = getattr(proj, "cinema", None)
+                if cur_cine is not None and getattr(cur_cine, "focus_uid", 0):
+                    if hasattr(app, "controller"):
+                        editor_dispatch.dispatch(
+                            app,
+                            {"action": "set_camera_focus_target", "value": 0.0,
+                             "pose": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]},
+                            bridge, publish=publish,
+                        )
+                    else:
+                        from dataclasses import replace as _dc_replace
+                        proj.cinema = _dc_replace(cur_cine, focus_uid=0)
                 nxt = odof.updated(focus_distance=commit.distance)
                 proj.optical_dof = nxt
                 pub_odof = getattr(bridge, "configure_optical_dof", None) if bridge is not None else None
@@ -212,6 +225,12 @@ def handle_pick_commit(app, event: dict[str, Any], bridge, publish) -> None:
             )
             app.status_text.set(f"Focus distance set to picked surface ({commit.distance:.0f} u).")
         else:
+            if odof is not None and getattr(odof, "enabled", False) and not getattr(odof, "rack_link", True):
+                nxt = odof.updated(rack_link=True)
+                proj.optical_dof = nxt
+                pub_odof = getattr(bridge, "configure_optical_dof", None) if bridge is not None else None
+                if callable(pub_odof):
+                    pub_odof(nxt)
             editor_dispatch.dispatch(
                 app,
                 {"action": "set_camera_focus_target", "value": float(resolved["uid"]),

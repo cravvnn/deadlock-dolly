@@ -22,7 +22,10 @@ import time
 import tkinter as tk
 from tkinter import filedialog, ttk
 
-from dolly import __version__, attach_camera, dialogs, dof_preflight, editor_session, gui_layout, player_layer, screenshot_ui, ui_theme
+from . import (
+    __version__, attach_camera, dialogs, editor_session, gui_layout, player_layer, screenshot_ui,
+    ui_theme,
+)
 from .ui import (art, camera_page, chrome, controls_page, export_page, fonts, library_page as replay_page, look_page,
                  scene_page,
                  settings_page, shot_commands, widgets, window_bars, window_chrome)
@@ -1292,7 +1295,6 @@ class DollyApp:
             recall_render_take=_recall,
             reveal_render_take=_reveal,
             export_diagnostics=self._diagnostics,
-            check_dof=self._check_dof,
             refresh_previews=self._refresh_character_previews,
             recover_game_config=self._recover_game_config,
         )
@@ -8013,27 +8015,6 @@ class DollyApp:
             self.status_text.set("Depth-of-field preset added. Focus and aperture values are editable; verify the look in your replay.")
         self._guard("Depth-of-field preset", operation)
 
-    def _range_dof_preset(self):
-        def operation():
-            candidate = copy.deepcopy(self.project)
-            name = "r_dof_override_ranges"
-            if any(track.name == name for track in candidate.tracks):
-                if not messagebox.askyesno("Replace range DOF track?", "Replace the existing four-component range track with the preset?", parent=self.root):
-                    return
-            end = candidate.duration if candidate.duration > 0 else 5.0
-            from .editor_dof import DEFAULT_RANGES
-            ranges = DEFAULT_RANGES
-            track = CvarTrack(name, [TrackKey(0.0, ranges), TrackKey(end, ranges)], "smooth")
-            candidate.tracks = [existing for existing in candidate.tracks if existing.name != name] + [track]
-            candidate.setup_values.update({"r_depth_of_field": 1.0, "r_dof_override": 1.0})
-            candidate.validate()
-            self.project = candidate
-            self._mark_dirty()
-            self._refresh_tracks(len(candidate.tracks) - 1)
-            self._refresh_fixed()
-            self.status_text.set("Range DOF added. Edit four numbers: near blurry, near crisp, far crisp, far blurry.")
-        self._guard("Range depth-of-field preset", operation)
-
     def _refresh_project(self):
         self.start_tick.set(_number(self.project.start_tick))
         self.tick_rate.set(_number(self.project.tick_rate))
@@ -8929,17 +8910,6 @@ class DollyApp:
                      _package,
                      lambda result: self._on_diagnostics_exported(Path(result or target)),
                      allow_during_picker=True)
-
-    def _check_dof(self):
-        game_path = self.game_path.get().strip()
-        self._submit("Checking Native DOF support", lambda: self.controller.dof_preflight(game_path),
-                     self._dof_checked)
-
-    def _dof_checked(self, report):
-        if not report:
-            return
-        self._background_dialog(messagebox.showinfo, "Native DOF support", dof_preflight.format_report(report))
-        self.status_text.set(dof_preflight.summary(report))
 
     def _refresh_character_previews(self):
         from . import vpk_thumbnails

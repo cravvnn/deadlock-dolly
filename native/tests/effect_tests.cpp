@@ -40,11 +40,6 @@ int main(int argc, char** argv) {
             check(relief_cvar_type(9, true) == 2);
             for (unsigned season2_bad : {1u, 2u, 3u, 7u, 13u, 15u, 0xffffu})
                 check(relief_cvar_type(season2_bad, true) == 0xffff);
-            const std::array<double, 4> ranges{-150, 20, 250, 2500};
-            check(effective_dof_ranges(ranges, true, false) == std::array<double, 4>{});
-            check(effective_dof_ranges(ranges, false, false) == ranges);
-            check(effective_dof_ranges(ranges, true, true) == ranges);
-            check(effective_dof_ranges(ranges, false, true) == ranges);
             EffectTrack t;
             t.id = 1;
             t.first_time = 0;

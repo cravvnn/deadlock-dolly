@@ -25,7 +25,7 @@ DOF_RANGES = {
     "r_citadel_depthoffield_sensor_size": (0.5, 3),
 }
 DISCRETE = {"r_citadel_depthoffield_enable", "r_citadel_depthoffield_mode",
-            "r_depth_of_field", "r_dof_override", "cl_lock_camera"}
+            "r_depth_of_field", "cl_lock_camera"}
 
 
 def motion_clock_info():
@@ -114,9 +114,6 @@ def frame_commands(frame, lens_cvar=ASPECT_CVAR):
     for name, value in sorted(cvars.items()):
         validate_cvar_name(name)
         value = validate_cvar_value(name, value)
-        if (name == "r_dof_override_ranges" and cvars.get("r_citadel_depthoffield_enable", 0)
-                and cvars.get("r_dof_override") == 0):
-            value = (0.0,) * 4
         if name == ASPECT_CVAR or name in LEGACY_FOV_CONTROLS:
             raise ValueError("Use the Framing curve for aspect ratio. Legacy FOV and duplicate aspect tracks are disabled.")
         if name in DOF_RANGES:

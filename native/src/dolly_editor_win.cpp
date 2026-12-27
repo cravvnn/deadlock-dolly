@@ -2642,11 +2642,7 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     if (action == EditorAction::StopGameFollow &&
         (!state.follow_pending || state.busy || value != 0 || pose_override))
         return false;
-    if (action >= EditorAction::SetDofEnabled && action <= EditorAction::SetDofTilt &&
-        (!state.dof_available || !state.ready || !state.paused || state.playing || state.busy ||
-         !state.camera_count || state.owner != EditorOwner::Panel ||
-         std::abs(value) > 3.4028234663852886e38 ||
-         (action <= EditorAction::SetDofOverride && value != 0 && value != 1)))
+    if (action >= EditorAction::SetDofEnabled && action <= EditorAction::SetDofTilt)
         return false;
     if (action >= EditorAction::SetCitadelDofEnabled &&
         action <= EditorAction::SetCitadelDofFocusDistance &&

@@ -25,7 +25,6 @@ import time
 import zipfile
 
 from . import __version__
-from . import dof_preflight as dof_support
 from .convar_response import NUMBER, read_cvar_value
 from .debug_view import (
     DEBUG_VIEW_DEFAULT,
@@ -65,40 +64,6 @@ from .stage_mode import StageModeMixin
 
 ROOT = application_root(Path(__file__).resolve().parents[1])
 LOG = logging.getLogger("dolly")
-DOF_SHADER_SETTINGS = ("mat_disable_dynamic_shader_compile",)
-DOF_SHADER_RELOAD = "mat_forcereloadshaders dof"
-# Game-bin DLLs the engine needs to *recompile* the Native DOF material at
-# runtime. ``vfx_dx11.dll`` is the DX11 dynamic shader compiler and it statically
-# imports ``slang.dll``; retail Deadlock does not ship ``slang.dll``, so this
-# path normally cannot compile. Testing for them lets Dolly skip the forced
-# reload and keep the engine's shipped precompiled ``dof`` shader instead of
-# swapping a working pass for the error material (the magenta/black checkerboard).
-DOF_COMPILER_FILES = ("vfx_dx11.dll", "slang.dll")
-DOF_SHADER_COMPILE_ERRORS = ("dynamic shader compile unavailable", "can't load vfx",
-                             "initdynamicshadercompiledll")
-# Raised when Native DOF cannot be rendered safely. Without the vfx compiler the
-# engine substitutes its error material for the full-screen pass (the magenta/
-# black checkerboard) and the corrupt pass has crashed Deadlock, so Dolly refuses
-# the override instead of warning and continuing.
-NATIVE_DOF_UNAVAILABLE = (
-    "Native Depth of Field cannot run in this game session: the engine could not "
-    "compile its DOF shader, so the pass would show the magenta/black checkerboard "
-    "and can crash Deadlock. Dolly left Native DOF off. Retail Deadlock normally "
-    "renders the pass from its shipped precompiled shader; use Citadel Depth of "
-    "Field instead, or reconnect and retry.")
-NATIVE_DOF_VERIFY_FILES = (
-    "Dolly could not verify this install's shipped precompiled DOF shader and "
-    "material entries, so it left Native Depth of Field off. Check File > Check "
-    "Native DOF support. If the precompiled shader or material files are missing "
-    "or unreadable, check folder access and repair the game files (Steam > Deadlock "
-    "> Properties > Installed Files > Verify integrity of game files), then "
-    "reconnect and try again. You can also use Citadel Depth of Field instead.")
-
-
-def _dof_shader_compile_failed(text):
-    compact = re.sub(r"[^a-z0-9]+", "", str(text or "").casefold())
-    return any(re.sub(r"[^a-z0-9]+", "", marker) in compact
-               for marker in DOF_SHADER_COMPILE_ERRORS)
 
 
 def _diagnostics_destination(destination):
@@ -493,8 +458,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         self._active_camera_kind = None
         self._active_hud_preset = None
         self._dof_shader_restore = {}
-        self._dof_shader_checked = False
-        self._native_dof_unavailable = None
         self._layer_hidden = None
         self._layer_modes_clean_session = None
         self._aov_pass_session = None
@@ -582,7 +545,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         state["debug_view"] = self._debug_view.current if self._alive() else DEBUG_VIEW_DEFAULT
         state["game_ui_visible"] = self._game_ui_visible
         state["health_panel_restore_pending"] = self._game_ui_restore.get(OWN_HEALTH_HUD) == 0
-        state["native_dof_unavailable"] = bool(self._native_dof_unavailable)
         state["game_follow_active"] = self._follow_active
         state["hero_take_recording"] = self.hero_take_recording_active()
         state["replay_lift_state"] = int(getattr(self, "_replay_lift_state", 0) or 0)
@@ -1248,8 +1210,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._active_camera_kind = None
             self._active_hud_preset = None
             self._dof_shader_restore.clear()
-            self._dof_shader_checked = False
-            self._native_dof_unavailable = None
             self._playback_details = None
             self._playback_metrics = {}
             self._applied_pose = None
@@ -3827,7 +3787,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._halt(native_action="native_hold")
                 self._require_probe()
                 self._require_demo()
-                self._require_native_dof_support(project)
                 was_stage_play = bool(self._stage_map and self._game_ui_visible)
                 if self._stage_map:
                     self._stage_enter_camera_view()
@@ -3899,7 +3858,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._halt(native_action="native_hold")
             self._require_probe()
             self._require_demo()
-            self._require_native_dof_support(view)
             stage = bool(self._stage_map)
             if stage:
                 self._stage_enter_camera_view()
@@ -3935,152 +3893,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._message("Camera moved to the focus view. Orbit, pan and Flight stay live.",
                           time=shot_time, paused_flight=False)
             return deepcopy(frame)
-
-    @staticmethod
-    def _project_uses_native_dof(project):
-        setup = getattr(project, "setup_values", None) or {}
-        if float(setup.get("r_dof_override", 0) or 0) != 0:
-            return True
-        return any(getattr(track, "name", "") == "r_dof_override"
-                   for track in getattr(project, "tracks", ()))
-
-    def _dof_compiler_bin_dir(self):
-        raw = str((self._launch_attempt or {}).get("game_path") or "").strip()
-        if not raw:
-            return None
-        base = Path(raw)
-        if base.suffix.casefold() == ".exe":
-            return base.parent
-        if base.name.casefold() == "win64" and base.parent.name.casefold() == "bin":
-            return base
-        if base.name.casefold() == "game":
-            return base / "bin" / "win64"
-        return base / "game" / "bin" / "win64"
-
-    def _missing_dof_compiler_files(self):
-        bin_dir = self._dof_compiler_bin_dir()
-        if bin_dir is None:
-            return []
-        try:
-            return [name for name in DOF_COMPILER_FILES if not (bin_dir / name).is_file()]
-        except OSError:
-            return []
-
-    def dof_preflight(self, game_path=None):
-        selected = ((self._launch_attempt or {}).get("game_path")
-                    if game_path is None else game_path)
-        raw = str(selected or "").strip()
-        setting = None
-        if console_connected(self._console):
-            try:
-                setting = read_cvar_value(
-                    dof_support.DOF_SHADER_SETTING,
-                    self._request(dof_support.DOF_SHADER_SETTING, allow_error=True))
-            except (RuntimeError, ValueError):
-                setting = None
-        report = dof_support.check_installation(raw, renderer="dx11", dynamic_compile=setting)
-        self._startup_evidence["dof_preflight"] = report
-        return report
-
-    def ensure_native_dof_shader_support(self, project):
-        if self._dof_shader_checked or not self._project_uses_native_dof(project):
-            return False
-        if not console_connected(self._console) or not self._alive():
-            return False
-        evidence = {"settings": {}, "reload": None}
-        changed = False
-        for name in DOF_SHADER_SETTINGS:
-            try:
-                current = read_cvar_value(name, self._request(name, allow_error=True))
-            except (RuntimeError, ValueError):
-                continue
-            if current is None:
-                continue
-            evidence["settings"][name] = current
-            if current == 0:
-                continue
-            self._dof_shader_restore.setdefault(name, current)
-            try:
-                self._request(name + " 0")
-                after = read_cvar_value(name, self._request(name, allow_error=True))
-            except (RuntimeError, ValueError):
-                continue
-            if after == 0:
-                changed = True
-                evidence["settings"][name] = 0
-            elif after == current:
-                self._dof_shader_restore.pop(name, None)
-        try:
-            support = self.dof_preflight()
-        except (OSError, ValueError) as exc:
-            support = {"status": dof_support.VERIFY_FILES,
-                       "problems": ["Native DOF installation check failed: " + type(exc).__name__]}
-        evidence["preflight"] = support
-        if support.get("status") == dof_support.VERIFY_FILES:
-            self._dof_shader_checked = True
-            self._native_dof_unavailable = NATIVE_DOF_VERIFY_FILES
-            LOG.error("Native DOF preflight found a missing shipped shader or material: %s",
-                      support.get("problems"))
-            self._message(NATIVE_DOF_VERIFY_FILES)
-            self._startup_evidence["dof_shader"] = evidence
-            return False
-        missing = (support["dynamic_compile"]["missing"]
-                   if support.get("status") == dof_support.READY
-                   else self._missing_dof_compiler_files())
-        # Latch only a completed check. Unexpected programming failures still
-        # propagate, but must not let the next apply skip verification.
-        self._dof_shader_checked = True
-        if missing:
-            # Retail Deadlock ships no shader source and no vfx compiler, so
-            # ``mat_forcereloadshaders dof`` can only fail and swap in the engine
-            # error material (the magenta/black checkerboard). The engine renders
-            # the pass from its shipped compiled ``dof`` shader, so skip the
-            # reload instead of refusing the pass.
-            evidence["missing_compiler_files"] = missing
-            evidence["reload"] = "skipped (vfx compiler files missing)"
-            if changed:
-                self._message("Native DOF enabled the engine's dynamic shader compilation for this session; "
-                              "your shader setting is restored when you disconnect.", playing=False)
-            self._startup_evidence["dof_shader"] = evidence
-            LOG.info("Native DOF vfx compiler files are absent (%s); retail Deadlock ships only "
-                     "the precompiled DOF shader, so Dolly uses it and skips the optional "
-                     "forced reload.",
-                     ", ".join(missing))
-            return changed
-        try:
-            evidence["reload"] = str(self._request(
-                DOF_SHADER_RELOAD, timeout=15, allow_error=True, allow_truncated=True) or "")[:4000]
-        except (RuntimeError, ValueError, OSError) as exc:
-            evidence["reload"] = "reload unavailable: " + str(exc)[:200]
-        if _dof_shader_compile_failed(evidence["reload"]):
-            evidence["checkerboard_risk"] = True
-            self._native_dof_unavailable = NATIVE_DOF_UNAVAILABLE
-            LOG.error("Native DOF shader compilation is unavailable; refusing the pass: %s",
-                      evidence["reload"])
-            self._message(NATIVE_DOF_UNAVAILABLE)
-            self._startup_evidence["dof_shader"] = evidence
-            return False
-        if changed:
-            self._message("Native DOF enabled the engine's dynamic shader compilation for this session; "
-                          "your shader setting is restored when you disconnect.", playing=False)
-        self._startup_evidence["dof_shader"] = evidence
-        return changed
-
-    def _require_native_dof_support(self, project):
-        """Check Native DOF shader support and refuse an unsafe ``r_dof_override`` pass.
-
-        :meth:`ensure_native_dof_shader_support` only records the failure; this
-        guard is what keeps an authored override from reaching the engine, where
-        the missing compiler would render the magenta/black checkerboard and has
-        crashed Deadlock. Called at every point that applies DOF to the game.
-        Other DOF modes (Citadel) and projects without a native override do not
-        use the engine's dynamic-shader-compile pass, so they are never blocked.
-        """
-        if not self._project_uses_native_dof(project):
-            return
-        self.ensure_native_dof_shader_support(project)
-        if self._native_dof_unavailable:
-            raise RuntimeError(self._native_dof_unavailable)
 
     def sync_optical_dof_suppression(self, enabled):
         """Suppress Deadlock's native/Citadel DOF ConVars while W3-2 Optical DOF is active.
@@ -4162,7 +3974,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 raise RuntimeError("Pause native camera playback before editing DOF.")
             self._require_probe()
             self._require_demo()
-            self._require_native_dof_support(project)
             current = bridge.status()
             editor = bridge.editor_status()
             stage_active = bool(self._stage_map)
@@ -5662,7 +5473,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._stop_event.clear()
             self._require_probe()
             self._require_demo()
-            self._require_native_dof_support(project)
             self._snapshot(project)
             shot_time = self._shot_time(project, shot_time)
             bridge = self._native_bridge() if self._supports_native_flight() else None
@@ -5775,7 +5585,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._stop_event.clear()
             self._require_probe()
             self._require_demo(require_tick=not frozen)
-            self._require_native_dof_support(project)
             project = Project.from_dict(project.to_dict())
             speed, rate = float(speed), float(rate)
             if not math.isfinite(speed) or not .05 <= speed <= 4:
@@ -7044,10 +6853,6 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                   "game_build": self._game_build,
                   "replay_tick_rate": self.replay_tick_rate(),
                   "runtime_verified_in_Deadlock": False}
-        try:
-            report["dof_preflight"] = self.dof_preflight()
-        except Exception as exc:  # noqa: BLE001 - diagnostics must never fail the export
-            report["dof_preflight_error"] = str(exc)
         bridge = self._native_bridge()
         if bridge is not None and callable(getattr(bridge, "diagnostics", None)):
             report["native_editor_runtime"] = bridge.diagnostics()

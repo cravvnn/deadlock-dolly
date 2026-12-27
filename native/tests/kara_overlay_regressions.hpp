@@ -168,11 +168,11 @@ static void kara_overlay_spec_regressions(const char* output) {
         const ImVec4 r_compact = panel.rail_drawer_rect(3);
         require(rect_w(r_compact) > 700.f && rect_h(r_compact) > 120.f && rect_h(r_compact) < 520.f,
                 "Kara v2 defaults: Look drawer did not open compactly collapsed on first download");
-        require(panel.kara_section_is_collapsed(6, 0) && panel.kara_section_is_collapsed(11, 0) &&
-                    panel.kara_section_is_collapsed(30, 0),
+        require(panel.kara_section_is_collapsed(6, 0) && panel.kara_section_is_collapsed(10, 0) &&
+                    panel.kara_section_is_collapsed(29, 0),
                 "Kara v2 defaults: Look multi-sections should start collapsed");
-        require(!panel.kara_section_is_collapsed(20, 1) && !panel.kara_section_is_collapsed(21, 0) &&
-                    !panel.kara_section_is_collapsed(38, 1),
+        require(!panel.kara_section_is_collapsed(19, 1) && !panel.kara_section_is_collapsed(20, 0) &&
+                    !panel.kara_section_is_collapsed(37, 1),
                 "Kara v2 defaults: LibraryAssets, WeatherMain, and SettingsGizmos should stay open");
         capture("02a_replay_look_collapsed");
 
@@ -967,7 +967,7 @@ static void kara_overlay_spec_regressions(const char* output) {
         // 1) Look drawer default state: compact balanced 2-column height (<= 780 px)
         //    plus Kara left-gutter grip + [Pop out][Collapse] tools on hover.
         panel.open_rail_tab(dolly::OverlayPanel::kRailTabLook, false);
-        panel.set_test_section_hover(8); // Optical DOF (HDR) header hover showcase
+        panel.set_test_section_hover(7); // Optical DOF (HDR) header hover showcase
         settle(20);
         const ImVec4 look_default_r = panel.rail_drawer_rect(dolly::OverlayPanel::kRailTabLook);
         require(rect_h(look_default_r) <= 780.f,
@@ -1020,17 +1020,52 @@ static void kara_overlay_spec_regressions(const char* output) {
             dolly::wave2_post_fx_stub = w2p;
         }
         panel.set_test_section_hover(-1);
-        panel.kara_section_set_collapsed(8, false);  // Optical DOF (HDR)
-        panel.kara_section_set_collapsed(9, false);  // Lens & grain
-        panel.kara_section_set_collapsed(12, false); // Color & film
+        panel.kara_section_set_collapsed(7, false);  // Optical DOF (HDR)
+        panel.kara_section_set_collapsed(8, false);  // Lens & grain
+        panel.kara_section_set_collapsed(11, false); // Color & film
         settle(20);
         capture("31_cinema_look_optics_expanded");
 
+        // 2b) Optical DOF (HDR) actively tracking a Replay hero live via Link Rack Focus.
+        {
+            const auto saved_cine = dolly::cinema_stub;
+            const bool saved_pub = dolly::cinema_stub_published;
+            const auto saved_roster = dolly::preview_roster_hook;
+            dolly::preview_roster_hook = [](dolly::EditorRoster& out) {
+                out = {};
+                out.sequence = 1u;
+                out.count = 2u;
+                out.players[0].entity_index = 1u;
+                out.players[0].handle = 101u;
+                std::snprintf(out.players[0].model_path, sizeof(out.players[0].model_path),
+                              "models/heroes_staging/haze/haze.vmdl");
+                out.players[1].entity_index = 2u;
+                out.players[1].handle = 102u;
+                std::snprintf(out.players[1].model_path, sizeof(out.players[1].model_path),
+                              "models/heroes_staging/atlas/atlas.vmdl");
+                return true;
+            };
+            dolly::cinema_stub.focus_uid = dolly::kPickReplayUidBit | 1u;
+            dolly::cinema_stub.focus_anchor = dolly::cinema::Anchor::Head;
+            dolly::cinema_stub.focus_offset = 12.0;
+            dolly::cinema_stub.focus_smoothing = 0.25;
+            dolly::cinema_stub_published = true;
+            dolly::post_fx_runtime::publish_rack_focus(342.0, true);
+            panel.kara_section_set_collapsed(8, true); // Focus on Optical DOF + Color & film
+            settle(20);
+            capture("41_optical_dof_hero_tracking");
+            dolly::post_fx_runtime::publish_rack_focus(-1.0, false);
+            dolly::cinema_stub = saved_cine;
+            dolly::cinema_stub_published = saved_pub;
+            dolly::preview_roster_hook = saved_roster;
+            panel.kara_section_set_collapsed(8, false);
+        }
+
         // 3) Kara Section Pop-Out Floating Panel: Lens & grain popped out beside Look drawer.
-        panel.kara_section_set_collapsed(8, true);
-        panel.kara_section_set_collapsed(12, true);
-        panel.kara_section_float(9, 1140.f, 110.f);
-        panel.set_test_section_hover(9);
+        panel.kara_section_set_collapsed(7, true);
+        panel.kara_section_set_collapsed(11, true);
+        panel.kara_section_float(8, 1140.f, 110.f);
+        panel.set_test_section_hover(8);
         settle(20);
         capture("32_cinema_section_float");
 
@@ -1081,7 +1116,7 @@ static void kara_overlay_spec_regressions(const char* output) {
         snapshot.stage = true;
         panel.set_rail_mode(1, false);
         panel.open_rail_tab(dolly::OverlayPanel::kRailTabScene, false);
-        panel.set_test_section_hover(18); // Scene objects header hover showcase
+        panel.set_test_section_hover(17); // Scene objects header hover showcase
         settle(20);
         capture("36_stage_scene_kara_sections");
         panel.set_test_section_hover(-1);
@@ -1091,10 +1126,10 @@ static void kara_overlay_spec_regressions(const char* output) {
         require(panel.kara_drawer_cols(dolly::OverlayPanel::kRailTabFx, 1) == 2,
                 "Stage FX drawer should start with 2 columns");
         const ImVec4 fx_wide_r = panel.rail_drawer_rect(dolly::OverlayPanel::kRailTabFx);
-        panel.kara_section_float(30, 960.f, 110.f, 1); // Live FX filter popped out
-        panel.set_test_section_hover(30);
+        panel.kara_section_float(29, 960.f, 110.f, 1); // Live FX filter popped out
+        panel.set_test_section_hover(29);
         settle(24);
-        require(panel.kara_section_is_floating(30, 1),
+        require(panel.kara_section_is_floating(29, 1),
                 "Stage Live FX filter should be floating after pop_out");
         require(panel.kara_drawer_cols(dolly::OverlayPanel::kRailTabFx, 1) == 1,
                 "Stage FX drawer should collapse to 1 column when column 1 is popped out");
@@ -1105,18 +1140,18 @@ static void kara_overlay_spec_regressions(const char* output) {
         panel.set_test_section_hover(-1);
 
         // Cross-drawer docking + independent Stage vs Replay Export layout isolation.
-        panel.kara_section_dock(30, dolly::OverlayPanel::kRailTabScene, 0, 2, 1);
-        require(panel.kara_section_tab(30, 1) == int(dolly::OverlayPanel::kRailTabScene) &&
-                    !panel.kara_section_is_floating(30, 1),
+        panel.kara_section_dock(29, dolly::OverlayPanel::kRailTabScene, 0, 2, 1);
+        require(panel.kara_section_tab(29, 1) == int(dolly::OverlayPanel::kRailTabScene) &&
+                    !panel.kara_section_is_floating(29, 1),
                 "Stage Live FX filter failed to dock into Scene drawer");
-        panel.kara_section_dock(15, dolly::OverlayPanel::kRailTabExport, 1, 2, 1); // ExportCapture -> col 1 in Stage
-        require(panel.kara_section_col(15, 1) == 1 && panel.kara_section_col(15, 0) == 0,
+        panel.kara_section_dock(14, dolly::OverlayPanel::kRailTabExport, 1, 2, 1); // ExportCapture -> col 1 in Stage
+        require(panel.kara_section_col(14, 1) == 1 && panel.kara_section_col(14, 0) == 0,
                 "Stage Export section move must stay isolated from Replay Export layout");
 
         // Floating Weather sub-section stays visible even while Weather drawer shows another tab.
         panel.open_rail_tab(dolly::OverlayPanel::kRailTabWeather, false);
-        panel.kara_section_float(22, 540.f, 120.f, 1); // WeatherWind popped out
-        panel.set_test_section_hover(22);
+        panel.kara_section_float(21, 540.f, 120.f, 1); // WeatherWind popped out
+        panel.set_test_section_hover(21);
         settle(20);
         capture("38_stage_weather_wind_float");
         panel.set_test_section_hover(-1);
@@ -1125,9 +1160,9 @@ static void kara_overlay_spec_regressions(const char* output) {
         panel.kara_section_reset(1);
         settle(12);
         require(panel.kara_drawer_cols(dolly::OverlayPanel::kRailTabFx, 1) == 2 &&
-                    panel.kara_section_tab(30, 1) == int(dolly::OverlayPanel::kRailTabFx) &&
-                    panel.kara_section_col(30, 1) == 1 &&
-                    panel.kara_section_col(15, 1) == 0,
+                    panel.kara_section_tab(29, 1) == int(dolly::OverlayPanel::kRailTabFx) &&
+                    panel.kara_section_col(29, 1) == 1 &&
+                    panel.kara_section_col(14, 1) == 0,
                 "Stage kara_section_reset(1) did not restore Stage columns and homes");
 
         // Stage top-rail Bone tab (mode 0) also supports Kara section customization.
@@ -1143,23 +1178,26 @@ static void kara_overlay_spec_regressions(const char* output) {
             snapshot.stage = false;
             panel.set_rail_mode(0, false);
             dolly::editor_set_fx_filter_snapshot_for_test(test_fx_filter(false));
-            // Verify Live FX filter (30) is docked natively in Replay Look (tab 3, col 1).
-            require(panel.kara_section_tab(30, 0) == int(dolly::OverlayPanel::kRailTabLook) &&
-                        panel.kara_section_col(30, 0) == 1,
-                    "Replay Live FX filter must be homed in Look col 1");
-            // Open Look with Optical DOF (8) expanded in col 0 and col 1 collapsed (exact user repro).
+            // Verify Live FX filter (29) is docked natively in Replay Look (tab 3, col 1),
+            // and balanced Option C puts Debug view (12) in col 0 and Color & film (11) in col 1.
+            require(panel.kara_section_tab(29, 0) == int(dolly::OverlayPanel::kRailTabLook) &&
+                        panel.kara_section_col(29, 0) == 1 &&
+                        panel.kara_section_col(12, 0) == 0 &&
+                        panel.kara_section_col(11, 0) == 1,
+                    "Replay Look Option C layout mismatch");
+            // Open Look with Optical DOF (7) expanded in col 0 and col 1 collapsed (exact user repro).
             panel.open_rail_tab(dolly::OverlayPanel::kRailTabLook, false);
-            panel.kara_section_set_collapsed(8, false, 0);
+            panel.kara_section_set_collapsed(7, false, 0);
             settle(20);
             const ImVec4 look_r = panel.rail_drawer_rect(dolly::OverlayPanel::kRailTabLook);
-            const ImVec4 col0_r = panel.kara_section_slot_rect(9, 0); // Lens & grain in col 0
-            const ImVec4 dbg_r = panel.kara_section_slot_rect(13, 0); // Debug view at bottom of col 1
-            require(non_empty(col0_r) && non_empty(dbg_r) && dbg_r.x > col0_r.z + 10.f,
+            const ImVec4 col0_r = panel.kara_section_slot_rect(8, 0);  // Lens & grain in col 0
+            const ImVec4 col1_r = panel.kara_section_slot_rect(11, 0); // Color & film at bottom of col 1
+            require(non_empty(col0_r) && non_empty(col1_r) && col1_r.x > col0_r.z + 10.f,
                     "Kara drag-drop: Look col 0 and col 1 slots must have distinct X bounds");
-            // Drag Lens & grain (9) from col 0 into the lower empty space of col 1 below Debug view!
+            // Drag Lens & grain (8) from col 0 into the lower empty space of col 1 below Color & film!
             const ImVec2 grab(col0_r.x + 80.f, col0_r.y + 12.f);
-            const ImVec2 drop_col1((dbg_r.x + dbg_r.z) * 0.5f,
-                                   std::min(look_r.w - 30.f, dbg_r.w + 90.f));
+            const ImVec2 drop_col1((col1_r.x + col1_r.z) * 0.5f,
+                                   std::min(look_r.w - 30.f, col1_r.w + 90.f));
             io.AddMousePosEvent(grab.x, grab.y);
             frame();
             io.AddMouseButtonEvent(0, true);
@@ -1172,13 +1210,13 @@ static void kara_overlay_spec_regressions(const char* output) {
             }
             io.AddMouseButtonEvent(0, false);
             settle(6);
-            require(!panel.kara_section_is_floating(9, 0) &&
-                        panel.kara_section_tab(9, 0) == int(dolly::OverlayPanel::kRailTabLook) &&
-                        panel.kara_section_col(9, 0) == 1,
+            require(!panel.kara_section_is_floating(8, 0) &&
+                        panel.kara_section_tab(8, 0) == int(dolly::OverlayPanel::kRailTabLook) &&
+                        panel.kara_section_col(8, 0) == 1,
                     "Kara drag-drop: dropping Lens & grain into Look col 1 lower empty space failed");
 
-            // Now drag Lens & grain (9) directly onto the closed Replay Weather pill (11) and release immediately.
-            const ImVec4 col1_r2 = panel.kara_section_slot_rect(9, 0);
+            // Now drag Lens & grain (8) directly onto the closed Replay Weather pill (11) and release immediately.
+            const ImVec4 col1_r2 = panel.kara_section_slot_rect(8, 0);
             const ImVec4 wx_pill = panel.rail_tab_rect(dolly::OverlayPanel::kRailTabWeather);
             require(non_empty(col1_r2) && non_empty(wx_pill),
                     "Kara drag-drop: Replay Weather pill or docked Lens & grain rect missing");
@@ -1196,16 +1234,16 @@ static void kara_overlay_spec_regressions(const char* output) {
             }
             io.AddMouseButtonEvent(0, false);
             settle(12);
-            require(!panel.kara_section_is_floating(9, 0) &&
-                        panel.kara_section_tab(9, 0) == int(dolly::OverlayPanel::kRailTabWeather),
+            require(!panel.kara_section_is_floating(8, 0) &&
+                        panel.kara_section_tab(8, 0) == int(dolly::OverlayPanel::kRailTabWeather),
                     "Kara drag-drop: releasing Lens & grain onto closed Replay Weather pill did not dock it");
             io.AddMousePosEvent(-100.f, -100.f);
             panel.kara_section_reset(-1);
 
             // Capture Replay Look with Live FX filter expanded in col 1.
             panel.open_rail_tab(dolly::OverlayPanel::kRailTabLook, false);
-            panel.kara_section_set_collapsed(11, false, 0);
-            panel.kara_section_set_collapsed(30, false, 0);
+            panel.kara_section_set_collapsed(10, false, 0);
+            panel.kara_section_set_collapsed(29, false, 0);
             settle(60);
             capture("40_replay_look_fx_filter");
             panel.kara_section_reset(-1);
@@ -1213,7 +1251,7 @@ static void kara_overlay_spec_regressions(const char* output) {
             dolly::editor_set_fx_filter_snapshot_for_test(nullptr);
 
             // Verify v1 -> v2 INI upgrade via real ui-layout.ini load/save/reload preserves
-            // existing users' open/collapsed sections AND restores Weather (11).
+            // existing users' open/collapsed sections (ignoring removed legacy look.dof) AND restores Weather (11).
             {
                 const auto mig_dir = layout_test_directory();
                 const auto mig_path = mig_dir + L"\\ui-layout.ini";
@@ -1248,15 +1286,15 @@ static void kara_overlay_spec_regressions(const char* output) {
                                 migrated->rail_replay_right().size() == 4 &&
                                 migrated->rail_replay_right()[0] == 5u,
                             "Kara INI migration: Replay Weather (11) was not inserted right after Look (3)");
-                    require(!migrated->kara_section_is_collapsed(8, 0),
+                    require(!migrated->kara_section_is_collapsed(7, 0),
                             "Kara INI migration: user's open Optical DOF was unexpectedly collapsed");
-                    require(migrated->kara_section_is_collapsed(10, 0),
+                    require(migrated->kara_section_is_collapsed(9, 0),
                             "Kara INI migration: user's collapsed Particles did not stay collapsed");
-                    require(!migrated->kara_section_is_collapsed(11, 0),
+                    require(!migrated->kara_section_is_collapsed(10, 0),
                             "Kara INI migration: user's legacy-open Scene appearance was unexpectedly collapsed");
                     require(!migrated->kara_section_is_collapsed(2, 0),
                             "Kara INI migration: user's legacy-open Follow target was unexpectedly collapsed");
-                    require(migrated->kara_section_is_collapsed(30, 0),
+                    require(migrated->kara_section_is_collapsed(29, 0),
                             "Kara INI migration: newly exposed Replay Live FX filter should default collapsed");
                     require(migrated->flush_layout(true),
                             "Kara INI migration: flush_layout failed to persist migrated v2 INI");
@@ -1272,10 +1310,10 @@ static void kara_overlay_spec_regressions(const char* output) {
                     auto reloaded_v2 = std::make_unique<dolly::OverlayPanel>();
                     reloaded_v2->style_panel();
                     reloaded_v2->initialize_layout();
-                    require(!reloaded_v2->kara_section_is_collapsed(8, 0) &&
-                                reloaded_v2->kara_section_is_collapsed(10, 0) &&
-                                !reloaded_v2->kara_section_is_collapsed(11, 0) &&
-                                reloaded_v2->kara_section_is_collapsed(30, 0),
+                    require(!reloaded_v2->kara_section_is_collapsed(7, 0) &&
+                                reloaded_v2->kara_section_is_collapsed(9, 0) &&
+                                !reloaded_v2->kara_section_is_collapsed(10, 0) &&
+                                reloaded_v2->kara_section_is_collapsed(29, 0),
                             "Kara INI migration: reloaded v2 INI lost user's preserved layout");
                 }
                 ImGui::DestroyContext(rctx);
@@ -1304,7 +1342,7 @@ static void kara_overlay_spec_regressions(const char* output) {
                     auto fresh2 = std::make_unique<dolly::OverlayPanel>();
                     fresh2->style_panel();
                     fresh2->initialize_layout();
-                    require(fresh2->kara_section_is_collapsed(11, 0) &&
+                    require(fresh2->kara_section_is_collapsed(10, 0) &&
                                 fresh2->kara_section_is_collapsed(2, 0),
                             "Kara v2 fresh reload: brand-new user lost compact collapsed defaults on second launch");
                 }

@@ -1781,6 +1781,9 @@ static bool authored_motion(const NativePath& path, double phase, const CameraPo
     return true;
 }
 
+static bool cinema_anchor(std::uint32_t uid, cinema::Anchor anchor, double phase,
+                          double out[3]) noexcept;
+
 static void publish_weather_clock(const DemoState& demo, const confetti::Camera& camera,
                                   double shot_phase = -1.0, bool stage = false,
                                   const AuthoredMotion* motion = nullptr) noexcept {
@@ -1795,6 +1798,46 @@ static void publish_weather_clock(const DemoState& demo, const confetti::Camera&
                                     motion ? motion->angular_velocity : nullptr);
     // The Post-FX lens warp uses the rendered FOV; grain follows the same clock.
     post_fx_runtime::publish_view(camera.fov, shot_phase, clock.paused, clock.time);
+    // Live Rack Focus for Optical DOF (HDR) outside Play cinematic / export
+    // (Play cinematic publishes its own shot-time smoothed rack focus directly).
+    if (shot_phase < 0.0) {
+        static cinema::RackFocusFilter live_rack_focus;
+        static std::uint32_t live_rack_uid = 0;
+        static double live_rack_wall = 0.0;
+        const double now_wall = now_seconds();
+        const double dt = (live_rack_wall > 0.0 && now_wall >= live_rack_wall)
+                              ? std::min(0.1, now_wall - live_rack_wall)
+                              : 0.0;
+        live_rack_wall = now_wall;
+        cinema::Settings live_cine{};
+        double target[3]{};
+        double eval_phase = 0.0;
+        if (stage) {
+            const auto aclock = scene_sandbox_runtime::anim_clock();
+            if (aclock.running)
+                eval_phase = aclock.time;
+            else if (const auto timeline = editor_scene_anim_snapshot())
+                eval_phase = double(timeline->playhead);
+        }
+        if (editor_cinema_config(live_cine) && live_cine.focus_enabled() &&
+            cinema_anchor(live_cine.focus_uid, live_cine.focus_anchor, eval_phase, target)) {
+            if (live_cine.focus_uid != live_rack_uid) {
+                live_rack_focus.reset();
+                live_rack_uid = live_cine.focus_uid;
+            }
+            const double cam_d[3]{double(camera.origin.x), double(camera.origin.y),
+                                  double(camera.origin.z)};
+            const double raw_dist =
+                cinema::rack_focus_distance(cam_d, target, live_cine.focus_offset);
+            const double smooth_dist =
+                live_rack_focus.sample(raw_dist, dt, live_cine.focus_smoothing);
+            post_fx_runtime::publish_rack_focus(smooth_dist, true);
+        } else {
+            live_rack_focus.reset();
+            live_rack_uid = 0;
+            post_fx_runtime::publish_rack_focus(-1.0, false);
+        }
+    }
     float origins[kEditorRosterPlayers][3];
     std::uint32_t slots[kEditorRosterPlayers];
     std::uint32_t count = 0;
