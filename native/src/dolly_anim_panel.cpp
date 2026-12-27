@@ -3922,6 +3922,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             if (kara_menu_item("Replace with current view") &&
                 camera_request(EditorAction::SelectCamera, index, 0.0, 1.0))
                 d.send(EditorAction::Replace);
+            if (kara_menu_item("Replace & move here") &&
+                camera_request(EditorAction::SelectCamera, index, 0.0, 1.0))
+                d.send(EditorAction::ReplaceTime);
             ImGui::Separator();
             if (kara_menu_item("Delete camera") &&
                 camera_request(EditorAction::DeleteCamera, index)) {
@@ -7897,11 +7900,13 @@ void anim_sync_playhead(EditorAction action) noexcept {
     case EditorAction::SceneSandboxRigMirror:
     case EditorAction::SceneSandboxRigPoseLib:
     case EditorAction::Capture:
+    case EditorAction::ReplaceTime:
         break;
     default:
         return;
     }
-    if (action == EditorAction::Capture && !editor_snapshot().stage)
+    if ((action == EditorAction::Capture || action == EditorAction::ReplaceTime) &&
+        !editor_snapshot().stage)
         return;
     const auto timeline = editor_scene_anim_snapshot();
     if (!timeline)

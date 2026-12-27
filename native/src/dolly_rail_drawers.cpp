@@ -74,13 +74,14 @@ constexpr const char* kLightSoftnessTip =
     "a wider beam falloff. 0 % is the original hard light.";
 
 void draw_kara_inline_icon(ImDrawList* dl, ImVec2 c, float s, int kind, ImU32 col) {
-    static constexpr const char* kOps[4]{
+    static constexpr const char* kOps[5]{
         "A 0 0 4.1 4.1 -2.55 2.25 P -3.7 -4.7 -3.4 -2.3 -1 -2.1 ;",
         "L -4.4 -3.1 4.4 -3.1 P -1.6 -3.1 -1.6 -4.7 1.6 -4.7 1.6 -3.1 ; "
         "P -3.3 -3 -2.7 4.6 2.7 4.6 3.3 -3 ; w 1.08 L -1.1 -0.9 -0.9 2.7 L 1.1 -0.9 0.9 2.7",
         "p -4.6 -3.2 -0.6 0 -4.6 3.2 ; p 0.4 -3.2 4.4 0 0.4 3.2 ;",
-        "L -4.2 -2.2 4.2 -2.2 P 2 -4.3 4.2 -2.2 2 -0.1 ; L 4.2 2.2 -4.2 2.2 P -2 0.1 -4.2 2.2 -2 4.3 ;"};
-    if (kind >= 0 && kind < 4)
+        "L -4.2 -2.2 4.2 -2.2 P 2 -4.3 4.2 -2.2 2 -0.1 ; L 4.2 2.2 -4.2 2.2 P -2 0.1 -4.2 2.2 -2 4.3 ;",
+        "A 0 0 4.2 4.2 0 6.283 P 0 -2.6 0 0.3 2.1 1.6 ;"};
+    if (kind >= 0 && kind < 5)
         rail_icons::DrawGlyphOps(dl, c, s, col, kOps[kind], 1.2f);
 }
 
@@ -14433,10 +14434,14 @@ void OverlayPanel::draw_campaths_tab(const EditorSnapshot& s, bool measuring) {
                 {
                     const float tb_y0 = k::CursorY();
                     k::At(0, tb_y0);
-                    const ImRect tb_bg = k::Place(0, 40.0f);
+                    const ImRect tb_bg = k::Place(0, 78.0f);
                     dl->AddRectFilled(tb_bg.Min, tb_bg.Max, t::U32(t::bg_field), 6.0f * scale);
                     dl->AddRect(tb_bg.Min, tb_bg.Max, t::U32(t::border_default), 6.0f * scale, 0,
                                 std::max(1.0f, 1.0f * scale));
+                    const float div_y = tb_bg.Min.y + 38.0f * scale;
+                    dl->AddLine(ImVec2(tb_bg.Min.x + 8.0f * scale, div_y),
+                                ImVec2(tb_bg.Max.x - 8.0f * scale, div_y),
+                                t::U32(t::border_soft), std::max(1.0f, 1.0f * scale));
                     const bool has_sel = s.selected_camera < list.total;
                     char sel_name[32];
                     if (has_sel)
@@ -14444,23 +14449,36 @@ void OverlayPanel::draw_campaths_tab(const EditorSnapshot& s, bool measuring) {
                                       s.selected_camera + 1);
                     else
                         std::snprintf(sel_name, sizeof(sel_name), "No selection");
-                    k::BeginRow(40, 4);
+                    k::BeginRow(38, 4);
                     k::HGap(12);
                     const float seek_w = std::ceil(k::TextWidth("Seek") + 28.0f);
-                    const float rep_w = std::ceil(k::TextWidth("Replace") + 28.0f);
                     const float del_w = std::ceil(k::TextWidth("Delete") + 28.0f);
                     k::Text(sel_name, t::text_dim, k::Role::Body, 18);
-                    k::Spring(seek_w + rep_w + del_w + 16.0f);
+                    k::Spring(seek_w + del_w + 12.0f);
                     if (kara_icon_btn("Seek", "Seek##cp-seek", 2, seek_w, k::Btn::Quiet,
                                       !can || !has_sel, 28.0f))
                         request(EditorAction::SeekCamera, s.selected_camera);
-                    if (kara_icon_btn("Replace", "Replace##cp-replace", 3, rep_w, k::Btn::Quiet,
-                                      !s.camera_count || s.playing || locked || !has_sel, 28.0f))
-                        d.send(EditorAction::Replace);
                     if (kara_icon_btn("Delete", "Delete##cp-del", 1, del_w, k::Btn::Danger,
                                       !can || !has_sel, 28.0f))
                         request(EditorAction::DeleteCamera, s.selected_camera);
                     k::HGap(4);
+                    k::EndRow();
+                    const float box_w = tb_bg.GetWidth() / scale;
+                    const float act_w = std::floor((box_w - 16.0f - 6.0f) * 0.5f);
+                    const bool rep_off = !s.camera_count || s.playing || locked || !has_sel;
+                    k::BeginRow(40, 6);
+                    k::HGap(8);
+                    if (kara_icon_btn("Replace", "Replace##cp-replace", 3, act_w,
+                                      k::Btn::Secondary, rep_off, 28.0f))
+                        d.send(EditorAction::Replace);
+                    k::ItemTooltip(
+                        "Replace selected camera's view while keeping its current time.");
+                    if (kara_icon_btn("Move here", "Move here##cp-replace-time", 4, act_w,
+                                      k::Btn::Secondary, rep_off, 28.0f))
+                        d.send(EditorAction::ReplaceTime);
+                    k::ItemTooltip(
+                        "Replace selected camera's view AND move it to the current timeline time.");
+                    k::HGap(8);
                     k::EndRow();
                 }
             }

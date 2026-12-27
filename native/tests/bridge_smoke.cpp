@@ -3738,7 +3738,8 @@ void editor_framing_checks() {
                         std::uint32_t(EditorAction::SceneSandboxPlaceMesh) == 272 &&
                         std::uint32_t(EditorAction::SceneSandboxSetMeshLook) == 273 &&
                         std::uint32_t(EditorAction::FilmStripAction) == 274 &&
-                        kEditorActionLast == EditorAction::FilmStripAction,
+                        std::uint32_t(EditorAction::ReplaceTime) == 275 &&
+                        kEditorActionLast == EditorAction::ReplaceTime,
                     "Camera cut action ids moved");
             require(editor_enqueue(EditorAction::SetVideoAov, 1.0) &&
                         editor_enqueue(EditorAction::SetVideoAov, double(6u * 256u + 1u)) &&
@@ -3837,7 +3838,8 @@ void editor_framing_checks() {
     require(!editor_enqueue(EditorAction::ClearCameraPath,0,&request), "Stale Clear revision was accepted");
     request[0]=7;
     dolly::gAcknowledged = dolly::gLastEvent;
-    for (auto action : {EditorAction::Capture, EditorAction::Replace, EditorAction::ResetCameraPath})
+    for (auto action : {EditorAction::Capture, EditorAction::Replace, EditorAction::ReplaceTime,
+                        EditorAction::ResetCameraPath})
         require(editor_enqueue(action), "Camera guard fixture could not enqueue an idle capture action");
     {
         const auto saved_window = dolly::gWindow.load();
@@ -3987,7 +3989,8 @@ void editor_framing_checks() {
             require(dolly::gOwner.load() == before_owner,
                     "Paused recording let F9 flip editor owner to GameUI");
         }
-        for (auto action : {EditorAction::Capture, EditorAction::Replace, EditorAction::ResetCameraPath})
+        for (auto action : {EditorAction::Capture, EditorAction::Replace, EditorAction::ReplaceTime,
+                        EditorAction::ResetCameraPath})
             require(!editor_enqueue(action), "Paused recording accepted a capture action into the real event ring");
         for (auto action : {EditorAction::ClearCameraPath, EditorAction::DeleteCamera, EditorAction::UndoShot,
                             EditorAction::RedoShot, EditorAction::SetCameraTime, EditorAction::SetCameraRoll,

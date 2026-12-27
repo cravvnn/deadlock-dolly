@@ -4113,7 +4113,7 @@ _COLLAB_LOCAL_ACTIONS = frozenset({
 }) | frozenset(DEMO_WORKSPACE_ACTIONS)
 _COLLAB_LOCAL_OPS = {"scene_anim_timeline": frozenset({1, 3}), "scene_anim_camera": frozenset({0})}
 _COLLAB_CAMERA_ACTIONS = frozenset({
-    "capture", "replace", "delete_camera", "clear_camera_path", "reset_camera_path", "set_camera_time",
+    "capture", "replace", "replace_time", "delete_camera", "clear_camera_path", "reset_camera_path", "set_camera_time",
     "set_camera_roll", "set_camera_position", "set_camera_curve_value", "set_camera_position_tangents",
     "set_camera_ease", "set_framing", "undo_shot", "redo_shot",
     "set_attach_target", "set_attach_point", "set_attach_offsets", "set_attach_smoothing",
@@ -5179,10 +5179,12 @@ def _dispatch(app, event, bridge, *, publish):
         return True
     if app.busy:
         return False
-    if action == "replace" and getattr(app, "_skip_next_replace", False):
+    if action in ("replace", "replace_time") and getattr(app, "_skip_next_replace", False):
         app._skip_next_replace = False
         return True
-    if action != "replace" and getattr(app, "_skip_next_replace", False):
+    if (action not in ("replace", "replace_time")
+            and not (action == "scene_anim_timeline" and _event_op(event) == 1)
+            and getattr(app, "_skip_next_replace", False)):
         app._skip_next_replace = False
     if action in ("open_bone_picker", "cancel_bone_picker", "finish_bone_picker"):
         from .bone_picker import dispatch as picker_dispatch
@@ -5297,11 +5299,12 @@ def _dispatch(app, event, bridge, *, publish):
             if paired_replace:
                 app._skip_next_replace = True
             raise
-    elif action in ("capture", "replace"):
-        operation = "replace" if action == "replace" else ("append" if app.project.keyframes else "start")
+    elif action in ("capture", "replace", "replace_time"):
+        operation = (action if action in ("replace", "replace_time")
+                     else ("append" if app.project.keyframes else "start"))
         snapshot = dict(event)
         # New native builds put the rendered horizontal FOV in the otherwise
-        # unused Capture/Replace value. Zero remains the legacy wire value.
+        # unused Capture/Replace/ReplaceTime value. Zero remains the legacy wire value.
         if event.get("value", 0) != 0:
             snapshot["horizontal_fov"] = event["value"]
         app._capture_view(operation, native_snapshot=snapshot)

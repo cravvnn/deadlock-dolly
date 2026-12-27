@@ -94,6 +94,7 @@ def build_camera(app):
         start_path_here=app._start_path_here,
         capture_here=app.capture_here,
         replace_camera_here=app._replace_camera_here,
+        replace_camera_time_here=app._replace_camera_time_here,
         show_keybinds=app._show_keybinds,
         capture_mode_changed=app._capture_mode_changed,
         toggle_capture_hotkey=app._toggle_capture_hotkey,

@@ -422,7 +422,14 @@ FILM_OP_REMOVE_SHOT = 4
 FILM_OP_QUEUE_STITCH = 5
 FILM_OP_EXPORT_NLE = 6
 FILM_OP_TOGGLE_ENABLED = 7
-LAST_ACTION = 274
+# Quick-fix camera edit action (strictly after 274):
+#   275 replace_time: replace selected camera's pose AND move it to the current timeline moment
+CAMERA_REPLACE_TIME_ACTIONS = (
+    "replace_time",
+)
+EXTRA_ACTIONS += CAMERA_REPLACE_TIME_ACTIONS
+REPLACE_TIME_ACTION_ID = 275
+LAST_ACTION = 275
 CONFIG_SHUTTER_SAMPLES_SHIFT = 8
 CONFIG_SHUTTER_ANGLE_SHIFT = 11
 CONFIG_SHUTTER_PROFILE_SHIFT = 13
@@ -1345,7 +1352,7 @@ def unpack_status(data, ack_event=0):
         event_pose, event_tick, paused = tail[:7], tail[7], tail[8]
         if serial > latest or action >= len(action_names) or paused not in (0, 1) or not all(math.isfinite(x) for x in [value, *event_pose]):
             raise ValueError("Native editor returned an invalid action")
-        if action in (0, 1) and not .25 <= event_pose[6] <= 8:
+        if action in (0, 1, REPLACE_TIME_ACTION_ID) and not .25 <= event_pose[6] <= 8:
             raise ValueError("Native capture returned an invalid framing value")
         events.append({"sequence": serial, "action": action_names[action], "action_id": action,
                        "value": value, "pose": event_pose, "tick": event_tick, "paused": bool(paused)})

@@ -848,6 +848,14 @@ static void install_kara_preview_handlers(dolly::OverlayPanel& panel) {
             if (snapshot.selected_camera < g_state.cam_poses.size()) {
                 push_camera_undo();
                 g_state.cam_poses[snapshot.selected_camera] = snapshot.pose;
+                camera_revision_stub += 2;
+                publish_preview_curves();
+            }
+            break;
+        case A::ReplaceTime:
+            if (snapshot.selected_camera < g_state.cam_poses.size()) {
+                push_camera_undo();
+                g_state.cam_poses[snapshot.selected_camera] = snapshot.pose;
                 if (snapshot.selected_camera < g_state.cam_ticks.size())
                     g_state.cam_ticks[snapshot.selected_camera] = std::int32_t(snapshot.tick);
                 camera_revision_stub += 2;

@@ -4,6 +4,7 @@ Desktop and native actions reach these through the same application adapters.
 The caller owns prompts, publication, UI refresh and controller capture.
 """
 import copy
+from dataclasses import replace as dc_replace
 import math
 
 from ..path import NEW_SHOT_INTERPOLATION, TrackKey
@@ -89,6 +90,31 @@ def anim_capture_plan(keyframes, playhead, tolerance=ANIM_CAPTURE_TOLERANCE):
     return ("append" if keyframes else "start"), None, playhead
 
 
+def _copy_replace_metadata(replaced, key):
+    key.tangents = copy.deepcopy(replaced.tangents)
+    key.ease = replaced.ease
+    key.ease_bezier = replaced.ease_bezier
+    key.source_blend = replaced.source_blend
+    if replaced.source == "attach" and key.source != "attach":
+        key.source, key.attach = "attach", copy.deepcopy(replaced.attach)
+
+
+def _shift_shot_forward(candidate, delta, *, skip_key_index=None):
+    for i, other in enumerate(candidate.keyframes):
+        if i != skip_key_index:
+            other.time += delta
+    for track in candidate.tracks:
+        track.keys = [dc_replace(tk, time=tk.time + delta) for tk in track.keys]
+    for camera in candidate.cameras:
+        if camera.id != candidate.active_camera_id:
+            for other in camera.keyframes:
+                other.time += delta
+    if candidate.camera_cuts:
+        candidate.camera_cuts = [dc_replace(cut, start_s=cut.start_s + delta) for cut in candidate.camera_cuts]
+    if candidate.speed_keys:
+        candidate.speed_keys = [dc_replace(sk, time_s=sk.time_s + delta) for sk in candidate.speed_keys]
+
+
 def finish_capture(candidate, action, key, tick, selected=None):
     if action == "start":
         candidate.keyframes = [key]
@@ -96,14 +122,62 @@ def finish_capture(candidate, action, key, tick, selected=None):
             candidate.start_tick = int(tick)
         candidate.interpolation = NEW_SHOT_INTERPOLATION
     elif action == "replace":
-        key.tangents = copy.deepcopy(candidate.keyframes[selected].tangents)
         replaced = candidate.keyframes[selected]
-        key.ease = replaced.ease
-        key.ease_bezier = replaced.ease_bezier
-        key.source_blend = replaced.source_blend
-        if replaced.source == "attach" and key.source != "attach":
-            key.source, key.attach = "attach", copy.deepcopy(replaced.attach)
+        _copy_replace_metadata(replaced, key)
         candidate.keyframes[selected] = key
+    elif action == "replace_time":
+        replaced = candidate.keyframes[selected]
+        _copy_replace_metadata(replaced, key)
+        if tick is not None:
+            if isinstance(tick, bool) or not isinstance(tick, int) or tick < 0:
+                raise ValueError("The replay tick is unavailable. Pause or step the replay and try again.")
+            new_tick = int(tick)
+            old_start = candidate.start_tick
+            if len(candidate.keyframes) == 1:
+                delta = (old_start - new_tick) / candidate.tick_rate
+                candidate.start_tick = new_tick
+                key.time = 0.0
+                if delta > 0:
+                    _shift_shot_forward(candidate, delta, skip_key_index=0)
+                elif delta < 0:
+                    multicam = bool(candidate.camera_cuts) or len(candidate.cameras) > 1
+                    if not multicam:
+                        offset = -delta
+                        boundary_values = candidate.evaluate(offset)["cvars"]
+                        for track in candidate.tracks:
+                            if track.keys:
+                                _rebase_track(track, offset, boundary_values[track.name])
+                candidate.keyframes[0] = key
+            elif new_tick < old_start:
+                delta = (old_start - new_tick) / candidate.tick_rate
+                candidate.start_tick = new_tick
+                _shift_shot_forward(candidate, delta, skip_key_index=selected)
+                key.time = 0.0
+                if any(i != selected and abs(existing.time - key.time) <= 1e-6
+                       for i, existing in enumerate(candidate.keyframes)):
+                    raise ValueError(
+                        "Another camera already sits at this moment. "
+                        "Move the timeline slightly or delete that camera first."
+                    )
+                candidate.keyframes[selected] = key
+            else:
+                new_time = (new_tick - old_start) / candidate.tick_rate
+                if any(i != selected and abs(existing.time - new_time) <= 1e-6
+                       for i, existing in enumerate(candidate.keyframes)):
+                    raise ValueError(
+                        "Another camera already sits at this moment. "
+                        "Move the timeline slightly or delete that camera first."
+                    )
+                key.time = new_time
+                candidate.keyframes[selected] = key
+        else:
+            if any(i != selected and abs(existing.time - key.time) <= 1e-6
+                   for i, existing in enumerate(candidate.keyframes)):
+                raise ValueError(
+                    "Another camera already sits at this moment. "
+                    "Move the timeline slightly or delete that camera first."
+                )
+            candidate.keyframes[selected] = key
     else:
         if key.time < 0:
             # The in-game Capture path can report a tick before the shot's start

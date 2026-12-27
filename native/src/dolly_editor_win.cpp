@@ -2014,6 +2014,7 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         return false;
     const bool camera_mutation =
         action == EditorAction::Capture || action == EditorAction::Replace ||
+        action == EditorAction::ReplaceTime ||
         action == EditorAction::ResetCameraPath || action == EditorAction::ClearCameraPath ||
         action == EditorAction::DeleteCamera || action == EditorAction::UndoShot ||
         action == EditorAction::RedoShot || action == EditorAction::SetCameraTime ||
@@ -2949,12 +2950,13 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     if (action == EditorAction::SetPlaybackRate &&
         ((value != 30 && value != 60 && value != 120) || state.playing || state.busy))
         return false;
-    if ((action == EditorAction::Capture || action == EditorAction::Replace) && !state.ready)
+    if ((action == EditorAction::Capture || action == EditorAction::Replace ||
+         action == EditorAction::ReplaceTime) && !state.ready)
         return false;
-    // Stage + Anim: a capture lands at the Anim playhead, so commit the clock
+    // Stage + Anim: a capture or replace-time lands at the Anim playhead, so commit the clock
     // (Space play or a replay moved it) as the editor's playhead first. The
     // ring keeps the order, so Python reads the synced playhead.
-    if (action == EditorAction::Capture && state.stage)
+    if ((action == EditorAction::Capture || action == EditorAction::ReplaceTime) && state.stage)
         anim_sync_playhead(action);
     const auto lock_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(10);
     while (gEventLock.test_and_set(std::memory_order_acquire)) {
@@ -2982,7 +2984,8 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     event.sequence = sequence;
     event.action = std::uint32_t(action);
     event.value = value;
-    if (action == EditorAction::Capture || action == EditorAction::Replace)
+    if (action == EditorAction::Capture || action == EditorAction::Replace ||
+        action == EditorAction::ReplaceTime)
         event.value = state.horizontal_fov;
     for (unsigned i = 0; i < 7; ++i)
         event.pose[i] = pose_override

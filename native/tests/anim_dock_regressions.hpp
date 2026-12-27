@@ -2420,6 +2420,14 @@ static void anim_dock_regressions(const char* output) {
                         observed_actions[0].pose[4] == dolly::kEditorFullShotCameraTarget &&
                         observed_actions[1].action == dolly::EditorAction::Replace,
                     "Camera lane: Replace did not select then replace exactly that camera");
+            choose(open_menu(ImVec2(x_at(1.0), camera_y)), "Replace & move here");
+            require(observed_actions.size() == 2 &&
+                        observed_actions[0].action == dolly::EditorAction::SelectCamera &&
+                        observed_actions[0].value == 1 && observed_actions[0].pose[2] == 1.0 &&
+                        observed_actions[0].pose[3] == 1.0 &&
+                        observed_actions[0].pose[4] == dolly::kEditorFullShotCameraTarget &&
+                        observed_actions[1].action == dolly::EditorAction::ReplaceTime,
+                    "Camera lane: Replace & move here did not select then replace-time that camera");
             choose(open_menu(ImVec2(x_at(1.0), camera_y)), "Delete camera");
             require(observed_actions.size() == 1 &&
                         observed_actions[0].action == dolly::EditorAction::DeleteCamera &&

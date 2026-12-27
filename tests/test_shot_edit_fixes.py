@@ -1317,3 +1317,180 @@ class InGameTextTests(unittest.TestCase):
         # The overlay fonts hold Latin-1 only; U+2026 drew as "?" in game.
         self.assertEqual(editor_wire._text("Preparing replay for the shot…", 128),
                          b"Preparing replay for the shot...")
+
+
+class ReplaceTimeTests(unittest.TestCase):
+    def _capture_app(self, project, *, selected=0, stage_map=False, capture_mode="Replay timing",
+                     replay_tick=1000, anim_playhead=0.0):
+        errors = []
+        captured_pose = _key(0.0, x=555.0, pitch=12.0, yaw=45.0, roll=3.0)
+
+        class _Controller:
+            standard_aspect = project.standard_aspect
+
+            def status(self):
+                return {"stage_map": stage_map, "tick": replay_tick, "playing": False}
+
+            def replay_tick_rate(self):
+                return project.tick_rate
+
+            def capture_native_snapshot(self, snap, time=0.0, *, pause=False):
+                k = Keyframe(time=time, x=snap["pose"][0], y=snap["pose"][1], z=snap["pose"][2],
+                             pitch=snap["pose"][3], yaw=snap["pose"][4], roll=snap["pose"][5])
+                return k, int(snap.get("tick", replay_tick))
+
+            def capture_at_replay(self, start_tick, rate):
+                t = 0.0 if start_tick is None else (replay_tick - start_tick) / rate
+                return Keyframe(time=t, x=captured_pose.x, y=captured_pose.y, z=captured_pose.z,
+                                pitch=captured_pose.pitch, yaw=captured_pose.yaw, roll=captured_pose.roll)
+
+            def capture(self, t):
+                return Keyframe(time=t, x=captured_pose.x, y=captured_pose.y, z=captured_pose.z,
+                                pitch=captured_pose.pitch, yaw=captured_pose.yaw, roll=captured_pose.roll)
+
+        app = SimpleNamespace(
+            project=project,
+            controller=_Controller(),
+            capture_mode=_Var(capture_mode),
+            segment_seconds=_Var("2"),
+            start_tick=_Var(str(project.start_tick)),
+            tick_rate=_Var(str(project.tick_rate)),
+            interpolation=_Var(project.interpolation),
+            status_text=_Var(),
+            camera_tree=SimpleNamespace(selection=lambda: (str(selected),) if selected is not None else ()),
+            app_settings=SimpleNamespace(pause_after_capture=False),
+            full_editor=_Var(False),
+            camera_tab="camera",
+            _anim_playhead=anim_playhead,
+            _tick_rate_prompted=set(),
+            _sync_options=lambda: None,
+            _mark_dirty=lambda: None,
+            _refresh_keys=lambda _t=None: None,
+            _set_time=lambda _t=None: None,
+            _select_page=lambda _p=None: None,
+            _selection_index=lambda tree: shot_commands.selection_index(tree.selection()),
+            _valid_tick_rate=gui.DollyApp._valid_tick_rate,
+            _resolve_replay_tick_rate=lambda cand, adopt=False: float(cand.tick_rate),
+            _submit=lambda _label, fn, done=None: done(fn()) if done else fn(),
+            _guard=lambda _title, fn: fn(),
+            _errors=errors,
+        )
+        return app
+
+    def test_replace_stays_pose_only_while_parked_at_another_tick(self):
+        proj = Project(
+            start_tick=1000, tick_rate=64.0,
+            keyframes=[_key(0.0, x=10.0, ease="smooth"), _key(2.0, x=200.0, ease="linear")],
+        )
+        app = self._capture_app(proj, selected=1, replay_tick=1064)
+        gui.DollyApp._capture_view(app, "replace")
+        self.assertEqual(app.project.start_tick, 1000)
+        self.assertEqual([k.time for k in app.project.keyframes], [0.0, 2.0])
+        self.assertEqual(app.project.keyframes[1].x, 555.0)
+        self.assertEqual(app.project.keyframes[1].ease, "linear")
+
+    def test_replace_time_replay_moves_earlier_than_start_tick_and_rebases_without_drift(self):
+        from dolly.path import CvarTrack, SpeedKey, TrackKey
+        proj = Project(
+            start_tick=1000, tick_rate=64.0,
+            keyframes=[
+                _key(0.0, x=10.0, ease="smooth", source_blend=0.5),
+                _key(2.0, x=200.0, ease="linear"),
+            ],
+            tracks=[CvarTrack(name="fov", keys=[TrackKey(0.5, 90.0), TrackKey(1.5, 60.0)])],
+            speed_keys=[SpeedKey(1.0, 0.5, "smooth")],
+        )
+        # Camera 02 sits at tick 1000 + 128 = 1128; track keys at 1032 & 1096; speed key at 1064.
+        # Move Camera 01 earlier to tick 936 (-64 ticks = -1.0 s).
+        app = self._capture_app(proj, selected=0, replay_tick=936)
+        gui.DollyApp._capture_view(app, "replace_time")
+        self.assertEqual(app.project.start_tick, 936)
+        self.assertAlmostEqual(app.project.keyframes[0].time, 0.0, places=6)
+        self.assertAlmostEqual(app.project.keyframes[1].time, 3.0, places=6)
+        # Camera 02 replay tick stays exactly 936 + 3.0 * 64 = 1128!
+        self.assertAlmostEqual(app.project.start_tick + app.project.keyframes[1].time * 64.0, 1128.0, places=6)
+        self.assertEqual(app.project.keyframes[0].x, 555.0)
+        self.assertEqual(app.project.keyframes[0].ease, "smooth")
+        self.assertEqual(app.project.keyframes[0].source_blend, 0.5)
+        self.assertAlmostEqual(app.project.tracks[0].keys[0].time, 1.5, places=6)
+        self.assertAlmostEqual(app.project.tracks[0].keys[1].time, 2.5, places=6)
+        self.assertAlmostEqual(app.project.speed_keys[0].time_s, 2.0, places=6)
+
+    def test_replace_time_replay_moves_single_camera_start_tick(self):
+        proj = Project(start_tick=1000, tick_rate=64.0, keyframes=[_key(0.0, x=10.0)])
+        app = self._capture_app(proj, selected=0, replay_tick=1500)
+        gui.DollyApp._capture_view(app, "replace_time")
+        self.assertEqual(app.project.start_tick, 1500)
+        self.assertEqual(app.project.keyframes[0].time, 0.0)
+        self.assertEqual(app.project.keyframes[0].x, 555.0)
+
+    def test_replace_time_replay_moves_later_and_preserves_other_camera_ticks(self):
+        proj = Project(
+            start_tick=1000, tick_rate=64.0,
+            keyframes=[_key(0.0, x=10.0), _key(2.0, x=200.0)],
+        )
+        # Move Camera 01 later to tick 1064 (t=1.0 s); Camera 02 stays at tick 1128 (t=2.0 s).
+        app = self._capture_app(proj, selected=0, replay_tick=1064)
+        gui.DollyApp._capture_view(app, "replace_time")
+        self.assertEqual(app.project.start_tick, 1000)
+        self.assertAlmostEqual(app.project.keyframes[0].time, 1.0, places=6)
+        self.assertAlmostEqual(app.project.keyframes[1].time, 2.0, places=6)
+        self.assertEqual(app.project.keyframes[0].x, 555.0)
+        self.assertEqual(app.project.keyframes[1].x, 200.0)
+
+    def test_replace_time_replay_refuses_duplicate_timestamp(self):
+        proj = Project(
+            start_tick=1000, tick_rate=64.0,
+            keyframes=[_key(0.0, x=10.0), _key(2.0, x=200.0)],
+        )
+        # Camera 02 sits at tick 1128; moving Camera 01 to tick 1128 must fail clearly.
+        app = self._capture_app(proj, selected=0, replay_tick=1128)
+        with self.assertRaisesRegex(ValueError, "Another camera already sits at this moment"):
+            gui.DollyApp._capture_view(app, "replace_time")
+        self.assertEqual(app.project.keyframes[0].x, 10.0)
+
+    def test_replace_time_stage_moves_to_anim_playhead_and_refuses_duplicate(self):
+        proj = Project(keyframes=[_key(0.0, x=10.0), _key(3.0, x=200.0)])
+        app = self._capture_app(proj, selected=0, stage_map=True, anim_playhead=1.5)
+        gui.DollyApp._capture_view(app, "replace_time")
+        self.assertAlmostEqual(app.project.keyframes[0].time, 1.5, places=6)
+        self.assertEqual(app.project.keyframes[0].x, 555.0)
+        app2 = self._capture_app(app.project, selected=0, stage_map=True, anim_playhead=3.0)
+        with self.assertRaisesRegex(ValueError, "Another camera already sits at this moment"):
+            gui.DollyApp._capture_view(app2, "replace_time")
+
+    def test_replace_time_timed_shot_keeps_time_and_explains(self):
+        proj = Project(keyframes=[_key(0.0, x=10.0), _key(2.5, x=200.0)])
+        app = self._capture_app(proj, selected=1, stage_map=False, capture_mode="Timed shot")
+        gui.DollyApp._capture_view(app, "replace_time")
+        self.assertEqual(app.project.keyframes[1].time, 2.5)
+        self.assertEqual(app.project.keyframes[1].x, 555.0)
+        self.assertIn("Timed shot", app.status_text.get())
+
+    def test_dispatch_skip_next_replace_guards_replace_time_across_playhead_sync(self):
+        calls = []
+        app = SimpleNamespace(
+            busy=False,
+            _skip_next_replace=True,
+            _capture_view=lambda op, native_snapshot=None: calls.append(op),
+            project=Project(),
+            status_text=_Var(),
+            _anim_playhead=0.0,
+            _anim_playhead_epoch=0,
+        )
+        # Simulated anim_sync_playhead (op 1) arriving between failed SelectCamera and ReplaceTime
+        editor_dispatch._dispatch(
+            app,
+            {"action": "scene_anim_timeline", "value": 0.0, "pose": [1.0, 1.25, 0, 0, 0, 0, 0]},
+            SimpleNamespace(),
+            publish=lambda: None,
+        )
+        self.assertTrue(app._skip_next_replace)
+        editor_dispatch._dispatch(
+            app,
+            {"action": "replace_time", "value": 90.0, "pose": [0, 0, 0, 0, 0, 0, 1.0], "tick": 100, "paused": True},
+            SimpleNamespace(),
+            publish=lambda: None,
+        )
+        self.assertFalse(app._skip_next_replace)
+        self.assertEqual(calls, [])

@@ -443,7 +443,10 @@ enum class EditorAction : std::uint32_t {
     //   274 FilmStripAction: value = op (0 add_current, 1 jump_shot, 2 move_shot,
     //       3 cycle_transition, 4 remove_shot, 5 queue_stitch, 6 export_nle, 7 toggle_enabled),
     //       pose[0] = shot_hash (or nle kind for op 6), pose[1..2] = delta / transition params.
-    FilmStripAction
+    FilmStripAction,
+    // Replace selected camera's view AND move it to the current timeline moment:
+    //   275 ReplaceTime: value = rendered horizontal FOV (0 legacy), pose = current camera pose.
+    ReplaceTime
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimClipboard) == 208,
@@ -630,10 +633,11 @@ static_assert(static_cast<std::uint32_t>(EditorAction::ApplyCameraRig) == 247 &&
                   static_cast<std::uint32_t>(EditorAction::SceneSandboxRigIkSpace) == 271 &&
                   static_cast<std::uint32_t>(EditorAction::SceneSandboxPlaceMesh) == 272 &&
                   static_cast<std::uint32_t>(EditorAction::SceneSandboxSetMeshLook) == 273 &&
-                  static_cast<std::uint32_t>(EditorAction::FilmStripAction) == 274,
-              "Stable Wave 1, Wave 2, AOV, Cinema Craft, Drop 2, Drop 3, Drop 4, Drop 5, and Drop 6 editor action IDs");
-constexpr EditorAction kEditorActionLast = EditorAction::FilmStripAction;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 274, "Last editor action ID");
+                  static_cast<std::uint32_t>(EditorAction::FilmStripAction) == 274 &&
+                  static_cast<std::uint32_t>(EditorAction::ReplaceTime) == 275,
+              "Stable Wave 1, Wave 2, AOV, Cinema Craft, Drop 2, Drop 3, Drop 4, Drop 5, Drop 6, and quick-fix editor action IDs");
+constexpr EditorAction kEditorActionLast = EditorAction::ReplaceTime;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 275, "Last editor action ID");
 constexpr unsigned kEditorAovFieldBeautyHdr = 0, kEditorAovFieldPlayersHdr = 1,
                    kEditorAovFieldEmission = 2, kEditorAovFieldShadows = 3,
                    kEditorAovFieldShadowAo = 4, kEditorAovFieldMultipart = 5,

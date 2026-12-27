@@ -105,6 +105,7 @@ class CameraActions:
     change_camera_ease: Callable[..., object] | None = None
     change_speed_curve: Callable[..., object] | None = None
     open_camera_rigs: Callable[..., object] | None = None
+    replace_camera_time_here: Callable[..., object] | None = None
 
 
 class _Spare:
@@ -171,6 +172,9 @@ class CameraPage:
         self.capture_buttons.append(row.button("Capture camera", commands.capture_here))
         row.gap(10)
         self.capture_buttons.append(row.button("Replace selected", commands.replace_camera_here))
+        if commands.replace_camera_time_here is not None:
+            row.gap(10)
+            self.capture_buttons.append(row.button("Move & replace", commands.replace_camera_time_here))
         row.push()
         self.controls_button = row.button("Controls…", commands.show_keybinds, kind="quiet")
         row = card.row()

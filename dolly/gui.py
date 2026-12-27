@@ -7596,6 +7596,9 @@ class DollyApp:
     def _replace_camera_here(self):
         self._capture_view("replace")
 
+    def _replace_camera_time_here(self):
+        self._capture_view("replace_time")
+
     @staticmethod
     def _valid_tick_rate(value):
         return (isinstance(value, (int, float)) and not isinstance(value, bool)
@@ -7671,21 +7674,34 @@ class DollyApp:
                 if anim_timeline.has_tracks(getattr(candidate, "anim_timeline", None)) or playhead > 0.0:
                     anim_capture = shot_commands.anim_capture_plan(candidate.keyframes, playhead)
             operation_action = anim_capture[0] if anim_capture else action
-            selected = self._selection_index(self.camera_tree) if action == "replace" else None
+            is_replace = action in ("replace", "replace_time")
+            selected = self._selection_index(self.camera_tree) if is_replace else None
             if anim_capture and anim_capture[0] == "replace":
                 selected = anim_capture[1]
-            if action == "replace" and selected is None:
+            if is_replace and selected is None:
                 raise ValueError("Select the view you want to replace, then frame its new position in the game.")
             capture_rate = candidate.tick_rate
             pause_after_capture = self.app_settings.pause_after_capture
             if replay_timing and action != "replace":
-                capture_rate = self._resolve_replay_tick_rate(candidate, adopt=(action == "start"))
+                adopt_rate = (action == "start") or (
+                    action == "replace_time" and len(candidate.keyframes) == 1
+                )
+                capture_rate = self._resolve_replay_tick_rate(candidate, adopt=adopt_rate)
+            replace_time_timed = action == "replace_time" and not stage_active and not replay_timing
             if anim_capture:
                 time = anim_capture[2]
             elif action == "start":
                 time = 0.0
             elif action == "replace":
                 time = candidate.keyframes[selected].time
+            elif action == "replace_time":
+                if stage_active:
+                    from .editor_dispatch import _anim_playhead
+                    time = max(0.0, float(_anim_playhead(self)))
+                elif replay_timing:
+                    time = 0.0
+                else:
+                    time = candidate.keyframes[selected].time
             else:
                 seconds = _finite(self.segment_seconds.get(), "Seconds between views") if not replay_timing else 0.0
                 if not replay_timing and seconds <= 0:
@@ -7696,10 +7712,12 @@ class DollyApp:
                 if native_snapshot is not None:
                     key, tick = self.controller.capture_native_snapshot(
                         native_snapshot, time=time, pause=pause_after_capture)
-                    if replay_timing and action != "replace":
+                    if replay_timing and action not in ("replace", "replace_time"):
                         key.time = 0.0 if action == "start" else (tick - candidate.start_tick) / capture_rate
                     return key, tick
-                if replay_timing and action != "replace":
+                if replay_timing and action == "replace_time":
+                    key = self.controller.capture_at_replay(None, capture_rate)
+                elif replay_timing and action != "replace":
                     start_tick = None if action == "start" else candidate.start_tick
                     key = self.controller.capture_at_replay(start_tick, capture_rate)
                 else:
@@ -7719,7 +7737,19 @@ class DollyApp:
                         return
                 if anim_capture:
                     key.time = anim_capture[2]
-                shot_commands.finish_capture(candidate, operation_action, key, tick, selected)
+                if action == "replace_time":
+                    if stage_active:
+                        key.time = time
+                        shot_commands.finish_capture(candidate, "replace_time", key, None, selected)
+                    elif replay_timing:
+                        if tick is None:
+                            raise ValueError("The replay tick is unavailable. Pause or step the replay and try again.")
+                        shot_commands.finish_capture(candidate, "replace_time", key, tick, selected)
+                    else:
+                        key.time = candidate.keyframes[selected].time
+                        shot_commands.finish_capture(candidate, "replace", key, tick, selected)
+                else:
+                    shot_commands.finish_capture(candidate, operation_action, key, tick, selected)
                 self.project = candidate
                 self.start_tick.set(_number(candidate.start_tick))
                 self.tick_rate.set(_number(candidate.tick_rate))
@@ -7729,10 +7759,19 @@ class DollyApp:
                 self._set_time(key.time)
                 if not hasattr(self, "full_editor") or self.full_editor.get():
                     self._select_page(self.camera_tab)
-                verb = ("Updated" if anim_capture and operation_action == "replace"
-                        else "Replaced" if action == "replace" else "Captured")
-                self.status_text.set(f"{verb} view {candidate.keyframes.index(key) + 1} at {key.time:g} seconds. "
-                                     "Fly to the next position and use Add camera here.")
+                view_index = candidate.keyframes.index(key) + 1
+                if replace_time_timed:
+                    self.status_text.set(
+                        f"Replaced view {view_index} at {key.time:g} seconds "
+                        "(Timed shot has no replay timeline; drag or edit Arrive time to move it)."
+                    )
+                elif action == "replace_time":
+                    self.status_text.set(f"Moved and replaced view {view_index} at {key.time:g} seconds.")
+                else:
+                    verb = ("Updated" if anim_capture and operation_action == "replace"
+                            else "Replaced" if action == "replace" else "Captured")
+                    self.status_text.set(f"{verb} view {view_index} at {key.time:g} seconds. "
+                                         "Fly to the next position and use Add camera here.")
                 if action == "start" and tick is None:
                     self.status_text.set("Starting view captured, but the replay start tick is unavailable. "
                                          "Export diagnostics before normal playback, or select Frozen preview for a paused-scene path.")

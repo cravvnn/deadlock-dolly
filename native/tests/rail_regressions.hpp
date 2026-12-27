@@ -7217,8 +7217,12 @@ static void rail_regressions(const char* output, bool motion = false) {
             require(observed_actions.size() == 2 &&
                         observed_actions.back().action == dolly::EditorAction::Replace,
                     "Campaths Replace selected is disconnected");
-            const auto save = activate(paths, "Save path");
+            const auto move_here = activate(paths, "Move here##cp-replace-time");
             require(observed_actions.size() == 3 &&
+                        observed_actions.back().action == dolly::EditorAction::ReplaceTime,
+                    "Campaths Move here is disconnected");
+            const auto save = activate(paths, "Save path");
+            require(observed_actions.size() == 4 &&
                         observed_actions.back().action == dolly::EditorAction::SaveShot,
                     "Campaths Save path changed its action");
             observed_actions.clear();
@@ -7279,11 +7283,14 @@ static void rail_regressions(const char* output, bool motion = false) {
                     "Campaths Clear remains unavailable after detaching");
             observed_actions.clear();
             settle();
-            // Kara Campaths toolbar: Seek and Replace sit inline on one row inside the
-            // 40 px toolbar above the full-width 34 px Save path CTA.
+            // Kara Campaths toolbar: Seek sits in the top row, Replace and Move here sit
+            // side-by-side in the action row below it, above the full-width 34 px Save path CTA.
             require(seek.Min.x >= paths->Pos.x + 20 * scale &&
-                        replace.Min.x > seek.Max.x &&
-                        std::abs(replace.Min.y - seek.Min.y) <= 1.1f &&
+                        replace.Min.x >= paths->Pos.x + 20 * scale &&
+                        move_here.Min.x > replace.Max.x &&
+                        move_here.Max.x <= paths->Pos.x + paths->Size.x - 20 * scale + 1.5f &&
+                        std::abs(move_here.Min.y - replace.Min.y) <= 1.1f &&
+                        replace.Min.y > seek.Max.y &&
                         save.Min.y > replace.Max.y &&
                         std::abs(save.Min.x - paths->Pos.x - 20 * scale) <= 1.5f &&
                         std::abs(paths->Pos.x + paths->Size.x - save.Max.x - 20 * scale) <= 1.5f,
@@ -7301,6 +7308,7 @@ static void rail_regressions(const char* output, bool motion = false) {
             dolly::recording_status_stub.state = dolly::video::State::recording;
             activate(paths, "Seek##cp-seek");
             activate(paths, "Replace##cp-replace");
+            activate(paths, "Move here##cp-replace-time");
             require(observed_actions.empty(),
                     "Relocated actions bypassed their editing/recording guards");
             dolly::recording_status_stub = {};
