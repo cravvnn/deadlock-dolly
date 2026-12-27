@@ -4538,15 +4538,7 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
         char banner[128];
         if (active_ly) {
             const char* ly_name = active_ly->name.empty() ? "Layer" : active_ly->name.c_str();
-            const char* mode_short =
-                active_ly->mode == anim_layers::LayerMode::Additive ? "Add" : "Ovr";
-            const char* mask_lbl =
-                anim_layers::kMaskLabels[std::min<std::size_t>(
-                    std::size_t(active_ly->mask),
-                    std::size_t(anim_layers::LayerMask::Count) - 1)];
-            const int pct = int(std::lround(std::clamp(active_ly->weight, 0.0f, 1.0f) * 100.0f));
-            std::snprintf(banner, sizeof(banner), "%s \xC2\xB7 %s \xC2\xB7 %s \xC2\xB7 %d%%",
-                          ly_name, mode_short, mask_lbl, pct);
+            std::snprintf(banner, sizeof(banner), "%s", ly_name);
         } else {
             std::snprintf(banner, sizeof(banner), "Base pose");
         }
@@ -4578,7 +4570,7 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
             for (const anim_layers::Layer* ly : char_layers) {
                 const char* ly_name = ly->name.empty() ? "Layer" : ly->name.c_str();
                 const char* mode_short =
-                    ly->mode == anim_layers::LayerMode::Additive ? "Add" : "Ovr";
+                    ly->mode == anim_layers::LayerMode::Additive ? "Add" : "Override";
                 const char* mask_lbl =
                     anim_layers::kMaskLabels[std::min<std::size_t>(
                         std::size_t(ly->mask), std::size_t(anim_layers::LayerMask::Count) - 1)];
@@ -4587,7 +4579,7 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
                 std::snprintf(row_lbl, sizeof(row_lbl),
                               "%s   %s \xC2\xB7 %s \xC2\xB7 %d%%%s%s##rig-ly-%u",
                               ly_name, mode_short, mask_lbl, pct,
-                              ly->muted ? " [M]" : "", ly->solo ? " [S]" : "", ly->layer_id);
+                              ly->muted ? " (Muted)" : "", ly->solo ? " (Solo)" : "", ly->layer_id);
                 if (ImGui::MenuItem(row_lbl, nullptr, ly->active) && !ly->active) {
                     d.send_pose(EditorAction::SceneAnimLayer, double(item.uid),
                                 {double(kAnimLayerOpSelect), double(ly->layer_id)});
@@ -4604,6 +4596,221 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
             k::EndPopupMenu();
         }
         k::EndRow();
+
+        // Full Kara layer controls right in Rig when an extra layer is active (zero micro-boxes in Anim).
+        if (active_ly) {
+            const bool is_add = active_ly->mode == anim_layers::LayerMode::Additive;
+            const std::size_t mask_i = std::min<std::size_t>(
+                std::size_t(active_ly->mask), std::size_t(anim_layers::LayerMask::Count) - 1);
+
+            // Row 2: [Add | Override] segmented pill + [Mask dropdown]
+            k::VGap(6);
+            k::BeginRow(26.0f, 8.0f);
+            {
+                const float seg_w = 114.0f;
+                const ImRect sr = k::Place(seg_w, 26.0f);
+                auto* dl = ImGui::GetWindowDrawList();
+                dl->AddRectFilled(sr.Min, sr.Max, t::U32(t::bg_field), 4.0f * sc);
+                dl->AddRect(sr.Min, sr.Max, t::U32(t::border_default), 4.0f * sc, 0, sc);
+                static const char* const kModes[2]{"Add", "Override"};
+                const float sw[2]{46.0f, 64.0f};
+                float sx = sr.Min.x + 2.0f * sc;
+                for (int mi = 0; mi < 2; ++mi) {
+                    const ImRect br(ImVec2(sx, sr.Min.y + 2.0f * sc),
+                                    ImVec2(sx + sw[mi] * sc, sr.Max.y - 2.0f * sc));
+                    const ImGuiID bid = ImGui::GetID(mi == 0 ? "##rig-ly-add" : "##rig-ly-ovr");
+                    ImGui::ItemAdd(br, bid);
+                    bool bhov = false, bheld = false;
+                    const bool bclk = ImGui::ButtonBehavior(br, bid, &bhov, &bheld);
+                    const bool on = (mi == 0) ? is_add : !is_add;
+                    if (on)
+                        dl->AddRectFilled(br.Min, br.Max, t::U32(t::button_default), 3.0f * sc);
+                    else if (bhov)
+                        dl->AddRectFilled(br.Min, br.Max, t::U32(t::bg_field_soft), 3.0f * sc);
+                    const float tw = k::TextWidth(kModes[mi], k::Role::Small);
+                    k::PaintText(dl, k::Role::Small, kModes[mi],
+                                 ImVec2(br.Min.x + (sw[mi] - tw) * 0.5f * sc,
+                                        br.Min.y + (22.0f - 13.0f) * 0.5f * sc),
+                                 13.0f, t::U32(on || bhov ? t::text_primary : t::text_muted));
+                    if (bhov) {
+                        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                        k::ShowTooltip(mi == 0 ? "Additive: offsets on top of the base animation."
+                                               : "Override: replaces the base pose on masked bones.");
+                    }
+                    if (bclk && !measuring && !on) {
+                        const auto next_mode = mi == 0 ? anim_layers::LayerMode::Additive
+                                                       : anim_layers::LayerMode::Override;
+                        d.send_pose(EditorAction::SceneAnimLayer, double(item.uid),
+                                    {double(kAnimLayerOpSetMode), double(active_ly->layer_id),
+                                     double(next_mode)});
+                    }
+                    sx += sw[mi] * sc;
+                }
+            }
+            {
+                const float mask_w = std::max(72.0f, k::Avail());
+                const ImRect mr = k::Place(mask_w, 26.0f);
+                const ImGuiID mid = ImGui::GetID("##rig-ly-mask");
+                ImGui::ItemAdd(mr, mid);
+                bool mhov = false, mheld = false;
+                const bool mclk = ImGui::ButtonBehavior(mr, mid, &mhov, &mheld);
+                auto* dl = ImGui::GetWindowDrawList();
+                dl->AddRectFilled(mr.Min, mr.Max, t::U32(mhov ? t::bg_field_soft : t::bg_field), 4.0f * sc);
+                dl->AddRect(mr.Min, mr.Max, t::U32(mhov ? t::text_muted : t::border_default), 4.0f * sc, 0, sc);
+                char mlbl[48];
+                std::snprintf(mlbl, sizeof(mlbl), "Mask: %s", anim_layers::kMaskLabels[mask_i]);
+                const std::string mfit = k::FitText(mlbl, std::max(30.0f, mask_w - 24.0f),
+                                                    k::Role::Small, "\xE2\x80\xA6");
+                k::PaintText(dl, k::Role::Small, mfit.c_str(),
+                             ImVec2(mr.Min.x + 8.0f * sc, mr.Min.y + (26.0f - 13.0f) * 0.5f * sc),
+                             13.0f, t::U32(mhov ? t::text_primary : t::text_hover));
+                const float mcx = mr.Max.x - 10.0f * sc, mcy = (mr.Min.y + mr.Max.y) * 0.5f;
+                const ImVec2 mch[3]{ImVec2(mcx - 2.6f * sc, mcy - 1.2f * sc),
+                                    ImVec2(mcx, mcy + 1.6f * sc),
+                                    ImVec2(mcx + 2.6f * sc, mcy - 1.2f * sc)};
+                dl->AddPolyline(mch, 3, t::U32(mhov ? t::text_primary : t::text_muted),
+                                ImDrawFlags_None, 1.2f * sc);
+                if (mhov) {
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                    k::ShowTooltip("Limit this layer to a body region.");
+                }
+                if (mclk && !measuring)
+                    ImGui::OpenPopup("##rig-ly-mask-pop");
+                if (k::BeginPopupMenu("##rig-ly-mask-pop")) {
+                    for (std::size_t i = 0; i < std::size_t(anim_layers::LayerMask::Count); ++i) {
+                        if (ImGui::MenuItem(anim_layers::kMaskLabels[i], nullptr, i == mask_i) &&
+                            i != mask_i) {
+                            d.send_pose(EditorAction::SceneAnimLayer, double(item.uid),
+                                        {double(kAnimLayerOpSetMask), double(active_ly->layer_id),
+                                         double(i)});
+                        }
+                    }
+                    k::EndPopupMenu();
+                }
+            }
+            k::EndRow();
+
+            // Row 3: [Weight slider] + [Mute] + [...]
+            k::VGap(6);
+            k::BeginRow(26.0f, 6.0f);
+            {
+                const float mute_w = 48.0f, more_w = 26.0f;
+                const float wt_w = std::max(72.0f, k::Avail() - mute_w - more_w - 12.0f);
+                const ImRect wr = k::Place(wt_w, 26.0f);
+                const ImGuiID wid = ImGui::GetID("##rig-ly-weight");
+                ImGui::ItemAdd(wr, wid);
+                bool whov = false, wheld = false;
+                ImGui::ButtonBehavior(wr, wid, &whov, &wheld);
+                float wval = std::clamp(active_ly->weight, 0.0f, 1.0f);
+                if (wheld && !measuring && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                    wval = std::clamp((ImGui::GetIO().MousePos.x - wr.Min.x) /
+                                          std::max(1.0f, wr.GetWidth()),
+                                      0.0f, 1.0f);
+                    if (ImGui::GetIO().KeyShift)
+                        wval = std::round(wval * 20.0f) / 20.0f;
+                    d.send_pose(EditorAction::SceneAnimLayer, double(item.uid),
+                                {double(kAnimLayerOpSetWeight), double(active_ly->layer_id),
+                                 double(wval)});
+                }
+                auto* dl = ImGui::GetWindowDrawList();
+                dl->AddRectFilled(wr.Min, wr.Max, t::U32(t::bg_field), 4.0f * sc);
+                if (wval > 0.005f) {
+                    dl->AddRectFilled(wr.Min,
+                                      ImVec2(wr.Min.x + wr.GetWidth() * wval, wr.Max.y),
+                                      t::U32(t::Mix(t::bg_field, t::accent_default,
+                                                    wheld || whov ? 0.50f : 0.34f)),
+                                      4.0f * sc);
+                }
+                dl->AddRect(wr.Min, wr.Max,
+                            t::U32(wheld || whov ? t::text_muted : t::border_default), 4.0f * sc, 0, sc);
+                char wlbl[32];
+                std::snprintf(wlbl, sizeof(wlbl), "Weight  %.0f%%", double(wval * 100.0f));
+                const float wtw = k::TextWidth(wlbl, k::Role::Small);
+                k::PaintText(dl, k::Role::Small, wlbl,
+                             ImVec2(wr.Min.x + (wt_w - wtw) * 0.5f * sc,
+                                    wr.Min.y + (26.0f - 13.0f) * 0.5f * sc),
+                             13.0f, t::U32(t::text_primary));
+                if (whov || wheld) {
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                    if (!wheld)
+                        k::ShowTooltip("Drag to blend layer strength (Shift snaps to 5%).");
+                }
+
+                // Mute toggle button
+                const ImRect mut_r = k::Place(mute_w, 26.0f);
+                const ImGuiID mut_id = ImGui::GetID("##rig-ly-mute");
+                ImGui::ItemAdd(mut_r, mut_id);
+                bool mut_hov = false, mut_held = false;
+                const bool mut_clk = ImGui::ButtonBehavior(mut_r, mut_id, &mut_hov, &mut_held);
+                const ImVec4 mut_bg = active_ly->muted
+                                          ? t::Mix(t::bg_field, t::danger, mut_hov ? 0.36f : 0.24f)
+                                          : (mut_hov ? t::button_hover : t::bg_field);
+                const ImVec4 mut_bd = active_ly->muted
+                                          ? t::Mix(t::border_default, t::danger, 0.72f)
+                                          : (mut_hov ? t::text_muted : t::border_default);
+                dl->AddRectFilled(mut_r.Min, mut_r.Max, t::U32(mut_bg), 4.0f * sc);
+                dl->AddRect(mut_r.Min, mut_r.Max, t::U32(mut_bd), 4.0f * sc, 0, sc);
+                const float mtw = k::TextWidth("Mute", k::Role::Small);
+                k::PaintText(dl, k::Role::Small, "Mute",
+                             ImVec2(mut_r.Min.x + (mute_w - mtw) * 0.5f * sc,
+                                    mut_r.Min.y + (26.0f - 13.0f) * 0.5f * sc),
+                             13.0f, t::U32(active_ly->muted || mut_hov ? t::text_primary : t::text_muted));
+                if (mut_hov) {
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                    k::ShowTooltip(active_ly->muted ? "Unmute this layer." : "Mute this layer.");
+                }
+                if (mut_clk && !measuring) {
+                    d.send_pose(EditorAction::SceneAnimLayer, double(item.uid),
+                                {double(kAnimLayerOpToggleMute), double(active_ly->layer_id)});
+                }
+
+                // More actions menu (...)
+                const ImRect mor_r = k::Place(more_w, 26.0f);
+                const ImGuiID mor_id = ImGui::GetID("##rig-ly-more");
+                ImGui::ItemAdd(mor_r, mor_id);
+                bool mor_hov = false, mor_held = false;
+                const bool mor_clk = ImGui::ButtonBehavior(mor_r, mor_id, &mor_hov, &mor_held);
+                dl->AddRectFilled(mor_r.Min, mor_r.Max,
+                                  t::U32(mor_hov ? t::button_hover : t::bg_field), 4.0f * sc);
+                dl->AddRect(mor_r.Min, mor_r.Max,
+                            t::U32(mor_hov ? t::text_muted : t::border_default), 4.0f * sc, 0, sc);
+                const float dcy = (mor_r.Min.y + mor_r.Max.y) * 0.5f;
+                const float dcx = (mor_r.Min.x + mor_r.Max.x) * 0.5f;
+                const ImU32 dcol = t::U32(mor_hov ? t::text_primary : t::text_muted);
+                for (int di = -1; di <= 1; ++di)
+                    dl->AddCircleFilled(ImVec2(dcx + di * 4.5f * sc, dcy), 1.3f * sc, dcol);
+                if (mor_hov) {
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                    k::ShowTooltip("Solo, bake down, duplicate, or delete layer.");
+                }
+                if (mor_clk && !measuring)
+                    ImGui::OpenPopup("##rig-ly-more-pop");
+                if (k::BeginPopupMenu("##rig-ly-more-pop")) {
+                    if (ImGui::MenuItem("Solo layer", nullptr, active_ly->solo)) {
+                        d.send_pose(EditorAction::SceneAnimLayer, double(item.uid),
+                                    {double(kAnimLayerOpToggleSolo), double(active_ly->layer_id)});
+                    }
+                    if (ImGui::MenuItem("Bake down into Base")) {
+                        d.send_pose(EditorAction::SceneAnimLayer, double(item.uid),
+                                    {double(kAnimLayerOpBakeDown), double(active_ly->layer_id)});
+                    }
+                    if (ImGui::MenuItem("Duplicate layer", nullptr, false,
+                                        char_layers.size() < anim_layers::kMaxLayersPerChar)) {
+                        d.send_pose(EditorAction::SceneAnimLayer, double(item.uid),
+                                    {double(kAnimLayerOpDuplicate), double(active_ly->layer_id)});
+                    }
+                    ImGui::Separator();
+                    if (ImGui::MenuItem("Delete layer")) {
+                        d.send_pose(EditorAction::SceneAnimLayer, double(item.uid),
+                                    {double(kAnimLayerOpDelete), double(active_ly->layer_id)});
+                    }
+                    k::EndPopupMenu();
+                }
+            }
+            k::EndRow();
+        }
+        k::VGap(10);
+        k::Divider();
     }
 }
 namespace {

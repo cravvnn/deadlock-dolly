@@ -405,25 +405,31 @@ SculptBarResult kara_draw_sculpt_bar(ImDrawList* dl, const KaraCurveLayout& L,
         }
     };
 
-    // 1. Falloff dropdown aligned flush with L.left_x (110 px)
+    // Plain-English Kara labels (keeping curve_sculpt header labels intact for tests/protocol).
+    static constexpr const char* kUiFalloffLabels[5]{"Soft edge", "Linear", "Ease in", "Ease out",
+                                                     "Bell"};
+    static constexpr const char* kUiFilterLabels[6]{"Smooth", "Add jitter", "Simplify",
+                                                    "Round",  "Fade to rest", "Hold playhead"};
+
+    // 1. Edge falloff dropdown aligned flush with L.left_x (104 px)
     int falloff_i = int(sc.win.falloff);
-    draw_compact_drop("##kara-sculpt-falloff", "##kara-sculpt-falloff-pop", L.left_x, 110.f,
-                      curve_sculpt::kFalloffLabels, int(curve_sculpt::FalloffKind::Count),
-                      falloff_i, "Feather falloff shape for [t0..t1] and [t2..t3].");
+    draw_compact_drop("##kara-sculpt-falloff", "##kara-sculpt-falloff-pop", L.left_x, 104.f,
+                      kUiFalloffLabels, int(curve_sculpt::FalloffKind::Count),
+                      falloff_i, "How softly the edit blends in and out at the range edges.");
     sc.win.falloff = curve_sculpt::FalloffKind(
         std::clamp(falloff_i, 0, int(curve_sculpt::FalloffKind::Count) - 1));
 
-    // 2. Filter dropdown (126 px)
+    // 2. Filter dropdown (120 px)
     int filter_i = int(sc.filter);
-    draw_compact_drop("##kara-sculpt-filter", "##kara-sculpt-filter-pop", L.left_x + 118.f, 126.f,
-                      curve_sculpt::kFilterLabels, int(curve_sculpt::FilterKind::Count), filter_i,
-                      "SO(3) quaternion / scalar curve filter.");
+    draw_compact_drop("##kara-sculpt-filter", "##kara-sculpt-filter-pop", L.left_x + 112.f, 120.f,
+                      kUiFilterLabels, int(curve_sculpt::FilterKind::Count), filter_i,
+                      "Choose how to shape keys inside the highlighted range.");
     sc.filter = curve_sculpt::FilterKind(
         std::clamp(filter_i, 0, int(curve_sculpt::FilterKind::Count) - 1));
 
-    // 3. Strength / Tolerance interactive fill slider (158 px, Kara Cobalt Blue fill)
+    // 3. Strength / Tolerance interactive fill slider (156 px, Kara Cobalt Blue fill)
     {
-        const float sx = L.left_x + 252.f, sw = 158.f;
+        const float sx = L.left_x + 240.f, sw = 156.f;
         const ImVec2 p0 = L.pt(sx, y + 4.f), p1 = L.pt(sx + sw, y + h - 4.f);
         ImGui::SetCursorScreenPos(p0);
         ImGui::InvisibleButton("##kara-sculpt-strength", ImVec2(sw * s, (h - 8.f) * s));
@@ -473,11 +479,11 @@ SculptBarResult kara_draw_sculpt_bar(ImDrawList* dl, const KaraCurveLayout& L,
     const float apply_w = 66.f, cancel_w = 62.f;
     const float apply_x = L.track_end - apply_w;
     const float cancel_x = apply_x - 8.f - cancel_w;
-    const float read_x = L.left_x + 422.f;
-    if (cancel_x - read_x >= 130.f) {
+    const float read_x = L.left_x + 410.f;
+    if (cancel_x - read_x >= 120.f) {
         const double feather_s = std::max(0.0, (sc.win.t1 - sc.win.t0 + sc.win.t3 - sc.win.t2) * 0.5);
         char rbuf[64];
-        std::snprintf(rbuf, sizeof(rbuf), "%.2fs - %.2fs \xC2\xB7 feather %.2fs",
+        std::snprintf(rbuf, sizeof(rbuf), "%.2fs - %.2fs \xC2\xB7 soft %.2fs",
                       sc.win.t1, sc.win.t2, feather_s);
         const std::string rfit = k::FitText(rbuf, cancel_x - read_x - 10.f, k::Role::Small, "\xE2\x80\xA6");
         k::PaintText(dl, k::Role::Small, rfit.c_str(), L.pt(read_x, y + (h - 12.f) * 0.5f), 12.f,
@@ -592,11 +598,11 @@ void kara_draw_feather_overlay(ImDrawList* dl, const KaraCurveLayout& L, CurveSc
         return std::clamp(view_t0 + u * view_span, range_start, range_end);
     };
     const float hy0 = box0.y + 1.f * s;
-    const float hy1 = box0.y + 12.f * s;
-    static constexpr const char* kHandleNames[4]{"t0", "t1", "t2", "t3"};
+    const float hy1 = box0.y + 9.f * s;
+    static constexpr const char* kHandleNames[4]{"Left blend", "Range start", "Range end", "Right blend"};
     static constexpr const char* kHandleTips[4]{
-        "t0: outer left feather boundary", "t1: inner left core boundary",
-        "t2: inner right core boundary", "t3: outer right feather boundary"};
+        "Outer left edge where the blend fades to 0%", "Inner left edge at full strength",
+        "Inner right edge at full strength", "Outer right edge where the blend fades to 0%"};
     for (int hi = 0; hi < 4; ++hi) {
         const float hx = xs[hi];
         const bool inner = (hi == 1 || hi == 2);
@@ -614,9 +620,9 @@ void kara_draw_feather_overlay(ImDrawList* dl, const KaraCurveLayout& L, CurveSc
             inner ? t::U32(drag || hov ? t::text_primary : acc)
                   : t::U32(drag || hov ? t::Mix(t::bg_field, acc, 0.55f) : t::bg_field);
         const ImU32 rim = t::U32(drag || hov ? t::text_primary : acc);
-        dl->AddRectFilled(ImVec2(hx - 3.5f * s, hy0), ImVec2(hx + 3.5f * s, hy1), fill, 2.f * s);
-        dl->AddRect(ImVec2(hx - 3.5f * s, hy0), ImVec2(hx + 3.5f * s, hy1), rim, 2.f * s, 0,
-                    1.2f * s);
+        dl->AddRectFilled(ImVec2(hx - 2.5f * s, hy0), ImVec2(hx + 2.5f * s, hy1), fill, 1.5f * s);
+        dl->AddRect(ImVec2(hx - 2.5f * s, hy0), ImVec2(hx + 2.5f * s, hy1), rim, 1.5f * s, 0,
+                    1.1f * s);
         if (hov || drag) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
             char tip[96];
