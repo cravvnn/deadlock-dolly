@@ -1,0 +1,363 @@
+namespace dolly_bridge.wire
+
+/// STAGE_FX_MAGIC identifies the base DLYFX001 Stage FX wire block (cues 0..31).
+pub const STAGE_FX_MAGIC: str = "DLYFX001"
+
+/// STAGE_FX_ABI is the supported DLYFX001 ABI version.
+pub const STAGE_FX_ABI: u32 = 1
+
+/// STAGE_FX_EXT_MAGIC identifies the overflow DLYFX003 Stage FX wire block (cues 32..95).
+pub const STAGE_FX_EXT_MAGIC: str = "DLYFX003"
+
+/// STAGE_FX_EXT_ABI is the supported DLYFX003 ABI version.
+pub const STAGE_FX_EXT_ABI: u32 = 1
+
+/// STAGE_FX_BASE_CUES is the cue capacity of DLYFX001.
+pub const STAGE_FX_BASE_CUES: u64 = 32
+
+/// STAGE_FX_EXT_MAX_CUES is the cue capacity of DLYFX003.
+pub const STAGE_FX_EXT_MAX_CUES: u64 = 64
+
+/// STAGE_FX_MAX_CUES is the combined Stage FX cue capacity across DLYFX001 and DLYFX003.
+pub const STAGE_FX_MAX_CUES: u64 = 96
+
+/// STAGE_FX_OFFSET is the DLYFX001 byte offset in the editor shared memory mapping.
+pub const STAGE_FX_OFFSET: u64 = 2260992
+
+/// STAGE_FX_EXT_OFFSET is the DLYFX003 byte offset in the editor shared memory mapping.
+pub const STAGE_FX_EXT_OFFSET: u64 = 2383872
+
+/// STAGE_FX_EXT_PAGE_BYTES is the dedicated page size for DLYFX003.
+pub const STAGE_FX_EXT_PAGE_BYTES: u64 = 16384
+
+/// STAGE_FX_HEADER_SIZE is the packed byte size of DLYFX001 and DLYFX003 headers (<8s4I).
+pub const STAGE_FX_HEADER_SIZE: u64 = 24
+
+/// STAGE_FX_CUE_SIZE is the packed byte size of one cue row (<4I10f184s).
+pub const STAGE_FX_CUE_SIZE: u64 = 240
+
+/// STAGE_FX_BLOCK_BYTES is the packed byte size of DLYFX001 (24 + 32 * 240 = 7704).
+pub const STAGE_FX_BLOCK_BYTES: u64 = 7704
+
+/// STAGE_FX_EXT_BLOCK_BYTES is the packed byte size of DLYFX003 (24 + 64 * 240 = 15384).
+pub const STAGE_FX_EXT_BLOCK_BYTES: u64 = 15384
+
+/// STAGE_FX_PATH_BYTES is the fixed ASCII NUL-terminated path slot length.
+pub const STAGE_FX_PATH_BYTES: u64 = 184
+
+/// STAGE_FX_MAX_PATH_BYTES is the maximum stock .vpcf path length excluding NUL.
+pub const STAGE_FX_MAX_PATH_BYTES: u64 = 183
+
+/// STAGE_FX_TRACK_MAX is the highest optional timeline lane index packed into cue flags.
+pub const STAGE_FX_TRACK_MAX: u32 = 7
+
+/// STAGE_FX_CUE_TRACK_SHIFT is the bit shift of the lane index inside cue flags.
+pub const STAGE_FX_CUE_TRACK_SHIFT: u32 = 8
+
+/// STAGE_FX_CUE_TRACK_MASK masks the lane index bits inside cue flags.
+pub const STAGE_FX_CUE_TRACK_MASK: u32 = 0x700
+
+/// STAGE_FX_ANCHORS lists cue anchor identifiers in wire order.
+pub const STAGE_FX_ANCHORS: [str; 9] = [
+    "origin", "pelvis", "chest", "head", "hand_r", "hand_l", "muzzle", "muzzle_l", "muzzle_r",
+]
+
+/// STAGE_FX_START_MAX is the maximum cue start time in shot seconds.
+pub const STAGE_FX_START_MAX: f64 = 300.0
+
+/// STAGE_FX_DURATION_MIN is the minimum cue duration in seconds.
+pub const STAGE_FX_DURATION_MIN: f64 = 0.1
+
+/// STAGE_FX_DURATION_MAX is the maximum cue duration in seconds.
+pub const STAGE_FX_DURATION_MAX: f64 = 300.0
+
+/// STAGE_FX_SCALE_MIN is the minimum cue scale factor.
+pub const STAGE_FX_SCALE_MIN: f64 = 0.1
+
+/// STAGE_FX_SCALE_MAX is the maximum cue scale factor.
+pub const STAGE_FX_SCALE_MAX: f64 = 10.0
+
+/// STAGE_FX_CP1_MAX is the maximum CP1 radius value.
+pub const STAGE_FX_CP1_MAX: f64 = 2000.0
+
+/// STAGE_FX_OFFSET_LIMIT is the per-axis offset bound for attached cues.
+pub const STAGE_FX_OFFSET_LIMIT: f64 = 1000.0
+
+/// STAGE_FX_POSITION_LIMIT is the per-axis coordinate bound for world cues.
+pub const STAGE_FX_POSITION_LIMIT: f64 = 1000000.0
+
+/// STAGE_FX_ANGLE_LIMIT is the per-axis angle bound in degrees.
+pub const STAGE_FX_ANGLE_LIMIT: f64 = 3600.0
+
+/// StageFxWireCue represents one stock Source 2 particle cue encoded in DLYFX001/DLYFX003.
+@derive(Eq)
+pub struct StageFxWireCue {
+    /// id is the positive unique cue ID.
+    pub id: u32,
+    /// uid is the attached object UID, or 0 for world placement.
+    pub uid: u32 = 0,
+    /// anchor names one entry of STAGE_FX_ANCHORS (forced to "origin" when uid == 0).
+    pub anchor: str = "origin",
+    /// track is the optional UI lane index in [0, 7].
+    pub track: u32 = 0,
+    /// start_s is the cue start time in seconds [0.0, 300.0].
+    pub start_s: f64 = 0.0,
+    /// duration_s is the cue duration in seconds [0.1, 300.0].
+    pub duration_s: f64 = 3.0,
+    /// position is the world coordinate or anchor-local offset [x, y, z].
+    pub position: [f64; 3] = [0.0, 0.0, 0.0],
+    /// angles is [pitch, yaw, roll] in degrees.
+    pub angles: [f64; 3] = [0.0, 0.0, 0.0],
+    /// scale is the effect scale factor [0.1, 10.0].
+    pub scale: f64 = 1.0,
+    /// cp1_radius is the optional control point 1 radius [0.0, 2000.0].
+    pub cp1_radius: f64 = 0.0,
+    /// path is the stock ASCII path (particles/...vpcf).
+    pub path: str = "",
+}
+
+/// StageFxWireBlock holds a decoded DLYFX001 or DLYFX003 cue block.
+@derive(Eq)
+pub struct StageFxWireBlock {
+    /// sequence is the even seqlock sequence number.
+    pub sequence: u32,
+    /// cues holds the decoded cues in wire order.
+    pub cues: Vec<StageFxWireCue>,
+}
+
+/// is_valid_stage_fx_path checks stock Source 2 particle path constraints matching dolly/stage_fx.py.
+pub fn is_valid_stage_fx_path(path: str) -> bool {
+    // Enforce stock particles/...vpcf prefix, suffix, length, and ASCII charset.
+    if path.is_empty() || path.len() > STAGE_FX_MAX_PATH_BYTES { return false }
+    if !path.starts_with("particles/") || !path.ends_with(".vpcf") { return false }
+    if path.ends_with("/.vpcf") || path.contains("..") || path.contains("//") || path.contains("\\") {
+        return false
+    }
+    for b in std.bytes.of_str(path) {
+        let ok = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8)
+            || b == 95u8 || b == 46u8 || b == 47u8 || b == 45u8
+        if !ok { return false }
+    }
+    true
+}
+
+/// stage_fx_anchor_index returns the wire index of anchor, or fails when unknown.
+pub fn stage_fx_anchor_index(anchor: str) -> u32 fails { dolly_bridge.publication.wire.WireError } {
+    for i in 0..STAGE_FX_ANCHORS.len() {
+        if STAGE_FX_ANCHORS[i] == anchor { return i.to_u32() }
+    }
+    fail dolly_bridge.publication.wire.wire_error("Unknown Stage FX anchor")
+}
+
+/// validate_fx_vec checks finite vector components within [-limit, limit].
+priv fn validate_fx_vec(v: [f64; 3], limit: f64, label: str) fails { dolly_bridge.publication.wire.WireError } {
+    for c in v {
+        if !std.f64.is_finite(c) || c < -limit || c > limit {
+            fail dolly_bridge.publication.wire.wire_error("$label out of range")
+        }
+    }
+}
+
+/// validate_stage_fx_cues validates up to 96 cues and unique non-zero IDs.
+pub fn validate_stage_fx_cues(cues: [StageFxWireCue]) fails { dolly_bridge.publication.wire.WireError } {
+    if cues.len() > STAGE_FX_MAX_CUES {
+        fail dolly_bridge.publication.wire.wire_error("Stage FX holds at most 96 cues")
+    }
+    let seen: Vec<u32> = []
+    for cue in cues {
+        if cue.id == 0 {
+            fail dolly_bridge.publication.wire.wire_error("Stage FX cue id must be non-zero")
+        }
+        for prev in seen {
+            if prev == cue.id {
+                fail dolly_bridge.publication.wire.wire_error("Stage FX holds duplicate cue id")
+            }
+        }
+        seen.push(cue.id)
+        if !is_valid_stage_fx_path(cue.path) {
+            fail dolly_bridge.publication.wire.wire_error("Choose a stock particle effect (particles/...vpcf)")
+        }
+        let anchor_idx = stage_fx_anchor_index(cue.anchor)?
+        if cue.uid == 0 && anchor_idx != 0 {
+            fail dolly_bridge.publication.wire.wire_error("World Stage FX cue must use origin anchor")
+        }
+        if cue.track > STAGE_FX_TRACK_MAX {
+            fail dolly_bridge.publication.wire.wire_error("Stage FX track out of range")
+        }
+        if !std.f64.is_finite(cue.start_s) || cue.start_s < 0.0 || cue.start_s > STAGE_FX_START_MAX {
+            fail dolly_bridge.publication.wire.wire_error("Stage FX start time out of range")
+        }
+        if !std.f64.is_finite(cue.duration_s) || cue.duration_s < STAGE_FX_DURATION_MIN || cue.duration_s > STAGE_FX_DURATION_MAX {
+            fail dolly_bridge.publication.wire.wire_error("Stage FX duration out of range")
+        }
+        let pos_limit = if cue.uid != 0 { STAGE_FX_OFFSET_LIMIT } else { STAGE_FX_POSITION_LIMIT }
+        validate_fx_vec(cue.position, pos_limit, "Stage FX position")?
+        validate_fx_vec(cue.angles, STAGE_FX_ANGLE_LIMIT, "Stage FX angles")?
+        if !std.f64.is_finite(cue.scale) || cue.scale < STAGE_FX_SCALE_MIN || cue.scale > STAGE_FX_SCALE_MAX {
+            fail dolly_bridge.publication.wire.wire_error("Stage FX scale out of range")
+        }
+        if !std.f64.is_finite(cue.cp1_radius) || cue.cp1_radius < 0.0 || cue.cp1_radius > STAGE_FX_CP1_MAX {
+            fail dolly_bridge.publication.wire.wire_error("Stage FX CP1 radius out of range")
+        }
+    }
+}
+
+/// pack_cue_slice encodes one validated cue slice into a DLYFX001 or DLYFX003 buffer.
+priv fn pack_cue_slice(
+    magic: str,
+    abi: u32,
+    block_bytes: u64,
+    sequence: u32,
+    cues: [StageFxWireCue],
+    start_idx: u64,
+    cap: u64,
+) -> Vec<u8> fails { dolly_bridge.publication.wire.WireError } {
+    // Validate all cues and write the 24-byte DLYFX001 or DLYFX003 header.
+    validate_stage_fx_cues(cues)?
+    let buf = dolly_bridge.publication.wire.zeros(block_bytes)
+    let count: u64 = if cues.len() > start_idx {
+        std.num.min(cues.len() - start_idx, cap)
+    } else {
+        0
+    }
+    dolly_bridge.publication.wire.put_magic(mut buf, 0, magic)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 8, sequence)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 12, abi)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 16, 0u32)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 20, count.to_u32())
+
+    // Encode each cue in this slice as a 240-byte little-endian record.
+    let off = STAGE_FX_HEADER_SIZE
+    for i in 0..count {
+        let cue = cues[start_idx + i].clone()
+        let anchor_idx = stage_fx_anchor_index(cue.anchor)?
+        let cflags = (cue.track & 0x7u32) << STAGE_FX_CUE_TRACK_SHIFT
+        dolly_bridge.publication.wire.put_u32_le(mut buf, off, cue.id)
+        dolly_bridge.publication.wire.put_u32_le(mut buf, off + 4, cue.uid)
+        dolly_bridge.publication.wire.put_u32_le(mut buf, off + 8, anchor_idx)
+        dolly_bridge.publication.wire.put_u32_le(mut buf, off + 12, cflags)
+        dolly_bridge.publication.wire.put_f32_le(mut buf, off + 16, cue.start_s)
+        dolly_bridge.publication.wire.put_f32_le(mut buf, off + 20, cue.duration_s)
+        dolly_bridge.publication.wire.put_f32_le(mut buf, off + 24, cue.position[0])
+        dolly_bridge.publication.wire.put_f32_le(mut buf, off + 28, cue.position[1])
+        dolly_bridge.publication.wire.put_f32_le(mut buf, off + 32, cue.position[2])
+        dolly_bridge.publication.wire.put_f32_le(mut buf, off + 36, cue.angles[0])
+        dolly_bridge.publication.wire.put_f32_le(mut buf, off + 40, cue.angles[1])
+        dolly_bridge.publication.wire.put_f32_le(mut buf, off + 44, cue.angles[2])
+        dolly_bridge.publication.wire.put_f32_le(mut buf, off + 48, cue.scale)
+        dolly_bridge.publication.wire.put_f32_le(mut buf, off + 52, cue.cp1_radius)
+        dolly_bridge.publication.wire.put_fixed_str(mut buf, off + 56, STAGE_FX_PATH_BYTES, cue.path)
+        off += STAGE_FX_CUE_SIZE
+    }
+    buf
+}
+
+/// unpack_cue_block decodes and validates a DLYFX001 or DLYFX003 buffer.
+priv fn unpack_cue_block(
+    data: [u8],
+    magic: str,
+    abi: u32,
+    block_bytes: u64,
+    cap: u64,
+) -> Option<StageFxWireBlock> fails { dolly_bridge.publication.wire.WireError } {
+    // Reject wrong-sized blocks and treat all-zero pages as unpublished.
+    if data.len() != block_bytes {
+        fail dolly_bridge.publication.wire.wire_error("Stage FX block returned the wrong size")
+    }
+    let any_nonzero = false
+    for b in data {
+        if b != 0 { any_nonzero = true }
+    }
+    if !any_nonzero { return .None }
+
+    // Validate header magic, ABI, zero flags, cue count cap, and even sequence.
+    let got_magic = dolly_bridge.publication.wire.read_magic(data, 0, 8)
+    let seq = dolly_bridge.publication.wire.get_u32_le(data, 8)
+    let got_abi = dolly_bridge.publication.wire.get_u32_le(data, 12)
+    let flags = dolly_bridge.publication.wire.get_u32_le(data, 16)
+    let count = dolly_bridge.publication.wire.get_u32_le(data, 20).to_u64()
+    if got_magic != magic || got_abi != abi || flags != 0 || count > cap || (seq & 1) != 0 {
+        fail dolly_bridge.publication.wire.wire_error("Stage FX block does not match this build")
+    }
+
+    // Decode and validate each 240-byte cue record.
+    let cues: Vec<StageFxWireCue> = []
+    let off = STAGE_FX_HEADER_SIZE
+    for _ in 0..count {
+        let id = dolly_bridge.publication.wire.get_u32_le(data, off)
+        let uid = dolly_bridge.publication.wire.get_u32_le(data, off + 4)
+        let anchor_idx = dolly_bridge.publication.wire.get_u32_le(data, off + 8).to_u64()
+        let cflags = dolly_bridge.publication.wire.get_u32_le(data, off + 12)
+        if (cflags & (0xFFFF_FFFF ^ STAGE_FX_CUE_TRACK_MASK)) != 0 || anchor_idx >= STAGE_FX_ANCHORS.len()
+            || (uid == 0 && anchor_idx != 0) {
+            fail dolly_bridge.publication.wire.wire_error("Stage FX cue is out of range")
+        }
+        let path = dolly_bridge.publication.wire.get_fixed_str(data, off + 56, STAGE_FX_PATH_BYTES, "Stage FX path")?
+        let track = (cflags & STAGE_FX_CUE_TRACK_MASK) >> STAGE_FX_CUE_TRACK_SHIFT
+        cues.push(StageFxWireCue {
+            id,
+            uid,
+            anchor: STAGE_FX_ANCHORS[anchor_idx],
+            track,
+            start_s: dolly_bridge.publication.wire.get_f32_le(data, off + 16),
+            duration_s: dolly_bridge.publication.wire.get_f32_le(data, off + 20),
+            position: [
+                dolly_bridge.publication.wire.get_f32_le(data, off + 24),
+                dolly_bridge.publication.wire.get_f32_le(data, off + 28),
+                dolly_bridge.publication.wire.get_f32_le(data, off + 32),
+            ],
+            angles: [
+                dolly_bridge.publication.wire.get_f32_le(data, off + 36),
+                dolly_bridge.publication.wire.get_f32_le(data, off + 40),
+                dolly_bridge.publication.wire.get_f32_le(data, off + 44),
+            ],
+            scale: dolly_bridge.publication.wire.get_f32_le(data, off + 48),
+            cp1_radius: dolly_bridge.publication.wire.get_f32_le(data, off + 52),
+            path,
+        })
+        off += STAGE_FX_CUE_SIZE
+    }
+    validate_stage_fx_cues(cues)?
+    .Some(StageFxWireBlock { sequence: seq, cues })
+}
+
+/// pack_stage_fx encodes cues 0..31 into the 7704-byte DLYFX001 base block.
+pub fn pack_stage_fx(cues: [StageFxWireCue], sequence: u32) -> Vec<u8> fails { dolly_bridge.publication.wire.WireError } {
+    pack_cue_slice(STAGE_FX_MAGIC, STAGE_FX_ABI, STAGE_FX_BLOCK_BYTES, sequence, cues, 0, STAGE_FX_BASE_CUES)?
+}
+
+/// unpack_stage_fx decodes a 7704-byte DLYFX001 base block (none when all zero).
+pub fn unpack_stage_fx(data: [u8]) -> Option<StageFxWireBlock> fails { dolly_bridge.publication.wire.WireError } {
+    unpack_cue_block(data, STAGE_FX_MAGIC, STAGE_FX_ABI, STAGE_FX_BLOCK_BYTES, STAGE_FX_BASE_CUES)?
+}
+
+/// pack_stage_fx_ext encodes overflow cues 32..95 into the 15384-byte DLYFX003 block.
+pub fn pack_stage_fx_ext(cues: [StageFxWireCue], sequence: u32) -> Vec<u8> fails { dolly_bridge.publication.wire.WireError } {
+    pack_cue_slice(
+        STAGE_FX_EXT_MAGIC, STAGE_FX_EXT_ABI, STAGE_FX_EXT_BLOCK_BYTES,
+        sequence, cues, STAGE_FX_BASE_CUES, STAGE_FX_EXT_MAX_CUES,
+    )?
+}
+
+/// unpack_stage_fx_ext decodes a 15384-byte DLYFX003 overflow block (none when all zero).
+pub fn unpack_stage_fx_ext(data: [u8]) -> Option<StageFxWireBlock> fails { dolly_bridge.publication.wire.WireError } {
+    unpack_cue_block(data, STAGE_FX_EXT_MAGIC, STAGE_FX_EXT_ABI, STAGE_FX_EXT_BLOCK_BYTES, STAGE_FX_EXT_MAX_CUES)?
+}
+
+/// merge_stage_fx_ext appends DLYFX003 overflow cues onto base cues, skipping duplicate IDs and capping at 96.
+pub fn merge_stage_fx_ext(base: [StageFxWireCue], ext: [StageFxWireCue]) -> Vec<StageFxWireCue> {
+    let out: Vec<StageFxWireCue> = []
+    for cue in base {
+        if out.len() >= STAGE_FX_MAX_CUES { return out }
+        out.push(cue.clone())
+    }
+    for cue in ext {
+        if out.len() >= STAGE_FX_MAX_CUES { return out }
+        let dup = false
+        for prev in out {
+            if prev.id == cue.id { dup = true }
+        }
+        if !dup { out.push(cue.clone()) }
+    }
+    out
+}

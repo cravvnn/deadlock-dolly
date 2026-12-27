@@ -146,3 +146,84 @@ test "publication v028 batch state coalesces rapid edits" {
     assert dolly_bridge.publication.session.end_publish_batch(mut batch)
     assert !dolly_bridge.publication.session.end_publish_batch(mut batch)
 }
+
+/// FakeV029EditorHost counts film strip commands dispatched through dispatch_v029_action.
+struct FakeV029EditorHost {
+    ops: Vec<u32> = [],
+}
+
+impl EditorV029Host for FakeV029EditorHost {
+    fn ed_v029_film_strip(mut host: Self, cmd: FilmStripCommand) fails { BridgeError } {
+        let code: u32 = match cmd {
+            .AddCurrent => 0,
+            .JumpShot { .. } => 1,
+            .MoveShot { .. } => 2,
+            .CycleTransition { .. } => 3,
+            .RemoveShot { .. } => 4,
+            .QueueStitch => 5,
+            .ExportNle { .. } => 6,
+            .ToggleEnabled { .. } => 7,
+        }
+        host.ops.push(code)
+    }
+}
+
+/// FakeV029PubHost records DLYFLM01 and DLYFX003 writes through PublicationV029Host.
+struct FakeV029PubHost {
+    film_writes: u32 = 0,
+    fx_ext_writes: u32 = 0,
+}
+
+impl dolly_bridge.publication.session.PublicationV029Host for FakeV029PubHost {
+    fn pub_v029_write_film_strip(mut host: Self, bytes: [u8]) -> bool {
+        let _ = bytes
+        host.film_writes += 1
+        true
+    }
+    fn pub_v029_write_stage_fx_ext(mut host: Self, bytes: [u8]) -> bool {
+        let _ = bytes
+        host.fx_ext_writes += 1
+        true
+    }
+}
+
+test "v029 native bridge writers dispatch and replay lift v2" {
+    let game = new_plain_memory(NATIVE_MEMORY_BYTES)
+    let bridge = new_native_bridge(mut game, 77, plain_config())?
+    let film = dolly_bridge.wire.pack_film_snapshot(dolly_bridge.wire.FilmWireSnapshot { flags: dolly_bridge.wire.FILM_FLAG_HAS_FILM }, 2)?
+    assert bridge.write_film_strip_block(mut game, film)? == 2
+    let fx_cue = dolly_bridge.wire.StageFxWireCue { id: 1, path: "particles/weapon_fx/tracer_round.vpcf" }
+    let ext = dolly_bridge.wire.pack_stage_fx_ext([fx_cue], 2)?
+    assert bridge.write_stage_fx_ext_block(mut game, ext)? == 2
+    assert (try bridge.write_film_strip_block(mut game, [0u8, 1u8])).is_err()
+    assert (try bridge.write_stage_fx_ext_block(mut game, [0u8, 1u8])).is_err()
+
+    let ed = FakeV029EditorHost {}
+    for op in 0u32..8u32 {
+        let ev = EditorEvent {
+            sequence: op + 1, action: 274, value: op.to_f64(),
+            pose: [123.0, 1.0, 0.4, 0.0, 0.0, 0.0, 0.0], tick: 0, is_paused: false,
+        }
+        assert dispatch_v029_action(mut ed, "film_strip_action", ev)?
+    }
+    assert ed.ops == [0u32, 1, 2, 3, 4, 5, 6, 7]
+    assert is_v029_action("film_strip_action") && !is_v029_action("other")
+    assert !dispatch_v029_action(mut ed, "other", EditorEvent {
+        sequence: 9, action: 0, value: 0.0, pose: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], tick: 0, is_paused: false,
+    })?
+    assert (try decode_film_strip_action(EditorEvent {
+        sequence: 10, action: 274, value: 8.0, pose: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], tick: 0, is_paused: false,
+    })).is_err()
+
+    assert REPLAY_LIFT_FORMAT_VERSION == 2
+    let v2 = LiftedShot { heroes: 2, objects: 3, ragdolls: 1, fx_cues: 4, tracer_cues: 2, file: "lift.json" }
+    let lift = ReplayLift { heroes: .NearCamera, start: .None, end: .None, handle: 0, uses_path: true, has_objects: true }
+    assert format_lift_summary(lift, v2) == "Lifted 2 hero(es) + 1 ragdoll(s) + 3 NPC/prop(s) + 6 FX/tracer(s) + camera path: lift.json"
+
+    let pub_host = FakeV029PubHost {}
+    let snap = dolly_bridge.publication.session.SandboxSnapshot {}
+    assert dolly_bridge.publication.session.publish_film_strip_if_changed(mut snap, mut pub_host, 1, "s1", dolly_bridge.wire.FilmWireSnapshot {}, 2)?
+    assert !dolly_bridge.publication.session.publish_film_strip_if_changed(mut snap, mut pub_host, 1, "s1", dolly_bridge.wire.FilmWireSnapshot {}, 4)?
+    assert dolly_bridge.publication.session.publish_stage_fx_ext_if_changed(mut snap, mut pub_host, 1, "f1", [], 2)?
+    assert pub_host.film_writes == 1 && pub_host.fx_ext_writes == 1
+}

@@ -73,6 +73,10 @@ pub struct SandboxSnapshot {
     pub killfeed_sig: str = "",
     /// render_queue_sig summarizes DLYQUE01 state.
     pub render_queue_sig: str = "",
+    /// film_strip_sig summarizes DLYFLM01 state.
+    pub film_strip_sig: str = "",
+    /// stage_fx_ext_sig summarizes DLYFX003 overflow cues state.
+    pub stage_fx_ext_sig: str = "",
 }
 
 /// PublicationV028Host abstracts v0.9.28 extended wire block writes with uniquely prefixed methods.
@@ -172,6 +176,58 @@ pub fn publish_custom_meshes_if_changed<H: PublicationV028Host>(
     if host.pub_v028_write_custom_meshes(bytes) {
         snap.bridge_id = bridge_id
         snap.custom_meshes_sig = sig.clone()
+        true
+    } else {
+        false
+    }
+}
+
+/// PublicationV029Host abstracts v0.9.29 (Drop 5) wire block writes without altering PublicationV028Host.
+pub trait PublicationV029Host {
+    /// pub_v029_write_film_strip publishes a DLYFLM01 film strip block.
+    fn pub_v029_write_film_strip(mut host: Self, bytes: [u8]) -> bool
+    /// pub_v029_write_stage_fx_ext publishes a DLYFX003 Stage FX cue overflow block.
+    fn pub_v029_write_stage_fx_ext(mut host: Self, bytes: [u8]) -> bool
+}
+
+/// publish_film_strip_if_changed encodes and publishes DLYFLM01 only when changed.
+pub fn publish_film_strip_if_changed<H: PublicationV029Host>(
+    mut snap: SandboxSnapshot,
+    mut host: H,
+    bridge_id: u64,
+    sig: str,
+    film_snap: dolly_bridge.wire.FilmWireSnapshot,
+    sequence: u32,
+    force: bool = false,
+) -> bool fails { dolly_bridge.publication.wire.WireError } {
+    if bridge_id == 0 { return false }
+    if !force && snap.bridge_id == bridge_id && snap.film_strip_sig == sig { return false }
+    let bytes = dolly_bridge.wire.pack_film_snapshot(film_snap, sequence)?
+    if host.pub_v029_write_film_strip(bytes) {
+        snap.bridge_id = bridge_id
+        snap.film_strip_sig = sig.clone()
+        true
+    } else {
+        false
+    }
+}
+
+/// publish_stage_fx_ext_if_changed encodes and publishes DLYFX003 only when changed.
+pub fn publish_stage_fx_ext_if_changed<H: PublicationV029Host>(
+    mut snap: SandboxSnapshot,
+    mut host: H,
+    bridge_id: u64,
+    sig: str,
+    cues: [dolly_bridge.wire.StageFxWireCue],
+    sequence: u32,
+    force: bool = false,
+) -> bool fails { dolly_bridge.publication.wire.WireError } {
+    if bridge_id == 0 { return false }
+    if !force && snap.bridge_id == bridge_id && snap.stage_fx_ext_sig == sig { return false }
+    let bytes = dolly_bridge.wire.pack_stage_fx_ext(cues, sequence)?
+    if host.pub_v029_write_stage_fx_ext(bytes) {
+        snap.bridge_id = bridge_id
+        snap.stage_fx_ext_sig = sig.clone()
         true
     } else {
         false

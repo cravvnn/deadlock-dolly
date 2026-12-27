@@ -52,6 +52,32 @@ pub fn NativeBridge.write_custom_mesh_block<M: SharedMemory>(
     write_named_block(mut bridge, mut memory, block)?
 }
 
+/// write_film_strip_block writes a validated 2156-byte DLYFLM01 block at offset 2375680.
+pub fn NativeBridge.write_film_strip_block<M: SharedMemory>(
+    mut bridge: NativeBridge,
+    mut memory: M,
+    block: [u8],
+) -> u32 fails { NativeError } {
+    check_open(bridge)?
+    if !has_magic(block, "DLYFLM01") || block.len() != 2156 {
+        fail NativeError.Invalid("Invalid DLYFLM01 film strip block")
+    }
+    write_named_block(mut bridge, mut memory, block)?
+}
+
+/// write_stage_fx_ext_block writes a validated 15384-byte DLYFX003 overflow block at offset 2383872.
+pub fn NativeBridge.write_stage_fx_ext_block<M: SharedMemory>(
+    mut bridge: NativeBridge,
+    mut memory: M,
+    block: [u8],
+) -> u32 fails { NativeError } {
+    check_open(bridge)?
+    if !has_magic(block, "DLYFX003") || block.len() != 15384 {
+        fail NativeError.Invalid("Invalid DLYFX003 stage FX overflow block")
+    }
+    write_named_block(mut bridge, mut memory, block)?
+}
+
 /// write_named_block validates a block via block_places and publishes it under the next even seqlock sequence.
 priv fn write_named_block<M: SharedMemory>(
     mut bridge: NativeBridge,

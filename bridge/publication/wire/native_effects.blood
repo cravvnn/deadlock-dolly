@@ -117,3 +117,29 @@ pub fn supported_effects_catalog() -> Vec<EffectCatalogEntry> {
         EffectCatalogEntry { command: "r_dof_override", components: 1, value_type: "boolean", frame_synchronized: true, min_value: 0.0, max_value: 1.0 },
     ]
 }
+
+/// expected_native_effect_count counts distinct native effect bindings expected during playback.
+/// Matches NativeEffectState::apply(): when Citadel DOF is bound and cinema rack focus is enabled
+/// without an authored focus-distance cvar, native binds r_citadel_depthoffield_focus_distance (+1).
+pub fn expected_native_effect_count(cvars: [str], focus_enabled: bool) -> u64 {
+    // Count distinct cvars and track whether DOF enable and focus distance are authored.
+    let seen: Vec<str> = []
+    let has_dof_enable = false
+    let has_focus_distance = false
+    for raw in cvars {
+        let dup = false
+        for prev in seen {
+            if prev == raw { dup = true }
+        }
+        if !dup {
+            seen.push(raw.clone())
+            if raw == "r_citadel_depthoffield_enable" { has_dof_enable = true }
+            if raw == "r_citadel_depthoffield_focus_distance" { has_focus_distance = true }
+        }
+    }
+    let count = seen.len()
+    if has_dof_enable && !has_focus_distance && focus_enabled {
+        count += 1
+    }
+    count
+}

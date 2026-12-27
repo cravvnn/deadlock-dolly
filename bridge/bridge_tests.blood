@@ -37,7 +37,7 @@ test "the messages do not overlap in the shared memory" {
 }
 
 test "every action keeps its number" {
-    assert ACTIONS.len() == 274
+    assert ACTIONS.len() == 275
     assert action_id("capture") == .Some(0)
     assert action_id("roll_right") == .Some(KEY_ACTIONS.to_u32() - 1)
     assert action_id("scene_sandbox_place_prop") == .Some(150)
@@ -61,6 +61,7 @@ test "every action keeps its number" {
     assert action_id("scene_sandbox_rig_ik_space") == .Some(271)
     assert action_id("scene_sandbox_place_mesh") == .Some(272)
     assert action_id("scene_sandbox_set_mesh_look") == .Some(273)
+    assert action_id("film_strip_action") == .Some(274)
     assert action_id("fly_home") == .None
 }
 

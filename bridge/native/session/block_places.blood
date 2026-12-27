@@ -19,7 +19,7 @@ priv const EDITOR_ROW: u64 = 0
 priv const FOLLOW_ROW: u64 = 1
 
 /// BLOCK_PLACES lists every block that Dolly sends to the game. No two of them overlap.
-priv const BLOCK_PLACES: [BlockPlace; 48] = [
+priv const BLOCK_PLACES: [BlockPlace; 50] = [
     BlockPlace { magic: "DLYEDIT1", offset: 576, least: 448, most: 448 },
     BlockPlace { magic: "DLYFOLL1", offset: 2120192, least: 48, most: 48 },
     BlockPlace { magic: "DLYDOF01", offset: 2100864, least: 112, most: 112 },
@@ -68,6 +68,8 @@ priv const BLOCK_PLACES: [BlockPlace; 48] = [
     BlockPlace { magic: "DLYLGT02", offset: 2330624, least: 4128, most: 4128 },
     BlockPlace { magic: "DLYQUE01", offset: 2338816, least: 2248, most: 2248 },
     BlockPlace { magic: "DLYMSH01", offset: 2342912, least: 20512, most: 20512 },
+    BlockPlace { magic: "DLYFLM01", offset: 2375680, least: 2156, most: 2156 },
+    BlockPlace { magic: "DLYFX003", offset: 2383872, least: 15384, most: 15384 },
 ]
 
 /// block_row returns the row in `BLOCK_PLACES` of a complete block, or fails for anything else.

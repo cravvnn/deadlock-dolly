@@ -29,7 +29,7 @@ test "v028 wire constants match native/include headers" {
     assert CUSTOM_MESH_ROW_SIZE == 320
     assert CUSTOM_MESH_BLOCK_BYTES == 20512
     assert CUSTOM_MESH_OFFSET + CUSTOM_MESH_PAGE_BYTES == 2375680
-    assert dolly_bridge.NATIVE_MEMORY_BYTES == 2375680
+    assert dolly_bridge.NATIVE_MEMORY_BYTES == 2400256
     assert dolly_bridge.FAST_POLL_HZ == 50
 
     assert OPTICAL_STILL_MAGIC == "DLYOPT01"

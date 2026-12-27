@@ -26,6 +26,9 @@ pub enum LiftHeroes {
     All,
 }
 
+/// REPLAY_LIFT_FORMAT_VERSION is the Drop 5 Replay Lift v2 format version.
+pub const REPLAY_LIFT_FORMAT_VERSION: u32 = 2
+
 /// LIFT_HEROES lists the choices, at the number that the game sends for them.
 priv const LIFT_HEROES: [LiftHeroes; 3] = [.NearCamera, .Selected, .All]
 
@@ -44,6 +47,10 @@ pub struct ReplayLift {
     pub uses_path: bool,
     /// has_objects is true to take the other objects of the map too.
     pub has_objects: bool,
+    /// include_ragdolls is true to capture death ragdolls (Drop 5 v2, pose[5] != 1).
+    pub include_ragdolls: bool = true,
+    /// include_fx is true to capture stock particle and tracer cues (Drop 5 v2, pose[6] != 1).
+    pub include_fx: bool = true,
 }
 
 /// LiftedShot is what the host has made of the replay.
@@ -55,6 +62,12 @@ pub struct LiftedShot {
     pub objects: u64,
     /// file is the name of the file with the shot, or empty when it is not saved.
     pub file: str = "",
+    /// ragdolls is the count of captured death ragdolls (Drop 5 v2).
+    pub ragdolls: u64 = 0,
+    /// fx_cues is the count of captured stock particle cues (Drop 5 v2).
+    pub fx_cues: u64 = 0,
+    /// tracer_cues is the count of captured gunfire tracer cues (Drop 5 v2).
+    pub tracer_cues: u64 = 0,
 }
 
 /// lift_replay handles the action that turns a part of the replay into a shot on a stage.
@@ -76,6 +89,8 @@ priv fn lift_replay<H: EditorHost>(mut host: H, mut state: DispatchState, event:
     let lift = ReplayLift {
         heroes, start: lift_tick(event, 0), end: lift_tick(event, 1), handle: if heroes == .Selected && handle == 0 { host.attached_player() } else { handle },
         uses_path: pose_at(event, 3) >= 1.0 && pose_at(event, 3) < 2.0, has_objects: !(pose_at(event, 4) >= 1.0 && pose_at(event, 4) < 2.0),
+        include_ragdolls: !(pose_at(event, 5) >= 1.0 && pose_at(event, 5) < 2.0),
+        include_fx: !(pose_at(event, 6) >= 1.0 && pose_at(event, 6) < 2.0),
     }
     let before = state.lift
     state.lift = .Sampling
@@ -106,14 +121,31 @@ priv fn open_lifted_shot<H: EditorHost>(mut host: H, mut state: DispatchState) {
     start_lift_step(mut host, mut state, .OpenLiftedShot, before)
 }
 
+/// format_lift_summary builds the status summary for a lifted shot, using the v2 breakdown when ragdolls or FX are present.
+pub fn format_lift_summary(lift: ReplayLift, shot: LiftedShot) -> str {
+    // Preserve the v1 wording when no v2 ragdoll or FX counts are present.
+    let camera = if lift.uses_path { "camera path" } else { "live F9 camera" }
+    let place = if shot.file.is_empty() { " to Stage." } else { ": ${shot.file}" }
+    let has_v2 = shot.ragdolls > 0 || shot.fx_cues > 0 || shot.tracer_cues > 0
+    if !has_v2 {
+        let objects = if shot.objects > 0 { " + ${shot.objects} map object(s)" } else { "" }
+        return "Lifted ${shot.heroes} hero(es)$objects + $camera$place"
+    }
+
+    // Format the Drop 5 breakdown with optional ragdolls, scene objects, and FX cues.
+    let summary = "${shot.heroes} hero(es)"
+    if shot.ragdolls > 0 { summary = "$summary + ${shot.ragdolls} ragdoll(s)" }
+    if shot.objects > 0 { summary = "$summary + ${shot.objects} NPC/prop(s)" }
+    let fx_total = shot.fx_cues + shot.tracer_cues
+    if fx_total > 0 { summary = "$summary + $fx_total FX/tracer(s)" }
+    "Lifted $summary + $camera$place"
+}
+
 /// finish_lift shows what Dolly has taken from the replay.
 pub fn finish_lift<H: EditorHost>(mut host: H, mut state: DispatchState, lift: ReplayLift, shot: LiftedShot) {
     // The name of the file tells the person where the shot is.
     state.lift = .Ready
-    let objects = if shot.objects > 0 { " + ${shot.objects} map object(s)" } else { "" }
-    let camera = if lift.uses_path { "camera path" } else { "live F9 camera" }
-    let place = if shot.file.is_empty() { " to Stage." } else { ": ${shot.file}" }
-    tell(mut host, "Lifted ${shot.heroes} hero(es)$objects + $camera$place")
+    tell(mut host, format_lift_summary(lift, shot))
 }
 
 /// fail_lift shows why Dolly could not read the replay.

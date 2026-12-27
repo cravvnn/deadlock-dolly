@@ -5,7 +5,7 @@ pub const KEY_ACTIONS: u64 = 26
 
 /// ACTIONS lists what a person can do in the game's editor, at the number that the game sends for it.
 /// The game module knows the numbers, so new actions go at the end and none may move.
-pub const ACTIONS: [str; 274] = [
+pub const ACTIONS: [str; 275] = [
     "capture", "replace", "play_pause", "play_path", "stop", "previous_view", "next_view", "seek_back", "seek_forward", "panel", "game_ui", "flight",
     "move_forward", "move_back", "move_left", "move_right", "move_up", "move_down", "move_fast", "move_slow", "look_left", "look_right", "look_up",
     "look_down", "roll_left", "roll_right", "console", "set_speed", "select_view", "set_playback_speed", "set_playback_rate", "reshade",
@@ -52,6 +52,7 @@ pub const ACTIONS: [str; 274] = [
     "render_queue_cancel_all", "set_optical_still_config",
     "scene_sandbox_rig_face_pins", "scene_sandbox_rig_ik_space",
     "scene_sandbox_place_mesh", "scene_sandbox_set_mesh_look",
+    "film_strip_action",
 ]
 
 /// ANIM_AUDIO_OPS lists the edits that the `scene_anim_audio` action selects by number.

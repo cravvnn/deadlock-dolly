@@ -1,15 +1,15 @@
 namespace dolly_host.bridge.tests
 
 test "win32 named mapping names, sizes, and all 16 wire block specs match native headers" {
-    assert dolly_host.bridge.NATIVE_MAPPING_BYTES == 2375680
+    assert dolly_host.bridge.NATIVE_MAPPING_BYTES == 2400256
     assert dolly_host.bridge.MEDIA_MAPPING_BYTES == 12288
     assert dolly_host.bridge.VISUALIZATION_MAPPING_BYTES == 2097152
     assert dolly_host.bridge.native_mapping_name("0123456789abcdef0123456789abcdef") == "Local\\DeadlockDollyNative_0123456789abcdef0123456789abcdef"
     assert dolly_host.bridge.media_mapping_name("abcd") == "Local\\DeadlockDollyNative_abcd.media"
     assert dolly_host.bridge.replay_ring_mapping_name(4242) == "Local\\DollyReplayRing_4242"
 
-    // Verify exact magic, offset, size, ABI, and mapping bounds for all 14 native blocks.
-    let native_blocks: [dolly_host.bridge.WireBlockSpec; 14] = [
+    // Verify exact magic, offset, size, ABI, and mapping bounds for all 16 native blocks.
+    let native_blocks: [dolly_host.bridge.WireBlockSpec; 16] = [
         dolly_host.bridge.BLOCK_CAM01, dolly_host.bridge.BLOCK_EDIT1,
         dolly_host.bridge.BLOCK_ATT01, dolly_host.bridge.BLOCK_OBS01,
         dolly_host.bridge.BLOCK_SCN01, dolly_host.bridge.BLOCK_LGT01,
@@ -17,11 +17,13 @@ test "win32 named mapping names, sizes, and all 16 wire block specs match native
         dolly_host.bridge.BLOCK_PFX03, dolly_host.bridge.BLOCK_ODOF1,
         dolly_host.bridge.BLOCK_KFD01, dolly_host.bridge.BLOCK_LGT02,
         dolly_host.bridge.BLOCK_QUE01, dolly_host.bridge.BLOCK_MSH01,
+        dolly_host.bridge.BLOCK_FLM01, dolly_host.bridge.BLOCK_FX003,
     ]
-    let expected_magics: [str; 14] = [
+    let expected_magics: [str; 16] = [
         "DLYCAM01", "DLYEDIT1", "DLYATT01", "DLYOBS01", "DLYSCN01",
         "DLYLGT01", "DLYFXF01", "DLYCON01", "DLYPFX03", "DLYODOF1",
-        "DLYKFD01", "DLYLGT02", "DLYQUE01", "DLYMSH01",
+        "DLYKFD01", "DLYLGT02", "DLYQUE01", "DLYMSH01", "DLYFLM01",
+        "DLYFX003",
     ]
     for i in 0..native_blocks.len() {
         let b = native_blocks[i]

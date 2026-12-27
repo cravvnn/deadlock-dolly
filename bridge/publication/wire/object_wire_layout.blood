@@ -63,6 +63,24 @@ pub const SCENE_CUSTOM_MESH_PAGE_BYTES: u64 = 32768
 /// SCENE_CUSTOM_MESH_MAPPING_BYTES is the full v0.9.28 shared memory mapping size.
 pub const SCENE_CUSTOM_MESH_MAPPING_BYTES: u64 = 2375680
 
+/// SCENE_FILM_STRIP_OFFSET is the byte offset of DLYFLM01.
+pub const SCENE_FILM_STRIP_OFFSET: u64 = 2375680
+
+/// SCENE_FILM_STRIP_PAGE_BYTES is the dedicated page size for DLYFLM01.
+pub const SCENE_FILM_STRIP_PAGE_BYTES: u64 = 8192
+
+/// SCENE_FILM_STRIP_MAPPING_BYTES is the mapping size through DLYFLM01.
+pub const SCENE_FILM_STRIP_MAPPING_BYTES: u64 = 2383872
+
+/// SCENE_STAGE_FX_EXT_OFFSET is the byte offset of DLYFX003.
+pub const SCENE_STAGE_FX_EXT_OFFSET: u64 = 2383872
+
+/// SCENE_STAGE_FX_EXT_PAGE_BYTES is the dedicated page size for DLYFX003.
+pub const SCENE_STAGE_FX_EXT_PAGE_BYTES: u64 = 16384
+
+/// SCENE_STAGE_FX_EXT_MAPPING_BYTES is the full v0.9.29 shared memory mapping size.
+pub const SCENE_STAGE_FX_EXT_MAPPING_BYTES: u64 = 2400256
+
 /// OBJECT_CONFIG_SIZE is the packed byte length of DLYOBJ01 (40 + 64 * 40 = 2600).
 pub const OBJECT_CONFIG_SIZE: u64 = 2600
 

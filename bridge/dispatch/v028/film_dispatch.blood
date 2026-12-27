@@ -1,0 +1,91 @@
+namespace dolly_bridge
+
+/// FilmStripCommand represents one decoded Action 274 (film_strip_action) operation (ops 0..7).
+@derive(Copy, Eq)
+pub enum FilmStripCommand {
+    /// AddCurrent appends the active shot to the film sequence (op 0).
+    AddCurrent,
+    /// JumpShot hot-switches to the shot matching shot_hash (op 1).
+    JumpShot {
+        /// shot_hash is the FNV-1a 32-bit hash of the target shot ID.
+        shot_hash: u32,
+    },
+    /// MoveShot reorders the matching shot by signed delta (op 2).
+    MoveShot {
+        /// shot_hash is the FNV-1a 32-bit hash of the target shot ID.
+        shot_hash: u32,
+        /// delta is the signed move offset in shot rows.
+        delta: i64,
+    },
+    /// CycleTransition sets the incoming transition before the matching shot (op 3).
+    CycleTransition {
+        /// shot_hash is the FNV-1a 32-bit hash of the target shot ID.
+        shot_hash: u32,
+        /// transition_code selects cut/dissolve/fade/wipeleft/wiperight (0..4).
+        transition_code: u32,
+        /// duration_s is the requested transition length in seconds.
+        duration_s: f64,
+    },
+    /// RemoveShot removes the matching shot from the film (op 4).
+    RemoveShot {
+        /// shot_hash is the FNV-1a 32-bit hash of the target shot ID.
+        shot_hash: u32,
+    },
+    /// QueueStitch enqueues all enabled film shots plus stitch (op 5).
+    QueueStitch,
+    /// ExportNle writes OTIO and CMX 3600 EDL timelines (op 6).
+    ExportNle {
+        /// format_hint carries optional pose[0] NLE selector.
+        format_hint: u32,
+    },
+    /// ToggleEnabled flips the enabled bit on the matching shot (op 7).
+    ToggleEnabled {
+        /// shot_hash is the FNV-1a 32-bit hash of the target shot ID.
+        shot_hash: u32,
+    },
+}
+
+/// decode_film_strip_action validates and decodes an Action 274 (film_strip_action) event.
+pub fn decode_film_strip_action(event: EditorEvent) -> FilmStripCommand fails { BridgeError } {
+    // Validate operation code and shot hash header fields.
+    let op = need_whole(event.value, 0, 7, "Invalid film strip operation.")?.to_u32()
+    let raw_hash = need_number(event.pose[0], 0.0, 4294967295.0, "Invalid film shot hash.")?
+    let shot_hash = std.f64.round_ties_even(raw_hash).to_u32()
+    if op == dolly_bridge.wire.FILM_OP_ADD_CURRENT { return .AddCurrent }
+    if op == dolly_bridge.wire.FILM_OP_JUMP_SHOT { return .JumpShot { shot_hash } }
+
+    // Decode move and transition edits that read extra pose slots.
+    if op == dolly_bridge.wire.FILM_OP_MOVE_SHOT {
+        let delta = need_whole(event.pose[1], -1000, 1000, "Invalid film move delta.")?
+        return .MoveShot { shot_hash, delta }
+    }
+    if op == dolly_bridge.wire.FILM_OP_CYCLE_TRANSITION {
+        let tr = need_whole(event.pose[1], 0, 4, "Invalid film transition code.")?.to_u32()
+        let dur = need_number(event.pose[2], 0.0, 60.0, "Invalid film transition duration.")?
+        return .CycleTransition { shot_hash, transition_code: tr, duration_s: dur }
+    }
+
+    // Decode remaining film list and export commands.
+    if op == dolly_bridge.wire.FILM_OP_REMOVE_SHOT { return .RemoveShot { shot_hash } }
+    if op == dolly_bridge.wire.FILM_OP_QUEUE_STITCH { return .QueueStitch }
+    if op == dolly_bridge.wire.FILM_OP_EXPORT_NLE { return .ExportNle { format_hint: shot_hash } }
+    .ToggleEnabled { shot_hash }
+}
+
+/// EditorV029Host handles Drop 5 Action 274 without altering EditorHost or EditorV028Host.
+pub trait EditorV029Host {
+    /// ed_v029_film_strip executes a validated Action 274 film strip command.
+    fn ed_v029_film_strip(mut host: Self, cmd: FilmStripCommand) fails { BridgeError }
+}
+
+/// is_v029_action reports whether action is a v0.9.29 (Drop 5) editor action.
+pub fn is_v029_action(action: str) -> bool {
+    action == "film_strip_action"
+}
+
+/// dispatch_v029_action validates and dispatches Action 274 to host.
+pub fn dispatch_v029_action<H: EditorV029Host>(mut host: H, action: str, event: EditorEvent) -> bool fails { BridgeError } {
+    if action != "film_strip_action" { return false }
+    host.ed_v029_film_strip(decode_film_strip_action(event)?)?
+    true
+}

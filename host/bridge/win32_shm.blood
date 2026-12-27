@@ -15,7 +15,7 @@ pub const WIN32_MEDIA_MAPPING_SUFFIX: str = ".media"
 pub const WIN32_REPLAY_RING_PREFIX: str = "Local\\DollyReplayRing_"
 
 /// NATIVE_MAPPING_BYTES matches dolly::kMappingBytes in native/include/dolly_protocol.hpp.
-pub const NATIVE_MAPPING_BYTES: u64 = 2375680
+pub const NATIVE_MAPPING_BYTES: u64 = 2400256
 /// MEDIA_MAPPING_BYTES matches kMediaMappingBytes in native/include/dolly_media.hpp.
 pub const MEDIA_MAPPING_BYTES: u64 = 12288
 /// VISUALIZATION_MAPPING_BYTES matches kVisualizationMappingBytes in native/include/dolly_visualization.hpp.
@@ -64,6 +64,10 @@ pub const BLOCK_LGT02: WireBlockSpec = WireBlockSpec { magic: "DLYLGT02", offset
 pub const BLOCK_QUE01: WireBlockSpec = WireBlockSpec { magic: "DLYQUE01", offset: 2338816, size: 2248, abi: 1 }
 /// BLOCK_MSH01 describes the DLYMSH01 custom mesh registry block at offset 2342912.
 pub const BLOCK_MSH01: WireBlockSpec = WireBlockSpec { magic: "DLYMSH01", offset: 2342912, size: 20512, abi: 1 }
+/// BLOCK_FLM01 describes the DLYFLM01 multi-shot film strip block at offset 2375680.
+pub const BLOCK_FLM01: WireBlockSpec = WireBlockSpec { magic: "DLYFLM01", offset: 2375680, size: 2156, abi: 1 }
+/// BLOCK_FX003 describes the DLYFX003 stage FX cue overflow block at offset 2383872.
+pub const BLOCK_FX003: WireBlockSpec = WireBlockSpec { magic: "DLYFX003", offset: 2383872, size: 15384, abi: 1 }
 /// BLOCK_AOV01 describes the DLYAOV01 MediaAovCommand inside the .media mapping at offset 6192.
 pub const BLOCK_AOV01: WireBlockSpec = WireBlockSpec { magic: "DLYAOV01", offset: 6192, size: 1024, abi: 1, is_media: true }
 /// BLOCK_OPT01 describes the DLYOPT01 optical still block inside the .media mapping at offset 7216.

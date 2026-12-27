@@ -1,0 +1,344 @@
+namespace dolly_bridge.wire
+
+/// FILM_WIRE_MAGIC identifies the DLYFLM01 multi-shot film strip wire block.
+pub const FILM_WIRE_MAGIC: str = "DLYFLM01"
+
+/// FILM_WIRE_ABI is the supported DLYFLM01 ABI version.
+pub const FILM_WIRE_ABI: u32 = 1
+
+/// FILM_WIRE_OFFSET is the DLYFLM01 byte offset in the editor shared memory mapping.
+pub const FILM_WIRE_OFFSET: u64 = 2375680
+
+/// FILM_WIRE_PAGE_BYTES is the dedicated page size for DLYFLM01.
+pub const FILM_WIRE_PAGE_BYTES: u64 = 8192
+
+/// FILM_MAX_VISIBLE_SHOTS is the maximum shot row count packed into DLYFLM01.
+pub const FILM_MAX_VISIBLE_SHOTS: u64 = 16
+
+/// FILM_HEADER_SIZE is the packed byte size of the DLYFLM01 header (<8s9I64s64s).
+pub const FILM_HEADER_SIZE: u64 = 172
+
+/// FILM_ROW_SIZE is the packed byte size of one DLYFLM01 row (<I4B2H64s48s).
+pub const FILM_ROW_SIZE: u64 = 124
+
+/// FILM_WIRE_SIZE is the total packed byte size of DLYFLM01 (172 + 16 * 124 = 2156).
+pub const FILM_WIRE_SIZE: u64 = 2156
+
+/// FILM_FLAG_HAS_FILM indicates a film sequence is loaded.
+pub const FILM_FLAG_HAS_FILM: u32 = 1
+
+/// FILM_FLAG_SWITCHING indicates a 4-way hot switch is in flight.
+pub const FILM_FLAG_SWITCHING: u32 = 2
+
+/// FILM_FLAG_CAN_EXPORT indicates the film can be stitched and exported.
+pub const FILM_FLAG_CAN_EXPORT: u32 = 4
+
+/// FILM_FLAG_DIRTY indicates unsaved edits exist in the film sequence.
+pub const FILM_FLAG_DIRTY: u32 = 8
+
+/// FILM_FLAG_HAS_MISSING indicates preflight found missing film assets.
+pub const FILM_FLAG_HAS_MISSING: u32 = 16
+
+/// FILM_FLAG_MASK masks all defined DLYFLM01 header flags.
+pub const FILM_FLAG_MASK: u32 = 0x1F
+
+/// FILM_ROW_ACTIVE marks the currently active shot row.
+pub const FILM_ROW_ACTIVE: u8 = 1
+
+/// FILM_ROW_ENABLED marks an enabled shot row included in exports.
+pub const FILM_ROW_ENABLED: u8 = 2
+
+/// FILM_ROW_MISSING marks a shot row whose source assets are missing.
+pub const FILM_ROW_MISSING: u8 = 4
+
+/// FILM_ROW_FLAG_MASK masks all defined DLYFLM01 row flags.
+pub const FILM_ROW_FLAG_MASK: u8 = 0x07
+
+/// FILM_OP_ADD_CURRENT appends the active shot to the film sequence (Action 274 op 0).
+pub const FILM_OP_ADD_CURRENT: u32 = 0
+
+/// FILM_OP_JUMP_SHOT hot-switches to the selected shot (Action 274 op 1).
+pub const FILM_OP_JUMP_SHOT: u32 = 1
+
+/// FILM_OP_MOVE_SHOT reorders a shot by a signed delta (Action 274 op 2).
+pub const FILM_OP_MOVE_SHOT: u32 = 2
+
+/// FILM_OP_CYCLE_TRANSITION sets the transition before a shot (Action 274 op 3).
+pub const FILM_OP_CYCLE_TRANSITION: u32 = 3
+
+/// FILM_OP_REMOVE_SHOT removes a shot from the film sequence (Action 274 op 4).
+pub const FILM_OP_REMOVE_SHOT: u32 = 4
+
+/// FILM_OP_QUEUE_STITCH enqueues film shots plus stitch in RenderQueueEngine (Action 274 op 5).
+pub const FILM_OP_QUEUE_STITCH: u32 = 5
+
+/// FILM_OP_EXPORT_NLE writes OTIO and CMX 3600 EDL timelines (Action 274 op 6).
+pub const FILM_OP_EXPORT_NLE: u32 = 6
+
+/// FILM_OP_TOGGLE_ENABLED flips whether a shot participates in export (Action 274 op 7).
+pub const FILM_OP_TOGGLE_ENABLED: u32 = 7
+
+/// FILM_MODES lists shot session mode identifiers in wire order.
+pub const FILM_MODES: [str; 2] = ["replay", "stage"]
+
+/// FILM_TRANSITIONS lists incoming transition identifiers in wire order.
+pub const FILM_TRANSITIONS: [str; 5] = ["cut", "dissolve", "fade", "wipeleft", "wiperight"]
+
+/// film_shot_hash32 computes the deterministic non-zero FNV-1a 32-bit hash for a shot ID.
+pub fn film_shot_hash32(shot_id: str) -> u32 {
+    let h: u32 = 0x811C_9DC5
+    for b in std.bytes.of_str(shot_id) {
+        h = (h ^ b.to_u32()).wrapping_mul(0x0100_0193)
+    }
+    if h == 0 { 1u32 } else { h }
+}
+
+/// film_code_of returns the index of needle in table, or 0 when absent.
+priv fn film_code_of(table: [str], needle: str) -> u8 {
+    for i in 0..table.len() {
+        if table[i] == needle { return i.to_u8() }
+    }
+    0u8
+}
+
+/// clamp_u16_ds converts a duration in seconds to clamped deciseconds in [0, 65535].
+priv fn clamp_u16_ds(duration_s: f64) -> u16 {
+    if !std.f64.is_finite(duration_s) || duration_s < 0.0 { return 0u16 }
+    let ds = std.f64.round_ties_even(duration_s * 10.0)
+    if ds <= 0.0 { 0u16 } else if ds >= 65535.0 { 65535u16 } else { ds.to_u16() }
+}
+
+/// clamp_u16_ms clamps a transition duration in milliseconds to [0, 65535].
+priv fn clamp_u16_ms(ms: i64) -> u16 {
+    if ms <= 0 { 0u16 } else if ms >= 65535 { 65535u16 } else { ms.to_u16() }
+}
+
+/// sanitize_film_text replaces ASCII control bytes (< 0x20 or 0x7F) with spaces.
+priv fn sanitize_film_text(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in std.bytes.of_str(text) {
+        if b < 32u8 || b == 127u8 { out.push(32u8) } else { out.push(b) }
+    }
+    out
+}
+
+/// put_utf8_cstr writes sanitized, NUL-terminated UTF-8 text without splitting a code point.
+priv fn put_utf8_cstr(mut buf: Vec<u8>, offset: u64, capacity: u64, text: str) {
+    // Sanitize control bytes and cap to capacity minus the trailing NUL byte.
+    if capacity == 0 { return }
+    let raw = sanitize_film_text(text)
+    let limit = capacity - 1
+    let end = if raw.len() < limit { raw.len() } else { limit }
+
+    // Walk back off any trailing continuation bytes if the cut split a multi-byte character.
+    while end > 0 && end < raw.len() && (raw[end] & 0xC0u8) == 0x80u8 {
+        end -= 1
+    }
+
+    // Verify the kept prefix is valid UTF-8; fall back to trimming one byte if needed.
+    if end > 0 {
+        let probe = (raw[0..end]).to_vec()
+        if (try std.text.from_utf8(probe)).is_err() {
+            let safe = end
+            while safe > 0 {
+                safe -= 1
+                let check = (raw[0..safe]).to_vec()
+                if (try std.text.from_utf8(check)).is_ok() {
+                    end = safe
+                    break
+                }
+            }
+        }
+    }
+    for i in 0..end { buf[offset + i] = raw[i] }
+}
+
+/// FilmWireRow represents one visible shot row inside DLYFLM01.
+@derive(Eq)
+pub struct FilmWireRow {
+    /// shot_id identifies the shot before hashing.
+    pub shot_id: str = "",
+    /// shot_hash stores a precomputed hash, or 0 to hash shot_id.
+    pub shot_hash: u32 = 0,
+    /// mode is "replay" or "stage".
+    pub mode: str = "replay",
+    /// transition is "cut", "dissolve", "fade", "wipeleft", or "wiperight".
+    pub transition: str = "cut",
+    /// active marks the currently loaded shot.
+    pub active: bool = false,
+    /// enabled marks whether the shot participates in export.
+    pub enabled: bool = true,
+    /// missing marks whether preflight found missing assets.
+    pub missing: bool = false,
+    /// duration_s is the effective shot duration in seconds (packed as deciseconds).
+    pub duration_s: f64 = 0.0,
+    /// transition_ms is the incoming transition length in milliseconds (0..65535).
+    pub transition_ms: i64 = 0,
+    /// label is the human-readable row label (up to 63 UTF-8 bytes).
+    pub label: str = "",
+    /// detail is the short map or demo caption (up to 47 UTF-8 bytes).
+    pub detail: str = "",
+}
+
+/// FilmWireSnapshot holds the decoded or outgoing contents of DLYFLM01.
+@derive(Eq)
+pub struct FilmWireSnapshot {
+    /// sequence is the even seqlock sequence when decoded (0 when unsent).
+    pub sequence: u32 = 0,
+    /// flags is the FILM_FLAG_* bitmask.
+    pub flags: u32 = 0,
+    /// shot_count is the total shot count in the film sequence.
+    pub shot_count: u32 = 0,
+    /// active_index is the active shot index, or 0xFFFF_FFFF when none is active.
+    pub active_index: u32 = 0xFFFF_FFFF,
+    /// window_start is the first film shot index shown in rows.
+    pub window_start: u32 = 0,
+    /// total_duration_ms is the total film duration in milliseconds.
+    pub total_duration_ms: u32 = 0,
+    /// film_name is the film display name (up to 63 UTF-8 bytes).
+    pub film_name: str = "",
+    /// status_line is the short status summary (up to 63 UTF-8 bytes).
+    pub status_line: str = "",
+    /// rows holds up to 16 visible shot rows.
+    pub rows: Vec<FilmWireRow> = [],
+}
+
+/// has_film reports whether FILM_FLAG_HAS_FILM is set.
+pub fn FilmWireSnapshot.has_film(snap: FilmWireSnapshot) -> bool { (snap.flags & FILM_FLAG_HAS_FILM) != 0 }
+
+/// is_switching reports whether FILM_FLAG_SWITCHING is set.
+pub fn FilmWireSnapshot.is_switching(snap: FilmWireSnapshot) -> bool { (snap.flags & FILM_FLAG_SWITCHING) != 0 }
+
+/// can_export reports whether FILM_FLAG_CAN_EXPORT is set.
+pub fn FilmWireSnapshot.can_export(snap: FilmWireSnapshot) -> bool { (snap.flags & FILM_FLAG_CAN_EXPORT) != 0 }
+
+/// is_dirty reports whether FILM_FLAG_DIRTY is set.
+pub fn FilmWireSnapshot.is_dirty(snap: FilmWireSnapshot) -> bool { (snap.flags & FILM_FLAG_DIRTY) != 0 }
+
+/// has_missing reports whether FILM_FLAG_HAS_MISSING is set.
+pub fn FilmWireSnapshot.has_missing(snap: FilmWireSnapshot) -> bool { (snap.flags & FILM_FLAG_HAS_MISSING) != 0 }
+
+/// pack_film_snapshot encodes snapshot into the 2156-byte DLYFLM01 block.
+pub fn pack_film_snapshot(snapshot: FilmWireSnapshot, sequence: u32) -> Vec<u8> fails { dolly_bridge.publication.wire.WireError } {
+    // Reject zero sequence so unpublished pages remain all zero.
+    if sequence == 0 {
+        fail dolly_bridge.publication.wire.wire_error("Film wire sequence must be a positive uint32")
+    }
+    let flags = snapshot.flags & FILM_FLAG_MASK
+    let vis_count = std.num.min(snapshot.rows.len(), FILM_MAX_VISIBLE_SHOTS)
+
+    // Write the DLYFLM01 header scalars.
+    let buf = dolly_bridge.publication.wire.zeros(FILM_WIRE_SIZE)
+    dolly_bridge.publication.wire.put_magic(mut buf, 0, FILM_WIRE_MAGIC)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 8, sequence)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 12, FILM_WIRE_ABI)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 16, flags)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 20, snapshot.shot_count)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 24, snapshot.active_index)
+
+    // Write window metadata, duration, and fixed-width UTF-8 header strings.
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 28, snapshot.window_start)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 32, vis_count.to_u32())
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 36, snapshot.total_duration_ms)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 40, 0u32)
+    put_utf8_cstr(mut buf, 44, 64, snapshot.film_name)
+    put_utf8_cstr(mut buf, 108, 64, snapshot.status_line)
+
+    // Write each visible 124-byte row.
+    let offset = FILM_HEADER_SIZE
+    for i in 0..vis_count {
+        let row = snapshot.rows[i].clone()
+        let shash = if row.shot_hash != 0 {
+            row.shot_hash
+        } else if !row.shot_id.is_empty() {
+            film_shot_hash32(row.shot_id)
+        } else {
+            0u32
+        }
+        let rmode = film_code_of(FILM_MODES, row.mode)
+        let rtrans = film_code_of(FILM_TRANSITIONS, row.transition)
+        let rflags: u8 = 0u8
+        if row.active { rflags |= FILM_ROW_ACTIVE }
+        if row.enabled { rflags |= FILM_ROW_ENABLED }
+        if row.missing { rflags |= FILM_ROW_MISSING }
+        let dur_ds = clamp_u16_ds(row.duration_s)
+        let tms = clamp_u16_ms(row.transition_ms)
+        let label_text = if !row.label.is_empty() { row.label } else { row.shot_id }
+        dolly_bridge.publication.wire.put_u32_le(mut buf, offset, shash)
+        buf[offset + 4] = rmode
+        buf[offset + 5] = rtrans
+        buf[offset + 6] = rflags
+        buf[offset + 7] = 0u8
+        dolly_bridge.publication.wire.put_u16_le(mut buf, offset + 8, dur_ds)
+        dolly_bridge.publication.wire.put_u16_le(mut buf, offset + 10, tms)
+        put_utf8_cstr(mut buf, offset + 12, 64, label_text)
+        put_utf8_cstr(mut buf, offset + 76, 48, row.detail)
+        offset += FILM_ROW_SIZE
+    }
+    buf
+}
+
+/// unpack_film_snapshot decodes and validates a 2156-byte DLYFLM01 block.
+pub fn unpack_film_snapshot(data: [u8]) -> Option<FilmWireSnapshot> fails { dolly_bridge.publication.wire.WireError } {
+    // Return none for short or all-zero uninitialized film strip pages.
+    if data.len() < FILM_WIRE_SIZE { return .None }
+    let any_nonzero = false
+    for i in 0..FILM_WIRE_SIZE {
+        if data[i] != 0 { any_nonzero = true }
+    }
+    if !any_nonzero { return .None }
+
+    // Validate header magic, even positive sequence, ABI, flags, and visible count.
+    let magic = dolly_bridge.publication.wire.read_magic(data, 0, 8)
+    let seq = dolly_bridge.publication.wire.get_u32_le(data, 8)
+    let abi = dolly_bridge.publication.wire.get_u32_le(data, 12)
+    let flags = dolly_bridge.publication.wire.get_u32_le(data, 16)
+    let vis_count = dolly_bridge.publication.wire.get_u32_le(data, 32).to_u64()
+    if magic != FILM_WIRE_MAGIC || seq == 0 || (seq & 1) != 0 || abi != FILM_WIRE_ABI
+        || (flags & (0xFFFF_FFFF ^ FILM_FLAG_MASK)) != 0 || vis_count > FILM_MAX_VISIBLE_SHOTS {
+        fail dolly_bridge.publication.wire.wire_error("Invalid DLYFLM01 film wire block")
+    }
+
+    // Decode and validate each visible 124-byte row.
+    let rows: Vec<FilmWireRow> = []
+    let offset = FILM_HEADER_SIZE
+    for _ in 0..vis_count {
+        let shash = dolly_bridge.publication.wire.get_u32_le(data, offset)
+        let rmode = data[offset + 4].to_u64()
+        let rtrans = data[offset + 5].to_u64()
+        let rflags = data[offset + 6]
+        if rmode >= FILM_MODES.len() || rtrans >= FILM_TRANSITIONS.len()
+            || (rflags & (0xFFu8 ^ FILM_ROW_FLAG_MASK)) != 0 {
+            fail dolly_bridge.publication.wire.wire_error("Invalid DLYFLM01 film wire row")
+        }
+        let dur_ds = dolly_bridge.publication.wire.get_u16_le(data, offset + 8)
+        let tms = dolly_bridge.publication.wire.get_u16_le(data, offset + 10)
+        let label = dolly_bridge.publication.wire.get_fixed_str(data, offset + 12, 64, "film row label")?
+        let detail = dolly_bridge.publication.wire.get_fixed_str(data, offset + 76, 48, "film row detail")?
+        rows.push(FilmWireRow {
+            shot_hash: shash,
+            mode: FILM_MODES[rmode],
+            transition: FILM_TRANSITIONS[rtrans],
+            active: (rflags & FILM_ROW_ACTIVE) != 0,
+            enabled: (rflags & FILM_ROW_ENABLED) != 0,
+            missing: (rflags & FILM_ROW_MISSING) != 0,
+            duration_s: dur_ds.to_f64() / 10.0,
+            transition_ms: tms.to_i64(),
+            label,
+            detail,
+        })
+        offset += FILM_ROW_SIZE
+    }
+
+    .Some(FilmWireSnapshot {
+        sequence: seq,
+        flags,
+        shot_count: dolly_bridge.publication.wire.get_u32_le(data, 20),
+        active_index: dolly_bridge.publication.wire.get_u32_le(data, 24),
+        window_start: dolly_bridge.publication.wire.get_u32_le(data, 28),
+        total_duration_ms: dolly_bridge.publication.wire.get_u32_le(data, 36),
+        film_name: dolly_bridge.publication.wire.get_fixed_str(data, 44, 64, "film name")?,
+        status_line: dolly_bridge.publication.wire.get_fixed_str(data, 108, 64, "film status line")?,
+        rows,
+    })
+}
