@@ -1451,6 +1451,12 @@ class StageCrashReportingTests(unittest.TestCase):
         self.assertLess(settle_idx, team_idx)
         self.assertAlmostEqual(events[settle_idx][1], stage_mode.STAGE_NPC_CLEAR_SETTLE_SECONDS)
 
+    def test_stage_play_does_not_call_removed_native_dof_helper(self):
+        import inspect
+        src = inspect.getsource(stage_mode.StageModeMixin._stage_play)
+        self.assertNotIn("_require_native_dof_support", src)
+        self.assertFalse(hasattr(Controller, "_require_native_dof_support"))
+
 
 if __name__ == "__main__":
     unittest.main()

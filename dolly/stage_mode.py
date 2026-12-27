@@ -717,7 +717,6 @@ class StageModeMixin:
             self._require_probe()
             self._require_stage()
             self._stage_enter_camera_view()
-            self._require_native_dof_support(project)
             project = Project.from_dict(project.to_dict())
             speed, rate = float(speed), float(rate)
             if not math.isfinite(speed) or not .05 <= speed <= 4:
