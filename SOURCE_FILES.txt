@@ -1,9 +1,3 @@
-# Bounded worker cleanup, still PNG and preset publication.
-# Explicit clean source export; no replays, personal settings or game DLLs.
-# Maintained source models and development-only checker.
-# Owned replay, helper and scratch publication models.
-# Stage Mode multi-user collaboration, native presence UI, TLA+ model, and Cloudflare DO relay.
-# Weather shaders: HLSL sources, build-time DXBC generator and the shader bytecode cache.
 .clang-format
 .gitattributes
 .github/CODEOWNERS
@@ -339,8 +333,8 @@ docs/RELEASE_NOTES_0.9.26-beta.md
 docs/RELEASE_NOTES_0.9.27-beta.md
 docs/RELEASE_NOTES_0.9.28-beta.md
 docs/RELEASE_NOTES_0.9.29-beta.md
-docs/RELEASE_NOTES_0.9.30-beta.md
 docs/RELEASE_NOTES_0.9.3-beta.md
+docs/RELEASE_NOTES_0.9.30-beta.md
 docs/RELEASE_NOTES_0.9.4-beta.md
 docs/RELEASE_NOTES_0.9.5-beta.md
 docs/RELEASE_NOTES_0.9.6-beta.md
