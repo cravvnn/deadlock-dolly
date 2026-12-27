@@ -104,7 +104,7 @@ docs/GETTING_STARTED.md
 docs/IN_GAME_EDITOR.md
 docs/LAYER_EXPORT.md
 docs/README.md
-docs/RELEASE_NOTES_0.9.32-beta.md
+docs/RELEASE_NOTES_0.9.33-beta.md
 docs/REPLAY_MODE.md
 docs/SCREENSHOTS.md
 docs/STAGE_AND_RIGGING.md
@@ -371,6 +371,7 @@ docs/releases/RELEASE_NOTES_0.9.29-beta.md
 docs/releases/RELEASE_NOTES_0.9.3-beta.md
 docs/releases/RELEASE_NOTES_0.9.30-beta.md
 docs/releases/RELEASE_NOTES_0.9.31-beta.md
+docs/releases/RELEASE_NOTES_0.9.32-beta.md
 docs/releases/RELEASE_NOTES_0.9.4-beta.md
 docs/releases/RELEASE_NOTES_0.9.5-beta.md
 docs/releases/RELEASE_NOTES_0.9.6-beta.md

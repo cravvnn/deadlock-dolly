@@ -35,7 +35,7 @@ Capture cameras, pose heroes, light sets, shape curves, and export video, depth,
 isolated layers, or Blender/After Effects scenes — right inside the game or from
 the desktop app.
 
-**Current source: 0.9.32-beta · Windows x64 · DirectX 11**
+**Current source: 0.9.33-beta · Windows x64 · DirectX 11**
 
 > **Local replays and offline stages only — use at your own risk.** Dolly loads
 > a local helper DLL into the editing session it launches. Keep `-insecure` in
