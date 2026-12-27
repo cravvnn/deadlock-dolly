@@ -5305,7 +5305,7 @@ void run() {
                     editor_snapshot().replay_lift_state == kEditorLiftReady,
                 "Hero take recording or lift state playback flag was not published");
         config.sequence += 2;
-        config.playback_flags = 128;
+        config.playback_flags = 512;
         std::memcpy(f.mapping.data() + kEditorConfigOffset, &config, sizeof(config));
         editor_worker_tick(f.mapping.data(), true);
         require(editor_snapshot().pause_after_capture && editor_snapshot().busy &&
