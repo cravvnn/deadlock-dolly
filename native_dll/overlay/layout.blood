@@ -1,0 +1,524 @@
+namespace dolly_native.overlay
+
+/// COLOR_ACCENT is the Kara "Dolly Blue" primary accent color (#609EF0).
+pub const COLOR_ACCENT: u32 = 0x609EF0u32
+
+/// COLOR_SURFACE is the Kara deepest viewport backdrop color (#0F1115).
+pub const COLOR_SURFACE: u32 = 0x0F1115u32
+
+/// COLOR_PANEL is the Kara elevated panel and drawer fill color (#161A22).
+pub const COLOR_PANEL: u32 = 0x161A22u32
+
+/// COLOR_BORDER is the Kara hairline divider and frame border color (#2A3140).
+pub const COLOR_BORDER: u32 = 0x2A3140u32
+
+/// COLOR_TEXT is the Kara primary readable foreground color (#E6ECF5).
+pub const COLOR_TEXT: u32 = 0xE6ECF5u32
+
+/// COLOR_MUTED is the Kara secondary label and inactive icon color (#8D99AE).
+pub const COLOR_MUTED: u32 = 0x8D99AEu32
+
+/// COLOR_CURVE_X is the X axis and position-X curve tint (#F0525A).
+pub const COLOR_CURVE_X: u32 = 0xF0525Au32
+
+/// COLOR_CURVE_Y is the Y axis and position-Y curve tint (#7DC242).
+pub const COLOR_CURVE_Y: u32 = 0x7DC242u32
+
+/// COLOR_CURVE_Z is the Z axis and position-Z curve tint (#4C8DF6).
+pub const COLOR_CURVE_Z: u32 = 0x4C8DF6u32
+
+/// COLOR_WARN is the warning indicator tint (#D9BD76).
+pub const COLOR_WARN: u32 = 0xD9BD76u32
+
+/// COLOR_DANGER is the destructive or error indicator tint (#CF8C80).
+pub const COLOR_DANGER: u32 = 0xCF8C80u32
+
+/// REF_VIEWPORT_W is the design reference viewport width in pixels.
+pub const REF_VIEWPORT_W: f64 = 1920.0
+
+/// REF_VIEWPORT_H is the design reference viewport height in pixels.
+pub const REF_VIEWPORT_H: f64 = 1080.0
+
+/// RAIL_TAB_COUNT is the total number of tabs in OverlayRailTab.
+pub const RAIL_TAB_COUNT: u64 = 9
+
+/// RAIL_WIDTH_BASE is the unscaled left rail width in pixels.
+pub const RAIL_WIDTH_BASE: f64 = 56.0
+
+/// DRAWER_WIDTH_DEFAULT is the default unscaled drawer width in pixels.
+pub const DRAWER_WIDTH_DEFAULT: f64 = 320.0
+
+/// DRAWER_WIDTH_MIN is the minimum allowed unscaled drawer width in pixels.
+pub const DRAWER_WIDTH_MIN: f64 = 240.0
+
+/// DRAWER_WIDTH_MAX is the maximum allowed unscaled drawer width in pixels.
+pub const DRAWER_WIDTH_MAX: f64 = 520.0
+
+/// TIMELINE_HEIGHT_BASE is the expanded unscaled timeline strip height in pixels.
+pub const TIMELINE_HEIGHT_BASE: f64 = 160.0
+
+/// TIMELINE_COLLAPSED_HEIGHT_BASE is the collapsed unscaled timeline strip height in pixels.
+pub const TIMELINE_COLLAPSED_HEIGHT_BASE: f64 = 36.0
+
+/// PIP_WIDTH_BASE is the unscaled camera picture-in-picture width in pixels.
+pub const PIP_WIDTH_BASE: f64 = 320.0
+
+/// PIP_HEIGHT_BASE is the unscaled camera picture-in-picture height in pixels.
+pub const PIP_HEIGHT_BASE: f64 = 180.0
+
+/// PANEL_GAP_BASE is the unscaled spacing gap between adjacent overlay panels.
+pub const PANEL_GAP_BASE: f64 = 10.0
+
+/// PANEL_MARGIN_BASE is the unscaled outer margin from the viewport edges.
+pub const PANEL_MARGIN_BASE: f64 = 12.0
+
+/// CORNER_RADIUS_BASE is the unscaled rounding radius for panels and controls.
+pub const CORNER_RADIUS_BASE: f64 = 8.0
+
+/// BORDER_WIDTH_BASE is the unscaled hairline border stroke width in pixels.
+pub const BORDER_WIDTH_BASE: f64 = 1.0
+
+/// MIN_SAFE_VIEWPORT_W is the minimum width reserved for the unobstructed viewport when possible.
+pub const MIN_SAFE_VIEWPORT_W: f64 = 240.0
+
+/// MIN_SCALE is the lower clamp for viewport layout scaling.
+pub const MIN_SCALE: f64 = 0.65
+
+/// MAX_SCALE is the upper clamp for viewport layout scaling.
+pub const MAX_SCALE: f64 = 2.0
+
+/// OverlayRailTab enumerates the top-level navigation tabs on the Kara rail.
+@derive(Copy, Eq)
+pub enum OverlayRailTab {
+    /// Camera selects camera flight, FOV, and framing controls.
+    Camera,
+    /// Timeline selects keyframe tracks and playback transport controls.
+    Timeline,
+    /// Curves selects Bezier tangent and easing curve editing.
+    Curves,
+    /// Scene selects sandbox prop placement and world lighting.
+    Scene,
+    /// Rig selects bone picking, IK goals, and facial expression pins.
+    Rig,
+    /// Effects selects stock particle cues, weather, and post-FX controls.
+    Effects,
+    /// Capture selects replay/stage recording and export options.
+    Capture,
+    /// Studio selects project shots, film strip, and workspace settings.
+    Studio,
+    /// Collab selects shared session cameras, tags, and lock status.
+    Collab,
+}
+
+/// InputArbitration specifies which input channels the overlay captures from the game.
+@derive(Copy, Eq)
+pub enum InputArbitration {
+    /// PassThroughToGame leaves both mouse and keyboard routed to the game engine.
+    PassThroughToGame,
+    /// CaptureMouse routes pointer events to the overlay while leaving keyboard with the game.
+    CaptureMouse,
+    /// CaptureKeyboard routes text and key events to the overlay while leaving pointer with the game.
+    CaptureKeyboard,
+    /// CaptureAll routes both mouse and keyboard events to the overlay.
+    CaptureAll,
+}
+
+/// Rect stores an axis-aligned 2D rectangle in screen pixel coordinates.
+@derive(Copy, Eq)
+pub struct Rect {
+    /// x is the left edge coordinate in pixels.
+    pub x: f64 = 0.0,
+    /// y is the top edge coordinate in pixels.
+    pub y: f64 = 0.0,
+    /// w is the rectangle width in pixels.
+    pub w: f64 = 0.0,
+    /// h is the rectangle height in pixels.
+    pub h: f64 = 0.0,
+}
+
+/// DrawerState captures the presentation state of the active side drawer.
+@derive(Copy, Eq)
+pub struct DrawerState {
+    /// active_tab identifies which rail tab owns the drawer content.
+    pub active_tab: OverlayRailTab = .Camera,
+    /// width stores the requested unscaled drawer width in pixels.
+    pub width: f64 = DRAWER_WIDTH_DEFAULT,
+    /// open reports whether the drawer is expanded beside the rail.
+    pub open: bool = false,
+    /// collapsed reports whether chrome panels are folded to minimal strips.
+    pub collapsed: bool = false,
+    /// scroll_y stores the vertical scroll offset inside the drawer body.
+    pub scroll_y: f64 = 0.0,
+}
+
+/// OverlayUiState holds the complete UI state needed for layout and input arbitration.
+@derive(Copy, Eq)
+pub struct OverlayUiState {
+    /// visible reports whether the overlay chrome is shown on screen.
+    pub visible: bool = true,
+    /// active_tab is the currently selected OverlayRailTab.
+    pub active_tab: OverlayRailTab = .Camera,
+    /// drawer_width is the requested unscaled drawer width in pixels.
+    pub drawer_width: f64 = DRAWER_WIDTH_DEFAULT,
+    /// drawer_open reports whether the active tab's side drawer is open.
+    pub drawer_open: bool = false,
+    /// collapsed reports whether drawer and timeline chrome are collapsed.
+    pub collapsed: bool = false,
+    /// scroll_y is the vertical scroll offset of the active drawer body.
+    pub scroll_y: f64 = 0.0,
+    /// focused_widget_id is the non-zero id of the widget holding keyboard focus, or 0.
+    pub focused_widget_id: u32 = 0,
+    /// hovered_rect is the screen rect of the currently hovered overlay widget, if any.
+    pub hovered_rect: Rect = Rect {},
+    /// pip_open reports whether the camera picture-in-picture preview window is visible.
+    pub pip_open: bool = false,
+    /// timeline_visible reports whether the bottom timeline strip is shown.
+    pub timeline_visible: bool = true,
+}
+
+/// OverlayLayout holds the resolved screen-space panel rectangles for one frame.
+@derive(Eq)
+pub struct OverlayLayout {
+    /// viewport_w is the sanitized viewport width in pixels.
+    pub viewport_w: f64 = 0.0,
+    /// viewport_h is the sanitized viewport height in pixels.
+    pub viewport_h: f64 = 0.0,
+    /// scale is the clamped layout scale relative to the 1920x1080 design size.
+    pub scale: f64 = 1.0,
+    /// rail is the screen rectangle occupied by the left navigation rail.
+    pub rail: Rect = Rect {},
+    /// drawer is the screen rectangle occupied by the open side drawer.
+    pub drawer: Rect = Rect {},
+    /// timeline is the screen rectangle occupied by the bottom timeline strip.
+    pub timeline: Rect = Rect {},
+    /// pip is the screen rectangle occupied by the camera picture-in-picture window.
+    pub pip: Rect = Rect {},
+    /// safe_viewport is the unobstructed region remaining for 3D scene interaction.
+    pub safe_viewport: Rect = Rect {},
+    /// tab_rects holds the nine clickable rail tab rectangles in OverlayRailTab order.
+    pub tab_rects: Vec<Rect> = [],
+}
+
+/// color_with_alpha packs a 24-bit RGB color and 8-bit alpha into 0xRRGGBBAA.
+pub fn color_with_alpha(rgb: u32, alpha: u8) -> u32 {
+    ((rgb & 0x00FF_FFFFu32) << 8u32) | alpha.to_u32()
+}
+
+/// rail_tab_index maps an OverlayRailTab variant to its zero-based slot index.
+pub fn rail_tab_index(tab: OverlayRailTab) -> u64 {
+    match tab {
+        .Camera => 0,
+        .Timeline => 1,
+        .Curves => 2,
+        .Scene => 3,
+        .Rig => 4,
+        .Effects => 5,
+        .Capture => 6,
+        .Studio => 7,
+        .Collab => 8,
+    }
+}
+
+/// rail_tab_from_index converts a slot index in 0..8 to its OverlayRailTab variant.
+pub fn rail_tab_from_index(index: u64) -> Option<OverlayRailTab> {
+    match index {
+        0 => .Some(.Camera),
+        1 => .Some(.Timeline),
+        2 => .Some(.Curves),
+        3 => .Some(.Scene),
+        4 => .Some(.Rig),
+        5 => .Some(.Effects),
+        6 => .Some(.Capture),
+        7 => .Some(.Studio),
+        8 => .Some(.Collab),
+        _ => .None,
+    }
+}
+
+/// rail_tab_label returns the short human-readable label for tab.
+pub fn rail_tab_label(tab: OverlayRailTab) -> str {
+    match tab {
+        .Camera => "Camera",
+        .Timeline => "Timeline",
+        .Curves => "Curves",
+        .Scene => "Scene",
+        .Rig => "Rig",
+        .Effects => "Effects",
+        .Capture => "Capture",
+        .Studio => "Studio",
+        .Collab => "Collab",
+    }
+}
+
+/// new_rect constructs a Rect with finite non-negative width and height.
+pub fn new_rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
+    // Sanitize coordinates to finite values and clamp extents to non-negative sizes.
+    let sx = if x.is_finite() { x } else { 0.0 }
+    let sy = if y.is_finite() { y } else { 0.0 }
+    let sw = if w.is_finite() && w > 0.0 { w } else { 0.0 }
+    let sh = if h.is_finite() && h > 0.0 { h } else { 0.0 }
+    Rect { x: sx, y: sy, w: sw, h: sh }
+}
+
+/// empty_rect returns a zero-sized Rect at the origin.
+pub fn empty_rect() -> Rect {
+    Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}
+
+/// is_empty reports whether rect has zero or non-finite area.
+pub fn is_empty(rect: Rect) -> bool {
+    !rect.w.is_finite() || !rect.h.is_finite() || rect.w <= 0.0 || rect.h <= 0.0
+}
+
+/// rect_right returns the right edge coordinate of rect.
+pub fn rect_right(rect: Rect) -> f64 {
+    rect.x + rect.w
+}
+
+/// rect_bottom returns the bottom edge coordinate of rect.
+pub fn rect_bottom(rect: Rect) -> f64 {
+    rect.y + rect.h
+}
+
+/// hit_test reports whether (x, y) falls inside the half-open bounds [x, x+w) x [y, y+h).
+pub fn hit_test(rect: Rect, x: f64, y: f64) -> bool {
+    if is_empty(rect) || !x.is_finite() || !y.is_finite() {
+        return false
+    }
+    x >= rect.x && x < rect.x + rect.w && y >= rect.y && y < rect.y + rect.h
+}
+
+/// scale_for_viewport computes a clamped layout scale against the 1920x1080 reference.
+pub fn scale_for_viewport(viewport_w: f64, viewport_h: f64, dpi: f64) -> f64 {
+    // Reject invalid viewport dimensions by falling back to unit scale.
+    if !viewport_w.is_finite() || !viewport_h.is_finite() || viewport_w <= 0.0 || viewport_h <= 0.0 {
+        return 1.0
+    }
+
+    // Use the tighter viewport ratio unless an explicit positive DPI scale is supplied.
+    let raw = if dpi.is_finite() && dpi > 0.0 {
+        dpi
+    } else {
+        let sx = viewport_w / REF_VIEWPORT_W
+        let sy = viewport_h / REF_VIEWPORT_H
+        if sx < sy { sx } else { sy }
+    }
+    dolly_common.clamp_f64(raw, MIN_SCALE, MAX_SCALE)
+}
+
+/// new_overlay_ui_state returns the default visible overlay state with the Camera tab selected.
+pub fn new_overlay_ui_state() -> OverlayUiState {
+    OverlayUiState {}
+}
+
+/// drawer_from_ui projects the drawer-specific fields out of state into a DrawerState.
+pub fn drawer_from_ui(state: OverlayUiState) -> DrawerState {
+    DrawerState {
+        active_tab: state.active_tab,
+        width: state.drawer_width,
+        open: state.drawer_open,
+        collapsed: state.collapsed,
+        scroll_y: state.scroll_y,
+    }
+}
+
+/// apply_drawer_state writes drawer back into the corresponding fields of state.
+pub fn apply_drawer_state(mut state: OverlayUiState, drawer: DrawerState) {
+    // Keep drawer dimensions bounded and scroll offsets non-negative.
+    state.active_tab = drawer.active_tab
+    state.drawer_width = clamp_drawer_width(drawer.width)
+    state.drawer_open = drawer.open
+    state.collapsed = drawer.collapsed
+    state.scroll_y = if drawer.scroll_y.is_finite() && drawer.scroll_y > 0.0 { drawer.scroll_y } else { 0.0 }
+}
+
+/// clamp_drawer_width clamps an unscaled drawer width into [DRAWER_WIDTH_MIN, DRAWER_WIDTH_MAX].
+pub fn clamp_drawer_width(width: f64) -> f64 {
+    if !width.is_finite() {
+        return DRAWER_WIDTH_DEFAULT
+    }
+    dolly_common.clamp_f64(width, DRAWER_WIDTH_MIN, DRAWER_WIDTH_MAX)
+}
+
+/// select_rail_tab activates tab and opens the drawer if a different tab was already open.
+pub fn select_rail_tab(mut state: OverlayUiState, tab: OverlayRailTab) {
+    if state.active_tab == tab {
+        state.drawer_open = !state.drawer_open
+        return
+    }
+    state.active_tab = tab
+    state.drawer_open = true
+    state.scroll_y = 0.0
+}
+
+/// set_drawer_width clamps and stores the requested unscaled drawer width.
+pub fn set_drawer_width(mut state: OverlayUiState, width: f64) {
+    state.drawer_width = clamp_drawer_width(width)
+}
+
+/// set_overlay_visible updates visibility and clears keyboard focus when hiding the overlay.
+pub fn set_overlay_visible(mut state: OverlayUiState, visible: bool) {
+    state.visible = visible
+    if !visible {
+        state.focused_widget_id = 0u32
+        state.hovered_rect = empty_rect()
+    }
+}
+
+/// set_widget_focus updates the focused widget id (0 clears keyboard focus).
+pub fn set_widget_focus(mut state: OverlayUiState, widget_id: u32) {
+    state.focused_widget_id = if state.visible { widget_id } else { 0u32 }
+}
+
+/// clamp_scroll_y clamps state.scroll_y into [0.0, max_scroll].
+pub fn clamp_scroll_y(mut state: OverlayUiState, max_scroll: f64) {
+    let hi = if max_scroll.is_finite() && max_scroll > 0.0 { max_scroll } else { 0.0 }
+    if !state.scroll_y.is_finite() || state.scroll_y <= 0.0 {
+        state.scroll_y = 0.0
+        return
+    }
+    state.scroll_y = if state.scroll_y > hi { hi } else { state.scroll_y }
+}
+
+/// compute_tab_rects partitions rail vertically into nine equal tab hit rectangles.
+priv fn compute_tab_rects(rail: Rect, scale: f64) -> Vec<Rect> {
+    // Return an empty list when the rail is hidden.
+    let out: Vec<Rect> = []
+    if is_empty(rail) {
+        return out
+    }
+
+    // Compute uniform tab slot dimensions inside the rail padding.
+    let pad = 4.0 * scale
+    let inner_x = rail.x + pad
+    let inner_w = if rail.w > pad * 2.0 { rail.w - pad * 2.0 } else { rail.w }
+    let max_slot_h = 44.0 * scale
+    let avail_h = if rail.h > pad * 2.0 { rail.h - pad * 2.0 } else { rail.h }
+    let slot_h = {
+        let even = avail_h / RAIL_TAB_COUNT.to_f64()
+        if even < max_slot_h { even } else { max_slot_h }
+    }
+
+    // Emit the nine stacked tab hit rectangles from the top downward.
+    let idx: u64 = 0
+    while idx < RAIL_TAB_COUNT {
+        let y = rail.y + pad + idx.to_f64() * slot_h
+        out.push(new_rect(inner_x, y, inner_w, slot_h))
+        idx += 1
+    }
+    out
+}
+
+/// compute_layout calculates rail, drawer, timeline, PiP, and safe viewport rects for one frame.
+pub fn compute_layout(viewport_w: f64, viewport_h: f64, state: OverlayUiState) -> OverlayLayout {
+    // Return an empty layout when the viewport dimensions are invalid.
+    if !viewport_w.is_finite() || !viewport_h.is_finite() || viewport_w <= 0.0 || viewport_h <= 0.0 {
+        return OverlayLayout {}
+    }
+
+    // When hidden, expose the entire viewport as the safe interaction region.
+    let scale = scale_for_viewport(viewport_w, viewport_h, 0.0)
+    if !state.visible {
+        return OverlayLayout {
+            viewport_w,
+            viewport_h,
+            scale,
+            safe_viewport: new_rect(0.0, 0.0, viewport_w, viewport_h),
+        }
+    }
+
+    // Compute scaled spacing tokens and place the left navigation rail.
+    let margin = PANEL_MARGIN_BASE * scale
+    let gap = PANEL_GAP_BASE * scale
+    let rail_w = RAIL_WIDTH_BASE * scale
+    let usable_h = if viewport_h > margin * 2.0 { viewport_h - margin * 2.0 } else { viewport_h }
+    let rail = new_rect(margin, margin, rail_w, usable_h)
+    let tab_rects = compute_tab_rects(rail, scale)
+
+    // Place the open side drawer beside the rail, preserving safe viewport room when possible.
+    let content_x0 = rect_right(rail) + gap
+    let avail_after_rail = viewport_w - content_x0 - margin
+    let drawer = if state.drawer_open && !state.collapsed && avail_after_rail > 0.0 {
+        let desired_w = clamp_drawer_width(state.drawer_width) * scale
+        let min_safe = MIN_SAFE_VIEWPORT_W * scale
+        let max_w = if avail_after_rail > min_safe + gap { avail_after_rail - min_safe - gap } else { avail_after_rail }
+        let clamped_w = if desired_w < max_w { desired_w } else { max_w }
+        new_rect(content_x0, margin, clamped_w, usable_h)
+    } else {
+        empty_rect()
+    }
+
+    // Compute the remaining horizontal span right of the rail and optional drawer.
+    let safe_x = if is_empty(drawer) { content_x0 } else { rect_right(drawer) + gap }
+    let safe_w = if viewport_w - margin > safe_x { viewport_w - margin - safe_x } else { 0.0 }
+
+    // Place the bottom timeline strip inside the remaining horizontal span.
+    let timeline = if state.timeline_visible && safe_w > 0.0 {
+        let raw_h = (if state.collapsed { TIMELINE_COLLAPSED_HEIGHT_BASE } else { TIMELINE_HEIGHT_BASE }) * scale
+        let clamped_h = if raw_h < usable_h { raw_h } else { usable_h }
+        new_rect(safe_x, viewport_h - margin - clamped_h, safe_w, clamped_h)
+    } else {
+        empty_rect()
+    }
+
+    // Derive the unobstructed safe viewport rectangle above the timeline strip.
+    let safe_h = if is_empty(timeline) {
+        usable_h
+    } else if timeline.y - gap > margin {
+        timeline.y - gap - margin
+    } else {
+        0.0
+    }
+    let safe_viewport = new_rect(safe_x, margin, safe_w, safe_h)
+
+    // Anchor the optional camera PiP window inside the top-right corner of the safe viewport.
+    let pip = if state.pip_open && safe_w > 0.0 && safe_h > 0.0 {
+        let desired_w = PIP_WIDTH_BASE * scale
+        let desired_h = PIP_HEIGHT_BASE * scale
+        let pw = if desired_w < safe_w { desired_w } else { safe_w }
+        let ph = if desired_h < safe_h { desired_h } else { safe_h }
+        new_rect(rect_right(safe_viewport) - pw, safe_viewport.y, pw, ph)
+    } else {
+        empty_rect()
+    }
+
+    OverlayLayout {
+        viewport_w,
+        viewport_h,
+        scale,
+        rail,
+        drawer,
+        timeline,
+        pip,
+        safe_viewport,
+        tab_rects,
+    }
+}
+
+/// compute_input_arbitration decides whether the overlay captures mouse, keyboard, both, or neither.
+pub fn compute_input_arbitration(
+    state: OverlayUiState,
+    layout: OverlayLayout,
+    pointer_x: f64,
+    pointer_y: f64,
+) -> InputArbitration {
+    // Hidden overlays never intercept input from the game.
+    if !state.visible {
+        return .PassThroughToGame
+    }
+
+    // Test whether the pointer sits over any active chrome rect or the hovered widget rect.
+    let over_ui = hit_test(layout.rail, pointer_x, pointer_y)
+        || hit_test(layout.drawer, pointer_x, pointer_y)
+        || hit_test(layout.timeline, pointer_x, pointer_y)
+        || hit_test(layout.pip, pointer_x, pointer_y)
+        || hit_test(state.hovered_rect, pointer_x, pointer_y)
+    let has_focus = state.focused_widget_id != 0u32
+
+    match (over_ui, has_focus) {
+        (true, true) => .CaptureAll,
+        (true, false) => .CaptureMouse,
+        (false, true) => .CaptureKeyboard,
+        (false, false) => .PassThroughToGame,
+    }
+}

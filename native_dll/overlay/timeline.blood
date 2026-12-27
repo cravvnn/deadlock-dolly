@@ -1,0 +1,426 @@
+namespace dolly_native.overlay
+
+/// DEFAULT_DURATION_TICKS is the default timeline length in ticks when none is given.
+pub const DEFAULT_DURATION_TICKS: f64 = 1000.0
+
+/// MIN_VIEW_SPAN_TICKS is the narrowest allowed zoom window span in ticks.
+pub const MIN_VIEW_SPAN_TICKS: f64 = 1.0
+
+/// TRACK_KIND_COUNT is the number of animation track channels in TrackKind.
+pub const TRACK_KIND_COUNT: u64 = 6
+
+/// TrackKind names the animatable parameter channels on the overlay timeline.
+@derive(Copy, Eq)
+pub enum TrackKind {
+    /// CameraPos animates camera world translation.
+    CameraPos,
+    /// CameraRot animates camera pitch, yaw, or roll rotation.
+    CameraRot,
+    /// CameraFov animates camera horizontal field of view in degrees.
+    CameraFov,
+    /// TimeScale animates replay playback speed multiplier.
+    TimeScale,
+    /// DofFocus animates depth-of-field focal distance.
+    DofFocus,
+    /// Exposure animates camera exposure compensation.
+    Exposure,
+}
+
+/// InterpMode selects how evaluate_track interpolates from a keyframe to the next.
+@derive(Copy, Eq)
+pub enum InterpMode {
+    /// Linear performs straight-line interpolation between adjacent keyframes.
+    Linear,
+    /// CubicBezier evaluates a smooth cubic Hermite/Bezier segment using out and in tangents.
+    CubicBezier,
+    /// Step holds the preceding keyframe value until the next keyframe tick.
+    Step,
+}
+
+/// KeyframeNode stores one editable keyframe on an animation track.
+@derive(Copy, Eq)
+pub struct KeyframeNode {
+    /// id is the unique non-zero keyframe identifier within its TimelineState.
+    pub id: u32,
+    /// track identifies which TrackKind channel this keyframe belongs to.
+    pub track: TrackKind,
+    /// tick is the keyframe position along the timeline in ticks.
+    pub tick: f64,
+    /// value is the scalar parameter value at tick.
+    pub value: f64,
+    /// interp selects the interpolation mode toward the following keyframe.
+    pub interp: InterpMode,
+    /// in_tangent is the incoming slope (value units per tick) for CubicBezier segments.
+    pub in_tangent: f64 = 0.0,
+    /// out_tangent is the outgoing slope (value units per tick) for CubicBezier segments.
+    pub out_tangent: f64 = 0.0,
+    /// selected reports whether this keyframe is currently selected in the UI.
+    pub selected: bool = false,
+}
+
+/// TimelineState owns playhead position, visible zoom window, snapping, and keyframes.
+@derive(Eq)
+pub struct TimelineState {
+    /// current_tick is the active playhead position clamped to [0, duration_ticks].
+    pub current_tick: f64 = 0.0,
+    /// duration_ticks is the total timeline span in ticks.
+    pub duration_ticks: f64 = DEFAULT_DURATION_TICKS,
+    /// view_start_tick is the left bound of the visible timeline viewport.
+    pub view_start_tick: f64 = 0.0,
+    /// view_end_tick is the right bound of the visible timeline viewport.
+    pub view_end_tick: f64 = DEFAULT_DURATION_TICKS,
+    /// snap_ticks is the grid step used when snapping is enabled (0 disables snapping).
+    pub snap_ticks: f64 = 0.0,
+    /// playing reports whether the timeline transport is actively advancing.
+    pub playing: bool = false,
+    /// loop_enabled wraps playback back to tick 0 when reaching duration_ticks.
+    pub loop_enabled: bool = true,
+    /// next_key_id stores the monotonic id assigned to the next inserted keyframe.
+    pub next_key_id: u32 = 1,
+    /// keyframes holds all keyframes sorted by (track_kind_index, tick, id).
+    pub keyframes: Vec<KeyframeNode> = [],
+}
+
+/// track_kind_index maps a TrackKind variant to its zero-based slot index.
+pub fn track_kind_index(track: TrackKind) -> u64 {
+    match track {
+        .CameraPos => 0,
+        .CameraRot => 1,
+        .CameraFov => 2,
+        .TimeScale => 3,
+        .DofFocus => 4,
+        .Exposure => 5,
+    }
+}
+
+/// track_kind_label returns a short display label for track.
+pub fn track_kind_label(track: TrackKind) -> str {
+    match track {
+        .CameraPos => "Pos",
+        .CameraRot => "Rot",
+        .CameraFov => "FOV",
+        .TimeScale => "Speed",
+        .DofFocus => "Focus",
+        .Exposure => "Exposure",
+    }
+}
+
+/// new_timeline_state creates an empty TimelineState spanning duration_ticks.
+pub fn new_timeline_state(duration_ticks: f64) -> TimelineState {
+    let dur = if duration_ticks.is_finite() && duration_ticks > 0.0 {
+        duration_ticks
+    } else {
+        DEFAULT_DURATION_TICKS
+    }
+    TimelineState {
+        duration_ticks: dur,
+        view_end_tick: dur,
+    }
+}
+
+/// snap_tick rounds tick to the nearest multiple of snap_ticks when snap_ticks is positive.
+pub fn snap_tick(tick: f64, snap_ticks: f64) -> f64 {
+    if !tick.is_finite() {
+        return 0.0
+    }
+    if !snap_ticks.is_finite() || snap_ticks <= 0.0 {
+        return tick
+    }
+    std.f64.round(tick / snap_ticks) * snap_ticks
+}
+
+/// clamp_tick applies optional snapping and clamps tick into [0.0, duration_ticks].
+priv fn clamp_tick(tick: f64, duration_ticks: f64, snap_ticks: f64, use_snap: bool) -> f64 {
+    let raw = if use_snap { snap_tick(tick, snap_ticks) } else if tick.is_finite() { tick } else { 0.0 }
+    dolly_common.clamp_f64(raw, 0.0, duration_ticks)
+}
+
+/// key_precedes defines the canonical ordering (track_kind_index, tick, id).
+priv fn key_precedes(a: KeyframeNode, b: KeyframeNode) -> bool {
+    // Compare track index first, then tick timestamp, then monotonic key id.
+    let ta = track_kind_index(a.track)
+    let tb = track_kind_index(b.track)
+    if ta != tb { return ta < tb }
+    if a.tick != b.tick { return a.tick < b.tick }
+    a.id < b.id
+}
+
+/// insert_key_sorted inserts node into keys while maintaining canonical sort order.
+priv fn insert_key_sorted(mut keys: Vec<KeyframeNode>, node: KeyframeNode) {
+    // Append first so the slice grows by one slot, then shift elements right.
+    keys.push(node)
+    let i = keys.len() - 1
+    while i > 0 && key_precedes(keys[i], keys[i - 1]) {
+        let tmp = keys[i - 1]
+        keys[i - 1] = keys[i]
+        keys[i] = tmp
+        i -= 1
+    }
+}
+
+/// find_key_index returns the index of the keyframe matching key_id, or .None.
+priv fn find_key_index(keys: [KeyframeNode], key_id: u32) -> Option<u64> {
+    let i: u64 = 0
+    while i < keys.len() {
+        if keys[i].id == key_id {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+/// add_keyframe inserts a new keyframe and returns its assigned id (or 0 if value is non-finite).
+pub fn add_keyframe(
+    mut state: TimelineState,
+    track: TrackKind,
+    tick: f64,
+    value: f64,
+    interp: InterpMode,
+    in_tangent: f64,
+    out_tangent: f64,
+    use_snap: bool,
+) -> u32 {
+    // Reject non-finite values or tangents before mutating state.
+    if !tick.is_finite() || !value.is_finite() {
+        return 0u32
+    }
+    let clean_in = if in_tangent.is_finite() { in_tangent } else { 0.0 }
+    let clean_out = if out_tangent.is_finite() { out_tangent } else { 0.0 }
+
+    // Assign a monotonic id, snap/clamp the tick, and insert in sorted order.
+    let id = if state.next_key_id == 0u32 { 1u32 } else { state.next_key_id }
+    state.next_key_id = id.wrapping_add(1u32)
+    let clamped = clamp_tick(tick, state.duration_ticks, state.snap_ticks, use_snap)
+    let node = KeyframeNode {
+        id,
+        track,
+        tick: clamped,
+        value,
+        interp,
+        in_tangent: clean_in,
+        out_tangent: clean_out,
+        selected: false,
+    }
+    insert_key_sorted(mut state.keyframes, node)
+    id
+}
+
+/// remove_keyframe deletes the keyframe with key_id and returns true if one was removed.
+pub fn remove_keyframe(mut state: TimelineState, key_id: u32) -> bool {
+    // Locate the keyframe to remove and compact the trailing slice.
+    let .Some(idx) = find_key_index(state.keyframes, key_id) else {
+        return false
+    }
+    let i = idx
+    while i + 1 < state.keyframes.len() {
+        state.keyframes[i] = state.keyframes[i + 1]
+        i += 1
+    }
+    try {
+        let _ = state.keyframes.pop()?
+    } catch {
+        std.NotFound { .. } => return false,
+    }
+    true
+}
+
+/// select_keyframe selects key_id, clearing prior selections unless additive is true.
+pub fn select_keyframe(mut state: TimelineState, key_id: u32, additive: bool) -> bool {
+    // Verify the target keyframe exists before modifying existing selection flags.
+    let .Some(target_idx) = find_key_index(state.keyframes, key_id) else {
+        return false
+    }
+
+    // Clear other selections on non-additive clicks and toggle/set the target flag.
+    if !additive {
+        let i: u64 = 0
+        while i < state.keyframes.len() {
+            state.keyframes[i].selected = i == target_idx
+            i += 1
+        }
+        return true
+    }
+    state.keyframes[target_idx].selected = !state.keyframes[target_idx].selected
+    true
+}
+
+/// move_keyframe repositions key_id to new_tick (with optional snapping) and new_value.
+pub fn move_keyframe(
+    mut state: TimelineState,
+    key_id: u32,
+    new_tick: f64,
+    new_value: f64,
+    use_snap: bool,
+) -> bool {
+    // Validate inputs and locate the keyframe to update.
+    if !new_tick.is_finite() || !new_value.is_finite() {
+        return false
+    }
+    let .Some(idx) = find_key_index(state.keyframes, key_id) else {
+        return false
+    }
+
+    // Update the node and re-insert it to preserve canonical sort order.
+    let updated = state.keyframes[idx]
+    let i = idx
+    while i + 1 < state.keyframes.len() {
+        state.keyframes[i] = state.keyframes[i + 1]
+        i += 1
+    }
+    try {
+        let _ = state.keyframes.pop()?
+    } catch {
+        std.NotFound { .. } => return false,
+    }
+    let moved = KeyframeNode {
+        id: updated.id,
+        track: updated.track,
+        tick: clamp_tick(new_tick, state.duration_ticks, state.snap_ticks, use_snap),
+        value: new_value,
+        interp: updated.interp,
+        in_tangent: updated.in_tangent,
+        out_tangent: updated.out_tangent,
+        selected: updated.selected,
+    }
+    insert_key_sorted(mut state.keyframes, moved)
+    true
+}
+
+/// scrub_playhead moves current_tick to tick (snapped when use_snap is true) and returns it.
+pub fn scrub_playhead(mut state: TimelineState, tick: f64, use_snap: bool) -> f64 {
+    let next = clamp_tick(tick, state.duration_ticks, state.snap_ticks, use_snap)
+    state.current_tick = next
+    next
+}
+
+/// step_playhead advances current_tick by dt_ticks while playing, looping when loop_enabled is true.
+pub fn step_playhead(mut state: TimelineState, dt_ticks: f64) -> f64 {
+    // Leave the playhead unchanged when paused or given a non-positive step.
+    if !state.playing || !dt_ticks.is_finite() || dt_ticks <= 0.0 || state.duration_ticks <= 0.0 {
+        return state.current_tick
+    }
+
+    // Wrap around duration_ticks when looping, otherwise clamp and stop at the end.
+    let next = state.current_tick + dt_ticks
+    if next >= state.duration_ticks {
+        if state.loop_enabled {
+            let wraps = std.f64.floor(next / state.duration_ticks)
+            state.current_tick = next - wraps * state.duration_ticks
+        } else {
+            state.current_tick = state.duration_ticks
+            state.playing = false
+        }
+        return state.current_tick
+    }
+    state.current_tick = next
+    next
+}
+
+/// zoom_view scales the visible window around anchor_tick (factor < 1 zooms in, > 1 zooms out).
+pub fn zoom_view(mut state: TimelineState, anchor_tick: f64, factor: f64) {
+    // Guard against degenerate zoom factors or invalid view spans.
+    if !factor.is_finite() || factor <= 0.0 || state.duration_ticks <= 0.0 {
+        return
+    }
+    let old_span = state.view_end_tick - state.view_start_tick
+    if !old_span.is_finite() || old_span <= 0.0 {
+        state.view_start_tick = 0.0
+        state.view_end_tick = state.duration_ticks
+        return
+    }
+
+    // Preserve the anchor fraction inside the resized window and clamp to [0, duration_ticks].
+    let min_span = if MIN_VIEW_SPAN_TICKS < state.duration_ticks { MIN_VIEW_SPAN_TICKS } else { state.duration_ticks }
+    let new_span = dolly_common.clamp_f64(old_span * factor, min_span, state.duration_ticks)
+    let anchor = dolly_common.clamp_f64(
+        if anchor_tick.is_finite() { anchor_tick } else { state.current_tick },
+        state.view_start_tick,
+        state.view_end_tick,
+    )
+    let ratio = (anchor - state.view_start_tick) / old_span
+    let start = dolly_common.clamp_f64(anchor - new_span * ratio, 0.0, state.duration_ticks - new_span)
+    state.view_start_tick = start
+    state.view_end_tick = start + new_span
+}
+
+/// pan_view shifts the visible window by delta_ticks while keeping its span clamped within bounds.
+pub fn pan_view(mut state: TimelineState, delta_ticks: f64) {
+    // Ignore non-finite pan offsets and clamp the shifted window inside [0, duration_ticks].
+    if !delta_ticks.is_finite() {
+        return
+    }
+    let span = dolly_common.clamp_f64(state.view_end_tick - state.view_start_tick, 0.0, state.duration_ticks)
+    let start = dolly_common.clamp_f64(state.view_start_tick + delta_ticks, 0.0, state.duration_ticks - span)
+    state.view_start_tick = start
+    state.view_end_tick = start + span
+}
+
+/// track_keyframe_count returns the number of keyframes belonging to track.
+pub fn track_keyframe_count(state: TimelineState, track: TrackKind) -> u64 {
+    let count: u64 = 0
+    for key in state.keyframes {
+        if key.track == track {
+            count += 1
+        }
+    }
+    count
+}
+
+/// eval_cubic_hermite evaluates a cubic Hermite/Bezier segment over [0, 1] using slopes in units/tick.
+priv fn eval_cubic_hermite(prev: KeyframeNode, next: KeyframeNode, dt: f64, u: f64) -> f64 {
+    // Convert slopes per tick into segment-space Bezier tangents and powers of u.
+    let m0 = prev.out_tangent * dt
+    let m1 = next.in_tangent * dt
+    let u2 = u * u
+    let u3 = u2 * u
+
+    // Evaluate the four cubic Hermite basis weights and blend endpoints with tangents.
+    let h00 = 2.0 * u3 - 3.0 * u2 + 1.0
+    let h10 = u3 - 2.0 * u2 + u
+    let h01 = -2.0 * u3 + 3.0 * u2
+    let h11 = u3 - u2
+    h00 * prev.value + h10 * m0 + h01 * next.value + h11 * m1
+}
+
+/// evaluate_track samples track at tick using Linear, CubicBezier, or Step interpolation.
+pub fn evaluate_track(state: TimelineState, track: TrackKind, tick: f64) -> Option<f64> {
+    // Reject non-finite queries early.
+    if !tick.is_finite() {
+        return .None
+    }
+
+    // Scan track keyframes to bracket tick between prev (<= tick) and next (> tick).
+    let prev: Option<KeyframeNode> = .None
+    let next: Option<KeyframeNode> = .None
+    for key in state.keyframes {
+        if key.track != track {
+            continue
+        }
+        if key.tick <= tick {
+            prev = .Some(key)
+        } else if next is .None {
+            next = .Some(key)
+        }
+    }
+
+    // Handle empty tracks and flat clamping outside the first and last keyframes.
+    match (prev, next) {
+        (.None, .None) => .None,
+        (.None, .Some(first)) => .Some(first.value),
+        (.Some(last), .None) => .Some(last.value),
+        (.Some(a), .Some(b)) => {
+            let dt = b.tick - a.tick
+            if dt <= 1e-12 {
+                return .Some(a.value)
+            }
+            let u = dolly_common.clamp_f64((tick - a.tick) / dt, 0.0, 1.0)
+            let value = match a.interp {
+                .Step => a.value,
+                .Linear => dolly_common.lerp_f64(a.value, b.value, u),
+                .CubicBezier => eval_cubic_hermite(a, b, dt, u),
+            }
+            .Some(value)
+        }
+    }
+}

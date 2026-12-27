@@ -1,0 +1,783 @@
+namespace dolly_native.overlay
+
+/// EPSILON is the small geometric tolerance guarding normalization and division.
+priv const EPSILON: f64 = 1e-6
+
+/// ROTATE_RING_SEGMENTS is the number of line segments used to approximate one rotation ring.
+priv const ROTATE_RING_SEGMENTS: u64 = 16
+
+/// DRAG_CLAMP_UNITS bounds single-step world translation deltas computed from pointer drags.
+priv const DRAG_CLAMP_UNITS: f64 = 100000.0
+
+/// GizmoMode selects the active 3D transform manipulator tool.
+@derive(Copy, Eq)
+pub enum GizmoMode {
+    /// Translate displays linear axis arrows and plane drag handles.
+    Translate,
+    /// Rotate displays circular arc rings for angular drag manipulation.
+    Rotate,
+    /// Scale displays axis bars with cubic endpoint handles.
+    Scale,
+}
+
+/// GizmoAxis selects the active or hovered constraint axis on a 3D gizmo.
+@derive(Copy, Eq)
+pub enum GizmoAxis {
+    /// None indicates no axis is hovered or locked.
+    None,
+    /// X constrains manipulation to the world X axis.
+    X,
+    /// Y constrains manipulation to the world Y axis.
+    Y,
+    /// Z constrains manipulation to the world Z axis.
+    Z,
+    /// XY constrains manipulation to the XY plane.
+    XY,
+    /// XZ constrains manipulation to the XZ plane.
+    XZ,
+    /// YZ constrains manipulation to the YZ plane.
+    YZ,
+    /// All unlocks free or uniform manipulation across all axes.
+    All,
+}
+
+/// Vec3 holds a 3D double-precision point or vector in world space.
+@derive(Copy, Eq)
+pub struct Vec3 {
+    /// x is the X coordinate.
+    pub x: f64 = 0.0,
+    /// y is the Y coordinate.
+    pub y: f64 = 0.0,
+    /// z is the Z coordinate.
+    pub z: f64 = 0.0,
+}
+
+/// Mat4 stores a row-major 4x4 transformation or view-projection matrix.
+@derive(Eq)
+pub struct Mat4 {
+    /// m holds the 16 row-major matrix elements.
+    pub m: [f64; 16],
+}
+
+/// ScreenPoint holds a world point projected into 2D viewport pixel coordinates.
+@derive(Copy, Eq)
+pub struct ScreenPoint {
+    /// x is the projected horizontal coordinate in pixels.
+    pub x: f64 = 0.0,
+    /// y is the projected vertical coordinate in pixels.
+    pub y: f64 = 0.0,
+    /// depth is the normalized device Z coordinate.
+    pub depth: f64 = 0.0,
+    /// ndc_x is the normalized device X coordinate in [-1, 1] when visible.
+    pub ndc_x: f64 = 0.0,
+    /// ndc_y is the normalized device Y coordinate in [-1, 1] when visible.
+    pub ndc_y: f64 = 0.0,
+    /// visible is true when the projected point falls inside the NDC clip volume.
+    pub visible: bool = false,
+}
+
+/// Ray3 defines a 3D picking ray originating at origin along dir.
+@derive(Copy, Eq)
+pub struct Ray3 {
+    /// origin is the ray start position in world space.
+    pub origin: Vec3 = Vec3 {},
+    /// dir is the ray direction vector (normalized by hit-test routines).
+    pub dir: Vec3 = Vec3 { x: 1.0, y: 0.0, z: 0.0 },
+}
+
+/// RayHit holds the intersection distance and world point from a ray hit-test.
+@derive(Copy, Eq)
+pub struct RayHit {
+    /// hit reports whether the ray intersected the target primitive.
+    pub hit: bool = false,
+    /// t is the distance along the normalized ray to the closest intersection.
+    pub t: f64 = 0.0,
+    /// point is the closest intersection or segment point in world space.
+    pub point: Vec3 = Vec3 {},
+}
+
+/// DrawCmd represents one flat, renderer-agnostic 2D overlay draw primitive.
+@derive(Eq)
+pub enum DrawCmd {
+    /// Rect draws a filled or stroked axis-aligned rectangle.
+    Rect {
+        /// x is the left edge in pixels.
+        x: f64,
+        /// y is the top edge in pixels.
+        y: f64,
+        /// w is the rectangle width in pixels.
+        w: f64,
+        /// h is the rectangle height in pixels.
+        h: f64,
+        /// color is the packed 0xRRGGBBAA color.
+        color: u32,
+        /// filled draws a solid rectangle when true, or an outline when false.
+        filled: bool,
+        /// stroke is the outline stroke width in pixels when filled is false.
+        stroke: f64,
+        /// rounding is the corner radius in pixels.
+        rounding: f64,
+    },
+    /// Line draws a line segment between two screen-space endpoints.
+    Line {
+        /// x0 is the start X coordinate in pixels.
+        x0: f64,
+        /// y0 is the start Y coordinate in pixels.
+        y0: f64,
+        /// x1 is the end X coordinate in pixels.
+        x1: f64,
+        /// y1 is the end Y coordinate in pixels.
+        y1: f64,
+        /// color is the packed 0xRRGGBBAA color.
+        color: u32,
+        /// stroke is the line width in pixels.
+        stroke: f64,
+    },
+    /// Circle draws a filled or stroked circle centered at (cx, cy).
+    Circle {
+        /// cx is the center X coordinate in pixels.
+        cx: f64,
+        /// cy is the center Y coordinate in pixels.
+        cy: f64,
+        /// radius is the circle radius in pixels.
+        radius: f64,
+        /// color is the packed 0xRRGGBBAA color.
+        color: u32,
+        /// filled draws a solid disc when true, or a ring outline when false.
+        filled: bool,
+        /// stroke is the ring stroke width in pixels when filled is false.
+        stroke: f64,
+    },
+    /// Text draws a single line of text at (x, y).
+    Text {
+        /// x is the text anchor X coordinate in pixels.
+        x: f64,
+        /// y is the text anchor Y coordinate in pixels.
+        y: f64,
+        /// color is the packed 0xRRGGBBAA text color.
+        color: u32,
+        /// size is the font size in pixels.
+        size: f64,
+        /// text is the UTF-8 string to render.
+        text: str,
+    },
+    /// ClipRect pushes or pops an active scissor clip rectangle on the renderer stack.
+    ClipRect {
+        /// x is the clip left edge in pixels.
+        x: f64,
+        /// y is the clip top edge in pixels.
+        y: f64,
+        /// w is the clip width in pixels.
+        w: f64,
+        /// h is the clip height in pixels.
+        h: f64,
+        /// push pushes this clip rect when true, or pops the prior clip rect when false.
+        push: bool,
+    },
+}
+
+/// mat4_identity returns the 4x4 row-major identity matrix.
+pub fn mat4_identity() -> Mat4 {
+    Mat4 {
+        m: [
+            1.0, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0,
+            0.0, 0.0, 0.0, 1.0,
+        ],
+    }
+}
+
+/// vec3_is_finite reports whether all three components of v are finite.
+priv fn vec3_is_finite(v: Vec3) -> bool {
+    v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
+}
+
+/// vec3_add returns a + b componentwise.
+pub fn vec3_add(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+}
+
+/// vec3_sub returns a - b componentwise.
+pub fn vec3_sub(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+/// vec3_scale multiplies v by scalar s.
+pub fn vec3_scale(v: Vec3, s: f64) -> Vec3 {
+    Vec3 { x: v.x * s, y: v.y * s, z: v.z * s }
+}
+
+/// vec3_dot returns the Euclidean dot product of a and b.
+pub fn vec3_dot(a: Vec3, b: Vec3) -> f64 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+/// vec3_cross returns the right-handed cross product a x b.
+pub fn vec3_cross(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 {
+        x: a.y * b.z - a.z * b.y,
+        y: a.z * b.x - a.x * b.z,
+        z: a.x * b.y - a.y * b.x,
+    }
+}
+
+/// vec3_len returns the Euclidean length of v.
+pub fn vec3_len(v: Vec3) -> f64 {
+    std.f64.sqrt(vec3_dot(v, v))
+}
+
+/// vec3_normalize returns v scaled to unit length, or zero when degenerate.
+pub fn vec3_normalize(v: Vec3) -> Vec3 {
+    let len = vec3_len(v)
+    if !len.is_finite() || len <= EPSILON {
+        return Vec3 {}
+    }
+    vec3_scale(v, 1.0 / len)
+}
+
+/// project_point projects world_pos through row-major view_proj into viewport pixel coordinates.
+pub fn project_point(
+    view_proj: Mat4,
+    world_pos: Vec3,
+    viewport_w: f64,
+    viewport_h: f64,
+) -> Option<ScreenPoint> {
+    // Reject invalid viewport dimensions or non-finite world positions.
+    if !vec3_is_finite(world_pos)
+        || !viewport_w.is_finite()
+        || !viewport_h.is_finite()
+        || viewport_w <= 0.0
+        || viewport_h <= 0.0
+    {
+        return .None
+    }
+
+    // Transform the homogeneous world point [x, y, z, 1] by the row-major matrix.
+    let m = view_proj.m
+    let cx = m[0] * world_pos.x + m[1] * world_pos.y + m[2] * world_pos.z + m[3]
+    let cy = m[4] * world_pos.x + m[5] * world_pos.y + m[6] * world_pos.z + m[7]
+    let cz = m[8] * world_pos.x + m[9] * world_pos.y + m[10] * world_pos.z + m[11]
+    let cw = m[12] * world_pos.x + m[13] * world_pos.y + m[14] * world_pos.z + m[15]
+    if !cx.is_finite() || !cy.is_finite() || !cz.is_finite() || !cw.is_finite() || cw <= EPSILON {
+        return .None
+    }
+
+    // Perform perspective divide and map NDC [-1, 1] to screen pixels with top-left origin.
+    let inv_w = 1.0 / cw
+    let ndc_x = cx * inv_w
+    let ndc_y = cy * inv_w
+    let ndc_z = cz * inv_w
+    let sx = (ndc_x * 0.5 + 0.5) * viewport_w
+    let sy = (0.5 - ndc_y * 0.5) * viewport_h
+    let visible = ndc_x >= -1.0 && ndc_x <= 1.0
+        && ndc_y >= -1.0 && ndc_y <= 1.0
+        && ndc_z >= -1.0 && ndc_z <= 1.0
+    .Some(ScreenPoint { x: sx, y: sy, depth: ndc_z, ndc_x, ndc_y, visible })
+}
+
+/// ray_sphere_hit intersects ray with a sphere of given center and radius.
+pub fn ray_sphere_hit(ray: Ray3, center: Vec3, radius: f64) -> RayHit {
+    // Validate inputs and normalize the ray direction before solving the quadratic.
+    if !vec3_is_finite(ray.origin)
+        || !vec3_is_finite(ray.dir)
+        || !vec3_is_finite(center)
+        || !radius.is_finite()
+        || radius <= 0.0
+    {
+        return RayHit {}
+    }
+    let dir_len = vec3_len(ray.dir)
+    if !dir_len.is_finite() || dir_len <= EPSILON {
+        return RayHit {}
+    }
+    let d = vec3_scale(ray.dir, 1.0 / dir_len)
+
+    // Evaluate the reduced quadratic discriminant for |origin + t*d - center|^2 = radius^2.
+    let oc = vec3_sub(ray.origin, center)
+    let b = vec3_dot(oc, d)
+    let c = vec3_dot(oc, oc) - radius * radius
+    let disc = b * b - c
+    if disc < 0.0 {
+        return RayHit {}
+    }
+
+    // Return the nearest non-negative intersection along the ray.
+    let root = std.f64.sqrt(disc)
+    let t0 = -b - root
+    let t1 = -b + root
+    let t = if t0 >= 0.0 { t0 } else if t1 >= 0.0 { t1 } else { return RayHit {} }
+    RayHit { hit: true, t, point: vec3_add(ray.origin, vec3_scale(d, t)) }
+}
+
+/// ray_segment_hit tests whether ray passes within max_dist of the finite segment [a, b].
+pub fn ray_segment_hit(ray: Ray3, a: Vec3, b: Vec3, max_dist: f64) -> RayHit {
+    // Reject invalid coordinates, degenerate ray direction, or negative distance threshold.
+    if !vec3_is_finite(ray.origin)
+        || !vec3_is_finite(ray.dir)
+        || !vec3_is_finite(a)
+        || !vec3_is_finite(b)
+        || !max_dist.is_finite()
+        || max_dist < 0.0
+    {
+        return RayHit {}
+    }
+    let dir_len = vec3_len(ray.dir)
+    if !dir_len.is_finite() || dir_len <= EPSILON {
+        return RayHit {}
+    }
+    let d = vec3_scale(ray.dir, 1.0 / dir_len)
+
+    // Solve closest points between ray (t >= 0) and segment [a, b] (s in [0, 1]).
+    let seg = vec3_sub(b, a)
+    let w0 = vec3_sub(ray.origin, a)
+    let seg_len_sq = vec3_dot(seg, seg)
+    let b_dot = vec3_dot(d, seg)
+    let d_dot = vec3_dot(d, w0)
+    let e_dot = vec3_dot(seg, w0)
+    let denom = seg_len_sq - b_dot * b_dot
+
+    // Clamp parameters to valid ray and segment domains, handling parallel and point segments.
+    let (raw_t, raw_s): (f64, f64) = if seg_len_sq <= EPSILON {
+        (-d_dot, 0.0)
+    } else if denom <= EPSILON {
+        let s_par = dolly_common.clamp_f64(e_dot / seg_len_sq, 0.0, 1.0)
+        (b_dot * s_par - d_dot, s_par)
+    } else {
+        let s_unclamped = (e_dot - b_dot * d_dot) / denom
+        let s_clamped = dolly_common.clamp_f64(s_unclamped, 0.0, 1.0)
+        (b_dot * s_clamped - d_dot, s_clamped)
+    }
+    let t = if raw_t > 0.0 { raw_t } else { 0.0 }
+    let s = if raw_t < 0.0 && seg_len_sq > EPSILON {
+        dolly_common.clamp_f64(e_dot / seg_len_sq, 0.0, 1.0)
+    } else {
+        raw_s
+    }
+
+    // Measure Euclidean gap between the closest points and report a hit within max_dist.
+    let seg_pt = vec3_add(a, vec3_scale(seg, s))
+    let ray_pt = vec3_add(ray.origin, vec3_scale(d, t))
+    let dist = vec3_len(vec3_sub(ray_pt, seg_pt))
+    if !dist.is_finite() || dist > max_dist {
+        return RayHit {}
+    }
+    RayHit { hit: true, t, point: seg_pt }
+}
+
+/// pick_nearest_sphere returns the index of the closest sphere hit by ray, or .None.
+pub fn pick_nearest_sphere(ray: Ray3, centers: [Vec3], radii: [f64]) -> Option<u64> {
+    // Walk paired sphere entries and retain the smallest non-negative hit distance.
+    let count = if centers.len() < radii.len() { centers.len() } else { radii.len() }
+    let best_idx: Option<u64> = .None
+    let best_t: f64 = 0.0
+    let i: u64 = 0
+    while i < count {
+        let res = ray_sphere_hit(ray, centers[i], radii[i])
+        if res.hit {
+            if best_idx is .None || res.t < best_t {
+                best_idx = .Some(i)
+                best_t = res.t
+            }
+        }
+        i += 1
+    }
+    best_idx
+}
+
+/// gizmo_axis_direction returns the primary unit vector for a single-axis GizmoAxis.
+pub fn gizmo_axis_direction(axis: GizmoAxis) -> Vec3 {
+    match axis {
+        .X => Vec3 { x: 1.0, y: 0.0, z: 0.0 },
+        .Y => Vec3 { x: 0.0, y: 1.0, z: 0.0 },
+        .Z => Vec3 { x: 0.0, y: 0.0, z: 1.0 },
+        _ => Vec3 {},
+    }
+}
+
+/// plane_basis returns the two orthonormal world axes spanning a planar GizmoAxis.
+priv fn plane_basis(axis: GizmoAxis) -> Option<(Vec3, Vec3)> {
+    match axis {
+        .XY => .Some((Vec3 { x: 1.0, y: 0.0, z: 0.0 }, Vec3 { x: 0.0, y: 1.0, z: 0.0 })),
+        .XZ => .Some((Vec3 { x: 1.0, y: 0.0, z: 0.0 }, Vec3 { x: 0.0, y: 0.0, z: 1.0 })),
+        .YZ => .Some((Vec3 { x: 0.0, y: 1.0, z: 0.0 }, Vec3 { x: 0.0, y: 0.0, z: 1.0 })),
+        _ => .None,
+    }
+}
+
+/// move_along_axis projects a 2D screen drag onto one 3D world axis.
+priv fn move_along_axis(
+    view_proj: Mat4,
+    origin: Vec3,
+    unit_axis: Vec3,
+    screen_dx: f64,
+    screen_dy: f64,
+    viewport_w: f64,
+    viewport_h: f64,
+) -> Vec3 {
+    // Project the origin and a probe point along the axis to measure pixels per world unit.
+    let probe = 50.0
+    let .Some(base) = project_point(view_proj, origin, viewport_w, viewport_h) else { return Vec3 {} }
+    let .Some(tip) = project_point(view_proj, vec3_add(origin, vec3_scale(unit_axis, probe)), viewport_w, viewport_h) else {
+        return Vec3 {}
+    }
+    let sx = (tip.x - base.x) / probe
+    let sy = (tip.y - base.y) / probe
+    let denom = sx * sx + sy * sy
+    if !denom.is_finite() || denom <= EPSILON {
+        return Vec3 {}
+    }
+
+    // Solve the least-squares scalar projection along the axis and clamp extreme drags.
+    let raw_t = (screen_dx * sx + screen_dy * sy) / denom
+    let t = dolly_common.clamp_f64(raw_t, -DRAG_CLAMP_UNITS, DRAG_CLAMP_UNITS)
+    vec3_scale(unit_axis, t)
+}
+
+/// move_in_plane solves a 2x2 screen-space Jacobian to drag within the plane spanned by (u, v).
+priv fn move_in_plane(
+    view_proj: Mat4,
+    origin: Vec3,
+    u: Vec3,
+    v: Vec3,
+    screen_dx: f64,
+    screen_dy: f64,
+    viewport_w: f64,
+    viewport_h: f64,
+) -> Vec3 {
+    // Project origin and probe tips for both plane axes.
+    let probe = 50.0
+    let .Some(base) = project_point(view_proj, origin, viewport_w, viewport_h) else { return Vec3 {} }
+    let .Some(u_tip) = project_point(view_proj, vec3_add(origin, vec3_scale(u, probe)), viewport_w, viewport_h) else {
+        return Vec3 {}
+    }
+    let .Some(v_tip) = project_point(view_proj, vec3_add(origin, vec3_scale(v, probe)), viewport_w, viewport_h) else {
+        return Vec3 {}
+    }
+
+    // Build the 2x2 projected Jacobian and reject degenerate edge-on views.
+    let ux = u_tip.x - base.x
+    let uy = u_tip.y - base.y
+    let vx = v_tip.x - base.x
+    let vy = v_tip.y - base.y
+    let det = ux * vy - vx * uy
+    if !det.is_finite() || std.f64.abs(det) <= EPSILON {
+        return Vec3 {}
+    }
+
+    // Invert the Jacobian to convert screen pixel deltas into plane coordinates.
+    let a = dolly_common.clamp_f64((probe * screen_dx * vy - probe * screen_dy * vx) / det, -DRAG_CLAMP_UNITS, DRAG_CLAMP_UNITS)
+    let b = dolly_common.clamp_f64((ux * probe * screen_dy - uy * probe * screen_dx) / det, -DRAG_CLAMP_UNITS, DRAG_CLAMP_UNITS)
+    vec3_add(vec3_scale(u, a), vec3_scale(v, b))
+}
+
+/// gizmo_translate_delta converts a 2D screen drag into a world-space translation delta for axis.
+pub fn gizmo_translate_delta(
+    view_proj: Mat4,
+    origin: Vec3,
+    axis: GizmoAxis,
+    screen_dx: f64,
+    screen_dy: f64,
+    viewport_w: f64,
+    viewport_h: f64,
+) -> Vec3 {
+    if !screen_dx.is_finite() || !screen_dy.is_finite() {
+        return Vec3 {}
+    }
+    match axis {
+        .X | .Y | .Z => move_along_axis(view_proj, origin, gizmo_axis_direction(axis), screen_dx, screen_dy, viewport_w, viewport_h),
+        .XY | .XZ | .YZ => {
+            let .Some((u, v)) = plane_basis(axis) else { return Vec3 {} }
+            move_in_plane(view_proj, origin, u, v, screen_dx, screen_dy, viewport_w, viewport_h)
+        }
+        _ => Vec3 {},
+    }
+}
+
+/// gizmo_rotate_delta_deg converts a 2D screen drag into signed degrees (0.5 deg per pixel).
+pub fn gizmo_rotate_delta_deg(axis: GizmoAxis, screen_dx: f64, screen_dy: f64) -> f64 {
+    if !screen_dx.is_finite() || !screen_dy.is_finite() {
+        return 0.0
+    }
+    let deg = match axis {
+        .None => 0.0,
+        .X | .Y => screen_dy * 0.5,
+        _ => screen_dx * 0.5,
+    }
+    dolly_common.clamp_f64(deg, -360.0, 360.0)
+}
+
+/// gizmo_scale_factor computes clamped exponential scaling from a vertical screen drag delta.
+pub fn gizmo_scale_factor(
+    axis: GizmoAxis,
+    base_scale: f64,
+    screen_dy: f64,
+    min_scale: f64,
+    max_scale: f64,
+) -> f64 {
+    // Reject inactive axes or non-finite inputs before computing exponential scale.
+    if axis == .None || !base_scale.is_finite() || base_scale <= 0.0 || !screen_dy.is_finite() {
+        return base_scale
+    }
+    let factor = std.f64.exp(-screen_dy / 200.0)
+    let result = base_scale * factor
+    if !result.is_finite() {
+        return base_scale
+    }
+    dolly_common.clamp_f64(result, min_scale, max_scale)
+}
+
+/// emit_rect_panel appends a filled rounded background and hairline border for rect.
+priv fn emit_rect_panel(
+    mut cmds: Vec<DrawCmd>,
+    rect: Rect,
+    fill: u32,
+    border: u32,
+    rounding: f64,
+    stroke: f64,
+) {
+    cmds.push(.Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h, color: fill, filled: true, stroke: 0.0, rounding })
+    cmds.push(.Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h, color: border, filled: false, stroke, rounding })
+}
+
+/// emit_timeline_cmds appends the timeline strip ruler, keyframes, and playhead commands.
+priv fn emit_timeline_cmds(
+    mut cmds: Vec<DrawCmd>,
+    rect: Rect,
+    scale: f64,
+    timeline: TimelineState,
+) {
+    // Emit the panel backdrop and push a scissor clip rect for internal timeline geometry.
+    let fill = color_with_alpha(COLOR_PANEL, 236u8)
+    let border = color_with_alpha(COLOR_BORDER, 255u8)
+    let accent = color_with_alpha(COLOR_ACCENT, 255u8)
+    let muted = color_with_alpha(COLOR_MUTED, 200u8)
+    let text_col = color_with_alpha(COLOR_TEXT, 255u8)
+    emit_rect_panel(mut cmds, rect, fill, border, CORNER_RADIUS_BASE * scale, BORDER_WIDTH_BASE * scale)
+    cmds.push(.ClipRect { x: rect.x, y: rect.y, w: rect.w, h: rect.h, push: true })
+
+    // Compute the visible tick span used to project ticks onto the strip width.
+    let pad = 10.0 * scale
+    let track_x0 = rect.x + pad
+    let track_w = if rect.w > pad * 2.0 { rect.w - pad * 2.0 } else { rect.w }
+    let span = timeline.view_end_tick - timeline.view_start_tick
+    let safe_span = if span.is_finite() && span > EPSILON { span } else { 1.0 }
+    let ruler_y = rect.y + 22.0 * scale
+
+    // Draw the horizontal baseline ruler and five evenly spaced tick marks.
+    cmds.push(.Line { x0: track_x0, y0: ruler_y, x1: track_x0 + track_w, y1: ruler_y, color: muted, stroke: 1.0 * scale })
+    let tick_idx: u64 = 0
+    while tick_idx <= 4 {
+        let tx = track_x0 + track_w * (tick_idx.to_f64() / 4.0)
+        cmds.push(.Line { x0: tx, y0: ruler_y - 4.0 * scale, x1: tx, y1: ruler_y + 4.0 * scale, color: muted, stroke: 1.0 * scale })
+        tick_idx += 1
+    }
+
+    // Emit one marker circle per visible keyframe, colored by selection state.
+    let mid_y = rect.y + rect.h * 0.58
+    for key in timeline.keyframes {
+        if key.tick < timeline.view_start_tick || key.tick > timeline.view_end_tick {
+            continue
+        }
+        let u = (key.tick - timeline.view_start_tick) / safe_span
+        let kx = track_x0 + u * track_w
+        let col = if key.selected { text_col } else { accent }
+        let radius = (if key.selected { 5.0 } else { 3.5 }) * scale
+        cmds.push(.Circle { cx: kx, cy: mid_y, radius, color: col, filled: true, stroke: 0.0 })
+    }
+
+    // Emit the playhead line and close the timeline clip rect.
+    let ph_u = dolly_common.clamp_f64((timeline.current_tick - timeline.view_start_tick) / safe_span, 0.0, 1.0)
+    let ph_x = track_x0 + ph_u * track_w
+    cmds.push(.Line { x0: ph_x, y0: rect.y + 2.0 * scale, x1: ph_x, y1: rect.y + rect.h - 2.0 * scale, color: accent, stroke: 2.0 * scale })
+    cmds.push(.ClipRect { x: rect.x, y: rect.y, w: rect.w, h: rect.h, push: false })
+}
+
+/// emit_overlay_draw_list generates renderer-agnostic 2D DrawCmd primitives for the full overlay.
+pub fn emit_overlay_draw_list(
+    state: OverlayUiState,
+    layout: OverlayLayout,
+    timeline: TimelineState,
+) -> Vec<DrawCmd> {
+    // Emit nothing while the overlay is hidden.
+    let cmds: Vec<DrawCmd> = []
+    if !state.visible {
+        return cmds
+    }
+
+    // Resolve scale tokens for geometry strokes and rounding.
+    let s = layout.scale
+    let rounding = CORNER_RADIUS_BASE * s
+    let stroke = BORDER_WIDTH_BASE * s
+
+    // Resolve packed Kara palette colors for chrome surfaces and labels.
+    let rail_bg = color_with_alpha(COLOR_SURFACE, 232u8)
+    let panel_bg = color_with_alpha(COLOR_PANEL, 236u8)
+    let border = color_with_alpha(COLOR_BORDER, 255u8)
+    let accent = color_with_alpha(COLOR_ACCENT, 255u8)
+    let text_col = color_with_alpha(COLOR_TEXT, 255u8)
+    let muted = color_with_alpha(COLOR_MUTED, 255u8)
+
+    // Draw the left navigation rail and highlight the active tab indicator.
+    if !is_empty(layout.rail) {
+        emit_rect_panel(mut cmds, layout.rail, rail_bg, border, rounding, stroke)
+        let active_idx = rail_tab_index(state.active_tab)
+        let i: u64 = 0
+        while i < layout.tab_rects.len() {
+            let tr = layout.tab_rects[i]
+            let is_active = i == active_idx
+            if is_active {
+                cmds.push(.Rect { x: tr.x, y: tr.y, w: tr.w, h: tr.h, color: color_with_alpha(COLOR_ACCENT, 52u8), filled: true, stroke: 0.0, rounding: 6.0 * s })
+                cmds.push(.Rect { x: tr.x, y: tr.y + 4.0 * s, w: 3.0 * s, h: tr.h - 8.0 * s, color: accent, filled: true, stroke: 0.0, rounding: 1.5 * s })
+            }
+            let fg = if is_active { text_col } else { muted }
+            let .Some(tab) = rail_tab_from_index(i) else { i += 1; continue }
+            cmds.push(.Text { x: tr.x + 8.0 * s, y: tr.y + tr.h * 0.5, color: fg, size: 11.0 * s, text: rail_tab_label(tab) })
+            i += 1
+        }
+    }
+
+    // Draw the clipped side drawer header when expanded.
+    if !is_empty(layout.drawer) {
+        emit_rect_panel(mut cmds, layout.drawer, panel_bg, border, rounding, stroke)
+        cmds.push(.ClipRect { x: layout.drawer.x, y: layout.drawer.y, w: layout.drawer.w, h: layout.drawer.h, push: true })
+        cmds.push(.Text {
+            x: layout.drawer.x + 14.0 * s,
+            y: layout.drawer.y + 18.0 * s,
+            color: text_col,
+            size: 14.0 * s,
+            text: rail_tab_label(state.active_tab),
+        })
+        cmds.push(.Line {
+            x0: layout.drawer.x + 10.0 * s,
+            y0: layout.drawer.y + 38.0 * s,
+            x1: rect_right(layout.drawer) - 10.0 * s,
+            y1: layout.drawer.y + 38.0 * s,
+            color: border,
+            stroke,
+        })
+        cmds.push(.ClipRect { x: layout.drawer.x, y: layout.drawer.y, w: layout.drawer.w, h: layout.drawer.h, push: false })
+    }
+
+    // Draw the bottom timeline strip and optional top-right camera PiP window.
+    if !is_empty(layout.timeline) {
+        emit_timeline_cmds(mut cmds, layout.timeline, s, timeline)
+    }
+    if !is_empty(layout.pip) {
+        emit_rect_panel(mut cmds, layout.pip, panel_bg, accent, rounding, stroke)
+        cmds.push(.Text {
+            x: layout.pip.x + 10.0 * s,
+            y: layout.pip.y + 12.0 * s,
+            color: text_col,
+            size: 12.0 * s,
+            text: "PiP",
+        })
+    }
+    cmds
+}
+
+/// axis_color selects the packed 0xRRGGBBAA color for one gizmo axis given hover and active state.
+priv fn axis_color(axis: GizmoAxis, active_axis: GizmoAxis, hovered_axis: GizmoAxis) -> u32 {
+    if active_axis == axis {
+        return color_with_alpha(COLOR_TEXT, 255u8)
+    }
+    let rgb = match axis {
+        .X => COLOR_CURVE_X,
+        .Y => COLOR_CURVE_Y,
+        .Z => COLOR_CURVE_Z,
+        _ => COLOR_ACCENT,
+    }
+    let alpha = if hovered_axis == axis || active_axis == .All { 255u8 } else { 220u8 }
+    color_with_alpha(rgb, alpha)
+}
+
+/// emit_rotate_ring projects a world-space circle around origin in the plane spanned by (u, v).
+priv fn emit_rotate_ring(
+    mut cmds: Vec<DrawCmd>,
+    view_proj: Mat4,
+    origin: Vec3,
+    u: Vec3,
+    v: Vec3,
+    radius: f64,
+    color: u32,
+    stroke: f64,
+    viewport_w: f64,
+    viewport_h: f64,
+) {
+    let step = (2.0 * std.f64.PI) / ROTATE_RING_SEGMENTS.to_f64()
+    let prev_pt: Option<ScreenPoint> = .None
+    let i: u64 = 0
+    while i <= ROTATE_RING_SEGMENTS {
+        let angle = i.to_f64() * step
+        let (sa, ca) = std.f64.sin_cos(angle)
+        let world = vec3_add(origin, vec3_add(vec3_scale(u, ca * radius), vec3_scale(v, sa * radius)))
+        let cur_pt = project_point(view_proj, world, viewport_w, viewport_h)
+        match (prev_pt, cur_pt) {
+            (.Some(p0), .Some(p1)) => {
+                cmds.push(.Line { x0: p0.x, y0: p0.y, x1: p1.x, y1: p1.y, color, stroke })
+            }
+            _ => {}
+        }
+        prev_pt = cur_pt
+        i += 1
+    }
+}
+
+/// emit_gizmo_draw_list emits 2D screen-space DrawCmd primitives for a 3D transform gizmo.
+pub fn emit_gizmo_draw_list(
+    view_proj: Mat4,
+    origin: Vec3,
+    mode: GizmoMode,
+    active_axis: GizmoAxis,
+    hovered_axis: GizmoAxis,
+    axis_len: f64,
+    viewport_w: f64,
+    viewport_h: f64,
+) -> Vec<DrawCmd> {
+    // Skip emission when the gizmo length is invalid or its origin lies behind the camera.
+    let cmds: Vec<DrawCmd> = []
+    if !axis_len.is_finite() || axis_len <= EPSILON {
+        return cmds
+    }
+    let .Some(center) = project_point(view_proj, origin, viewport_w, viewport_h) else {
+        return cmds
+    }
+
+    // Build canonical axis definitions for X, Y, and Z.
+    let axes: [GizmoAxis; 3] = [.X, .Y, .Z]
+    let i: u64 = 0
+    while i < 3 {
+        let axis = axes[i]
+        let col = axis_color(axis, active_axis, hovered_axis)
+        let stroke = if active_axis == axis || hovered_axis == axis { 3.5 } else { 2.0 }
+        match mode {
+            .Rotate => {
+                let (u, v) = match axis {
+                    .X => (Vec3 { x: 0.0, y: 1.0, z: 0.0 }, Vec3 { x: 0.0, y: 0.0, z: 1.0 }),
+                    .Y => (Vec3 { x: 1.0, y: 0.0, z: 0.0 }, Vec3 { x: 0.0, y: 0.0, z: 1.0 }),
+                    _ => (Vec3 { x: 1.0, y: 0.0, z: 0.0 }, Vec3 { x: 0.0, y: 1.0, z: 0.0 }),
+                }
+                emit_rotate_ring(mut cmds, view_proj, origin, u, v, axis_len, col, stroke, viewport_w, viewport_h)
+            }
+            .Translate => {
+                let dir = gizmo_axis_direction(axis)
+                if project_point(view_proj, vec3_add(origin, vec3_scale(dir, axis_len)), viewport_w, viewport_h) is .Some(tip) {
+                    cmds.push(.Line { x0: center.x, y0: center.y, x1: tip.x, y1: tip.y, color: col, stroke })
+                    cmds.push(.Circle { cx: tip.x, cy: tip.y, radius: 5.0, color: col, filled: true, stroke: 0.0 })
+                }
+            }
+            .Scale => {
+                let dir = gizmo_axis_direction(axis)
+                if project_point(view_proj, vec3_add(origin, vec3_scale(dir, axis_len)), viewport_w, viewport_h) is .Some(tip) {
+                    cmds.push(.Line { x0: center.x, y0: center.y, x1: tip.x, y1: tip.y, color: col, stroke })
+                    cmds.push(.Rect { x: tip.x - 4.0, y: tip.y - 4.0, w: 8.0, h: 8.0, color: col, filled: true, stroke: 0.0, rounding: 0.0 })
+                }
+            }
+        }
+        i += 1
+    }
+
+    // Draw the central pivot handle for visual anchoring.
+    cmds.push(.Circle { cx: center.x, cy: center.y, radius: 4.0, color: color_with_alpha(COLOR_TEXT, 255u8), filled: true, stroke: 0.0 })
+    cmds
+}

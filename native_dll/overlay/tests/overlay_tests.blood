@@ -1,0 +1,350 @@
+namespace dolly_native.overlay.tests
+
+/// approx checks whether a and b agree within eps.
+priv fn approx(a: f64, b: f64, eps: f64) -> bool {
+    a.is_finite() && b.is_finite() && std.f64.abs(a - b) <= eps
+}
+
+/// make_perspective_view_proj builds a simple row-major view-projection matrix looking down +Z.
+priv fn make_perspective_view_proj(near: f64, far: f64) -> dolly_native.overlay.Mat4 {
+    let a = (far + near) / (far - near)
+    let b = (-2.0 * far * near) / (far - near)
+    dolly_native.overlay.Mat4 {
+        m: [
+            1.0, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, a, b,
+            0.0, 0.0, 1.0, 0.0,
+        ],
+    }
+}
+
+test "overlay layout scales rail, drawer, timeline, PiP, and safe viewport cleanly" {
+    // Verify Kara "Dolly Blue" UI color tokens match the exact specification.
+    assert dolly_native.overlay.COLOR_ACCENT == 0x609EF0u32
+    assert dolly_native.overlay.COLOR_SURFACE == 0x0F1115u32
+    assert dolly_native.overlay.COLOR_PANEL == 0x161A22u32
+    assert dolly_native.overlay.COLOR_BORDER == 0x2A3140u32
+    assert dolly_native.overlay.COLOR_TEXT == 0xE6ECF5u32
+    assert dolly_native.overlay.COLOR_MUTED == 0x8D99AEu32
+
+    // Invalid viewport dimensions produce an empty layout safely.
+    let state = dolly_native.overlay.new_overlay_ui_state()
+    let bad = dolly_native.overlay.compute_layout(0.0, 1080.0, state)
+    assert dolly_native.overlay.is_empty(bad.rail)
+    assert dolly_native.overlay.is_empty(bad.safe_viewport)
+
+    // Hidden overlay exposes the full viewport as safe_viewport with empty chrome rects.
+    dolly_native.overlay.set_overlay_visible(mut state, false)
+    let hidden = dolly_native.overlay.compute_layout(1920.0, 1080.0, state)
+    assert dolly_native.overlay.is_empty(hidden.rail)
+    assert dolly_native.overlay.is_empty(hidden.drawer)
+    assert dolly_native.overlay.is_empty(hidden.timeline)
+    assert dolly_native.overlay.is_empty(hidden.pip)
+    assert approx(hidden.safe_viewport.w, 1920.0, 1e-6)
+    assert approx(hidden.safe_viewport.h, 1080.0, 1e-6)
+
+    // Visible overlay with open drawer (clamped width), timeline, and PiP computes disjoint layout rects.
+    dolly_native.overlay.set_overlay_visible(mut state, true)
+    dolly_native.overlay.select_rail_tab(mut state, .Rig)
+    dolly_native.overlay.set_drawer_width(mut state, 999.0)
+    state.pip_open = true
+    assert state.active_tab == .Rig
+    assert state.drawer_open
+    assert approx(state.drawer_width, dolly_native.overlay.DRAWER_WIDTH_MAX, 1e-6)
+
+    let full = dolly_native.overlay.compute_layout(1920.0, 1080.0, state)
+    assert approx(full.scale, 1.0, 1e-6)
+    assert full.tab_rects.len() == dolly_native.overlay.RAIL_TAB_COUNT
+    assert !dolly_native.overlay.is_empty(full.rail)
+    assert !dolly_native.overlay.is_empty(full.drawer)
+    assert !dolly_native.overlay.is_empty(full.timeline)
+    assert !dolly_native.overlay.is_empty(full.pip)
+    assert dolly_native.overlay.rect_right(full.rail) < full.drawer.x
+    assert dolly_native.overlay.rect_right(full.drawer) < full.safe_viewport.x
+    assert dolly_native.overlay.rect_bottom(full.safe_viewport) < full.timeline.y
+    assert dolly_native.overlay.hit_test(full.tab_rects[4], full.tab_rects[4].x + 2.0, full.tab_rects[4].y + 2.0)
+    assert !dolly_native.overlay.hit_test(full.rail, full.safe_viewport.x + 10.0, full.safe_viewport.y + 10.0)
+
+    // Collapsing hides the drawer and shrinks the timeline strip height.
+    let drawer_snapshot = dolly_native.overlay.drawer_from_ui(state)
+    let collapsed_drawer = dolly_native.overlay.DrawerState {
+        active_tab: drawer_snapshot.active_tab,
+        width: drawer_snapshot.width,
+        open: drawer_snapshot.open,
+        collapsed: true,
+        scroll_y: -25.0,
+    }
+    dolly_native.overlay.apply_drawer_state(mut state, collapsed_drawer)
+    assert state.scroll_y == 0.0
+    let collapsed = dolly_native.overlay.compute_layout(1920.0, 1080.0, state)
+    assert dolly_native.overlay.is_empty(collapsed.drawer)
+    assert approx(collapsed.timeline.h, dolly_native.overlay.TIMELINE_COLLAPSED_HEIGHT_BASE, 1e-6)
+}
+
+test "input arbitration covers PassThroughToGame, CaptureMouse, CaptureKeyboard, and CaptureAll" {
+    let state = dolly_native.overlay.new_overlay_ui_state()
+    state.drawer_open = true
+    state.pip_open = true
+    let layout = dolly_native.overlay.compute_layout(1920.0, 1080.0, state)
+
+    let sx = layout.safe_viewport.x + 40.0
+    let sy = layout.safe_viewport.y + 40.0
+    let rx = layout.rail.x + 10.0
+    let ry = layout.rail.y + 10.0
+    let px = layout.pip.x + 10.0
+    let py = layout.pip.y + 10.0
+
+    // No focus and pointer in safe viewport passes input straight to the game.
+    assert dolly_native.overlay.compute_input_arbitration(state, layout, sx, sy) == .PassThroughToGame
+
+    // Pointer over rail, drawer, timeline, or PiP captures only the mouse when unfocused.
+    assert dolly_native.overlay.compute_input_arbitration(state, layout, rx, ry) == .CaptureMouse
+    assert dolly_native.overlay.compute_input_arbitration(state, layout, px, py) == .CaptureMouse
+    assert dolly_native.overlay.compute_input_arbitration(state, layout, layout.timeline.x + 5.0, layout.timeline.y + 5.0) == .CaptureMouse
+
+    // Focused text widget captures keyboard in safe viewport and both channels over chrome.
+    dolly_native.overlay.set_widget_focus(mut state, 42u32)
+    assert dolly_native.overlay.compute_input_arbitration(state, layout, sx, sy) == .CaptureKeyboard
+    assert dolly_native.overlay.compute_input_arbitration(state, layout, rx, ry) == .CaptureAll
+
+    // A hovered widget rect also captures pointer events in safe viewport.
+    state.hovered_rect = dolly_native.overlay.new_rect(sx - 5.0, sy - 5.0, 20.0, 20.0)
+    assert dolly_native.overlay.compute_input_arbitration(state, layout, sx, sy) == .CaptureAll
+
+    // Hiding the overlay clears focus and restores full pass-through.
+    dolly_native.overlay.set_overlay_visible(mut state, false)
+    assert state.focused_widget_id == 0u32
+    assert dolly_native.overlay.compute_input_arbitration(state, layout, rx, ry) == .PassThroughToGame
+}
+
+test "timeline add, move, remove, select, snap, zoom, and pan enforce invariants" {
+    let tl = dolly_native.overlay.new_timeline_state(200.0)
+    tl.snap_ticks = 10.0
+
+    // Insert out of order with snapping on and off; reject NaN values.
+    let bad = dolly_native.overlay.add_keyframe(mut tl, .CameraFov, 50.0, std.f64.NAN, .Linear, 0.0, 0.0, false)
+    assert bad == 0u32
+    let k1 = dolly_native.overlay.add_keyframe(mut tl, .CameraFov, 104.0, 70.0, .Linear, 0.0, 0.0, true)
+    let k2 = dolly_native.overlay.add_keyframe(mut tl, .CameraFov, 17.0, 90.0, .Linear, 0.0, 0.0, false)
+    let k3 = dolly_native.overlay.add_keyframe(mut tl, .TimeScale, 999.0, 0.5, .Step, 0.0, 0.0, true)
+    assert k1 != 0u32 && k2 != 0u32 && k3 != 0u32
+    assert dolly_native.overlay.track_keyframe_count(tl, .CameraFov) == 2
+    assert approx(tl.keyframes[0].tick, 17.0, 1e-6)
+    assert approx(tl.keyframes[1].tick, 100.0, 1e-6)
+    assert approx(tl.keyframes[2].tick, 200.0, 1e-6)
+
+    // Selection supports exclusive and additive toggling.
+    assert dolly_native.overlay.select_keyframe(mut tl, k1, false)
+    assert tl.keyframes[1].selected && !tl.keyframes[0].selected
+    assert dolly_native.overlay.select_keyframe(mut tl, k2, true)
+    assert tl.keyframes[0].selected && tl.keyframes[1].selected
+    assert dolly_native.overlay.select_keyframe(mut tl, k2, false)
+    assert tl.keyframes[0].selected && !tl.keyframes[1].selected
+    assert !dolly_native.overlay.select_keyframe(mut tl, 999u32, false)
+
+    // Moving k1 earlier with snap re-sorts the track cleanly.
+    assert dolly_native.overlay.move_keyframe(mut tl, k1, 6.0, 60.0, true)
+    assert tl.keyframes[0].id == k1
+    assert approx(tl.keyframes[0].tick, 10.0, 1e-6)
+    assert approx(tl.keyframes[0].value, 60.0, 1e-6)
+
+    // Scrub playhead clamps and snaps; remove deletes the matching keyframe.
+    assert approx(dolly_native.overlay.scrub_playhead(mut tl, 44.0, true), 40.0, 1e-6)
+    assert approx(dolly_native.overlay.scrub_playhead(mut tl, -15.0, false), 0.0, 1e-6)
+    assert dolly_native.overlay.remove_keyframe(mut tl, k2)
+    assert !dolly_native.overlay.remove_keyframe(mut tl, k2)
+    assert dolly_native.overlay.track_keyframe_count(tl, .CameraFov) == 1
+
+    // Zoom and pan stay clamped within [0, duration_ticks].
+    dolly_native.overlay.zoom_view(mut tl, 100.0, 0.5)
+    assert approx(tl.view_end_tick - tl.view_start_tick, 100.0, 1e-6)
+    assert approx(tl.view_start_tick, 50.0, 1e-6)
+    dolly_native.overlay.pan_view(mut tl, 500.0)
+    assert approx(tl.view_start_tick, 100.0, 1e-6)
+    assert approx(tl.view_end_tick, 200.0, 1e-6)
+}
+
+test "timeline evaluate_track computes Linear, CubicBezier, Step, edge clamping, and loop wrap" {
+    let tl = dolly_native.overlay.new_timeline_state(100.0)
+    assert dolly_native.overlay.evaluate_track(tl, .CameraFov, 50.0) is .None
+    assert dolly_native.overlay.evaluate_track(tl, .CameraFov, std.f64.NAN) is .None
+
+    // Linear segment from (20, 10) to (60, 50).
+    let _ = dolly_native.overlay.add_keyframe(mut tl, .CameraFov, 20.0, 10.0, .Linear, 0.0, 0.0, false)
+    let _ = dolly_native.overlay.add_keyframe(mut tl, .CameraFov, 60.0, 50.0, .Linear, 0.0, 0.0, false)
+    let .Some(before) = dolly_native.overlay.evaluate_track(tl, .CameraFov, 0.0) else { assert false; return }
+    let .Some(mid) = dolly_native.overlay.evaluate_track(tl, .CameraFov, 40.0) else { assert false; return }
+    let .Some(after) = dolly_native.overlay.evaluate_track(tl, .CameraFov, 90.0) else { assert false; return }
+    assert approx(before, 10.0, 1e-6)
+    assert approx(mid, 30.0, 1e-6)
+    assert approx(after, 50.0, 1e-6)
+
+    // Step segment holds the left keyframe value until the next keyframe tick.
+    let _ = dolly_native.overlay.add_keyframe(mut tl, .TimeScale, 10.0, 0.25, .Step, 0.0, 0.0, false)
+    let _ = dolly_native.overlay.add_keyframe(mut tl, .TimeScale, 50.0, 2.0, .Step, 0.0, 0.0, false)
+    let .Some(step_mid) = dolly_native.overlay.evaluate_track(tl, .TimeScale, 49.9) else { assert false; return }
+    let .Some(step_end) = dolly_native.overlay.evaluate_track(tl, .TimeScale, 50.0) else { assert false; return }
+    assert approx(step_mid, 0.25, 1e-6)
+    assert approx(step_end, 2.0, 1e-6)
+
+    // CubicBezier with zero tangents forms a symmetric S-curve: midpoint=0.5, quarter=0.15625.
+    let _ = dolly_native.overlay.add_keyframe(mut tl, .Exposure, 0.0, 0.0, .CubicBezier, 0.0, 0.0, false)
+    let _ = dolly_native.overlay.add_keyframe(mut tl, .Exposure, 10.0, 1.0, .CubicBezier, 0.0, 0.0, false)
+    let .Some(bez_q) = dolly_native.overlay.evaluate_track(tl, .Exposure, 2.5) else { assert false; return }
+    let .Some(bez_m) = dolly_native.overlay.evaluate_track(tl, .Exposure, 5.0) else { assert false; return }
+    assert approx(bez_q, 0.15625, 1e-6)
+    assert approx(bez_m, 0.5, 1e-6)
+
+    // CubicBezier with constant slope 1/10 matches the linear line exactly.
+    let _ = dolly_native.overlay.add_keyframe(mut tl, .DofFocus, 0.0, 0.0, .CubicBezier, 0.1, 0.1, false)
+    let _ = dolly_native.overlay.add_keyframe(mut tl, .DofFocus, 10.0, 1.0, .CubicBezier, 0.1, 0.1, false)
+    let .Some(lin_bez) = dolly_native.overlay.evaluate_track(tl, .DofFocus, 2.5) else { assert false; return }
+    assert approx(lin_bez, 0.25, 1e-6)
+
+    // Playback wraps cleanly when loop_enabled is true and stops when false.
+    tl.playing = true
+    tl.loop_enabled = true
+    assert approx(dolly_native.overlay.step_playhead(mut tl, 125.0), 25.0, 1e-6)
+    tl.loop_enabled = false
+    assert approx(dolly_native.overlay.step_playhead(mut tl, 125.0), 100.0, 1e-6)
+    assert !tl.playing
+}
+
+test "project_point transforms world coordinates to screen pixels and culls behind camera" {
+    let vp = make_perspective_view_proj(1.0, 100.0)
+
+    // Point on optical axis maps to the viewport center.
+    let .Some(center) = dolly_native.overlay.project_point(vp, dolly_native.overlay.Vec3 { x: 0.0, y: 0.0, z: 10.0 }, 1920.0, 1080.0) else {
+        assert false
+        return
+    }
+    assert center.visible
+    assert approx(center.x, 960.0, 1e-6)
+    assert approx(center.y, 540.0, 1e-6)
+
+    // Right-top point (5, 5, 10) maps to NDC (0.5, 0.5) => (1440, 270).
+    let .Some(rt) = dolly_native.overlay.project_point(vp, dolly_native.overlay.Vec3 { x: 5.0, y: 5.0, z: 10.0 }, 1920.0, 1080.0) else {
+        assert false
+        return
+    }
+    assert rt.visible
+    assert approx(rt.x, 1440.0, 1e-6)
+    assert approx(rt.y, 270.0, 1e-6)
+
+    // Point far off-screen remains finite with visible == false.
+    let .Some(off) = dolly_native.overlay.project_point(vp, dolly_native.overlay.Vec3 { x: 20.0, y: 0.0, z: 10.0 }, 1920.0, 1080.0) else {
+        assert false
+        return
+    }
+    assert !off.visible
+
+    // Points behind the camera or invalid viewports return .None.
+    assert dolly_native.overlay.project_point(vp, dolly_native.overlay.Vec3 { x: 0.0, y: 0.0, z: -5.0 }, 1920.0, 1080.0) is .None
+    assert dolly_native.overlay.project_point(vp, dolly_native.overlay.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, 1920.0, 1080.0) is .None
+    assert dolly_native.overlay.project_point(vp, dolly_native.overlay.Vec3 { x: 0.0, y: 0.0, z: 5.0 }, 0.0, 1080.0) is .None
+}
+
+test "ray hit-testing and gizmo drag math compute accurate picks and transform deltas" {
+    let ray = dolly_native.overlay.Ray3 {
+        origin: dolly_native.overlay.Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+        dir: dolly_native.overlay.Vec3 { x: 0.0, y: 0.0, z: 1.0 },
+    }
+
+    // Sphere hit, tangent hit, miss, behind-ray, and nearest-sphere picking.
+    let hit = dolly_native.overlay.ray_sphere_hit(ray, dolly_native.overlay.Vec3 { x: 0.0, y: 0.0, z: 10.0 }, 2.0)
+    assert hit.hit && approx(hit.t, 8.0, 1e-6) && approx(hit.point.z, 8.0, 1e-6)
+    let miss = dolly_native.overlay.ray_sphere_hit(ray, dolly_native.overlay.Vec3 { x: 5.0, y: 0.0, z: 10.0 }, 2.0)
+    assert !miss.hit
+    let behind = dolly_native.overlay.ray_sphere_hit(ray, dolly_native.overlay.Vec3 { x: 0.0, y: 0.0, z: -10.0 }, 2.0)
+    assert !behind.hit
+
+    let centers = [
+        dolly_native.overlay.Vec3 { x: 0.0, y: 0.0, z: 20.0 },
+        dolly_native.overlay.Vec3 { x: 0.0, y: 0.0, z: 10.0 },
+    ]
+    let radii: [f64; 2] = [1.0, 1.5]
+    let .Some(nearest) = dolly_native.overlay.pick_nearest_sphere(ray, centers, radii) else {
+        assert false
+        return
+    }
+    assert nearest == 1
+
+    // Segment hit-testing accepts close rays and rejects distant rays.
+    let seg_hit = dolly_native.overlay.ray_segment_hit(
+        ray,
+        dolly_native.overlay.Vec3 { x: -5.0, y: 0.5, z: 10.0 },
+        dolly_native.overlay.Vec3 { x: 5.0, y: 0.5, z: 10.0 },
+        1.0,
+    )
+    assert seg_hit.hit && approx(seg_hit.t, 10.0, 1e-6) && approx(seg_hit.point.x, 0.0, 1e-6)
+    let seg_miss = dolly_native.overlay.ray_segment_hit(
+        ray,
+        dolly_native.overlay.Vec3 { x: -5.0, y: 3.0, z: 10.0 },
+        dolly_native.overlay.Vec3 { x: 5.0, y: 3.0, z: 10.0 },
+        1.0,
+    )
+    assert !seg_miss.hit
+
+    // Gizmo axis translate, plane translate, rotate, and scale deltas match expected math.
+    let vp = make_perspective_view_proj(1.0, 100.0)
+    let origin = dolly_native.overlay.Vec3 { x: 0.0, y: 0.0, z: 10.0 }
+    let dx = dolly_native.overlay.gizmo_translate_delta(vp, origin, .X, 96.0, 0.0, 1920.0, 1080.0)
+    assert approx(dx.x, 1.0, 1e-5) && approx(dx.y, 0.0, 1e-5) && approx(dx.z, 0.0, 1e-5)
+    let dxy = dolly_native.overlay.gizmo_translate_delta(vp, origin, .XY, 96.0, -54.0, 1920.0, 1080.0)
+    assert approx(dxy.x, 1.0, 1e-5) && approx(dxy.y, 1.0, 1e-5) && approx(dxy.z, 0.0, 1e-5)
+    assert approx(dolly_native.overlay.gizmo_rotate_delta_deg(.Z, 30.0, 0.0), 15.0, 1e-6)
+    assert approx(dolly_native.overlay.gizmo_rotate_delta_deg(.None, 30.0, 0.0), 0.0, 1e-6)
+    let scaled_up = dolly_native.overlay.gizmo_scale_factor(.All, 1.0, -200.0, 0.1, 10.0)
+    assert scaled_up > 2.7 && scaled_up < 2.73
+    let clamped = dolly_native.overlay.gizmo_scale_factor(.All, 1.0, -5000.0, 0.1, 4.0)
+    assert approx(clamped, 4.0, 1e-6)
+}
+
+test "emit_overlay_draw_list and emit_gizmo_draw_list produce balanced ClipRect and primitives" {
+    let state = dolly_native.overlay.new_overlay_ui_state()
+    state.drawer_open = true
+    state.pip_open = true
+    let tl = dolly_native.overlay.new_timeline_state(100.0)
+    let _ = dolly_native.overlay.add_keyframe(mut tl, .CameraPos, 25.0, 1.0, .Linear, 0.0, 0.0, false)
+    let _ = dolly_native.overlay.add_keyframe(mut tl, .CameraPos, 75.0, 2.0, .Linear, 0.0, 0.0, false)
+    let layout = dolly_native.overlay.compute_layout(1920.0, 1080.0, state)
+
+    // Hidden overlay emits zero commands.
+    let hidden_state = dolly_native.overlay.new_overlay_ui_state()
+    dolly_native.overlay.set_overlay_visible(mut hidden_state, false)
+    assert dolly_native.overlay.emit_overlay_draw_list(hidden_state, layout, tl).is_empty()
+
+    // Visible overlay emits balanced ClipRect push/pop pairs and all primitive kinds.
+    let cmds = dolly_native.overlay.emit_overlay_draw_list(state, layout, tl)
+    let clip_depth: i64 = 0
+    let rects: u64 = 0
+    let lines: u64 = 0
+    let circles: u64 = 0
+    let texts: u64 = 0
+    for cmd in cmds {
+        match cmd {
+            .Rect { .. } => { rects += 1 }
+            .Line { .. } => { lines += 1 }
+            .Circle { .. } => { circles += 1 }
+            .Text { .. } => { texts += 1 }
+            .ClipRect { push, .. } => {
+                clip_depth = if push { clip_depth + 1 } else { clip_depth - 1 }
+                assert clip_depth >= 0
+            }
+        }
+    }
+    assert clip_depth == 0
+    assert rects > 0 && lines > 0 && circles == 2 && texts >= 11
+
+    // Gizmo emission covers Translate, Rotate, and Scale with non-empty draw lists.
+    let vp = make_perspective_view_proj(1.0, 100.0)
+    let origin = dolly_native.overlay.Vec3 { x: 0.0, y: 0.0, z: 10.0 }
+    let t_cmds = dolly_native.overlay.emit_gizmo_draw_list(vp, origin, .Translate, .X, .Y, 2.0, 1920.0, 1080.0)
+    let r_cmds = dolly_native.overlay.emit_gizmo_draw_list(vp, origin, .Rotate, .None, .Z, 2.0, 1920.0, 1080.0)
+    let s_cmds = dolly_native.overlay.emit_gizmo_draw_list(vp, origin, .Scale, .All, .None, 2.0, 1920.0, 1080.0)
+    assert t_cmds.len() == 7
+    assert r_cmds.len() == 49
+    assert s_cmds.len() == 7
+    assert dolly_native.overlay.emit_gizmo_draw_list(vp, dolly_native.overlay.Vec3 { x: 0.0, y: 0.0, z: -5.0 }, .Translate, .None, .None, 2.0, 1920.0, 1080.0).is_empty()
+}
