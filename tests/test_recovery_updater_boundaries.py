@@ -421,7 +421,7 @@ class CloseAndDialogBoundaries(unittest.TestCase):
         show.assert_not_called()
         # The background notices use it.
         source = Path(gui.__file__).read_text(encoding='utf-8')
-        for title in ('"Game configuration"', '"Replay copy saved"', '"Native DOF support"', '"Keybind settings"',
+        for title in ('"Game configuration"', '"Replay copy saved"', '"Keybind settings"',
                       '"Start a new camera path?"'):
             self.assertIn('_background_dialog(', source[max(0, source.index(title) - 120):source.index(title)], title)
 

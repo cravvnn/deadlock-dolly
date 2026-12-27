@@ -1078,7 +1078,6 @@ class StreamCamera(ControllerFixture, unittest.TestCase):
         project = SimpleNamespace(duration=10.0, start_tick=1000, tick_rate=64.0,
                                   evaluate=lambda _t: {"cvars": {}})
         with patch.object(Controller, "stop") as stop, \
-                patch.object(Controller, "_require_native_dof_support"), \
                 patch.object(Controller, "_snapshot"), \
                 patch.object(Controller, "_detach_spectator_view") as detach, \
                 patch("dolly.controller.packet_index", lambda *a, **k: None):
