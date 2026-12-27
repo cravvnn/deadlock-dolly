@@ -1,0 +1,340 @@
+namespace dolly_native.scene.tests
+
+/// approx checks whether a and b agree within eps.
+priv fn approx(a: f64, b: f64, eps: f64) -> bool {
+    a.is_finite() && b.is_finite() && std.f64.abs(a - b) <= eps
+}
+
+/// make_obj builds a visible SandboxObjectRow at the given transform.
+priv fn make_obj(id: u32, x: f64, y: f64, z: f64, yaw: f64, scale: f64) -> dolly_native.scene.SandboxObjectRow {
+    dolly_native.scene.SandboxObjectRow {
+        id,
+        kind: 1u32,
+        flags: 0u32,
+        x,
+        y,
+        z,
+        pitch: 0.0,
+        yaw,
+        roll: 0.0,
+        scale,
+        visible: true,
+        hero_isolated: false,
+        is_custom_mesh: false,
+    }
+}
+
+test "sandbox CRUD, light mounts, and cascading removal enforce caps and validity" {
+    let rt = dolly_native.scene.new_scene_sandbox()
+    dolly_native.scene.upsert_object(mut rt, make_obj(10u32, 1.0, 2.0, 3.0, 0.0, 1.0))?
+    dolly_native.scene.upsert_object(mut rt, make_obj(20u32, 4.0, 5.0, 6.0, 0.0, 1.0))?
+    assert rt.objects.len() == 2
+
+    // Replace existing object 10 in place without growing count.
+    dolly_native.scene.upsert_object(mut rt, make_obj(10u32, 9.0, 8.0, 7.0, 0.0, 2.0))?
+    assert rt.objects.len() == 2
+    assert rt.objects[0].x == 9.0
+    assert rt.objects[0].scale == 2.0
+
+    // Reject zero id and NaN transform.
+    let zero_res = try dolly_native.scene.upsert_object(mut rt, make_obj(0u32, 0.0, 0.0, 0.0, 0.0, 1.0))
+    assert zero_res == .Err(dolly_native.scene.SandboxError.InvalidId)
+    let nan_res = try dolly_native.scene.upsert_object(mut rt, make_obj(30u32, std.f64.NAN, 0.0, 0.0, 0.0, 1.0))
+    assert nan_res == .Err(dolly_native.scene.SandboxError.NonFiniteValue)
+
+    // Store light mount and reject self-mount.
+    let mount = dolly_native.scene.LightMountRow {
+        object_id: 20u32,
+        target_id: 10u32,
+        bone_index: 3u32,
+        offset_x: 0.0,
+        offset_y: 10.0,
+        offset_z: 20.0,
+        intensity: 1.5,
+    }
+    dolly_native.scene.set_light_mount(mut rt, mount)?
+    assert rt.light_mounts.len() == 1
+    let self_mount = dolly_native.scene.LightMountRow {
+        object_id: 20u32,
+        target_id: 20u32,
+        bone_index: 0u32,
+        offset_x: 0.0,
+        offset_y: 0.0,
+        offset_z: 0.0,
+        intensity: 1.0,
+    }
+    let self_mount_res = try dolly_native.scene.set_light_mount(mut rt, self_mount)
+    assert self_mount_res == .Err(dolly_native.scene.SandboxError.SelfCycle)
+
+    // Add constraint then verify removing object 10 cascades to mounts and constraints.
+    let edge = dolly_native.scene.StageConstraint { child_id: 20u32, parent_id: 10u32, weight: 1.0, enabled: true }
+    dolly_native.scene.add_constraint(mut rt, edge)?
+    assert rt.constraints.len() == 1
+    assert dolly_native.scene.remove_object(mut rt, 10u32)
+    assert !dolly_native.scene.remove_object(mut rt, 10u32)
+    assert rt.objects.len() == 1
+    assert rt.light_mounts.is_empty()
+    assert rt.constraints.is_empty()
+
+    // Enforce MAX_SANDBOX_OBJECTS == 64 cap.
+    let cap_rt = dolly_native.scene.new_scene_sandbox()
+    let id: u32 = 1
+    while id.to_u64() <= dolly_native.scene.MAX_SANDBOX_OBJECTS {
+        dolly_native.scene.upsert_object(mut cap_rt, make_obj(id, 0.0, 0.0, 0.0, 0.0, 1.0))?
+        id += 1
+    }
+    assert cap_rt.objects.len() == dolly_native.scene.MAX_SANDBOX_OBJECTS
+    let over_res = try dolly_native.scene.upsert_object(mut cap_rt, make_obj(999u32, 0.0, 0.0, 0.0, 0.0, 1.0))
+    assert over_res == .Err(dolly_native.scene.SandboxError.ObjectLimit)
+}
+
+test "sandbox cycle rejection and topological parent-to-child transform evaluation" {
+    let rt = dolly_native.scene.new_scene_sandbox()
+    // Insert child, grandchild, and root out of order to prove topological sorting works.
+    dolly_native.scene.upsert_object(mut rt, make_obj(3u32, 0.0, 2.0, 0.0, 0.0, 1.0))?
+    dolly_native.scene.upsert_object(mut rt, make_obj(2u32, 5.0, 0.0, 0.0, 0.0, 1.0))?
+    dolly_native.scene.upsert_object(mut rt, make_obj(1u32, 10.0, 0.0, 0.0, 90.0, 2.0))?
+
+    // Reject self-cycle.
+    let self_edge = dolly_native.scene.StageConstraint { child_id: 1u32, parent_id: 1u32, weight: 1.0, enabled: true }
+    let self_res = try dolly_native.scene.add_constraint(mut rt, self_edge)
+    assert self_res == .Err(dolly_native.scene.SandboxError.SelfCycle)
+
+    // Add valid chain 3 -> 2 -> 1.
+    dolly_native.scene.add_constraint(mut rt, dolly_native.scene.StageConstraint { child_id: 2u32, parent_id: 1u32, weight: 1.0, enabled: true })?
+    dolly_native.scene.add_constraint(mut rt, dolly_native.scene.StageConstraint { child_id: 3u32, parent_id: 2u32, weight: 1.0, enabled: true })?
+
+    // Reject direct 2-node cycle and transitive 3-node cycle.
+    let cyc2 = dolly_native.scene.StageConstraint { child_id: 1u32, parent_id: 2u32, weight: 1.0, enabled: true }
+    assert (try dolly_native.scene.add_constraint(mut rt, cyc2)) == .Err(dolly_native.scene.SandboxError.CycleDetected)
+    let cyc3 = dolly_native.scene.StageConstraint { child_id: 1u32, parent_id: 3u32, weight: 1.0, enabled: true }
+    assert (try dolly_native.scene.add_constraint(mut rt, cyc3)) == .Err(dolly_native.scene.SandboxError.CycleDetected)
+
+    // Updating an existing edge in place stays allowed.
+    dolly_native.scene.add_constraint(mut rt, dolly_native.scene.StageConstraint { child_id: 2u32, parent_id: 1u32, weight: 1.0, enabled: true })?
+    assert rt.constraints.len() == 2
+
+    // Object 1: pos=(10, 0, 0), yaw=90, scale=2.
+    // Object 2: local (5, 0, 0) scaled by 2 => (10, 0, 0), rotated +90 yaw => (0, 10, 0), world=(10, 10, 0), yaw=90, scale=2.
+    // Object 3: local (0, 2, 0) scaled by 2 => (0, 4, 0), rotated +90 yaw => (-4, 0, 0), world=(6, 10, 0), yaw=90, scale=2.
+    let poses = dolly_native.scene.evaluate_world_positions(rt)
+    let .Some(p1) = dolly_native.scene.find_world_pose(poses, 1u32) else { assert false; return }
+    let .Some(p2) = dolly_native.scene.find_world_pose(poses, 2u32) else { assert false; return }
+    let .Some(p3) = dolly_native.scene.find_world_pose(poses, 3u32) else { assert false; return }
+
+    assert approx(p1.x, 10.0, 1e-6) && approx(p1.y, 0.0, 1e-6)
+    assert approx(p2.x, 10.0, 1e-6) && approx(p2.y, 10.0, 1e-6) && approx(p2.yaw, 90.0, 1e-6)
+    assert approx(p3.x, 6.0, 1e-6) && approx(p3.y, 10.0, 1e-6) && approx(p3.scale, 2.0, 1e-6)
+
+    // Disabling constraint 3 -> 2 restores object 3 to its local transform.
+    dolly_native.scene.add_constraint(mut rt, dolly_native.scene.StageConstraint { child_id: 3u32, parent_id: 2u32, weight: 1.0, enabled: false })?
+    let poses_disabled = dolly_native.scene.evaluate_world_positions(rt)
+    let .Some(p3_local) = dolly_native.scene.find_world_pose(poses_disabled, 3u32) else { assert false; return }
+    assert approx(p3_local.x, 0.0, 1e-6) && approx(p3_local.y, 2.0, 1e-6)
+}
+
+test "two-bone IK solves reachable, overstretched, collapsed, and invalid goals without NaN" {
+    // Reachable right-triangle target: upper=3, lower=4, dist=5.
+    let reachable = dolly_native.scene.TwoBoneIkGoal {
+        root_x: 0.0, root_y: 0.0, root_z: 0.0,
+        mid_x: 2.0, mid_y: 0.0, mid_z: 2.0,
+        end_x: 4.0, end_y: 0.0, end_z: 0.0,
+        target_x: 5.0, target_y: 0.0, target_z: 0.0,
+        pole_x: 0.0, pole_y: 1.0, pole_z: 0.0,
+        upper_len: 3.0, lower_len: 4.0,
+        space: .Model, pole_mode: .Manual,
+    }
+    let r = dolly_native.scene.solve_two_bone_ik(reachable)
+    assert r.valid
+    assert !r.clamped
+    assert approx(r.end_x, 5.0, 1e-6) && approx(r.end_y, 0.0, 1e-6) && approx(r.end_z, 0.0, 1e-6)
+    let upper_d = std.f64.sqrt(r.mid_x * r.mid_x + r.mid_y * r.mid_y + r.mid_z * r.mid_z)
+    let lower_d = std.f64.sqrt((r.end_x - r.mid_x) * (r.end_x - r.mid_x) + (r.end_y - r.mid_y) * (r.end_y - r.mid_y) + (r.end_z - r.mid_z) * (r.end_z - r.mid_z))
+    assert approx(upper_d, 3.0, 1e-6)
+    assert approx(lower_d, 4.0, 1e-6)
+    assert approx(r.pole_dir_y, 1.0, 1e-6)
+
+    // Overstretched target beyond upper_len + lower_len.
+    let stretched = dolly_native.scene.TwoBoneIkGoal {
+        root_x: 0.0, root_y: 0.0, root_z: 0.0,
+        mid_x: 1.0, mid_y: 1.0, mid_z: 0.0,
+        end_x: 2.0, end_y: 0.0, end_z: 0.0,
+        target_x: 100.0, target_y: 0.0, target_z: 0.0,
+        pole_x: 0.0, pole_y: 10.0, pole_z: 0.0,
+        upper_len: 3.0, lower_len: 4.0,
+        space: .World, pole_mode: .Hint,
+    }
+    let rs = dolly_native.scene.solve_two_bone_ik(stretched)
+    assert rs.valid && rs.clamped
+    assert rs.mid_x.is_finite() && rs.mid_y.is_finite() && rs.mid_z.is_finite()
+    assert rs.end_x.is_finite() && rs.end_x < 7.0 && rs.end_x > 6.99
+
+    // Collapsed target directly on root.
+    let collapsed = dolly_native.scene.TwoBoneIkGoal {
+        root_x: 1.0, root_y: 2.0, root_z: 3.0,
+        mid_x: 1.0, mid_y: 3.0, mid_z: 5.0,
+        end_x: 1.0, end_y: 2.0, end_z: 8.0,
+        target_x: 1.0, target_y: 2.0, target_z: 3.0,
+        pole_x: 0.0, pole_y: 0.0, pole_z: 0.0,
+        upper_len: 3.0, lower_len: 4.0,
+        space: .Object, pole_mode: .Auto,
+    }
+    let rc = dolly_native.scene.solve_two_bone_ik(collapsed)
+    assert rc.valid && rc.clamped
+    assert rc.mid_x.is_finite() && rc.mid_y.is_finite() && rc.mid_z.is_finite()
+    assert rc.end_x.is_finite() && rc.end_y.is_finite() && rc.end_z.is_finite()
+
+    // Non-finite input returns invalid with finite fallback coordinates.
+    let bad = dolly_native.scene.TwoBoneIkGoal {
+        root_x: std.f64.NAN, root_y: 0.0, root_z: 0.0,
+        mid_x: 0.0, mid_y: 0.0, mid_z: 0.0,
+        end_x: 0.0, end_y: 0.0, end_z: 0.0,
+        target_x: 1.0, target_y: 0.0, target_z: 0.0,
+        pole_x: 0.0, pole_y: 1.0, pole_z: 0.0,
+        upper_len: 3.0, lower_len: 4.0,
+        space: .Model, pole_mode: .Auto,
+    }
+    let rb = dolly_native.scene.solve_two_bone_ik(bad)
+    assert !rb.valid && rb.clamped
+    assert rb.mid_x.is_finite() && rb.end_x.is_finite()
+}
+
+test "14-pin face weights clamp to [-1, 1] and RigPoseRuntime combines overrides, IK, and face pins" {
+    let rt = dolly_native.scene.new_rig_pose_runtime()
+    assert dolly_native.scene.face_pin_index(.EyeAim) == 0
+    assert dolly_native.scene.face_pin_index(.Tongue) == 13
+    assert dolly_native.scene.set_face_weight(mut rt, 0, 2.5)
+    assert dolly_native.scene.set_face_weight(mut rt, 1, -3.5)
+    assert dolly_native.scene.set_face_weight(mut rt, 2, std.f64.NAN)
+    assert dolly_native.scene.set_face_weight(mut rt, 3, std.f64.INFINITY)
+    assert dolly_native.scene.set_face_weight(mut rt, 4, std.f64.NEG_INFINITY)
+    assert dolly_native.scene.set_face_weight(mut rt, 13, 0.42)
+    assert !dolly_native.scene.set_face_weight(mut rt, 14, 0.5)
+
+    assert dolly_native.scene.get_face_pin_weight(rt.face_pins, 0) == 1.0
+    assert dolly_native.scene.get_face_pin_weight(rt.face_pins, 1) == -1.0
+    assert dolly_native.scene.get_face_pin_weight(rt.face_pins, 2) == 0.0
+    assert dolly_native.scene.get_face_pin_weight(rt.face_pins, 3) == 1.0
+    assert dolly_native.scene.get_face_pin_weight(rt.face_pins, 4) == -1.0
+    assert approx(dolly_native.scene.get_face_pin_weight(rt.face_pins, 13), 0.42, 1e-6)
+    assert dolly_native.scene.get_face_pin_weight(rt.face_pins, 99) == 0.0
+
+    let ov = dolly_native.scene.BoneOverride { bone_index: 7u32, offset_x: 1.0, offset_y: 2.0, offset_z: 3.0, pitch: 5.0, yaw: 10.0, roll: 0.0, enabled: true }
+    dolly_native.scene.set_bone_override(mut rt, ov)
+    assert rt.bone_overrides.len() == 1
+    let goal = dolly_native.scene.TwoBoneIkGoal {
+        root_x: 0.0, root_y: 0.0, root_z: 0.0,
+        mid_x: 2.0, mid_y: 1.0, mid_z: 0.0,
+        end_x: 4.0, end_y: 0.0, end_z: 0.0,
+        target_x: 5.0, target_y: 0.0, target_z: 0.0,
+        pole_x: 0.0, pole_y: 1.0, pole_z: 0.0,
+        upper_len: 3.0, lower_len: 4.0,
+        space: .Model, pole_mode: .Manual,
+    }
+    dolly_native.scene.set_ik_goal(mut rt, 0, goal)
+    let results = dolly_native.scene.evaluate_ik_goals(rt)
+    assert results.len() == 1
+    assert results[0].valid && approx(results[0].end_x, 5.0, 1e-6)
+}
+
+test "FX cues merge base and overflow up to 96 and query active cues at t_s" {
+    let rt = dolly_native.scene.new_stage_fx_weather_runtime()
+    let base: Vec<dolly_native.scene.StageFxCue> = []
+    let i: u32 = 0
+    while i < 40u32 {
+        base.push(dolly_native.scene.StageFxCue {
+            cue_id: i,
+            anchor: 0u32,
+            start_s: i.to_f64(),
+            duration_s: 2.5,
+            particle_path: "particles/test/fx.vpcf",
+            enabled: i != 1u32,
+        })
+        i += 1
+    }
+    let ext: Vec<dolly_native.scene.StageFxCue> = []
+    let j: u32 = 0
+    while j < 70u32 {
+        ext.push(dolly_native.scene.StageFxCue {
+            cue_id: 100u32 + j,
+            anchor: 1u32,
+            start_s: j.to_f64(),
+            duration_s: 3.0,
+            particle_path: if j == 2u32 { "" } else { "particles/test/ext.vpcf" },
+            enabled: true,
+        })
+        j += 1
+    }
+
+    dolly_native.scene.set_base_cues(mut rt, base)
+    dolly_native.scene.set_ext_cues(mut rt, ext)
+    assert rt.base_cues.len() == dolly_native.scene.MAX_BASE_FX_CUES
+    assert rt.ext_cues.len() == dolly_native.scene.MAX_EXT_FX_CUES
+
+    let merged = dolly_native.scene.merged_cues(rt)
+    assert merged.len() == dolly_native.scene.MAX_TOTAL_FX_CUES
+    assert merged[0].cue_id == 0u32
+    assert merged[31].cue_id == 31u32
+    assert merged[32].cue_id == 100u32
+    assert merged[95].cue_id == 163u32
+
+    // At t = 2.0: base cue 0 [0, 2.5) active, base cue 1 disabled, base cue 2 [2, 4.5) active;
+    // ext cue 100 [0, 3) active, ext cue 101 [1, 4) active, ext cue 102 has empty path.
+    let active = dolly_native.scene.active_cues_at(rt, 2.0)
+    assert active.len() == 4
+    assert active[0].cue_id == 0u32
+    assert active[1].cue_id == 2u32
+    assert active[2].cue_id == 100u32
+    assert active[3].cue_id == 101u32
+
+    assert dolly_native.scene.active_cues_at(rt, std.f64.NAN).is_empty()
+}
+
+test "weather clamping and film strip state normalization behave deterministically" {
+    let rt = dolly_native.scene.new_stage_fx_weather_runtime()
+    let raw_weather = dolly_native.scene.WeatherState {
+        preset: 99u32,
+        rain_intensity: 5.0,
+        fog_density: -2.0,
+        wind_speed: 2000.0,
+        sun_elevation_deg: std.f64.NAN,
+    }
+    dolly_native.scene.set_weather(mut rt, raw_weather)
+    assert rt.weather.preset == 0u32
+    assert rt.weather.rain_intensity == dolly_native.scene.RAIN_INTENSITY_MAX
+    assert rt.weather.fog_density == dolly_native.scene.FOG_DENSITY_MIN
+    assert rt.weather.wind_speed == dolly_native.scene.WIND_SPEED_MAX
+    assert rt.weather.sun_elevation_deg == 0.0
+
+    // Empty film strip resets active index and clears hot_switch_pending.
+    dolly_native.scene.update_film_strip(mut rt, dolly_native.scene.FilmStripState {
+        active_shot_index: 5u32,
+        total_shots: 0u32,
+        mode: 9u32,
+        transition: 99u32,
+        shot_hash: 0xABCDu32,
+        hot_switch_pending: true,
+    })
+    assert rt.film_strip.active_shot_index == 0u32
+    assert rt.film_strip.mode == 0u32
+    assert rt.film_strip.transition == 0u32
+    assert !rt.film_strip.hot_switch_pending
+
+    // Non-empty film strip clamps active_shot_index and preserves pending hot switch until acknowledged.
+    dolly_native.scene.update_film_strip(mut rt, dolly_native.scene.FilmStripState {
+        active_shot_index: 12u32,
+        total_shots: 4u32,
+        mode: 1u32,
+        transition: 3u32,
+        shot_hash: 0x1234u32,
+        hot_switch_pending: true,
+    })
+    assert rt.film_strip.active_shot_index == 3u32
+    assert rt.film_strip.total_shots == 4u32
+    assert rt.film_strip.mode == 1u32
+    assert rt.film_strip.transition == 3u32
+    assert rt.film_strip.shot_hash == 0x1234u32
+    assert rt.film_strip.hot_switch_pending
+    dolly_native.scene.ack_film_hot_switch(mut rt)
+    assert !rt.film_strip.hot_switch_pending
+}

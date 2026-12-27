@@ -1,0 +1,246 @@
+namespace dolly_native.scene
+
+/// MAX_BASE_FX_CUES is the number of base stage FX cue slots (0..31).
+pub const MAX_BASE_FX_CUES: u64 = 32
+
+/// MAX_EXT_FX_CUES is the number of overflow stage FX cue slots (32..95).
+pub const MAX_EXT_FX_CUES: u64 = 64
+
+/// MAX_TOTAL_FX_CUES is the merged maximum of base and overflow stage FX cues.
+pub const MAX_TOTAL_FX_CUES: u64 = MAX_BASE_FX_CUES + MAX_EXT_FX_CUES
+
+/// WEATHER_PRESET_COUNT is the number of defined weather presets (0..7).
+pub const WEATHER_PRESET_COUNT: u32 = 8
+
+/// RAIN_INTENSITY_MIN is the minimum allowed rain intensity.
+pub const RAIN_INTENSITY_MIN: f64 = 0.0
+
+/// RAIN_INTENSITY_MAX is the maximum allowed rain intensity.
+pub const RAIN_INTENSITY_MAX: f64 = 3.0
+
+/// FOG_DENSITY_MIN is the minimum allowed fog density.
+pub const FOG_DENSITY_MIN: f64 = 0.0
+
+/// FOG_DENSITY_MAX is the maximum allowed fog density.
+pub const FOG_DENSITY_MAX: f64 = 4.0
+
+/// WIND_SPEED_MIN is the minimum allowed wind speed.
+pub const WIND_SPEED_MIN: f64 = 0.0
+
+/// WIND_SPEED_MAX is the maximum allowed wind speed.
+pub const WIND_SPEED_MAX: f64 = 900.0
+
+/// SUN_ELEVATION_MIN is the minimum allowed sun elevation angle in degrees.
+pub const SUN_ELEVATION_MIN: f64 = -90.0
+
+/// SUN_ELEVATION_MAX is the maximum allowed sun elevation angle in degrees.
+pub const SUN_ELEVATION_MAX: f64 = 90.0
+
+/// FX_START_MAX is the maximum timeline start time in seconds for a stage FX cue.
+pub const FX_START_MAX: f64 = 300.0
+
+/// FX_DURATION_MIN is the minimum duration in seconds for a stage FX cue.
+pub const FX_DURATION_MIN: f64 = 0.1
+
+/// FX_DURATION_MAX is the maximum duration in seconds for a stage FX cue.
+pub const FX_DURATION_MAX: f64 = 300.0
+
+/// FILM_MODE_COUNT is the number of film shot modes (Replay=0, Stage=1).
+pub const FILM_MODE_COUNT: u32 = 2
+
+/// FILM_TRANSITION_COUNT is the number of film transition kinds (0..4).
+pub const FILM_TRANSITION_COUNT: u32 = 5
+
+/// StageFxCue describes one timed stock particle effect cue.
+@derive(Eq)
+pub struct StageFxCue {
+    /// cue_id is the unique cue identifier.
+    pub cue_id: u32,
+    /// anchor selects the object or bone anchor kind.
+    pub anchor: u32,
+    /// start_s is the cue start time in timeline seconds.
+    pub start_s: f64,
+    /// duration_s is the cue playback duration in seconds.
+    pub duration_s: f64,
+    /// particle_path is the resource path to the particle effect.
+    pub particle_path: str,
+    /// enabled controls whether active-cue queries include this cue.
+    pub enabled: bool,
+}
+
+/// WeatherState holds the clamped per-shot weather and lighting state.
+@derive(Copy, Eq)
+pub struct WeatherState {
+    /// preset selects the weather preset id in [0, WEATHER_PRESET_COUNT).
+    pub preset: u32 = 0,
+    /// rain_intensity controls precipitation intensity in [0.0, 3.0].
+    pub rain_intensity: f64 = 0.0,
+    /// fog_density controls fog density in [0.0, 4.0].
+    pub fog_density: f64 = 0.0,
+    /// wind_speed controls wind speed in [0.0, 900.0].
+    pub wind_speed: f64 = 0.0,
+    /// sun_elevation_deg controls sun elevation in [-90.0, 90.0] degrees.
+    pub sun_elevation_deg: f64 = 45.0,
+}
+
+/// FilmStripState mirrors the active shot and hot-switch state of a multi-shot film strip.
+@derive(Copy, Eq)
+pub struct FilmStripState {
+    /// active_shot_index is the currently active shot index within [0, total_shots).
+    pub active_shot_index: u32 = 0,
+    /// total_shots is the total number of shots in the film strip.
+    pub total_shots: u32 = 0,
+    /// mode identifies Replay (0) or Stage (1).
+    pub mode: u32 = 0,
+    /// transition identifies the transition kind in [0, FILM_TRANSITION_COUNT).
+    pub transition: u32 = 0,
+    /// shot_hash identifies the active shot definition revision.
+    pub shot_hash: u32 = 0,
+    /// hot_switch_pending indicates a pending replay-to-stage or shot hot switch.
+    pub hot_switch_pending: bool = false,
+}
+
+/// StageFxWeatherRuntime merges base and overflow FX cues alongside weather and film strip state.
+@derive(Eq)
+pub struct StageFxWeatherRuntime {
+    /// base_cues stores base stage FX cue slots 0..31.
+    pub base_cues: Vec<StageFxCue> = [],
+    /// ext_cues stores overflow stage FX cue slots 32..95.
+    pub ext_cues: Vec<StageFxCue> = [],
+    /// weather holds the current clamped WeatherState.
+    pub weather: WeatherState = WeatherState {},
+    /// film_strip holds the current normalized FilmStripState.
+    pub film_strip: FilmStripState = FilmStripState {},
+}
+
+/// new_stage_fx_weather_runtime constructs an empty runtime with default weather and film strip state.
+pub fn new_stage_fx_weather_runtime() -> StageFxWeatherRuntime {
+    StageFxWeatherRuntime { base_cues: [], ext_cues: [], weather: WeatherState {}, film_strip: FilmStripState {} }
+}
+
+/// clamp_finite clamps value to [lo, hi], replacing NaN with fallback.
+priv fn clamp_finite(value: f64, lo: f64, hi: f64, fallback: f64) -> f64 {
+    if value.is_nan() { return fallback }
+    if !value.is_finite() { return if value > 0.0 { hi } else { lo } }
+    dolly_common.clamp_f64(value, lo, hi)
+}
+
+/// sanitize_cue clones cue metadata and clamps its start and duration into valid bounds.
+pub fn sanitize_cue(cue: StageFxCue) -> StageFxCue {
+    StageFxCue {
+        cue_id: cue.cue_id,
+        anchor: cue.anchor,
+        start_s: clamp_finite(cue.start_s, 0.0, FX_START_MAX, 0.0),
+        duration_s: clamp_finite(cue.duration_s, FX_DURATION_MIN, FX_DURATION_MAX, FX_DURATION_MIN),
+        particle_path: cue.particle_path.clone(),
+        enabled: cue.enabled,
+    }
+}
+
+/// set_base_cues replaces base cue slots (0..31) with up to MAX_BASE_FX_CUES sanitized cues.
+pub fn set_base_cues(mut rt: StageFxWeatherRuntime, cues: [StageFxCue]) {
+    let next: Vec<StageFxCue> = []
+    let i: u64 = 0
+    while i < cues.len() && i < MAX_BASE_FX_CUES {
+        next.push(sanitize_cue(cues[i]))
+        i += 1
+    }
+    rt.base_cues = next
+}
+
+/// set_ext_cues replaces overflow cue slots (32..95) with up to MAX_EXT_FX_CUES sanitized cues.
+pub fn set_ext_cues(mut rt: StageFxWeatherRuntime, cues: [StageFxCue]) {
+    let next: Vec<StageFxCue> = []
+    let i: u64 = 0
+    while i < cues.len() && i < MAX_EXT_FX_CUES {
+        next.push(sanitize_cue(cues[i]))
+        i += 1
+    }
+    rt.ext_cues = next
+}
+
+/// merged_cues returns base cues (0..31) followed by overflow cues (32..95) up to MAX_TOTAL_FX_CUES.
+pub fn merged_cues(rt: StageFxWeatherRuntime) -> Vec<StageFxCue> {
+    // Copy base slots first so indices 0..31 remain stable.
+    let out: Vec<StageFxCue> = []
+    let i: u64 = 0
+    while i < rt.base_cues.len() && out.len() < MAX_TOTAL_FX_CUES {
+        out.push(sanitize_cue(rt.base_cues[i]))
+        i += 1
+    }
+
+    // Append overflow slots up to the 96-cue combined limit.
+    let j: u64 = 0
+    while j < rt.ext_cues.len() && out.len() < MAX_TOTAL_FX_CUES {
+        out.push(sanitize_cue(rt.ext_cues[j]))
+        j += 1
+    }
+    out
+}
+
+/// cue_active_at reports whether cue should be playing at timeline time t_s.
+pub fn cue_active_at(cue: StageFxCue, t_s: f64) -> bool {
+    if !cue.enabled || !t_s.is_finite() || cue.particle_path.is_empty() { return false }
+    if !cue.start_s.is_finite() || !cue.duration_s.is_finite() || cue.duration_s <= 0.0 { return false }
+    t_s >= cue.start_s && t_s < cue.start_s + cue.duration_s
+}
+
+/// active_cues_at returns all enabled merged cues active at timeline time t_s.
+pub fn active_cues_at(rt: StageFxWeatherRuntime, t_s: f64) -> Vec<StageFxCue> {
+    let active: Vec<StageFxCue> = []
+    if !t_s.is_finite() { return active }
+    for cue in merged_cues(rt) {
+        if cue_active_at(cue, t_s) {
+            active.push(cue.clone())
+        }
+    }
+    active
+}
+
+/// clamp_weather normalizes preset and clamps all weather parameters into valid bounds.
+pub fn clamp_weather(state: WeatherState) -> WeatherState {
+    let preset = if state.preset < WEATHER_PRESET_COUNT { state.preset } else { 0 }
+    WeatherState {
+        preset,
+        rain_intensity: clamp_finite(state.rain_intensity, RAIN_INTENSITY_MIN, RAIN_INTENSITY_MAX, 0.0),
+        fog_density: clamp_finite(state.fog_density, FOG_DENSITY_MIN, FOG_DENSITY_MAX, 0.0),
+        wind_speed: clamp_finite(state.wind_speed, WIND_SPEED_MIN, WIND_SPEED_MAX, 0.0),
+        sun_elevation_deg: clamp_finite(state.sun_elevation_deg, SUN_ELEVATION_MIN, SUN_ELEVATION_MAX, 0.0),
+    }
+}
+
+/// set_weather stores a clamped copy of state on rt.
+pub fn set_weather(mut rt: StageFxWeatherRuntime, state: WeatherState) {
+    rt.weather = clamp_weather(state)
+}
+
+/// update_film_strip validates and stores next on rt, clamping active_shot_index, mode, and transition.
+pub fn update_film_strip(mut rt: StageFxWeatherRuntime, next: FilmStripState) {
+    // Clamp mode and transition enums to their defined protocol ranges.
+    let mode = if next.mode < FILM_MODE_COUNT { next.mode } else { 0 }
+    let transition = if next.transition < FILM_TRANSITION_COUNT { next.transition } else { 0 }
+
+    // Clamp active_shot_index and clear hot_switch_pending when the strip is empty.
+    let (active_shot_index, hot_switch_pending) = if next.total_shots == 0 {
+        (0u32, false)
+    } else if next.active_shot_index >= next.total_shots {
+        (next.total_shots - 1, next.hot_switch_pending)
+    } else {
+        (next.active_shot_index, next.hot_switch_pending)
+    }
+
+    // Commit the normalized film strip state.
+    rt.film_strip = FilmStripState {
+        active_shot_index,
+        total_shots: next.total_shots,
+        mode,
+        transition,
+        shot_hash: next.shot_hash,
+        hot_switch_pending,
+    }
+}
+
+/// ack_film_hot_switch clears any pending hot-switch flag on rt.film_strip.
+pub fn ack_film_hot_switch(mut rt: StageFxWeatherRuntime) {
+    rt.film_strip.hot_switch_pending = false
+}

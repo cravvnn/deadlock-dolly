@@ -1,0 +1,444 @@
+namespace dolly_native.scene
+
+/// FACE_PIN_COUNT is the number of 3D facial expression control pins.
+pub const FACE_PIN_COUNT: u64 = 14
+
+/// EPSILON is the small geometric tolerance used to guard vector normalization.
+priv const EPSILON: f64 = 1e-6
+
+/// REACH_PAD shrinks the valid two-bone reach band slightly to prevent singular straightening.
+priv const REACH_PAD: f64 = 1e-4
+
+/// IkSpace selects the coordinate space for a two-bone IK goal.
+@derive(Copy, Eq)
+pub enum IkSpace {
+    /// Model evaluates the chain in the actor's model space.
+    Model,
+    /// World evaluates the chain in world space.
+    World,
+    /// Object evaluates the chain relative to its owning object frame.
+    Object,
+}
+
+/// IkPoleMode selects how the two-bone IK solver derives its bend plane.
+@derive(Copy, Eq)
+pub enum IkPoleMode {
+    /// Auto derives the bend direction from the input mid joint position.
+    Auto,
+    /// Manual treats pole_x/y/z as an explicit bend direction vector.
+    Manual,
+    /// Hint treats pole_x/y/z as a target point the bend joint points toward.
+    Hint,
+}
+
+/// FacePinId names the 14 facial expression control pins matching dolly_rig_face_pins.hpp.
+@derive(Copy, Eq)
+pub enum FacePinId {
+    /// EyeAim controls gaze direction.
+    EyeAim,
+    /// BrowL controls the left eyebrow.
+    BrowL,
+    /// BrowR controls the right eyebrow.
+    BrowR,
+    /// LidL controls the left eyelid.
+    LidL,
+    /// LidR controls the right eyelid.
+    LidR,
+    /// CheekL controls the left cheek.
+    CheekL,
+    /// CheekR controls the right cheek.
+    CheekR,
+    /// Nose controls the nose bridge and flare.
+    Nose,
+    /// MouthCornerL controls the left mouth corner.
+    MouthCornerL,
+    /// MouthCornerR controls the right mouth corner.
+    MouthCornerR,
+    /// UpperLip controls the upper lip.
+    UpperLip,
+    /// LowerLip controls the lower lip.
+    LowerLip,
+    /// Jaw controls jaw opening and lateral shift.
+    Jaw,
+    /// Tongue controls tongue extension.
+    Tongue,
+}
+
+/// TwoBoneIkGoal describes one analytic two-bone limb solve request.
+@derive(Eq)
+pub struct TwoBoneIkGoal {
+    /// root_x is the root joint X coordinate.
+    pub root_x: f64,
+    /// root_y is the root joint Y coordinate.
+    pub root_y: f64,
+    /// root_z is the root joint Z coordinate.
+    pub root_z: f64,
+    /// mid_x is the FK mid joint X coordinate used as the Auto pole reference.
+    pub mid_x: f64,
+    /// mid_y is the FK mid joint Y coordinate used as the Auto pole reference.
+    pub mid_y: f64,
+    /// mid_z is the FK mid joint Z coordinate used as the Auto pole reference.
+    pub mid_z: f64,
+    /// end_x is the FK end effector X coordinate.
+    pub end_x: f64,
+    /// end_y is the FK end effector Y coordinate.
+    pub end_y: f64,
+    /// end_z is the FK end effector Z coordinate.
+    pub end_z: f64,
+    /// target_x is the desired end effector X coordinate.
+    pub target_x: f64,
+    /// target_y is the desired end effector Y coordinate.
+    pub target_y: f64,
+    /// target_z is the desired end effector Z coordinate.
+    pub target_z: f64,
+    /// pole_x is the pole hint or direction X component.
+    pub pole_x: f64,
+    /// pole_y is the pole hint or direction Y component.
+    pub pole_y: f64,
+    /// pole_z is the pole hint or direction Z component.
+    pub pole_z: f64,
+    /// upper_len is the length of the upper bone segment.
+    pub upper_len: f64,
+    /// lower_len is the length of the lower bone segment.
+    pub lower_len: f64,
+    /// space is the coordinate frame of the goal.
+    pub space: IkSpace,
+    /// pole_mode selects how the bend direction is chosen.
+    pub pole_mode: IkPoleMode,
+}
+
+/// TwoBoneIkResult holds the solved mid joint, end effector, and unit pole direction.
+@derive(Eq)
+pub struct TwoBoneIkResult {
+    /// mid_x is the solved mid joint X coordinate.
+    pub mid_x: f64,
+    /// mid_y is the solved mid joint Y coordinate.
+    pub mid_y: f64,
+    /// mid_z is the solved mid joint Z coordinate.
+    pub mid_z: f64,
+    /// end_x is the solved end effector X coordinate.
+    pub end_x: f64,
+    /// end_y is the solved end effector Y coordinate.
+    pub end_y: f64,
+    /// end_z is the solved end effector Z coordinate.
+    pub end_z: f64,
+    /// pole_dir_x is the unit bend direction X component.
+    pub pole_dir_x: f64,
+    /// pole_dir_y is the unit bend direction Y component.
+    pub pole_dir_y: f64,
+    /// pole_dir_z is the unit bend direction Z component.
+    pub pole_dir_z: f64,
+    /// clamped reports whether the target distance was pulled into the reachable band.
+    pub clamped: bool,
+    /// valid reports whether the goal produced a finite analytic solution.
+    pub valid: bool,
+}
+
+/// FacePinState stores 14 normalized facial expression delta weights clamped to [-1.0, 1.0].
+@derive(Eq)
+pub struct FacePinState {
+    /// weights holds one normalized expression delta per FacePinId.
+    pub weights: [f64; 14],
+}
+
+/// BoneOverride stores an additive bone transform override inside RigPoseRuntime.
+@derive(Copy, Eq)
+pub struct BoneOverride {
+    /// bone_index is the skeleton bone index targeted by this override.
+    pub bone_index: u32,
+    /// offset_x is the local X offset.
+    pub offset_x: f64,
+    /// offset_y is the local Y offset.
+    pub offset_y: f64,
+    /// offset_z is the local Z offset.
+    pub offset_z: f64,
+    /// pitch is the additive pitch angle in degrees.
+    pub pitch: f64,
+    /// yaw is the additive yaw angle in degrees.
+    pub yaw: f64,
+    /// roll is the additive roll angle in degrees.
+    pub roll: f64,
+    /// enabled controls whether this override participates in pose evaluation.
+    pub enabled: bool,
+}
+
+/// RigPoseRuntime combines bone overrides, two-bone IK goals, and 14-pin facial weights.
+@derive(Eq)
+pub struct RigPoseRuntime {
+    /// bone_overrides stores additive per-bone overrides.
+    pub bone_overrides: Vec<BoneOverride> = [],
+    /// ik_goals stores pending analytic two-bone IK limb goals.
+    pub ik_goals: Vec<TwoBoneIkGoal> = [],
+    /// face_pins stores the 14 clamped facial expression deltas.
+    pub face_pins: FacePinState,
+}
+
+/// Vec3 is an internal 3D float vector used by the analytic two-bone IK solver.
+@derive(Copy, Eq)
+priv struct Vec3 {
+    /// x is the X component.
+    pub x: f64,
+    /// y is the Y component.
+    pub y: f64,
+    /// z is the Z component.
+    pub z: f64,
+}
+
+/// vec_sub returns a - b componentwise.
+priv fn vec_sub(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+/// vec_add returns a + b componentwise.
+priv fn vec_add(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+}
+
+/// vec_scale multiplies v by scalar s.
+priv fn vec_scale(v: Vec3, s: f64) -> Vec3 {
+    Vec3 { x: v.x * s, y: v.y * s, z: v.z * s }
+}
+
+/// vec_dot returns the Euclidean dot product of a and b.
+priv fn vec_dot(a: Vec3, b: Vec3) -> f64 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+/// vec_len returns the Euclidean length of v.
+priv fn vec_len(v: Vec3) -> f64 {
+    std.f64.sqrt(vec_dot(v, v))
+}
+
+/// ortho_unit projects candidate perpendicular to axis and returns the unit vector when non-degenerate.
+priv fn ortho_unit(candidate: Vec3, axis: Vec3) -> Option<Vec3> {
+    let proj = vec_sub(candidate, vec_scale(axis, vec_dot(candidate, axis)))
+    let len = vec_len(proj)
+    if !len.is_finite() || len <= EPSILON { return .None }
+    .Some(vec_scale(proj, 1.0 / len))
+}
+
+/// goal_is_valid reports whether every coordinate and length in goal is finite with positive limb lengths.
+priv fn goal_is_valid(goal: TwoBoneIkGoal) -> bool {
+    let finite_coords = goal.root_x.is_finite()
+        && goal.root_y.is_finite()
+        && goal.root_z.is_finite()
+        && goal.mid_x.is_finite()
+        && goal.mid_y.is_finite()
+        && goal.mid_z.is_finite()
+        && goal.end_x.is_finite()
+        && goal.end_y.is_finite()
+        && goal.end_z.is_finite()
+        && goal.target_x.is_finite()
+        && goal.target_y.is_finite()
+        && goal.target_z.is_finite()
+        && goal.pole_x.is_finite()
+        && goal.pole_y.is_finite()
+        && goal.pole_z.is_finite()
+    finite_coords
+        && goal.upper_len.is_finite()
+        && goal.lower_len.is_finite()
+        && goal.upper_len > EPSILON
+        && goal.lower_len > EPSILON
+}
+
+/// safe_f64 returns value when finite and 0.0 otherwise.
+priv fn safe_f64(value: f64) -> f64 {
+    if value.is_finite() { value } else { 0.0 }
+}
+
+/// choose_pole_dir returns a unit bend direction perpendicular to axis using goal.pole_mode with safe fallbacks.
+priv fn choose_pole_dir(goal: TwoBoneIkGoal, root: Vec3, fk_mid: Vec3, axis: Vec3) -> Vec3 {
+    // Choose the preferred pole reference vector from the goal's pole mode.
+    let mid_rel = vec_sub(fk_mid, root)
+    let preferred = match goal.pole_mode {
+        .Auto => mid_rel,
+        .Manual => Vec3 { x: goal.pole_x, y: goal.pole_y, z: goal.pole_z },
+        .Hint => vec_sub(Vec3 { x: goal.pole_x, y: goal.pole_y, z: goal.pole_z }, root),
+    }
+
+    // Try the preferred reference, then FK bend, then canonical world axes.
+    if ortho_unit(preferred, axis) is .Some(unit) { return unit }
+    if ortho_unit(mid_rel, axis) is .Some(unit) { return unit }
+    if ortho_unit(Vec3 { x: 0.0, y: 0.0, z: 1.0 }, axis) is .Some(unit) { return unit }
+    if ortho_unit(Vec3 { x: 0.0, y: 1.0, z: 0.0 }, axis) is .Some(unit) { return unit }
+    Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+}
+
+/// compute_reach_band returns (min_reach, max_reach) with a tiny safety pad to avoid singularities.
+priv fn compute_reach_band(upper_len: f64, lower_len: f64) -> (f64, f64) {
+    // Shrink the geometric [|a - b|, a + b] reach band by REACH_PAD when wide enough.
+    let diff = std.f64.abs(upper_len - lower_len)
+    let sum = upper_len + lower_len
+    let min_reach = diff + REACH_PAD
+    let max_reach = sum - REACH_PAD
+    if min_reach <= max_reach { (min_reach, max_reach) } else { (diff, sum) }
+}
+
+/// solve_two_bone_ik computes an analytic, NaN-free two-bone IK solution for goal.
+pub fn solve_two_bone_ik(goal: TwoBoneIkGoal) -> TwoBoneIkResult {
+    // Guard against non-finite inputs or zero-length bones before computing geometry.
+    if !goal_is_valid(goal) {
+        return TwoBoneIkResult {
+            mid_x: safe_f64(goal.mid_x),
+            mid_y: safe_f64(goal.mid_y),
+            mid_z: safe_f64(goal.mid_z),
+            end_x: safe_f64(goal.end_x),
+            end_y: safe_f64(goal.end_y),
+            end_z: safe_f64(goal.end_z),
+            pole_dir_x: 0.0,
+            pole_dir_y: 0.0,
+            pole_dir_z: 1.0,
+            clamped: true,
+            valid: false,
+        }
+    }
+
+    // Clamp target distance into the reachable band and establish the root-to-target axis.
+    let root = Vec3 { x: goal.root_x, y: goal.root_y, z: goal.root_z }
+    let fk_mid = Vec3 { x: goal.mid_x, y: goal.mid_y, z: goal.mid_z }
+    let fk_end = Vec3 { x: goal.end_x, y: goal.end_y, z: goal.end_z }
+    let target = Vec3 { x: goal.target_x, y: goal.target_y, z: goal.target_z }
+    let to_target = vec_sub(target, root)
+    let raw_dist = vec_len(to_target)
+    let (min_reach, max_reach) = compute_reach_band(goal.upper_len, goal.lower_len)
+    let clamped = raw_dist < min_reach || raw_dist > max_reach
+
+    // Handle collapsed targets by falling back to the FK limb direction or +X.
+    let dist = dolly_common.clamp_f64(raw_dist, min_reach, max_reach)
+    let axis = if raw_dist > EPSILON {
+        vec_scale(to_target, 1.0 / raw_dist)
+    } else {
+        let fk_vec = vec_sub(fk_end, root)
+        let fk_len = vec_len(fk_vec)
+        if fk_len > EPSILON { vec_scale(fk_vec, 1.0 / fk_len) } else { Vec3 { x: 1.0, y: 0.0, z: 0.0 } }
+    }
+    let bend = choose_pole_dir(goal, root, fk_mid, axis)
+
+    // Solve the hinge triangle with the law of cosines without calling inverse trig.
+    let denom = 2.0 * goal.upper_len * dist
+    let cos_a = if denom > EPSILON {
+        dolly_common.clamp_f64(
+            (goal.upper_len * goal.upper_len + dist * dist - goal.lower_len * goal.lower_len) / denom,
+            -1.0,
+            1.0,
+        )
+    } else {
+        1.0
+    }
+    let along = goal.upper_len * cos_a
+    let sin_sq = goal.upper_len * goal.upper_len - along * along
+    let perp = if sin_sq > 0.0 { std.f64.sqrt(sin_sq) } else { 0.0 }
+
+    // Reconstruct the solved mid joint and end effector positions.
+    let solved_mid = vec_add(vec_add(root, vec_scale(axis, along)), vec_scale(bend, perp))
+    let solved_end = vec_add(root, vec_scale(axis, dist))
+    TwoBoneIkResult {
+        mid_x: solved_mid.x,
+        mid_y: solved_mid.y,
+        mid_z: solved_mid.z,
+        end_x: solved_end.x,
+        end_y: solved_end.y,
+        end_z: solved_end.z,
+        pole_dir_x: bend.x,
+        pole_dir_y: bend.y,
+        pole_dir_z: bend.z,
+        clamped,
+        valid: true,
+    }
+}
+
+/// face_pin_index maps a FacePinId variant to its slot index in [0, 13].
+pub fn face_pin_index(pin: FacePinId) -> u64 {
+    match pin {
+        .EyeAim => 0,
+        .BrowL => 1,
+        .BrowR => 2,
+        .LidL => 3,
+        .LidR => 4,
+        .CheekL => 5,
+        .CheekR => 6,
+        .Nose => 7,
+        .MouthCornerL => 8,
+        .MouthCornerR => 9,
+        .UpperLip => 10,
+        .LowerLip => 11,
+        .Jaw => 12,
+        .Tongue => 13,
+    }
+}
+
+/// clamp_face_weight clamps a single facial expression weight to [-1.0, 1.0], mapping NaN to 0.0.
+pub fn clamp_face_weight(value: f64) -> f64 {
+    if !value.is_finite() { return if value > 0.0 { 1.0 } else if value < 0.0 { -1.0 } else { 0.0 } }
+    dolly_common.clamp_f64(value, -1.0, 1.0)
+}
+
+/// new_face_pin_state creates a zeroed 14-pin facial expression state.
+pub fn new_face_pin_state() -> FacePinState {
+    FacePinState {
+        weights: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    }
+}
+
+/// set_face_pin_weight clamps and writes pin slot index; returns false when index >= FACE_PIN_COUNT.
+pub fn set_face_pin_weight(mut state: FacePinState, index: u64, value: f64) -> bool {
+    if index >= FACE_PIN_COUNT { return false }
+    state.weights[index] = clamp_face_weight(value)
+    true
+}
+
+/// get_face_pin_weight returns the weight stored at slot index, or 0.0 when out of range.
+pub fn get_face_pin_weight(state: FacePinState, index: u64) -> f64 {
+    if index >= FACE_PIN_COUNT { return 0.0 }
+    state.weights[index]
+}
+
+/// clamp_face_pin_state clamps every weight in state into [-1.0, 1.0] in place.
+pub fn clamp_face_pin_state(mut state: FacePinState) {
+    let i: u64 = 0
+    while i < FACE_PIN_COUNT {
+        state.weights[i] = clamp_face_weight(state.weights[i])
+        i += 1
+    }
+}
+
+/// new_rig_pose_runtime initializes an empty RigPoseRuntime with zeroed face pins.
+pub fn new_rig_pose_runtime() -> RigPoseRuntime {
+    RigPoseRuntime { bone_overrides: [], ik_goals: [], face_pins: new_face_pin_state() }
+}
+
+/// set_bone_override inserts or replaces the additive override for ov.bone_index.
+pub fn set_bone_override(mut rt: RigPoseRuntime, ov: BoneOverride) {
+    let i: u64 = 0
+    while i < rt.bone_overrides.len() {
+        if rt.bone_overrides[i].bone_index == ov.bone_index {
+            rt.bone_overrides[i] = ov
+            return
+        }
+        i += 1
+    }
+    rt.bone_overrides.push(ov)
+}
+
+/// set_ik_goal replaces the IK goal at index when in bounds, or appends a new goal otherwise.
+pub fn set_ik_goal(mut rt: RigPoseRuntime, index: u64, goal: TwoBoneIkGoal) {
+    if index < rt.ik_goals.len() {
+        rt.ik_goals[index] = goal.clone()
+        return
+    }
+    rt.ik_goals.push(goal.clone())
+}
+
+/// set_face_weight clamps and stores one facial expression weight inside rt.face_pins.
+pub fn set_face_weight(mut rt: RigPoseRuntime, index: u64, value: f64) -> bool {
+    set_face_pin_weight(mut rt.face_pins, index, value)
+}
+
+/// evaluate_ik_goals solves every queued TwoBoneIkGoal in rt and returns the results in order.
+pub fn evaluate_ik_goals(rt: RigPoseRuntime) -> Vec<TwoBoneIkResult> {
+    let results: Vec<TwoBoneIkResult> = []
+    for goal in rt.ik_goals {
+        results.push(solve_two_bone_ik(goal))
+    }
+    results
+}

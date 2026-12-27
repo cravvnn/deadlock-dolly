@@ -1,0 +1,409 @@
+namespace dolly_native.scene
+
+/// MAX_SANDBOX_OBJECTS is the maximum number of scene sandbox objects stored in one runtime.
+pub const MAX_SANDBOX_OBJECTS: u64 = 64
+
+/// MAX_LIGHT_MOUNTS is the maximum number of light mount rows stored in one runtime.
+pub const MAX_LIGHT_MOUNTS: u64 = 64
+
+/// MAX_STAGE_CONSTRAINTS is the maximum number of parent constraints stored in one runtime.
+pub const MAX_STAGE_CONSTRAINTS: u64 = 64
+
+/// SandboxError reports why a scene sandbox mutation was rejected.
+@derive(Copy, Eq)
+pub enum SandboxError {
+    /// InvalidId reports a zero object or parent identifier.
+    InvalidId,
+    /// ObjectLimit reports that MAX_SANDBOX_OBJECTS has been reached.
+    ObjectLimit,
+    /// LightMountLimit reports that MAX_LIGHT_MOUNTS has been reached.
+    LightMountLimit,
+    /// ConstraintLimit reports that MAX_STAGE_CONSTRAINTS has been reached.
+    ConstraintLimit,
+    /// SelfCycle reports a constraint or mount targeting its own object id.
+    SelfCycle,
+    /// CycleDetected reports a constraint edge that would introduce a cycle.
+    CycleDetected,
+    /// NonFiniteValue reports a NaN or infinite transform, offset, or weight value.
+    NonFiniteValue,
+}
+
+/// SandboxObjectRow stores the local transform and flags for one sandbox object.
+@derive(Eq)
+pub struct SandboxObjectRow {
+    /// id is the unique non-zero object identifier.
+    pub id: u32,
+    /// kind identifies the sandbox item type.
+    pub kind: u32,
+    /// flags stores sandbox row bitflags.
+    pub flags: u32,
+    /// x is the local X coordinate.
+    pub x: f64,
+    /// y is the local Y coordinate.
+    pub y: f64,
+    /// z is the local Z coordinate.
+    pub z: f64,
+    /// pitch is the local pitch angle in degrees.
+    pub pitch: f64,
+    /// yaw is the local yaw angle in degrees.
+    pub yaw: f64,
+    /// roll is the local roll angle in degrees.
+    pub roll: f64,
+    /// scale is the local uniform scale factor.
+    pub scale: f64,
+    /// visible indicates whether the object is rendered.
+    pub visible: bool,
+    /// hero_isolated indicates whether the object acts as a hero-isolation light or prop.
+    pub hero_isolated: bool,
+    /// is_custom_mesh indicates whether the object uses a custom mesh asset.
+    pub is_custom_mesh: bool,
+}
+
+/// LightMountRow binds a sandbox light object to a target object and bone anchor.
+@derive(Copy, Eq)
+pub struct LightMountRow {
+    /// object_id is the non-zero id of the mounted light object.
+    pub object_id: u32,
+    /// target_id is the mounted target object id, or 0 for world placement.
+    pub target_id: u32,
+    /// bone_index is the anchor bone index on the target object.
+    pub bone_index: u32,
+    /// offset_x is the local X offset from the anchor.
+    pub offset_x: f64,
+    /// offset_y is the local Y offset from the anchor.
+    pub offset_y: f64,
+    /// offset_z is the local Z offset from the anchor.
+    pub offset_z: f64,
+    /// intensity is the light intensity multiplier.
+    pub intensity: f64,
+}
+
+/// StageConstraint attaches a child object to a parent object with a blend weight.
+@derive(Copy, Eq)
+pub struct StageConstraint {
+    /// child_id is the constrained object id.
+    pub child_id: u32,
+    /// parent_id is the driver object id.
+    pub parent_id: u32,
+    /// weight is the blend factor in [0.0, 1.0].
+    pub weight: f64,
+    /// enabled controls whether evaluation applies this constraint.
+    pub enabled: bool,
+}
+
+/// WorldObjectPose holds the evaluated world-space transform of a sandbox object.
+@derive(Copy, Eq)
+pub struct WorldObjectPose {
+    /// id is the object identifier matching SandboxObjectRow.id.
+    pub id: u32,
+    /// x is the world X coordinate.
+    pub x: f64,
+    /// y is the world Y coordinate.
+    pub y: f64,
+    /// z is the world Z coordinate.
+    pub z: f64,
+    /// pitch is the world pitch angle in degrees.
+    pub pitch: f64,
+    /// yaw is the world yaw angle in degrees.
+    pub yaw: f64,
+    /// roll is the world roll angle in degrees.
+    pub roll: f64,
+    /// scale is the world uniform scale factor.
+    pub scale: f64,
+}
+
+/// SceneSandboxRuntime owns sandbox objects, light mounts, and stage constraints.
+@derive(Eq)
+pub struct SceneSandboxRuntime {
+    /// objects stores up to MAX_SANDBOX_OBJECTS placed objects.
+    pub objects: Vec<SandboxObjectRow> = [],
+    /// light_mounts stores up to MAX_LIGHT_MOUNTS light attachment rows.
+    pub light_mounts: Vec<LightMountRow> = [],
+    /// constraints stores up to MAX_STAGE_CONSTRAINTS acyclic parent links.
+    pub constraints: Vec<StageConstraint> = [],
+}
+
+/// new_scene_sandbox constructs an empty SceneSandboxRuntime.
+pub fn new_scene_sandbox() -> SceneSandboxRuntime {
+    SceneSandboxRuntime { objects: [], light_mounts: [], constraints: [] }
+}
+
+/// object_transform_finite reports whether all numeric transform fields on row are finite.
+priv fn object_transform_finite(row: SandboxObjectRow) -> bool {
+    row.x.is_finite()
+        && row.y.is_finite()
+        && row.z.is_finite()
+        && row.pitch.is_finite()
+        && row.yaw.is_finite()
+        && row.roll.is_finite()
+        && row.scale.is_finite()
+}
+
+/// find_object_index returns the index of object_id in objects, or None when absent.
+priv fn find_object_index(objects: [SandboxObjectRow], object_id: u32) -> Option<u64> {
+    let i: u64 = 0
+    while i < objects.len() {
+        if objects[i].id == object_id { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+/// upsert_object inserts or replaces a sandbox object row after checking id, finiteness, and capacity.
+pub fn upsert_object(mut rt: SceneSandboxRuntime, row: SandboxObjectRow) fails { SandboxError } {
+    // Reject invalid ids and non-finite transform values before mutating state.
+    if row.id == 0 { fail SandboxError.InvalidId }
+    if !object_transform_finite(row) { fail SandboxError.NonFiniteValue }
+
+    // Replace an existing row in place, or append while under the capacity cap.
+    if find_object_index(rt.objects, row.id) is .Some(idx) {
+        rt.objects[idx] = row.clone()
+        return
+    }
+    if rt.objects.len() >= MAX_SANDBOX_OBJECTS { fail SandboxError.ObjectLimit }
+    rt.objects.push(row.clone())
+}
+
+/// remove_object deletes object_id and any light mounts or constraints referencing it.
+pub fn remove_object(mut rt: SceneSandboxRuntime, object_id: u32) -> bool {
+    // Locate the object row and rebuild objects without it.
+    if find_object_index(rt.objects, object_id) is .None { return false }
+    let kept_objects: Vec<SandboxObjectRow> = []
+    for obj in rt.objects {
+        if obj.id != object_id { kept_objects.push(obj.clone()) }
+    }
+    rt.objects = kept_objects
+
+    // Filter out light mounts attached to or targeting the removed object.
+    let kept_mounts: Vec<LightMountRow> = []
+    for mount in rt.light_mounts {
+        if mount.object_id != object_id && mount.target_id != object_id {
+            kept_mounts.push(mount)
+        }
+    }
+    rt.light_mounts = kept_mounts
+
+    // Filter out constraints referencing the removed object as child or parent.
+    let kept_constraints: Vec<StageConstraint> = []
+    for constraint in rt.constraints {
+        if constraint.child_id != object_id && constraint.parent_id != object_id {
+            kept_constraints.push(constraint)
+        }
+    }
+    rt.constraints = kept_constraints
+    true
+}
+
+/// set_light_mount inserts or replaces a light mount row after validating ids and finiteness.
+pub fn set_light_mount(mut rt: SceneSandboxRuntime, mount: LightMountRow) fails { SandboxError } {
+    // Reject zero object ids, self-mounts, and non-finite offset or intensity fields.
+    if mount.object_id == 0 { fail SandboxError.InvalidId }
+    if mount.target_id != 0 && mount.target_id == mount.object_id { fail SandboxError.SelfCycle }
+    if !mount.offset_x.is_finite() || !mount.offset_y.is_finite() || !mount.offset_z.is_finite() || !mount.intensity.is_finite() {
+        fail SandboxError.NonFiniteValue
+    }
+
+    // Replace an existing mount for the same light object, or append within capacity.
+    let i: u64 = 0
+    while i < rt.light_mounts.len() {
+        if rt.light_mounts[i].object_id == mount.object_id {
+            rt.light_mounts[i] = mount
+            return
+        }
+        i += 1
+    }
+    if rt.light_mounts.len() >= MAX_LIGHT_MOUNTS { fail SandboxError.LightMountLimit }
+    rt.light_mounts.push(mount)
+}
+
+/// id_in_list reports whether target appears in ids.
+priv fn id_in_list(ids: [u32], target: u32) -> bool {
+    for id in ids {
+        if id == target { return true }
+    }
+    false
+}
+
+/// constraint_would_cycle reports whether adding child_id -> parent_id closes a cycle.
+priv fn constraint_would_cycle(constraints: [StageConstraint], child_id: u32, parent_id: u32) -> bool {
+    // Walk ancestors starting from parent_id and reject any path reaching child_id.
+    let stack: Vec<u32> = [parent_id]
+    let visited: Vec<u32> = []
+    while !stack.is_empty() {
+        let .Ok(node) = try stack.pop() else { break }
+        if node == child_id { return true }
+        if id_in_list(visited, node) { continue }
+        visited.push(node)
+
+        for edge in constraints {
+            if edge.child_id == node && !id_in_list(visited, edge.parent_id) {
+                stack.push(edge.parent_id)
+            }
+        }
+    }
+    false
+}
+
+/// add_constraint inserts or updates a stage constraint while rejecting self-cycles and cycles.
+pub fn add_constraint(mut rt: SceneSandboxRuntime, constraint: StageConstraint) fails { SandboxError } {
+    // Validate endpoints, reject self-cycles, and require a finite blend weight.
+    if constraint.child_id == 0 || constraint.parent_id == 0 { fail SandboxError.InvalidId }
+    if constraint.child_id == constraint.parent_id { fail SandboxError.SelfCycle }
+    if !constraint.weight.is_finite() { fail SandboxError.NonFiniteValue }
+
+    // Normalize the constraint weight to [0.0, 1.0].
+    let clamped = StageConstraint {
+        child_id: constraint.child_id,
+        parent_id: constraint.parent_id,
+        weight: dolly_common.clamp_f64(constraint.weight, 0.0, 1.0),
+        enabled: constraint.enabled,
+    }
+
+    // Replace an existing (child_id, parent_id) edge in place without adding a cycle.
+    let i: u64 = 0
+    while i < rt.constraints.len() {
+        if rt.constraints[i].child_id == clamped.child_id && rt.constraints[i].parent_id == clamped.parent_id {
+            rt.constraints[i] = clamped
+            return
+        }
+        i += 1
+    }
+
+    // Guard capacity and reject any new edge that would introduce a cycle.
+    if rt.constraints.len() >= MAX_STAGE_CONSTRAINTS { fail SandboxError.ConstraintLimit }
+    if constraint_would_cycle(rt.constraints, clamped.child_id, clamped.parent_id) {
+        fail SandboxError.CycleDetected
+    }
+    rt.constraints.push(clamped)
+}
+
+/// rotate_by_euler rotates vector (vx, vy, vz) by intrinsic Z-Y-X Euler angles in degrees.
+priv fn rotate_by_euler(vx: f64, vy: f64, vz: f64, pitch_deg: f64, yaw_deg: f64, roll_deg: f64) -> (f64, f64, f64) {
+    // Precompute sines and cosines for pitch, yaw, and roll in radians.
+    let deg_to_rad = std.f64.PI / 180.0
+    let (sp, cp) = std.f64.sin_cos(pitch_deg * deg_to_rad)
+    let (sy, cy) = std.f64.sin_cos(yaw_deg * deg_to_rad)
+    let (sr, cr) = std.f64.sin_cos(roll_deg * deg_to_rad)
+
+    // Apply roll (X), then pitch (Y), then yaw (Z).
+    let y1 = vy * cr - vz * sr
+    let z1 = vy * sr + vz * cr
+    let x2 = vx * cp + z1 * sp
+    let z2 = -vx * sp + z1 * cp
+    let x3 = x2 * cy - y1 * sy
+    let y3 = x2 * sy + y1 * cy
+    (x3, y3, z2)
+}
+
+/// topo_object_order computes a topological ordering of object indices for enabled constraints.
+priv fn topo_object_order(objects: [SandboxObjectRow], constraints: [StageConstraint]) -> Vec<u64> {
+    // Compute each object's indegree from enabled constraints whose endpoints both exist.
+    let count = objects.len()
+    let indegree: Vec<u64> = []
+    let i: u64 = 0
+    while i < count {
+        indegree.push(0)
+        i += 1
+    }
+    for edge in constraints {
+        if !edge.enabled { continue }
+        if find_object_index(objects, edge.parent_id) is .Some(_) {
+            if find_object_index(objects, edge.child_id) is .Some(child_idx) {
+                indegree[child_idx] += 1
+            }
+        }
+    }
+
+    // Seed the queue with root objects that have zero active parent constraints.
+    let queue: Vec<u64> = []
+    let k: u64 = 0
+    while k < count {
+        if indegree[k] == 0 { queue.push(k) }
+        k += 1
+    }
+
+    // Drain the queue in parent-before-child order via Kahn's algorithm.
+    let order: Vec<u64> = []
+    let head: u64 = 0
+    while head < queue.len() {
+        let cur = queue[head]
+        head += 1
+        order.push(cur)
+        let cur_id = objects[cur].id
+        for edge in constraints {
+            if !edge.enabled || edge.parent_id != cur_id { continue }
+            if find_object_index(objects, edge.child_id) is .Some(child_idx) {
+                if indegree[child_idx] > 0 {
+                    indegree[child_idx] -= 1
+                    if indegree[child_idx] == 0 { queue.push(child_idx) }
+                }
+            }
+        }
+    }
+
+    // Append any remaining nodes defensively so the output always covers every object.
+    if order.len() < count {
+        let m: u64 = 0
+        while m < count {
+            if indegree[m] > 0 { order.push(m) }
+            m += 1
+        }
+    }
+    order
+}
+
+/// evaluate_world_positions propagates parent-to-child transforms in topological order.
+pub fn evaluate_world_positions(rt: SceneSandboxRuntime) -> Vec<WorldObjectPose> {
+    // Initialize every pose with its local object transform.
+    let poses: Vec<WorldObjectPose> = []
+    for obj in rt.objects {
+        poses.push(WorldObjectPose {
+            id: obj.id,
+            x: obj.x,
+            y: obj.y,
+            z: obj.z,
+            pitch: obj.pitch,
+            yaw: obj.yaw,
+            roll: obj.roll,
+            scale: obj.scale,
+        })
+    }
+
+    // Visit objects in topological order and blend enabled parent constraints onto each child.
+    let order = topo_object_order(rt.objects, rt.constraints)
+    for idx in order {
+        let obj = rt.objects[idx]
+        let out = poses[idx]
+        for edge in rt.constraints {
+            if !edge.enabled || edge.child_id != obj.id { continue }
+            let .Some(parent_idx) = find_object_index(rt.objects, edge.parent_id) else { continue }
+            let parent = poses[parent_idx]
+            let w = dolly_common.clamp_f64(edge.weight, 0.0, 1.0)
+            let (rx, ry, rz) = rotate_by_euler(
+                out.x * parent.scale,
+                out.y * parent.scale,
+                out.z * parent.scale,
+                parent.pitch,
+                parent.yaw,
+                parent.roll,
+            )
+            out.x = dolly_common.lerp_f64(out.x, parent.x + rx, w)
+            out.y = dolly_common.lerp_f64(out.y, parent.y + ry, w)
+            out.z = dolly_common.lerp_f64(out.z, parent.z + rz, w)
+            out.pitch += w * parent.pitch
+            out.yaw += w * parent.yaw
+            out.roll += w * parent.roll
+            out.scale *= dolly_common.lerp_f64(1.0, parent.scale, w)
+        }
+        poses[idx] = out
+    }
+    poses
+}
+
+/// find_world_pose returns the evaluated pose for object_id, or None when absent.
+pub fn find_world_pose(poses: [WorldObjectPose], object_id: u32) -> Option<WorldObjectPose> {
+    for pose in poses {
+        if pose.id == object_id { return .Some(pose) }
+    }
+    .None
+}
