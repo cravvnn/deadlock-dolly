@@ -473,6 +473,7 @@ SequenceWriter& sequence_writer() noexcept {
 bool sequenceWriterReady = false;
 std::atomic<unsigned> pacingStage{0}, pacingSealed{0};
 std::atomic<std::uint64_t> pacingRetired{0}, pacingProgressMs{0};
+std::atomic<std::uint64_t> activeFramesWritten{0}, activeFirstQpc{0}, activeQpcFreq{0};
 void pacing_progress() noexcept {
     pacingRetired.fetch_add(1, std::memory_order_relaxed);
     pacingProgressMs.store(GetTickCount64(), std::memory_order_release);
@@ -1932,6 +1933,12 @@ void arm_capture() noexcept {
     pacingStage.store(0);
     pacingSealed.store(0);
     pacingRetired.store(0);
+    LARGE_INTEGER nowQpc{}, freqQpc{};
+    QueryPerformanceCounter(&nowQpc);
+    QueryPerformanceFrequency(&freqQpc);
+    activeFramesWritten.store(0, std::memory_order_relaxed);
+    activeFirstQpc.store(static_cast<std::uint64_t>(nowQpc.QuadPart), std::memory_order_relaxed);
+    activeQpcFreq.store(static_cast<std::uint64_t>(freqQpc.QuadPart), std::memory_order_relaxed);
     if (sequenceV2 && !sequenceWriterReady) {
         sequenceWriterReady = sequence_writer().open(captureDirectory + L"dolly_owner_color_frame.bin", 4, sequenceV4);
         if (!sequenceWriterReady) {
@@ -1971,6 +1978,9 @@ void reset_capture() noexcept {
     attempted = captured = false;
     sequenceWriterReady = false;
     colorIndex = framesSealed = framesWritten = framesDropped = 0;
+    activeFramesWritten.store(0, std::memory_order_relaxed);
+    activeFirstQpc.store(0, std::memory_order_relaxed);
+    activeQpcFreq.store(0, std::memory_order_relaxed);
     sequenceStall = false;
     sequenceStallReason.store(nullptr);
     sequenceCadenceLost = false;
@@ -2563,6 +2573,17 @@ std::uint32_t stage_hidden_handle() noexcept {
 bool is_capture_active() noexcept {
     return captureActive.load(std::memory_order_acquire);
 }
+bool active_capture_progress(std::uint64_t& frames_written, std::uint64_t& first_qpc,
+                             std::uint64_t& qpc_frequency) noexcept {
+    if (!captureActive.load(std::memory_order_acquire))
+        return false;
+    const auto written = activeFramesWritten.load(std::memory_order_acquire);
+    const auto sealed = std::uint64_t(pacingSealed.load(std::memory_order_acquire));
+    frames_written = written ? written : sealed;
+    first_qpc = activeFirstQpc.load(std::memory_order_acquire);
+    qpc_frequency = activeQpcFreq.load(std::memory_order_acquire);
+    return true;
+}
 bool allow_draw(ID3D11DeviceContext* c, unsigned instances, unsigned first) noexcept {
     const std::uint32_t target = hiddenHandle.load(std::memory_order_relaxed);
     const std::uint32_t other = hiddenOther.load(std::memory_order_relaxed);
@@ -2775,6 +2796,7 @@ void gpu_poll(ID3D11DeviceContext* c, bool force = true) noexcept {
             pacingStage.store(0);
             pacing_progress();
             ++framesWritten;
+            activeFramesWritten.store(framesWritten, std::memory_order_release);
             const auto frameBytes = static_cast<std::size_t>(slot.capture.width) *
                                     slot.capture.height * slot.capture.bytesPerPixel;
             slot.capture.pixels = sequence_writer().take_buffer(frameBytes);

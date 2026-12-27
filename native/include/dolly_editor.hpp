@@ -1940,6 +1940,24 @@ inline bool editor_recording_locks_cameras(video::State state) noexcept {
     return state == video::State::starting || state == video::State::recording ||
            state == video::State::finalizing;
 }
+inline video::Status editor_merge_player_capture_status(video::Status st, bool capture_active,
+                                                        std::uint64_t frames,
+                                                        std::uint64_t first_qpc,
+                                                        std::uint64_t qpc_freq,
+                                                        std::uint64_t now_qpc) noexcept {
+    if (!editor_recording_locks_cameras(st.state) && capture_active) {
+        st.state = video::State::recording;
+        st.frames_written = frames;
+        st.first_qpc = first_qpc;
+        st.qpc_frequency = qpc_freq;
+        if (first_qpc && qpc_freq && now_qpc >= first_qpc) {
+            const std::uint64_t ticks = now_qpc - first_qpc;
+            st.duration_100ns = (ticks / qpc_freq) * 10000000ULL +
+                                ((ticks % qpc_freq) * 10000000ULL) / qpc_freq;
+        }
+    }
+    return st;
+}
 EditorBinding editor_binding_snapshot(EditorAction action) noexcept;
 bool editor_attach_config(EditorAttachConfig& out) noexcept;
 bool editor_follow_config(EditorFollowConfig& out) noexcept;

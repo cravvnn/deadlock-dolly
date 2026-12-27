@@ -38,6 +38,7 @@
 #include "dolly_seqlock_win.hpp"
 #include "dolly_boundless_look.hpp"
 #include "dolly_camera_pip.hpp"
+#include "dolly_player_capture.hpp"
 namespace dolly {
 // dolly_anim_panel.cpp (dolly_anim_keys.hpp): commit the Anim clock as the
 // editor playhead before a keyable edit or a Stage capture.
@@ -1890,7 +1891,17 @@ bool editor_bones_snapshot(EditorBones& out) noexcept {
     return true;
 }
 video::Status editor_recording_status() noexcept {
-    return video::status();
+    auto st = video::status();
+    if (!editor_recording_locks_cameras(st.state)) {
+        std::uint64_t frames = 0, first_qpc = 0, qpc_freq = 0;
+        if (player_capture::active_capture_progress(frames, first_qpc, qpc_freq)) {
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            st = editor_merge_player_capture_status(st, true, frames, first_qpc, qpc_freq,
+                                                    std::uint64_t(now.QuadPart));
+        }
+    }
+    return st;
 }
 bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_override) noexcept {
     if (action == EditorAction::ReShade)

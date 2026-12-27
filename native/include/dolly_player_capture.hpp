@@ -65,6 +65,8 @@ std::uint32_t hidden_handle() noexcept;
 void set_stage_hidden_handle(std::uint32_t handle) noexcept;
 std::uint32_t stage_hidden_handle() noexcept;
 bool is_capture_active() noexcept;
+bool active_capture_progress(std::uint64_t& frames_written, std::uint64_t& first_qpc,
+                             std::uint64_t& qpc_frequency) noexcept;
 bool producer_hook_requested() noexcept;
 bool install_producer_hook() noexcept;
 bool allow_draw(ID3D11DeviceContext*, unsigned instances, unsigned first) noexcept;

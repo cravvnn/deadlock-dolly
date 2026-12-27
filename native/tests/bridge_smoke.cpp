@@ -2574,6 +2574,7 @@ void editor_function_key_lockup_checks() {
     editor_set_owner(EditorOwner::Flight);
 
     // 2. A key the OS still reports held is never healed.
+    clear_keys();
     dolly::gKeys['W'] = true;
     const auto w_held = [](unsigned vk) { return vk == 'W'; };
     dolly::heal_stale_keys(5000, w_held);
@@ -4023,6 +4024,33 @@ void editor_framing_checks() {
         require(!editor_recording_locks_cameras(editor_recording_status().state) &&
                     GetFileAttributesW(output.c_str()) == INVALID_FILE_ATTRIBUTES,
                 "No-Present recorder did not cancel without producing an output file");
+        // Active capture_only Players/NPCs layer capture must surface as recording when
+        // video::status() is idle, while never overriding an already active video take.
+        {
+            std::uint64_t cap_frames = 99, cap_qpc = 99, cap_freq = 99;
+            require(!player_capture::active_capture_progress(cap_frames, cap_qpc, cap_freq),
+                    "Idle player capture reported active progress");
+            video::Status idle{};
+            const auto merged = editor_merge_player_capture_status(idle, true, 42, 1000, 1000, 3500);
+            require(merged.state == video::State::recording &&
+                        editor_recording_locks_cameras(merged.state) &&
+                        merged.frames_written == 42 && merged.first_qpc == 1000 &&
+                        merged.qpc_frequency == 1000 && merged.duration_100ns == 25000000ULL,
+                    "Active player capture did not surface as recording in editor_recording_status");
+            const auto unchanged_idle =
+                editor_merge_player_capture_status(idle, false, 42, 1000, 1000, 3500);
+            require(unchanged_idle.state == video::State::idle &&
+                        unchanged_idle.frames_written == 0,
+                    "Inactive player capture altered idle recording status");
+            video::Status active_video{};
+            active_video.state = video::State::finalizing;
+            active_video.frames_written = 120;
+            const auto kept_video =
+                editor_merge_player_capture_status(active_video, true, 42, 1000, 1000, 3500);
+            require(kept_video.state == video::State::finalizing &&
+                        kept_video.frames_written == 120,
+                    "Active player capture overwrote an active video recorder state");
+        }
         require(editor_enqueue(EditorAction::ClearCameraPath, 0, &request),
                 "Finishing the recorder did not restore normal camera editing");
     }

@@ -1317,7 +1317,7 @@ void render_overlay(IDXGISwapChain* chain) {
     pip_drawn = false;
     const bool pip_open = panel_ui.pip_open();
     const double pip_now = pip_now_ms();
-    const bool pip_recording = editor_recording_locks_cameras(video::status().state);
+    const bool pip_recording = editor_recording_locks_cameras(editor_recording_status().state);
     const bool pip_allowed = pip_open && pip_fresh && pip_req.visible && pip_req.capture_allowed &&
                              pip_req.has_target && sandbox_drawn && !reshade_overlay_open() &&
                              !reshade_overlay_pending() && !pip_recording;

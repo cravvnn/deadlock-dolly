@@ -988,6 +988,102 @@ class EarlyFinish(unittest.TestCase):
                          audit=audited.append, restore=None)
         self.assertEqual((steps, audited), (['Restoring scene layers'], ['base']))
 
+    def test_finish_during_capture_only_players_pass_clears_queue_and_restores_scene(self):
+        from dolly.ui.layer_pipeline import LayerPipeline
+        for playing in (True, False):
+            with self.subTest(playing=playing):
+                stop_calls = []
+                export = NS(
+                    _capture_only=True,
+                    output_path=None,
+                    finish_pending=False,
+                    status=lambda: {'state': 'recording'},
+                    stop=lambda cancel=False: (
+                        stop_calls.append(cancel),
+                        {'state': 'cancelled' if cancel else 'failed', 'error': 'short sequence'},
+                    )[1],
+                )
+                controller = NS(
+                    status=lambda: {**READY, 'playing': playing},
+                    _pov_active=False, _export_resolution=None, _export_timing=None,
+                )
+                pipeline = LayerPipeline(
+                    auto_finish_layered=True,
+                    base_capture='base',
+                    queue=[('npcs', 'capture')],
+                    active_take=('players', 'capture'),
+                )
+                submitted = []
+                restored = []
+                app = video_app(
+                    export, controller,
+                    layer_pipeline=pipeline,
+                    _base_capture='base',
+                    _layer_queue=pipeline.queue,
+                    _active_layer_take=pipeline.active_take,
+                    _auto_finish_layered=True,
+                    _pending_auto_play=False,
+                    _take_playing_seen=True,
+                    _bone_take_project=None,
+                    _take_stage_speed=None,
+                    _take_range=None,
+                    _pending_capture=None,
+                    _pending_combine=None,
+                    _restore_scene_state=lambda: restored.append(True),
+                    _advance_layer_pipeline=lambda: None,
+                    _finalize_pending_take_sidecar=lambda: None,
+                    _record_completed_render_take=lambda _s: None,
+                    _suggested_video_path=lambda d: d / 'next.mp4',
+                )
+                app._video_operation_done = lambda s: DollyApp._video_operation_done(app, s)
+                def run_submit(label, fn, done):
+                    submitted.append(label)
+                    res = fn()
+                    done(res)
+                app._submit = run_submit
+                DollyApp._stop_video_recording(app, cancel=False)
+                self.assertEqual(stop_calls, [False])
+                self.assertEqual(app._layer_queue, [])
+                self.assertIsNone(pipeline.active_take)
+                self.assertIsNone(pipeline.base_capture)
+                self.assertEqual(submitted, ['Finishing video recording', 'Restoring scene layers'])
+                self.assertEqual(restored, [True])
+
+    def test_capture_only_stop_halts_active_non_pov_playback_and_preserves_pov_finish(self):
+        from dolly.video_export import VideoExport
+        for pov in (False, True):
+            with self.subTest(pov=pov):
+                stopped = []
+                pov_finished = []
+                controller = NS(
+                    _session=object(),
+                    _demo='owned.dem',
+                    _stage_map=None,
+                    _export_timing=None,
+                    _export_resolution=None,
+                    _pov_active=pov,
+                    deployment_directory=lambda: None,
+                    status=lambda: {'game_running': True, 'playing': True},
+                    mark_recording_pending=lambda *a, **k: None,
+                    stop=lambda: stopped.append(True),
+                    finish_pov_recording=lambda: pov_finished.append(True),
+                    _finish_native_playback=lambda: None,
+                    _require_demo=lambda **k: None,
+                )
+                export = VideoExport(controller)
+                export._capture_only = True
+                export._pov = pov
+                export._capture_stop_request = 'a' * 32
+                export._last = {'state': 'recording'}
+                export._confirm_player_stop = lambda timeout, cancel=False: 'complete'
+                export._wait_player_restore_context = lambda: None
+                export._require_export_context = lambda **k: None
+                result = export.stop(cancel=False)
+                self.assertEqual(result['state'], 'completed')
+                self.assertFalse(export._capture_only)
+                self.assertEqual(stopped, [] if pov else [True])
+                self.assertEqual(pov_finished, [True] if pov else [])
+
 
 LOST_FRAMES = ('Export lost frames and was discarded to prevent a shortened or incomplete video. '
                'Use fixed-step export; if already enabled, lower the export FPS or rendering load.')

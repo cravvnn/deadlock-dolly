@@ -2634,6 +2634,7 @@ class DollyApp:
         if self.busy:
             self.status_text.set("Finish the current operation before stopping the recording.")
             return
+        was_auto = getattr(self, "_auto_finish_layered", False)
         self._auto_finish_layered = False
         def finish():
             status = self.video_export.stop(cancel=cancel)
@@ -2669,7 +2670,8 @@ class DollyApp:
                             raise RuntimeError(MOVIE_STOP_HELD.format(attempts=attempts)) from exc
                     raise
             return status
-        if self.controller.status().get("playing"):
+        if (cancel or self.controller.status().get("playing")
+                or (was_auto and getattr(self.video_export, "_capture_only", False) is True)):
             self._layer_queue = []
         done = self._video_operation_done
         if then is not None:

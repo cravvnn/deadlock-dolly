@@ -1379,10 +1379,16 @@ class VideoExport:
                 self.controller.mark_recording_pending(False)
                 self._require_export_context()
                 current = self.controller.status()
-                if current.get("game_running") is True and current.get("playing") is False:
-                    restoration = self.controller._finish_native_playback()
-                    if restoration:
-                        raise RuntimeError(restoration)
+                if current.get("game_running") is True:
+                    if current.get("playing") is True:
+                        if not getattr(self, "_pov", False):
+                            stop_playback = getattr(self.controller, "stop", None)
+                            if callable(stop_playback):
+                                stop_playback()
+                    elif current.get("playing") is False:
+                        restoration = self.controller._finish_native_playback()
+                        if restoration:
+                            raise RuntimeError(restoration)
                 return self.status()
             current = self.status()
             if bridge is None:
