@@ -192,6 +192,7 @@ def refresh_retained_surface(widget) -> bool:
 
 
 def refresh_retained_surfaces(top=None) -> int:
+    from .stacked_notebook import is_in_active_tab
     refreshed = 0
     for widget in list(_RETAINED_WIDGETS):
         try:
@@ -199,6 +200,8 @@ def refresh_retained_surfaces(top=None) -> int:
                 _RETAINED_WIDGETS.discard(widget)
                 continue
             if top is not None and widget.winfo_toplevel() is not top:
+                continue
+            if not is_in_active_tab(widget):
                 continue
         except (AttributeError, tk.TclError):
             _RETAINED_WIDGETS.discard(widget)

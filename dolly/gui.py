@@ -855,7 +855,8 @@ class DollyApp:
         style = ttk.Style(self.root)
         style.layout("Navigation.TNotebook.Tab", [])
         style.layout("Navigation.TNotebook", [])
-        self.notebook = ttk.Notebook(workspace, style="Navigation.TNotebook")
+        from .ui.stacked_notebook import StackedNotebook
+        self.notebook = StackedNotebook(workspace)
         self.notebook.grid(row=0, column=0, sticky="nsew")
         self.setup_tab = ttk.Frame(self.notebook)
         self.camera_tab = ttk.Frame(self.notebook)
@@ -999,33 +1000,23 @@ class DollyApp:
             return
         self._switching_tab = True
         try:
-            self._host_timeline(tab)
             self._fitted_tab = str(tab)
+            self._last_synced_tab = str(tab)
             self.notebook.select(tab)
-            self._last_synced_tab = None
             self._tab_changed(animate_sidebar=False)
             page = self._tall_page(tab)
-            if page is not None:
+            if page is not None and getattr(page, "_dirty", False):
                 try:
                     page.layout_now()
                 except tk.TclError:
                     pass
-            try:
-                self.root.update_idletasks()
-            except tk.TclError:
-                pass
             bd = getattr(self.root, "_dolly_backdrop", None)
             if bd is not None:
                 try:
-                    bd._catch_up()
+                    bd.sync()
                 except Exception:
                     pass
-            try:
-                from .ui.stage_page import refresh_retained_surfaces
-                refresh_retained_surfaces(self.root)
-            except Exception:
-                pass
-            # Start the 144 Hz sidebar highlight slide AFTER notebook/layout settle so it gets its full 200 ms.
+            # Start the 144 Hz sidebar highlight slide right after switching the active frame.
             sidebar = getattr(self, "sidebar", None)
             if sidebar is not None:
                 try:
@@ -3572,12 +3563,13 @@ class DollyApp:
                 self._log(message)
             return
         self._last_reshade_status_error = None
-        from dolly.reshade_setup import runtime_issue
+        from dolly.reshade_setup import runtime_issue, runtime_version_label
         from dolly.runtime import application_root
         widget = getattr(self, "reshade_runtime_path", None)
         selection = (widget.get() if widget is not None
                      else self.app_settings.reshade_runtime_path).strip()
         issue = runtime_issue(selection, application_root=application_root()) if selection else None
+        runtime_label = runtime_version_label(selection) if selection and issue is None else "ReShade"
         # Selecting a runtime must be possible without a live session; the
         # worker explains that a DirectX 11 replay is still required if pressed.
         _set_widget_state(
@@ -3590,19 +3582,21 @@ class DollyApp:
         elif state == 2:
             binding = self.app_settings.reshade_binding
             menu = "Menu open." if shade.get("open") else (f"{binding.label} opens its menu." if binding else "Set its menu shortcut in Controls.")
-            _set_var(self.reshade_status_text, "ReShade ready. " + menu)
+            native_msg = str(shade.get("message") or "").strip()
+            prefix = native_msg if native_msg.startswith("ReShade ") and "ready" in native_msg.lower() else f"{runtime_label} ready."
+            _set_var(self.reshade_status_text, prefix + " " + menu)
         elif state == 1:
-            _set_var(self.reshade_status_text, "Loading ReShade…")
+            _set_var(self.reshade_status_text, f"Loading {runtime_label}…")
         elif not self.busy:
             if issue:
                 _set_var(self.reshade_status_text, "ReShade unavailable: " + issue)
             elif selection and ready:
-                _set_var(self.reshade_status_text, "ReShade runtime selected. Press Enable ReShade to load it.")
+                _set_var(self.reshade_status_text, f"{runtime_label} selected. Press Enable ReShade to load it.")
             elif selection:
-                _set_var(self.reshade_status_text, "ReShade runtime selected. Launch a replay through Dolly, "
+                _set_var(self.reshade_status_text, f"{runtime_label} selected. Launch a replay through Dolly, "
                                                    "then press Enable ReShade (a live session enables it automatically).")
             else:
-                _set_var(self.reshade_status_text, "ReShade disabled. Choose a runtime DLL to enable its in-game menu.")
+                _set_var(self.reshade_status_text, "ReShade disabled. Choose any 64-bit ReShade 6.x add-on DLL to enable its in-game menu.")
         _set_widget_state(self.reshade_disable_button,
                           "normal" if ready and state in (1, 2) and not self.busy and not video_active else "disabled")
         if (ready and not self.busy and not self.playing and not video_active
@@ -3617,7 +3611,7 @@ class DollyApp:
             self._select_reshade_runtime(path)
 
     def _select_reshade_runtime(self, selected):
-        from dolly.reshade_setup import runtime_issue
+        from dolly.reshade_setup import runtime_issue, runtime_version_label
         from dolly.runtime import application_root
         text = str(selected).strip()
         self.reshade_runtime_path.set(text)
@@ -3626,6 +3620,7 @@ class DollyApp:
             self.reshade_status_text.set("ReShade unavailable: " + issue)
             self._log("ReShade: " + issue)
             return False
+        label = runtime_version_label(text) if text else "ReShade"
         try:
             self._commit_settings(reshade_runtime_path=text)
         except OSError as exc:
@@ -3633,15 +3628,29 @@ class DollyApp:
             return False
         bridge = self.controller._native_bridge()
         if recording_ready(self.controller.status()) and bridge is not None:
-            self.reshade_status_text.set("ReShade runtime selected. Enabling it now…")
+            self.reshade_status_text.set(f"{label} selected. Enabling it now…")
             self._configure_reshade(automatic=True)
         else:
-            self.reshade_status_text.set("ReShade runtime selected. Launch a replay through Dolly, "
+            self.reshade_status_text.set(f"{label} selected. Launch a replay through Dolly, "
                                          "then press Enable ReShade (a live session enables it automatically).")
         return True
 
+    def _open_reshade_custom_folder(self):
+        def open_folder():
+            from dolly.reshade_setup import ensure_custom_effects_dir, prepare_config
+            from dolly.settings import reshade_config_path
+            config = reshade_config_path()
+            custom_root = ensure_custom_effects_dir(config)
+            prepare_config(config)
+            os.startfile(str(custom_root))
+            msg = (f"Opened custom FX folder ({custom_root}). Drop .fx/.fxh packs into Shaders\\ "
+                   "and textures into Textures\\, then click Reload in ReShade.")
+            self.reshade_status_text.set(msg)
+            self._log(msg)
+        self._guard("Open custom ReShade FX folder", open_folder)
+
     def _browse_reshade_library(self):
-        path = _run_file_dialog(self, filedialog.askdirectory, parent=self.root, title="Choose the ReShade FX library folder")
+        path = _run_file_dialog(self, filedialog.askdirectory, parent=self.root, title="Add a ReShade FX folder")
         if path:
             self._select_reshade_library(path)
 
@@ -3661,11 +3670,11 @@ class DollyApp:
                 self.reshade_status_text.set(
                     "No shader files were found in that folder; ReShade was not changed.")
                 return
-            message = ("ReShade FX library saved. It loads with the next ReShade start; "
-                       "restart the replay if ReShade is already open.")
+            message = ("FX folder added (subfolders included). Restart the replay if ReShade is already open, "
+                       "or drop files into the Custom FX folder and click Reload in ReShade.")
             self.reshade_status_text.set(message)
             self._log(message)
-        self._submit("Choosing the ReShade FX library", operation, complete)
+        self._submit("Adding ReShade FX folder", operation, complete)
 
     def _configure_reshade(self, automatic=False):
         def operation():
@@ -3691,12 +3700,13 @@ class DollyApp:
                 self._commit_settings(reshade_runtime_path=str(path))
                 return summary
             def complete(summary):
-                if summary.get("shaders") is None and summary.get("textures") is None:
+                if summary.get("shaders") is None and summary.get("textures") is None and summary.get("custom_root") is None:
                     self.reshade_status_text.set(
-                        "ReShade requested, but no FX library was found. Use Browse FX library... "
-                        "to point it at your shaders.")
+                        "ReShade requested, but no FX library was found. Use Add FX folder... or "
+                        "Custom FX folder to point it at your shaders.")
                 else:
-                    self.reshade_status_text.set("ReShade requested. Dolly's shader library and editable presets are ready in its menu.")
+                    self.reshade_status_text.set(
+                        "ReShade requested. Bundled shaders, Custom FX folder, and presets are ready in its menu.")
             self._submit("Enabling ReShade", configure, complete)
         if automatic:
             try:

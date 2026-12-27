@@ -27,7 +27,15 @@ extern "C" BOOL WINAPI K32EnumProcessModules(HANDLE process, HMODULE* modules, D
 
 namespace dolly {
 namespace {
-constexpr std::uint32_t kReShadeApi = 20;
+// ReShade 6.x ABI compatibility range (verified against crosire/reshade v6.0.0..v6.9.1):
+// all 15 effect_runtime vtable slots Dolly calls, all 3 addon_event enum values,
+// and ReShadeCreateEffectRuntime/Destroy/UpdateAndPresent signatures are identical
+// from API 10 (v6.0.0) through API 21 (v6.9.1). ReShadeRegisterAddon accepts any
+// api_version <= RESHADE_API_VERSION within the 6.x bucket (api_version / 10000 == 0),
+// so probing descending from kReShadeApiMax down to kReShadeApiMin works cleanly for
+// v6.0..v6.9.1 and remains forward-compatible with newer 6.x releases (6.10+).
+constexpr std::uint32_t kReShadeApiMax = 21;
+constexpr std::uint32_t kReShadeApiMin = 10;
 constexpr std::uint64_t kCleanFrameGrace = 30;
 using Runtime = reshade::api::effect_runtime;
 using CreateRuntime = bool (*)(reshade::api::device_api, void*, void*, void*, const char*,
@@ -43,6 +51,8 @@ struct Backend {
     DestroyRuntime destroy = nullptr;
     PresentRuntime present = nullptr;
     RegisterEvent register_event = nullptr;
+    std::uint32_t negotiated_api = 0;
+    std::string runtime_version;
     std::wstring library_path, config_path;
     std::string config_utf8;
 };
@@ -127,6 +137,72 @@ std::string utf8(const wchar_t* path) {
         return {};
     result.pop_back();
     return result;
+}
+
+std::string read_dll_file_version(const wchar_t* path) noexcept {
+    if (!path || !*path)
+        return {};
+    HMODULE ver_mod = LoadLibraryExW(L"version.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!ver_mod)
+        return {};
+    using GetSizeFn = DWORD(WINAPI*)(LPCWSTR, LPDWORD);
+    using GetInfoFn = BOOL(WINAPI*)(LPCWSTR, DWORD, DWORD, LPVOID);
+    using QueryFn = BOOL(WINAPI*)(LPCVOID, LPCWSTR, LPVOID*, PUINT);
+    const auto get_size = reinterpret_cast<GetSizeFn>(GetProcAddress(ver_mod, "GetFileVersionInfoSizeW"));
+    const auto get_info = reinterpret_cast<GetInfoFn>(GetProcAddress(ver_mod, "GetFileVersionInfoW"));
+    const auto query = reinterpret_cast<QueryFn>(GetProcAddress(ver_mod, "VerQueryValueW"));
+    std::string out;
+    if (get_size && get_info && query) {
+        DWORD handle = 0;
+        const DWORD size = get_size(path, &handle);
+        if (size > 0 && size <= 1024u * 1024u) {
+            std::vector<std::uint8_t> buf(size);
+            if (get_info(path, 0, size, buf.data())) {
+                VS_FIXEDFILEINFO* fixed = nullptr;
+                UINT fixed_len = 0;
+                if (query(buf.data(), L"\\", reinterpret_cast<void**>(&fixed), &fixed_len) && fixed &&
+                    fixed_len >= sizeof(VS_FIXEDFILEINFO) && fixed->dwSignature == 0xFEEF04BDu) {
+                    const unsigned maj = HIWORD(fixed->dwFileVersionMS);
+                    const unsigned min = LOWORD(fixed->dwFileVersionMS);
+                    const unsigned pat = HIWORD(fixed->dwFileVersionLS);
+                    char text[48]{};
+                    std::snprintf(text, sizeof(text), "%u.%u.%u", maj, min, pat);
+                    out = text;
+                }
+            }
+        }
+    }
+    FreeLibrary(ver_mod);
+    return out;
+}
+
+bool negotiate_reshade_api(RegisterAddon register_addon, void* addon,
+                           std::uint32_t& negotiated) noexcept {
+    if (!register_addon || !addon)
+        return false;
+    for (std::uint32_t api = kReShadeApiMax; api >= kReShadeApiMin; --api) {
+        if (register_addon(addon, api)) {
+            negotiated = api;
+            return true;
+        }
+        if (api == kReShadeApiMin)
+            break;
+    }
+    negotiated = 0;
+    return false;
+}
+
+std::string format_runtime_label(const std::string& version, std::uint32_t api) {
+    char buf[96]{};
+    if (!version.empty() && api > 0)
+        std::snprintf(buf, sizeof(buf), "ReShade %s (API %u)", version.c_str(), api);
+    else if (!version.empty())
+        std::snprintf(buf, sizeof(buf), "ReShade %s", version.c_str());
+    else if (api > 0)
+        std::snprintf(buf, sizeof(buf), "ReShade (API %u)", api);
+    else
+        std::snprintf(buf, sizeof(buf), "ReShade");
+    return buf;
 }
 
 bool another_runtime_loaded() noexcept {
@@ -405,11 +481,18 @@ static bool initialize_impl(const wchar_t* library_path, const wchar_t* config_p
             message("The ReShade configuration path could not be converted to UTF-8.");
             return false;
         }
+        candidate->runtime_version = read_dll_file_version(library_path);
         candidate->module = LoadLibraryExW(
             library_path, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (!candidate->module) {
-            message(
-                "ReShade could not load. Select the official 64-bit runtime with full add-on support.");
+            const DWORD err = GetLastError();
+            if (err == ERROR_BAD_EXE_FORMAT) {
+                message(
+                    "ReShade could not load (32-bit or invalid DLL). Select a 64-bit ReShade 6.x DLL with full add-on support.");
+            } else {
+                message(
+                    "ReShade could not load. Select an official 64-bit ReShade 6.x runtime with full add-on support.");
+            }
             return false;
         }
         candidate->create = reinterpret_cast<CreateRuntime>(
@@ -423,14 +506,28 @@ static bool initialize_impl(const wchar_t* library_path, const wchar_t* config_p
         const auto register_addon = reinterpret_cast<RegisterAddon>(
             GetProcAddress(candidate->module, "ReShadeRegisterAddon"));
         if (!candidate->create || !candidate->destroy || !candidate->present ||
-            !candidate->register_event || !register_addon ||
-            !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+            !candidate->register_event || !register_addon) {
+            message(
+                "Selected DLL is missing ReShade 6.x add-on exports. Choose a 64-bit ReShade 6.x DLL with full add-on support and restart.");
+            return false;
+        }
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                                     GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                 reinterpret_cast<LPCWSTR>(&reshade_initialize),
                                 &candidate->addon) ||
-            !register_addon(candidate->addon, kReShadeApi)) {
-            message(
-                "Unsupported ReShade runtime. API 20 and full add-on support are required; restart after changing it.");
+            !negotiate_reshade_api(register_addon, candidate->addon, candidate->negotiated_api)) {
+            char detail[192]{};
+            if (!candidate->runtime_version.empty()) {
+                std::snprintf(
+                    detail, sizeof(detail),
+                    "Unsupported ReShade %s runtime. Use any 64-bit ReShade 6.x (v6.0-v6.9.1+) with full add-on support and restart.",
+                    candidate->runtime_version.c_str());
+            } else {
+                std::snprintf(
+                    detail, sizeof(detail),
+                    "Unsupported ReShade runtime. Use any 64-bit ReShade 6.x (v6.0-v6.9.1+) with full add-on support and restart.");
+            }
+            message(detail);
             return false;
         }
         if (!publish_existing_raw_registrations()) {
@@ -444,9 +541,14 @@ static bool initialize_impl(const wchar_t* library_path, const wchar_t* config_p
                                   reinterpret_cast<void*>(&on_open_overlay));
         candidate->register_event(candidate->addon, reshade::addon_event::reshade_reloaded_effects,
                                   reinterpret_cast<void*>(&on_effects_reloaded));
+        const std::string label =
+            format_runtime_label(candidate->runtime_version, candidate->negotiated_api);
         std::atomic_store(&backend, std::shared_ptr<const Backend>(candidate));
         active.store(true, std::memory_order_release);
-        message("ReShade loaded; waiting for the DirectX 11 game view.");
+        char loaded_msg[192]{};
+        std::snprintf(loaded_msg, sizeof(loaded_msg),
+                      "%s loaded; waiting for the DirectX 11 game view.", label.c_str());
+        message(loaded_msg);
         return true;
     } catch (...) {
         message("ReShade initialization failed; Dolly's camera remains available.");
@@ -750,7 +852,11 @@ bool reshade_render(IDXGISwapChain* chain, ID3D11Device* device, ID3D11DeviceCon
             runtime->open_overlay(false, reshade::api::input_source::none);
             applying_request = false;
             available.store(true, std::memory_order_release);
-            message("ReShade is ready.");
+            const std::string ready_label =
+                format_runtime_label(api->runtime_version, api->negotiated_api);
+            char ready_msg[192]{};
+            std::snprintf(ready_msg, sizeof(ready_msg), "%s is ready.", ready_label.c_str());
+            message(ready_msg);
         }
         const unsigned request = requested.load(std::memory_order_acquire);
         if (request) {

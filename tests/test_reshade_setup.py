@@ -1,15 +1,67 @@
-"""Dolly's private ReShade.ini: ReShade's own overlay key (Home by default) is
-turned off so only Dolly's ReShade key opens the menu, without touching the
-other [INPUT] keys or the rest of the file."""
+"""Tests for Dolly's private ReShade.ini setup, custom effects, and runtime validation."""
 from __future__ import annotations
 
+import hashlib
+import json
 from pathlib import Path
 import shutil
+import struct
 import tempfile
 import unittest
 from unittest import mock
 
 from dolly import reshade_setup
+
+
+def _build_synthetic_pe(machine: int, exports: tuple[str, ...] = ()) -> bytes:
+    """Build a minimal valid PE DLL image (headers + optional export section)."""
+    pe_off = 0x80
+    dos = bytearray(pe_off)
+    dos[0:2] = b"MZ"
+    struct.pack_into("<I", dos, 0x3C, pe_off)
+
+    is_64 = machine == 0x8664
+    opt_size = 240 if is_64 else 224
+    num_sections = 1 if exports else 0
+    coff = struct.pack("<4sHHIIIHH", b"PE\x00\x00", machine, num_sections, 0, 0, 0, opt_size, 0x2002)
+
+    opt = bytearray(opt_size)
+    struct.pack_into("<H", opt, 0, 0x20B if is_64 else 0x10B)
+    dd_off = 112 if is_64 else 96
+
+    if not exports:
+        return bytes(dos + coff + opt)
+
+    sec_rva = 0x1000
+    raw_ptr = 0x400
+    # Build export directory inside section at RVA 0x1000:
+    # [0..40): IMAGE_EXPORT_DIRECTORY
+    # [40..40+4*n): AddressOfNames
+    # [40+4*n..): null-terminated ASCII export names
+    n = len(exports)
+    names_rva = sec_rva + 40
+    str_cursor = 40 + 4 * n
+    name_rvas = []
+    str_blob = bytearray()
+    for name in exports:
+        name_rvas.append(sec_rva + str_cursor + len(str_blob))
+        str_blob.extend(name.encode("ascii") + b"\x00")
+    exp_dir = bytearray(40)
+    struct.pack_into("<III", exp_dir, 24, n, 0, names_rva)
+    sec_data = bytearray(exp_dir)
+    for rva in name_rvas:
+        sec_data.extend(struct.pack("<I", rva))
+    sec_data.extend(str_blob)
+    raw_size = ((len(sec_data) + 0x1FF) // 0x200) * 0x200
+    sec_data.extend(b"\x00" * (raw_size - len(sec_data)))
+
+    struct.pack_into("<II", opt, dd_off, sec_rva, len(sec_data))
+    sec_hdr = struct.pack("<8sIIIIIIHHI", b".edata\x00\x00", len(sec_data), sec_rva, raw_size,
+                          raw_ptr, 0, 0, 0, 0, 0x40000040)
+
+    head = bytearray(dos + coff + opt + sec_hdr)
+    head.extend(b"\x00" * (raw_ptr - len(head)))
+    return bytes(head + sec_data)
 
 
 class OverlayKeyTests(unittest.TestCase):
@@ -20,7 +72,8 @@ class OverlayKeyTests(unittest.TestCase):
         if text is not None:
             config.write_bytes(text.encode("utf-8"))
         with mock.patch.object(reshade_setup, "bundled_shader_paths", return_value=(None, None)), \
-                mock.patch.object(reshade_setup, "bundled_preset", return_value=None):
+                mock.patch.object(reshade_setup, "bundled_preset", return_value=None), \
+                mock.patch.object(reshade_setup, "custom_effect_paths", return_value=(None, None)):
             summary = reshade_setup.prepare_config(config)
         return summary, config.read_bytes().decode("utf-8")
 
@@ -43,6 +96,135 @@ class OverlayKeyTests(unittest.TestCase):
         summary, text = self.prepare("[INPUT]\nKeyOverlay=0,0,0,0\n")
         self.assertFalse(summary["changed"])
         self.assertEqual(text, "[INPUT]\nKeyOverlay=0,0,0,0\n")
+
+
+class CustomEffectsAndSearchPathsTests(unittest.TestCase):
+    def test_nested_shader_packs_are_accepted_recursively(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        nested = root / "MyPack" / "Shaders" / "iMMERSE"
+        nested.mkdir(parents=True)
+        (nested / "Launchpad.fx").write_text("// shader\n", encoding="utf-8")
+        (root / "MyPack" / "Textures").mkdir(parents=True)
+
+        self.assertIsNone(reshade_setup.library_issue(root / "MyPack"))
+        shaders, textures = reshade_setup.library_paths(root / "MyPack")
+        self.assertEqual(shaders, root / "MyPack" / "Shaders")
+        self.assertEqual(textures, root / "MyPack" / "Textures")
+
+    def test_prepare_config_creates_custom_folder_and_merges_recursive_paths(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        config = root / "ReShade" / "ReShade.ini"
+        bundled_s = root / "app" / "third_party" / "reshade_shaders" / "Shaders"
+        bundled_t = root / "app" / "third_party" / "reshade_shaders" / "Textures"
+        bundled_s.mkdir(parents=True)
+        bundled_t.mkdir(parents=True)
+        extra = root / "ExtraFX" / "Sub"
+        extra.mkdir(parents=True)
+        (extra / "CustomBloom.fx").write_text("// fx\n", encoding="utf-8")
+
+        config.parent.mkdir(parents=True)
+        config.write_text(
+            "[GENERAL]\r\n"
+            "EffectSearchPaths=.\\,C:\\old\\third_party\\reshade_shaders\\Shaders,D:\\UserFX\\**\r\n"
+            "TextureSearchPaths=.\\,C:\\old\\third_party\\reshade_shaders\\Textures\r\n",
+            encoding="utf-8",
+        )
+        with mock.patch.object(reshade_setup, "bundled_shader_paths", return_value=(bundled_s, bundled_t)), \
+                mock.patch.object(reshade_setup, "bundled_preset", return_value=None):
+            summary = reshade_setup.prepare_config(config, library_root=root / "ExtraFX")
+
+        self.assertTrue(summary["changed"])
+        custom_root = config.parent / "Custom"
+        self.assertTrue((custom_root / "Shaders").is_dir())
+        self.assertTrue((custom_root / "Textures").is_dir())
+        self.assertTrue((custom_root / "README.txt").is_file())
+
+        text = config.read_text(encoding="utf-8")
+        self.assertNotIn("C:\\old\\third_party\\reshade_shaders", text)
+        self.assertIn("D:\\UserFX\\**", text)
+        self.assertIn(f"{bundled_s}\\**", text)
+        self.assertIn(f"{custom_root}\\**", text)
+        self.assertIn(f"{root / 'ExtraFX'}\\**", text)
+        self.assertIn(f"{bundled_t}\\**", text)
+
+        # Second pass is idempotent and preserves user-edited Custom README.
+        (custom_root / "README.txt").write_text("user notes", encoding="utf-8")
+        with mock.patch.object(reshade_setup, "bundled_shader_paths", return_value=(bundled_s, bundled_t)), \
+                mock.patch.object(reshade_setup, "bundled_preset", return_value=None):
+            second = reshade_setup.prepare_config(config, library_root=root / "ExtraFX")
+        self.assertFalse(second["changed"])
+        self.assertEqual((custom_root / "README.txt").read_text(encoding="utf-8"), "user notes")
+
+    def test_merge_path_list_upgrades_existing_non_recursive_entry_without_duplicating(self):
+        merged = reshade_setup.merge_path_list(
+            r".\,C:\Shaders,D:\Other",
+            [Path(r"C:\Shaders")],
+            recursive=True,
+        )
+        self.assertEqual(merged, r".\,C:\Shaders\**,D:\Other")
+
+    def test_discover_library_does_not_grab_general_dll_folder_for_unrelated_nested_fx(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        desktop = root / "Desktop"
+        unrelated = desktop / "OldBackup" / "RandomPack"
+        unrelated.mkdir(parents=True)
+        (unrelated / "Old.fx").write_text("// fx\n", encoding="utf-8")
+        dll = desktop / "ReShade64.dll"
+        dll.write_bytes(b"")
+        self.assertIsNone(reshade_setup.discover_library(dll))
+
+        # Dedicated reshade-shaders folder beside the DLL IS discovered (even with nested packs).
+        pack = desktop / "reshade-shaders" / "Shaders" / "iMMERSE"
+        pack.mkdir(parents=True)
+        (pack / "Launchpad.fx").write_text("// fx\n", encoding="utf-8")
+        self.assertEqual(reshade_setup.discover_library(dll), desktop / "reshade-shaders")
+
+
+class RuntimeInspectionTests(unittest.TestCase):
+    def test_runtime_issue_rejects_non_pe_32bit_missing_exports_and_v5(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+
+        junk = root / "not_a_dll.dll"
+        junk.write_bytes(b"hello world")
+        self.assertIn("not a valid Windows DLL", reshade_setup.runtime_issue(junk) or "")
+
+        x86 = root / "ReShade32.dll"
+        x86.write_bytes(_build_synthetic_pe(0x014C, ("ReShadeCreateEffectRuntime", "ReShadeRegisterAddon")))
+        self.assertIn("32-bit", reshade_setup.runtime_issue(x86) or "")
+
+        no_exp = root / "Plain64.dll"
+        no_exp.write_bytes(_build_synthetic_pe(0x8664, ("SomeOtherExport",)))
+        self.assertIn("add-on exports", reshade_setup.runtime_issue(no_exp) or "")
+
+        good = root / "ReShade64.dll"
+        good.write_bytes(_build_synthetic_pe(0x8664, ("ReShadeCreateEffectRuntime", "ReShadeRegisterAddon")))
+        with mock.patch.object(reshade_setup, "_read_win_file_version", return_value=("6.9.1", 6)):
+            reshade_setup._DLL_INSPECT_CACHE.clear()
+            self.assertIsNone(reshade_setup.runtime_issue(good))
+            self.assertEqual(reshade_setup.runtime_version_label(good), "ReShade 6.9.1")
+        with mock.patch.object(reshade_setup, "_read_win_file_version", return_value=("5.9.2", 5)):
+            reshade_setup._DLL_INSPECT_CACHE.clear()
+            self.assertIn("too old", reshade_setup.runtime_issue(good) or "")
+
+    def test_native_negotiation_and_vendored_v691_headers_match(self):
+        repo = Path(__file__).resolve().parents[1]
+        src = (repo / "native" / "src" / "dolly_reshade_win.cpp").read_text(encoding="utf-8")
+        self.assertIn("kReShadeApiMax = 21", src)
+        self.assertIn("kReShadeApiMin = 10", src)
+        self.assertIn("negotiate_reshade_api", src)
+
+        vendor = repo / "native" / "vendor" / "reshade"
+        upstream = json.loads((vendor / "UPSTREAM.json").read_text(encoding="utf-8"))
+        self.assertEqual(upstream["tag"], "v6.9.1")
+        self.assertEqual(upstream["api_version"], 21)
+        for name, expected_hash in upstream["files"].items():
+            raw = (vendor / name).read_bytes().replace(b"\r\n", b"\n")
+            actual = hashlib.sha256(raw).hexdigest()
+            self.assertEqual(actual, expected_hash, f"Hash mismatch for {name}")
 
 
 if __name__ == "__main__":

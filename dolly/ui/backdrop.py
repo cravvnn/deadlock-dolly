@@ -34,6 +34,7 @@ import tkinter as tk
 
 from .. import ui_theme
 from . import art, boil
+from .stacked_notebook import is_in_active_tab
 
 LOG = logging.getLogger(__name__)
 
@@ -234,7 +235,7 @@ class Backdrop:
         self._pose = self._rng.choice([i for i in range(len(self._poses)) if i != self._pose])
         for surface in self.surfaces:
             try:
-                mapped = surface.canvas.winfo_ismapped()
+                mapped = surface.canvas.winfo_ismapped() and is_in_active_tab(surface.canvas)
             except tk.TclError:
                 continue
             if mapped and surface.offset is not None:
@@ -393,7 +394,7 @@ class Backdrop:
             if canvas is not None and surface.canvas is not canvas:
                 continue
             try:
-                if not surface.canvas.winfo_ismapped():
+                if not surface.canvas.winfo_ismapped() or not is_in_active_tab(surface.canvas):
                     surface.dirty = True
                     continue
                 offset = self._offset(surface.canvas)

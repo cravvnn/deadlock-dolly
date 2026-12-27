@@ -35,6 +35,7 @@ import tkinter as tk
 from .. import runtime, ui_theme
 from . import boil
 from .scale import px
+from .stacked_notebook import is_in_active_tab
 from .tween import FADE_MS, Animator
 
 DWMWA_CLOAK, DWMWA_CLOAKED = 13, 14
@@ -352,6 +353,8 @@ class ScrollFade:
         self.update()
 
     def _allowed(self):
+        if not is_in_active_tab(self.page.canvas):
+            return False
         if self._available is None:
             self._available = not self._held and available(self._root)
         return self._available

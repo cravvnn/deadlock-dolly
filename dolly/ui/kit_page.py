@@ -541,10 +541,17 @@ class KitPage(_ScrollableCanvasPage):
         self._layout()
 
     def _deferred(self) -> bool:
+        from .stacked_notebook import is_in_active_tab
         try:
+            if not is_in_active_tab(self):
+                return True
             return not self.winfo_ismapped() and bool(self.winfo_toplevel().winfo_ismapped())
         except tk.TclError:
             return False
+
+    def _on_tab_visibility(self, active: bool) -> None:
+        if active and self._dirty:
+            self.layout_now()
 
     def _mapped(self, event):
         if event.widget is self:
@@ -879,7 +886,8 @@ class KitPage(_ScrollableCanvasPage):
         if target is self:
             return True
         try:
-            if not self.winfo_ismapped():
+            from .stacked_notebook import is_in_active_tab
+            if not self.winfo_ismapped() or not is_in_active_tab(self):
                 return False
             top = self.winfo_toplevel()
         except tk.TclError:

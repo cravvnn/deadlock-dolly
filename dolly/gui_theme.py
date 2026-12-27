@@ -172,24 +172,117 @@ def _segment_distance(x, y, a, b):
     return math.hypot(x - a[0] - t * dx, y - a[1] - t * dy)
 
 
+_ROUNDED_PNG_CACHE: dict[tuple, bytes] = {}
+
+
+def _encode_png_rgba(width: int, height: int, raw: bytes | bytearray) -> bytes:
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack("!I", len(data)) + kind + data + struct.pack("!I", zlib.crc32(kind + data))
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack("!2I5B", width, height, 8, 6, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(raw, level=1))
+        + chunk(b"IEND", b"")
+    )
+
+
+def _rounded_png_bytes(fill_rgb, outline_rgb, radius, width, height, line, tick_rgb, backdrop_rgb) -> bytes:
+    cache_key = (fill_rgb, outline_rgb, float(radius), width, height, float(line), tick_rgb, backdrop_rgb)
+    cached = _ROUNDED_PNG_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    try:
+        import numpy as np
+    except ImportError:
+        np = None
+    if np is not None:
+        xs = np.arange(width, dtype=np.float64) + 0.5
+        ys = np.arange(height, dtype=np.float64) + 0.5
+        xx, yy = np.meshgrid(xs, ys)
+        qx = np.abs(xx - width * 0.5) - (width * 0.5 - radius)
+        qy = np.abs(yy - height * 0.5) - (height * 0.5 - radius)
+        dist = np.hypot(np.maximum(qx, 0.0), np.maximum(qy, 0.0)) + np.minimum(np.maximum(qx, qy), 0.0) - radius
+        alpha = np.clip(0.5 - dist, 0.0, 1.0)
+        inside = np.clip(0.5 - (dist + line), 0.0, 1.0)
+        safe_a = np.where(alpha > 0.0, alpha, 1.0)
+        w_in = inside / safe_a
+        w_out = (alpha - inside) / safe_a
+        r = np.rint(fill_rgb[0] * w_in + outline_rgb[0] * w_out)
+        g = np.rint(fill_rgb[1] * w_in + outline_rgb[1] * w_out)
+        b = np.rint(fill_rgb[2] * w_in + outline_rgb[2] * w_out)
+        if tick_rgb is not None:
+            sz = float(width)
+            ax, ay = sz * 0.23, sz * 0.5
+            bx, by = sz * 0.43, sz * 0.7
+            cx, cy = sz * 0.77, sz * 0.3
+            dx1, dy1 = bx - ax, by - ay
+            t1 = np.clip(((xx - ax) * dx1 + (yy - ay) * dy1) / (dx1 * dx1 + dy1 * dy1), 0.0, 1.0)
+            d1 = np.hypot(xx - ax - t1 * dx1, yy - ay - t1 * dy1)
+            dx2, dy2 = cx - bx, cy - by
+            t2 = np.clip(((xx - bx) * dx2 + (yy - by) * dy2) / (dx2 * dx2 + dy2 * dy2), 0.0, 1.0)
+            d2 = np.hypot(xx - bx - t2 * dx2, yy - by - t2 * dy2)
+            ink = np.clip(0.5 - (np.minimum(d1, d2) - sz * 0.055), 0.0, 1.0)
+            r = np.rint(r * (1.0 - ink) + tick_rgb[0] * ink)
+            g = np.rint(g * (1.0 - ink) + tick_rgb[1] * ink)
+            b = np.rint(b * (1.0 - ink) + tick_rgb[2] * ink)
+        a_u8 = np.rint(255.0 * alpha).astype(np.int32)
+        zero_mask = alpha == 0.0
+        r = np.where(zero_mask, 0, r).astype(np.int32)
+        g = np.where(zero_mask, 0, g).astype(np.int32)
+        b = np.where(zero_mask, 0, b).astype(np.int32)
+        if backdrop_rgb is not None:
+            inv_a = 255 - a_u8
+            r = (r * a_u8 + backdrop_rgb[0] * inv_a + 127) // 255
+            g = (g * a_u8 + backdrop_rgb[1] * inv_a + 127) // 255
+            b = (b * a_u8 + backdrop_rgb[2] * inv_a + 127) // 255
+            a_u8 = np.full_like(a_u8, 255)
+        rgba = np.empty((height, width * 4 + 1), dtype=np.uint8)
+        rgba[:, 0] = 0
+        rgba[:, 1::4] = np.clip(r, 0, 255)
+        rgba[:, 2::4] = np.clip(g, 0, 255)
+        rgba[:, 3::4] = np.clip(b, 0, 255)
+        rgba[:, 4::4] = np.clip(a_u8, 0, 255)
+        png = _encode_png_rgba(width, height, rgba.tobytes())
+        _ROUNDED_PNG_CACHE[cache_key] = png
+        return png
+
+    raw = bytearray()
+    for y in range(height):
+        raw.append(0)
+        py = y + 0.5
+        for x in range(width):
+            px_ = x + 0.5
+            qx = abs(px_ - width / 2) - (width / 2 - radius)
+            qy = abs(py - height / 2) - (height / 2 - radius)
+            distance = math.hypot(max(qx, 0), max(qy, 0)) + min(max(qx, qy), 0) - radius
+            alpha = _coverage(distance)
+            if not alpha:
+                color = (0, 0, 0, 0)
+            else:
+                inside = _coverage(distance + line)
+                rgb_vals = tuple(round((a * inside + b * (alpha - inside)) / alpha) for a, b in zip(fill_rgb, outline_rgb))
+                if tick_rgb:
+                    a_p, b_p, c_p = (width * .23, width * .5), (width * .43, width * .7), (width * .77, width * .3)
+                    ink = _coverage(min(_segment_distance(px_, py, a_p, b_p), _segment_distance(px_, py, b_p, c_p)) - width * .055)
+                    rgb_vals = tuple(round(a * (1 - ink) + b * ink) for a, b in zip(rgb_vals, tick_rgb))
+                color = (*rgb_vals, round(255 * alpha))
+            if backdrop_rgb is not None:
+                a_i = color[3]
+                color = (*((value * a_i + parent * (255 - a_i) + 127) // 255
+                           for value, parent in zip(color[:3], backdrop_rgb)), 255)
+            raw.extend(color)
+    png = _encode_png_rgba(width, height, raw)
+    _ROUNDED_PNG_CACHE[cache_key] = png
+    return png
+
+
 def rounded_image(root, fill, outline, radius=6, *, size=64, line=1, checked=None, surface=None):
-    fill, outline = _rgb(fill), _rgb(outline)
-    tick = _rgb(checked) if checked else None
+    fill_rgb, outline_rgb = _rgb(fill), _rgb(outline)
+    tick_rgb = _rgb(checked) if checked else None
+    backdrop_rgb = _rgb(surface) if surface is not None else None
     width, height = (size, size) if isinstance(size, int) else size
-    def pixel(x, y):
-        qx, qy = abs(x - width / 2) - (width / 2 - radius), abs(y - height / 2) - (height / 2 - radius)
-        distance = math.hypot(max(qx, 0), max(qy, 0)) + min(max(qx, qy), 0) - radius
-        alpha = _coverage(distance)
-        if not alpha:
-            return 0, 0, 0, 0
-        inside = _coverage(distance + line)
-        color = tuple(round((a * inside + b * (alpha - inside)) / alpha) for a, b in zip(fill, outline))
-        if tick:
-            a, b, c = (size * .23, size * .5), (size * .43, size * .7), (size * .77, size * .3)
-            ink = _coverage(min(_segment_distance(x, y, a, b), _segment_distance(x, y, b, c)) - size * .055)
-            color = tuple(round(a * (1 - ink) + b * ink) for a, b in zip(color, tick))
-        return *color, round(255 * alpha)
-    return _photo(root, width, height, pixel, surface=surface)
+    png = _rounded_png_bytes(fill_rgb, outline_rgb, radius, width, height, line, tick_rgb, backdrop_rgb)
+    return tk.PhotoImage(master=root, data=base64.b64encode(png), format="png")
 
 
 def apply(root):

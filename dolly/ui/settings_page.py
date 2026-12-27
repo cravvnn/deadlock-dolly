@@ -102,6 +102,7 @@ class SettingsActions:
     select_reshade_runtime: Callable[..., object]
     toggle_log: Callable[..., object]
     show_reshade_keybinds: Callable[..., object]
+    open_reshade_custom_folder: Callable[..., object] | None = None
     refresh_previews: Callable[..., object] | None = None
     save_ui_scale: Callable[..., object] | None = None
     restart_app: Callable[..., object] | None = None
@@ -180,7 +181,11 @@ class SettingsPage:
         dlss.text("Applies to the next launch. Then choose NVIDIA DLSS in the game's Video settings. "
                   "Requires a compatible NVIDIA GPU; affects previews and recorded Color video.", top=15)
 
-        shade = self.reshade_card = page.add_card("ReShade")
+        shade = self.reshade_card = page.add_card(
+            "ReShade",
+            info="Supports any 64-bit ReShade 6.x runtime with full add-on support (v6.0-v6.9.1+). "
+                 "Drop custom .fx shaders or packs into the Custom FX folder (or add another folder "
+                 "with Add FX folder...) - subfolders are scanned recursively and kept across Dolly updates.")
         self.reshade_path_entry, self.reshade_path_cover, self.reshade_browse_button = self._path_row(
             shade, "Runtime DLL", state.reshade_runtime_path, "Browse runtime...", commands.browse_reshade)
         self.reshade_path_entry.bind(
@@ -189,9 +194,13 @@ class SettingsPage:
                                         ("Disable for this session", commands.disable_reshade, "disabled"),
                                         ("Forget runtime", commands.forget_reshade)), indent=INDENT)
         self.reshade_configure_button, self.reshade_disable_button, self.reshade_forget_button = buttons
-        self.reshade_library_button, _ = self._buttons(
-            shade, (("Browse FX library...", commands.browse_reshade_library),
-                    ("Menu shortcut...", commands.show_reshade_keybinds)), indent=INDENT)
+        fx_specs = [("Add FX folder...", commands.browse_reshade_library)]
+        if commands.open_reshade_custom_folder is not None:
+            fx_specs.append(("Custom FX folder", commands.open_reshade_custom_folder))
+        fx_specs.append(("Menu shortcut...", commands.show_reshade_keybinds))
+        fx_buttons = self._buttons(shade, tuple(fx_specs), indent=INDENT)
+        self.reshade_library_button = fx_buttons[0]
+        self.reshade_custom_folder_button = fx_buttons[1] if commands.open_reshade_custom_folder is not None else None
         self.reshade_status = shade.text(textvariable=state.reshade_status_text, top=15)
         presence = self.presence_card = page.add_card("Discord Rich Presence")
         self.discord_presence = tk.BooleanVar(page, value=state.discord_presence_initial)
