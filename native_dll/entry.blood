@@ -4,7 +4,7 @@ namespace dolly_native
 pub const PROTOCOL_ABI: u32 = 4
 
 /// NativeRuntimeInfo captures the basic runtime state exposed by the Windows DLL shim.
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct NativeRuntimeInfo {
     /// abi_version is the native bridge protocol ABI reported by the C23 shim.
     pub abi_version: u32,

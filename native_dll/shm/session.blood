@@ -124,7 +124,7 @@ priv fn extract_camera_override(mut state: NativeSessionState, shm_head: [u8], h
         state.diagnostics.invalid_poses = state.diagnostics.invalid_poses.wrapping_add(1)
         return .None
     }
-    state.last_camera_pose = .Some(pose.clone())
+    state.last_camera_pose = .Some(pose)
     .Some(pose)
 }
 
