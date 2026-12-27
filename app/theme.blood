@@ -352,7 +352,7 @@ pub fn dolly_toggle_chip(mut v: ui.View<DollyMsg>, key: str, label: str, checked
 /// dolly_kv renders a compact label-value pair for inspectors and status cards.
 pub fn dolly_kv(mut v: ui.View<DollyMsg>, key: str, label: str, value: str) {
     let lbl = txt_style(mut v, c_text_dim(), 11.5, ui.FACE_REGULAR)
-    let val = txt_style(mut v, c_text(), 12.0, ui.FACE_TABULAR_MONO)
+    let val = txt_style(mut v, c_text(), 12.0, ui.FACE_MEDIUM)
     v.row(key, ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
         v.text("k", label, lbl)
         v.text("v", value, val)

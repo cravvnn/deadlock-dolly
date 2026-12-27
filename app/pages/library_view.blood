@@ -64,7 +64,7 @@ priv fn draw_replay_library_card(s: DollyAppState, card_st: ui.StyleId, mut v: u
     let row_sel = v.style(ui.Style { bg: .Some(c_selected()), radius: 4.0, pad: ui.Insets.xy(10.0, 7.0) })
     let row_idle = v.style(ui.Style { bg: .Some(c_field()), hover_bg: .Some(c_button()), radius: 4.0, pad: ui.Insets.xy(10.0, 7.0) })
     let name_st = txt_style(mut v, c_text(), 12.0, ui.FACE_MEDIUM)
-    let meta_st = txt_style(mut v, c_text_dim(), 11.0, ui.FACE_TABULAR_MONO)
+    let meta_st = txt_style(mut v, c_text_dim(), 11.0, ui.FACE_REGULAR)
     let ws_strip = s.library.workspace_strip()
 
     // Render card header, rows, and workspace actions.

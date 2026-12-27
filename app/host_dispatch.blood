@@ -501,10 +501,18 @@ priv fn exec_bridge_launch(
         }
     }
 
-    // Locate game/bin/win64/deadlock.exe (or legacy citadel.exe) inside game_dir.
+    // Locate deadlock.exe (or legacy citadel.exe) whether game_dir is the Deadlock root or Deadlock/game.
+    let sep = if game_dir.contains("\\") && !game_dir.contains("/") { "\\" } else { "/" }
+    let root_game = if (try std.sys.Fs.stat("${game_dir}${sep}bin${sep}win64${sep}deadlock.exe")) is .Ok(st) && st.kind == .File {
+        game_dir.clone()
+    } else if (try std.sys.Fs.stat("${game_dir}${sep}bin${sep}win64${sep}citadel.exe")) is .Ok(st) && st.kind == .File {
+        game_dir.clone()
+    } else {
+        "${game_dir}${sep}game"
+    }
     let exe_cands: Vec<str> = [
-        std.path.join(game_dir, "game/bin/win64/deadlock.exe"),
-        std.path.join(game_dir, "game/bin/win64/citadel.exe"),
+        "${root_game}${sep}bin${sep}win64${sep}deadlock.exe",
+        "${root_game}${sep}bin${sep}win64${sep}citadel.exe",
     ]
     let exe_path = ""
     for cand in exe_cands {
@@ -524,7 +532,7 @@ priv fn exec_bridge_launch(
     }
 
     // Build Deadlock arguments with -novr to avoid VR path registry failures.
-    let citadel_dir = std.path.join(game_dir, "game/citadel")
+    let citadel_dir = "${root_game}${sep}citadel"
     let cmd = std.sys.command(exe_path.clone())
     for a in ["-dev", "-insecure", "-console", "-netconport", "29090", "-game", citadel_dir, "-dx11", "-novr"] {
         std.sys.arg(mut cmd, a)
@@ -535,7 +543,7 @@ priv fn exec_bridge_launch(
     }
 
     // Configure Steam AppId environment and spawn Deadlock detached.
-    std.sys.in_dir(mut cmd, std.path.join(game_dir, "game"))
+    std.sys.in_dir(mut cmd, root_game)
     let child_env: Vec<str> = []
     let has_app_id = false
     let has_game_id = false
