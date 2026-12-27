@@ -1,6 +1,6 @@
 # Windows builds and publishing
 
-[Documentation](README.md) · [User guide](USER_GUIDE.md)
+[Documentation](README.md) · [Getting started](GETTING_STARTED.md) · [Troubleshooting](TROUBLESHOOTING.md)
 
 Anyone can build and test the packages locally with the commands below. Published
 release packages come from a manual run of `.github/workflows/windows.yml`
@@ -92,8 +92,8 @@ and its manually requested preview/self-test windows still open normally.
 
 Successful outputs are under `dist/`:
 
-- `Deadlock_Dolly_0.7.26-beta_Windows_x64.zip` - the release asset
-- `Deadlock_Dolly_0.7.26-beta_Source.zip` - build record, not attached
+- `Deadlock_Dolly_<version>_Windows_x64.zip` - the release asset
+- `Deadlock_Dolly_<version>_Source.zip` - build record, not attached
 - `SHA256SUMS.txt` - local checksum record, not attached
 
 The portable ZIP contains a `DeadlockDolly` folder with `Dolly.exe`, `_internal`,

@@ -1,12 +1,12 @@
 # Layer export
 
-[Documentation](README.md) · [User guide](USER_GUIDE.md)
+[Documentation](README.md) · [Getting started](GETTING_STARTED.md) · [Exporting](EXPORTING.md)
 
-Use the desktop **Export** tab to record Color with paired depth and optional
-World, Players or Effects takes. The in-game **F8 → Export** page shares these
-settings. For ordinary recording and ReShade setup, see
-[Video and ReShade](VIDEO_AND_RESHADE.md); for a single still, see
-[Screenshots](SCREENSHOTS.md).
+Use the desktop **Export** tab to record Color with paired depth, 16-bit HDR
+EXR / Cinema AOVs, Cryptomatte, and optional World, Players, NPCs, or Effects
+takes. The in-game **F8 → Export** drawer shares these settings. For ordinary
+recording and ReShade setup, see [Video and ReShade](VIDEO_AND_RESHADE.md); for
+single stills, see [Screenshots](SCREENSHOTS.md).
 
 ## Record a layered take
 
@@ -67,9 +67,11 @@ is kept for diagnosis. Shot sidecars describe the frames actually written.
 | Output | What it contains | Limits |
 | --- | --- | --- |
 | Color | Normal scene recording, including active ReShade color effects. | Dolly's interface and guides are excluded; use the HUD controls for the game's own interface. |
-| Depth | Paired 10-bit ProRes grayscale `depth.mov`; optional single-channel float-Z EXRs. | Distances run along the camera axis in game units. The MOV maps 0–8192 units to grayscale and clips larger distances; use EXRs for numerical work. |
-| World | A separate recording of the reviewed world/lighting scene classes. | Hides skinned units and particle systems, including NPCs; it is not a filter that removes only players. |
-| Players | Native player-owned draws and equipment, encoded as a ProRes 4444 alpha master. | The world remains for occlusion. Captures all supported player pawns, not one selected hero. |
+| Depth | Paired 10-bit ProRes grayscale `depth.mov`; optional lossless ZIP16 float32 `Z` EXRs. | Distances run along the camera axis in game units. The MOV maps 0–8192 units to grayscale and clips larger distances; use EXRs for numerical work. |
+| HDR EXR & Cinema AOVs | Scene-linear 16-bit **Beauty HDR**, premultiplied **Players HDR**, **World Normals**, **Emission HDR**, **Dynamic Shadows**, and draw-level **Cryptomatte v1.2.0** (`Crypto Hero / Object / Material`), optionally packed into a single **Multi-Part EXR**. | Requires fixed-step export and a supported DirectX 11 build. |
+| World | A separate recording of the reviewed world/lighting scene classes, with optional **Hide dynamic shadows** for clean plates. | Hides skinned units and particle systems, including NPCs; it is not a filter that removes only players. |
+| Players | Native player-owned draws and equipment with linear RGBA16F edge anti-aliasing and automatic snow suppression, encoded as a ProRes 4444 alpha master. | The world remains for occlusion. Captures all supported player pawns, not one selected hero. |
+| NPCs | Dedicated isolation pass for neutral creeps and troopers (with automatic snow suppression). | Follows the same reviewed scene-ownership checks as Players. |
 | Effects | Particle-system scene classes, combined into a ProRes 4444 alpha master. | Alpha is estimated from separate black/white MP4 takes; temporal differences and encoded matte precision can affect edges. |
 
 Players includes supported player-owned weapons, attachments and carried

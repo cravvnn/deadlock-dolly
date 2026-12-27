@@ -1,6 +1,6 @@
 # Bone Picker (experimental, Native replay editor)
 
-[Documentation](README.md) · [User guide](USER_GUIDE.md)
+[Documentation](README.md) · [Getting started](GETTING_STARTED.md) · [Replay mode](REPLAY_MODE.md)
 
 Bone Picker frames the selected player in the actual paused replay scene. Common
 body joints appear as clickable dots, with a compact searchable list on the
@@ -60,8 +60,12 @@ attachments keep their earlier behavior; snap an old camera again to use the
 updated framing. The change to the camera is saved with the shot.
 Shots saved with the updated Snap need a Dolly version that supports it.
 
-The **Frame the camera** card has **Lock vertical aim** for Bone and Weapon.
-With it on, the camera follows the point's position and yaw without tilting as
+The **Frame the camera** card has **Lock vertical aim** for Bone and Weapon,
+1:1 **Free aim**, click-to-pick hero targeting, and **Dead Eyes** (`Hold` or
+`Ragdoll` with respawn-teleport protection so attached cameras do not snap
+away when a hero dies and respawns). **Stop / restore** stays reachable in the
+**Camera** drawer throughout Bone Attach preview. With **Lock vertical aim**
+on, the camera follows the point's position and yaw without tilting as
 the player aims up or down or rolls. Eyes keeps its normal aim. The setting is
 saved per camera and defaults off for existing shots. Detach before changing it,
 then use **Snap** again to keep your current view with the new setting. This can

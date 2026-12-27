@@ -3,7 +3,7 @@
 Maintainer reference. The current review procedure comes first; the later
 build-specific sections preserve historical evidence and pending checks at
 the time of each review. For setup and checking your installed build, use the
-[user guide](../USER_GUIDE.md) and [current documentation](../README.md).
+[troubleshooting guide](../TROUBLESHOOTING.md) and [current documentation](../README.md).
 
 ## Update check coverage (`tools/check_game_update.py`)
 

@@ -2,7 +2,7 @@
 
 Historical implementation reference for the version named below. Its UI,
 build instructions and validation status describe that revision. For current
-operation use the [user guide](../USER_GUIDE.md), [in-game editor](../UI_REWORK.md)
+operation use [getting started](../GETTING_STARTED.md), [in-game editor](../IN_GAME_EDITOR.md)
 and [building guide](../BUILDING.md).
 
 Native mode now publishes DOF curves with the camera path. The game evaluates

@@ -1,6 +1,6 @@
 # Camera bundle (camera.json)
 
-[Documentation](README.md) · [User guide](USER_GUIDE.md)
+[Documentation](README.md) · [Getting started](GETTING_STARTED.md) · [Layer export](LAYER_EXPORT.md)
 
 A paired depth take carries a `camera.json` beside its depth master and EXR
 sequence. It records, for every admitted output frame, the camera calibration

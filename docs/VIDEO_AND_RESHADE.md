@@ -1,6 +1,6 @@
 # Video and ReShade
 
-[Documentation](README.md) · [User guide](USER_GUIDE.md)
+[Documentation](README.md) · [Getting started](GETTING_STARTED.md) · [Exporting](EXPORTING.md)
 
 ## Replay graphics profiles
 
@@ -61,9 +61,13 @@ export effects may deliberately change graphics later in the session.
    stays open until **Finish recording**. Use that button to finish early, or
    **Discard recording** to discard the current recording.
 
-For **Player POV**, first select a hero with **Game Follow** or the game's
-**F9** interface, pause at the start, and set **Replay seconds**. Return to
-**F8 → Export** to record the segment; the game HUD hides automatically.
+For **Player POV**, first select a hero with **Game Follow** or **F9**, pause at
+the start, and set **Replay seconds**. Return to **F8 → Export** to record the
+segment (if Follow is active while **Camera source** is still on `Camera path`,
+Dolly shows a one-click **Switch to Player POV** notice right above **Record
+video**). For batch exports, multi-shot **`.dlyfilm`** stitching, **Optical
+DOF (HDR)** with live Hero Tracking, and **Blender 5.2 / 5.3 + DollyBake**
+scenes, see [Exporting](EXPORTING.md).
 
 Capture uses the current game backbuffer, with even dimensions up to 8192 on
 each axis and a separate bounded memory budget. SDR RGBA/BGRA is supported;
@@ -244,9 +248,11 @@ left out. Player POV takes have no markers.
 
 ### Depth of field
 
-Both **Citadel DOF** and **Native DOF** are converted from authored settings,
-rather than measured from the renderer. Native DOF is an approximation. Check the
-imported focus and blur in your app and adjust them as needed.
+**Citadel DOF** and **Optical DOF (HDR)** settings are converted from authored
+values rather than measured from the renderer. Check the imported focus and blur
+in your app and adjust them as needed. For full rigged Stage scenes (real
+`UsdSkel` skeletons, 46-channel FACS blendShapes, cloth, and Blender 5.2/5.3
+foliage/lighting), see [Exporting](EXPORTING.md#blender-after-effects--usd-exports).
 
 ### Complete data and alignment
 
@@ -277,11 +283,11 @@ Camera exports contain no map or player geometry, animation or materials.
 Open the downloaded EXE as an archive and extract **ReShade64.dll** instead.
 Dolly loads that DLL from the separate folder you choose below.
 
-1. Download the 64-bit ReShade **runtime with full add-on support** from the
-   [official ReShade website](https://reshade.me/). Dolly's headers target
-   ReShade 6.8.0/API 20; the selected runtime must support API 20 and the manual
-   effect-runtime functions. A newer version number alone does not establish
-   compatibility.
+1. Download any 64-bit **ReShade 6.x runtime with full add-on support**
+   (`v6.0` through `v6.9.1+`, API `10`–`21`) from the
+   [official ReShade website](https://reshade.me/). Dolly negotiates the addon
+   API automatically across 6.x versions and validates DLL architecture and
+   exports before launch.
 2. In 7-Zip, open the downloaded setup EXE as an **archive**. Do not launch the
    EXE. Extract **ReShade64.dll** into a separate folder, such as
    `Documents\Dolly-ReShade`. The setup program's appended ZIP contains this DLL.
@@ -289,18 +295,32 @@ Dolly loads that DLL from the separate folder you choose below.
    the extracted **ReShade64.dll**, then click **Enable ReShade**.
    The status changes from loading to ready after a game frame initializes it.
 4. Press **F11** in Deadlock to open ReShade's own menu. Rebind this action on
-   **Settings → Controls & keybinds** if needed. **F7** continues to open the game console.
-5. Dolly registers its bundled shader and texture library and
-   copies editable presets into its private `ReShade\presets` folder. A new
-   configuration selects **Deadlock-Dolly**, a neutral color-control preset.
-   Open ReShade's menu to adjust its sliders or enable the other bundled effects.
-   Existing shader paths, selected presets and edited preset files are preserved.
-   You can add other downloaded shader packs through ReShade's settings.
-   If ReShade's menu reports that it cannot find the effect files, press
-   **Browse FX library...** in Dolly's Settings → ReShade and select the folder
-   that contains the `.fx` shaders (for example the bundled
-   `third_party\reshade_shaders\Shaders`). The folder is added to Dolly's private
-   configuration and loads with the next ReShade start.
+   **Controls** if needed. **F7** continues to open the game console.
+5. Dolly registers its bundled shader and texture library and copies editable
+   presets into its private `ReShade\presets` folder. A new configuration
+   selects **Deadlock-Dolly**, a neutral color-control preset. Existing shader
+   paths, selected presets, and edited preset files are preserved across updates.
+
+### Persistent Custom FX Folder
+
+Dolly automatically creates a persistent user shader folder at:
+
+```text
+%APPDATA%\DeadlockDolly\ReShade\Custom\
+  Shaders\
+  Textures\
+```
+
+Drop any downloaded shader packs (such as iMMERSE, AstrayFX, qUINT, Prod80, or
+SweetFX) straight into `Custom\Shaders\` and `Custom\Textures\`, even if they
+have nested subfolders — Dolly configures recursive `\**` search paths
+automatically so nested `.fx` packs compile cleanly when you click **Reload** in
+ReShade. Because this folder lives under `%APPDATA%`, it is preserved across
+Dolly updates.
+
+In **Settings → ReShade**, use **Custom FX folder** to open that folder directly
+or **Add FX folder...** to register any additional local folder containing `.fx`
+files (including nested subfolders).
 
 The optional **Deadlock-AO** preset requires separately installed iMMERSE shaders.
 Those shaders and the ReShade runtime are not bundled. It is not selected
@@ -328,8 +348,8 @@ depth-dependent shaders such as MXAO or ReShade DOF can work without ReShade's
 disabled automatic graphics hooks. The depth is the same reverse-projection
 scene target used by the depth export; the bundled presets set
 `RESHADE_DEPTH_INPUT_IS_REVERSED=1` and a far plane of 1000 (tune the far plane
-in ReShade's UI if a depth effect's falloff looks wrong). Dolly's existing
-native camera DOF controls continue to work.
+in ReShade's UI if a depth effect's falloff looks wrong). Dolly's **Optical DOF
+(HDR)** and **Citadel DOF** controls continue to work alongside ReShade.
 
 ReShade releases also disable their own depth detection and pause add-on events
 for a while after they see non-local network traffic, as an online-game

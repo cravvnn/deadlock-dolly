@@ -1745,7 +1745,7 @@ setup and operation.
 
 - **Complete desktop lettering.** *Before:* the bottoms of letters such as y, p, g and j could be clipped in desktop headings and stickers. *After:* Dolly gives the same font shapes enough room to display their tails at different display scales, without changing the game's font files.
 
-Full details: [0.6.84 release notes](RELEASE_NOTES_0.6.84-alpha.md).
+Full details: [0.6.84 release notes](releases/RELEASE_NOTES_0.6.84-alpha.md).
 
 ## 0.6.83-alpha
 
@@ -1753,7 +1753,7 @@ Full details: [0.6.84 release notes](RELEASE_NOTES_0.6.84-alpha.md).
 - **Retained launch diagnostics.** *Before:* dropping all redirected streams to enable DLSS lost useful game error output. *After:* DLSS startup retains stderr, an engine console file, received console text and native-hook diagnostics. Support exports keep startup and recent output; stdout-only messages before engine logging begins remain unavailable.
 - **Quiet Windows builds.** *Before:* automated UI checks could open windows over the desktop. *After:* build commands keep all checks on a verified private desktop, retaining their logs and exit status.
 
-Full details: [0.6.83 release notes](RELEASE_NOTES_0.6.83-alpha.md).
+Full details: [0.6.83 release notes](releases/RELEASE_NOTES_0.6.83-alpha.md).
 
 ## 0.6.82-alpha
 
@@ -1762,7 +1762,7 @@ Full details: [0.6.83 release notes](RELEASE_NOTES_0.6.83-alpha.md).
 - Restore clickable scene joint circles in the Bone Picker with blue fills and contrasting rings. Keep the upper overview/attached-preview switcher and remove the duplicate lower button.
 - Report a game exit that races with a startup console timeout or disconnect, and distinguish older crash dumps from files written after the current session started. Native startup errors suggest closing overlays such as U.GG and comparing Console mode, without automatically relaunching.
 
-Full details: [0.6.82 release notes](RELEASE_NOTES_0.6.82-alpha.md) and [redesigned interface guide](UI_REDESIGN.md).
+Full details: [0.6.82 release notes](releases/RELEASE_NOTES_0.6.82-alpha.md) and [redesigned interface guide](IN_GAME_EDITOR.md).
 
 ## 0.6.81-alpha
 
@@ -1772,7 +1772,7 @@ Full details: [0.6.82 release notes](RELEASE_NOTES_0.6.82-alpha.md) and [redesig
 - Recover a verified forward seek that settles one tick short, based on [@SamuelCurrid's PR #28](https://github.com/cravvnn/deadlock-dolly/pull/28). Require an exact tick unless the engine reported a full-packet floor.
 - Correct a reported small forward-seek overshoot before Players capture, filter repeated known console warnings without hiding raw diagnostics, and keep Players still captures within the native clock limit.
 
-Full details: [0.6.81 release notes](RELEASE_NOTES_0.6.81-alpha.md).
+Full details: [0.6.81 release notes](releases/RELEASE_NOTES_0.6.81-alpha.md).
 
 ## 0.6.80-alpha
 
@@ -1781,7 +1781,7 @@ Full details: [0.6.81 release notes](RELEASE_NOTES_0.6.81-alpha.md).
 - Convert compressed SDR video and ProRes alpha masters to limited-range Rec. 709 and write matching color information. Keep lossless RGB and numerical depth data on their existing paths.
 - Accept FFmpeg MOV color recordings and explicitly signal the range for H.264 via FFmpeg Media Foundation.
 
-Full details: [0.6.80 release notes](RELEASE_NOTES_0.6.80-alpha.md).
+Full details: [0.6.80 release notes](releases/RELEASE_NOTES_0.6.80-alpha.md).
 
 ## 0.6.79-alpha
 
@@ -1789,7 +1789,7 @@ Full details: [0.6.80 release notes](RELEASE_NOTES_0.6.80-alpha.md).
 - Rebuild the command unlocker for the new server interface and retain earlier reviewed pairs, secure-mode refusal and owned shutdown. The current pair passes 737 compiled build-pair/interface checks and the earlier unlocker rejects it.
 - Refresh the named death-effect controller and particle wrappers. Preserve normal campath filtering, Player POV effects, Discord presence and Players scratch-drive backpressure.
 
-Full details: [0.6.79 release notes](RELEASE_NOTES_0.6.79-alpha.md).
+Full details: [0.6.79 release notes](releases/RELEASE_NOTES_0.6.79-alpha.md).
 
 ## 0.6.78-alpha
 
@@ -1799,7 +1799,7 @@ Full details: [0.6.79 release notes](RELEASE_NOTES_0.6.79-alpha.md).
 - Verify the named controller object before installing the effect filter; stale event-queue addresses now stop camera admission instead of silently leaving death effects enabled.
 - Keep Players layer exports running when the scratch drive briefly falls behind: the fixed-step capture now waits for the ordered writer instead of rejecting the frame and reporting "missed shot frames". A real timeout names the scratch drive, and stills keep using the aligned settled frame.
 
-Full details: [0.6.78 release notes](RELEASE_NOTES_0.6.78-alpha.md) and [Discord Rich Presence](DISCORD_PRESENCE.md).
+Full details: [0.6.78 release notes](releases/RELEASE_NOTES_0.6.78-alpha.md) and [Discord Rich Presence](DISCORD_PRESENCE.md).
 
 ## 0.6.77-alpha
 
@@ -1807,7 +1807,7 @@ Full details: [0.6.78 release notes](RELEASE_NOTES_0.6.78-alpha.md) and [Discord
 - Report published support in **Check game build**, cache the accepted file beside `Dolly.exe`, and document the maintainer publish step in [published build definitions](DEFINITIONS.md).
 - Keep Players layer exports running when the scratch drive briefly falls behind: the fixed-step capture now waits for the ordered writer instead of rejecting the frame and reporting "missed shot frames", and a real timeout names the scratch drive.
 
-Full details: [0.6.77 release notes](RELEASE_NOTES_0.6.77-alpha.md).
+Full details: [0.6.77 release notes](releases/RELEASE_NOTES_0.6.77-alpha.md).
 
 ## 0.6.76-alpha
 
@@ -1815,21 +1815,21 @@ Full details: [0.6.77 release notes](RELEASE_NOTES_0.6.77-alpha.md).
 - Name the blocking game process when Dolly refuses to launch: PID, executable path, Windows session and visible window, plus whether it belongs to a different installation than the one selected in Dolly.
 - Keep the 0.6.75 stuck-effect cleanup, 0.6.74 mixed skin-pack loading and the 0.6.73 audio/campath/6819 fixes.
 
-Full details: [0.6.76 release notes](RELEASE_NOTES_0.6.76-alpha.md).
+Full details: [0.6.76 release notes](releases/RELEASE_NOTES_0.6.76-alpha.md).
 
 ## 0.6.75-alpha
 
 - Clear stuck replay effects from the in-game Scene appearance card. The renamed **Clear stuck effects** button now removes ragdolls, decals, screen post-processing and Violet's ink constructs left behind when changing replay frames, instead of only ragdolls.
 - Keep the 0.6.74 mixed skin-pack loading and the 0.6.73 audio-level, campath timeline and 6819 camera/roster fixes.
 
-Full details: [0.6.75 release notes](RELEASE_NOTES_0.6.75-alpha.md).
+Full details: [0.6.75 release notes](releases/RELEASE_NOTES_0.6.75-alpha.md).
 
 ## 0.6.74-alpha
 
 - Load mixed skin packs automatically when the mount contains reviewed model, map, material, animation, scene or audio content, instead of skipping the whole pack because it also includes UI or post-processing files. Pure UI/render packs remain blocked; the explicit mixed-pack setting remains for packs with no recognized skin content.
 - Keep the 0.6.73 audio-level preservation, campath timeline fit and 6819 camera/roster fixes.
 
-Full details: [0.6.74 release notes](RELEASE_NOTES_0.6.74-alpha.md).
+Full details: [0.6.74 release notes](releases/RELEASE_NOTES_0.6.74-alpha.md).
 
 ## 0.6.73-alpha
 
@@ -1838,14 +1838,14 @@ Full details: [0.6.74 release notes](RELEASE_NOTES_0.6.74-alpha.md).
 - Fit the campath timeline to the authored camera range so a longer effect track cannot leave an empty tail that looks like an extra camera after playback or recording.
 - Keep the 6819 compatibility, native roster, camera, follow, seek and confetti fixes from 0.6.72.
 
-Full details: [0.6.73 release notes](RELEASE_NOTES_0.6.73-alpha.md).
+Full details: [0.6.73 release notes](releases/RELEASE_NOTES_0.6.73-alpha.md).
 
 ## 0.6.72-alpha
 
 - Update exact camera, preload, follow, schema, confetti and unlocker compatibility through Deadlock build 6819.
 - Keep the 6814/6815/6817 anchors, the native attach/bones roster fix, and the 6812/6813 follow, seek and non-ASCII-path fixes in this build.
 
-Full details: [0.6.72 release notes](RELEASE_NOTES_0.6.72-alpha.md).
+Full details: [0.6.72 release notes](releases/RELEASE_NOTES_0.6.72-alpha.md).
 
 ## 0.6.71-alpha
 
@@ -1853,14 +1853,14 @@ Full details: [0.6.72 release notes](RELEASE_NOTES_0.6.72-alpha.md).
 - Fix the native player roster for 6817 so attach/bones can select players; it now uses the reviewed entity-list global and an identity-chunk fallback.
 - Keep the 6812/6813 follow, seek and non-ASCII-path fixes in this build.
 
-Full details: [0.6.71 release notes](RELEASE_NOTES_0.6.71-alpha.md).
+Full details: [0.6.71 release notes](releases/RELEASE_NOTES_0.6.71-alpha.md).
 
 ## 0.6.70-alpha
 
 - Refuse to seek a replay recorded before Deadlock build 6801. Those replays crash the current game during a far seek, so Dolly now stops before sending the seek and asks for a replay recorded on 6812 or 6813 instead.
 - If the game still exits just as the console socket drops during a seek, wait briefly for the process and report the real crash exit code and crash dump location instead of "The console is disconnected."
 
-Full details: [0.6.70 release notes](RELEASE_NOTES_0.6.70-alpha.md).
+Full details: [0.6.70 release notes](releases/RELEASE_NOTES_0.6.70-alpha.md).
 
 ## 0.6.69-alpha
 
@@ -1868,7 +1868,7 @@ Full details: [0.6.70 release notes](RELEASE_NOTES_0.6.70-alpha.md).
 - Explain an early pre-spawn tick instead of reporting a misleading controller change: scrub forward to the match start, then select the player again.
 - Decode console text with the active Windows code page when it is not UTF-8, so the USRLOCAL settings check works when Dolly or the Windows profile lives under a non-ASCII (for example Cyrillic) folder.
 
-Full details: [0.6.69 release notes](RELEASE_NOTES_0.6.69-alpha.md).
+Full details: [0.6.69 release notes](releases/RELEASE_NOTES_0.6.69-alpha.md).
 
 ## 0.6.68-alpha
 
@@ -1876,7 +1876,7 @@ Full details: [0.6.69 release notes](RELEASE_NOTES_0.6.69-alpha.md).
 - Report a Deadlock crash as a crash instead of "The console is disconnected": the error now names the game's exit code and says the replay may be incompatible with the installed build.
 - Include the newest crash dump's faulting module, offset and read address in that error, so the fault is visible without exporting diagnostics first.
 
-Full details: [0.6.68 release notes](RELEASE_NOTES_0.6.68-alpha.md).
+Full details: [0.6.68 release notes](releases/RELEASE_NOTES_0.6.68-alpha.md).
 
 ## 0.6.67-alpha
 
@@ -1888,7 +1888,7 @@ Full details: [0.6.68 release notes](RELEASE_NOTES_0.6.68-alpha.md).
 - Retry a refused raw Players frame for a short bounded window instead of rejecting the whole take on a brief disk stall.
 - Name the faulting module, offset and access address from the newest crash dump in exported diagnostics.
 
-Full details: [0.6.67 release notes](RELEASE_NOTES_0.6.67-alpha.md).
+Full details: [0.6.67 release notes](releases/RELEASE_NOTES_0.6.67-alpha.md).
 
 ## 0.6.66-alpha
 
@@ -1896,7 +1896,7 @@ Full details: [0.6.67 release notes](RELEASE_NOTES_0.6.67-alpha.md).
 - Skip render and interface overrides by inspecting each mount's content: Panorama/UI, shaders, particles, effects, `cfg` startup files, other material overrides and unreadable or linked mounts.
 - Name every skipped mount and its reason in the session log and `session.json`; keep Dolly's unlocker mount ahead of mod mounts and restore the exact original gameinfo on exit.
 
-Full details: [0.6.66 release notes](RELEASE_NOTES_0.6.66-alpha.md).
+Full details: [0.6.66 release notes](releases/RELEASE_NOTES_0.6.66-alpha.md).
 
 ## 0.6.65-alpha
 
@@ -1906,7 +1906,7 @@ Full details: [0.6.66 release notes](RELEASE_NOTES_0.6.66-alpha.md).
 - Record hidden render CVARs without a graphics warning; real mismatches still warn.
 - List temporary-mount entry names in the exported diagnostics report.
 
-Full details: [0.6.65 release notes](RELEASE_NOTES_0.6.65-alpha.md).
+Full details: [0.6.65 release notes](releases/RELEASE_NOTES_0.6.65-alpha.md).
 
 ## 0.6.64-alpha
 
@@ -1918,7 +1918,7 @@ Full details: [0.6.65 release notes](RELEASE_NOTES_0.6.65-alpha.md).
 - Skip the early-development notice only in Dolly's temporary session; retain automatic intro continuation, hero announcements and same-session startup rechecking.
 - Route Console Legacy through manual Startup controls; qualify its configuration dependencies separately from native camera support.
 
-Full details: [0.6.64 release notes](RELEASE_NOTES_0.6.64-alpha.md).
+Full details: [0.6.64 release notes](releases/RELEASE_NOTES_0.6.64-alpha.md).
 
 ## 0.6.63-alpha
 
@@ -1930,7 +1930,7 @@ Full details: [0.6.64 release notes](RELEASE_NOTES_0.6.64-alpha.md).
 
 - **Keep error dialogs visible.** *Before:* An error could open outside the monitor or leave the wrong window enabled behind a Save dialog. *After:* Dolly keeps error controls on the owner's monitor, restores a minimized owner, and preserves the correct modal ownership and keyboard focus.
 
-Full details: [0.6.63 release notes](RELEASE_NOTES_0.6.63-alpha.md).
+Full details: [0.6.63 release notes](releases/RELEASE_NOTES_0.6.63-alpha.md).
 
 ## 0.6.62-alpha
 
@@ -1946,7 +1946,7 @@ Full details: [0.6.63 release notes](RELEASE_NOTES_0.6.63-alpha.md).
   console window. *After:* Both child processes use `CREATE_NO_WINDOW`, so a busy
   export no longer looks like it is spawning cmd.exe continuously.
 
-Full details: [0.6.62 release notes](RELEASE_NOTES_0.6.62-alpha.md).
+Full details: [0.6.62 release notes](releases/RELEASE_NOTES_0.6.62-alpha.md).
 
 ## 0.6.61-alpha
 
@@ -1979,7 +1979,7 @@ Full details: [0.6.62 release notes](RELEASE_NOTES_0.6.62-alpha.md).
   recorder, with its clock split from the slow-motion video, so 0.25x/0.5x  exports keep the selected speed and reconstructed audio is fitted on replay
   time. Extra layer takes remain silent.
 
-Full details: [0.6.61 release notes](RELEASE_NOTES_0.6.61-alpha.md).
+Full details: [0.6.61 release notes](releases/RELEASE_NOTES_0.6.61-alpha.md).
 
 ## 0.6.60-alpha
 
@@ -1993,7 +1993,7 @@ Full details: [0.6.61 release notes](RELEASE_NOTES_0.6.61-alpha.md).
   depth reconstruction and reporting the stable external-camera projection policy.
   Preserve the 0.6.59 replay-seek and Players viewport fixes.
 
-Full details: [0.6.60 release notes](RELEASE_NOTES_0.6.60-alpha.md).
+Full details: [0.6.60 release notes](releases/RELEASE_NOTES_0.6.60-alpha.md).
 
 ## 0.6.59-alpha
 
@@ -2008,7 +2008,7 @@ Full details: [0.6.60 release notes](RELEASE_NOTES_0.6.60-alpha.md).
   draw, depth-based scenery occlusion and material data; reject unsupported or
   changing viewports instead of silently exporting a misframed image.
 
-Full details: [0.6.59 release notes](RELEASE_NOTES_0.6.59-alpha.md).
+Full details: [0.6.59 release notes](releases/RELEASE_NOTES_0.6.59-alpha.md).
 
 ## 0.6.58-alpha
 
@@ -2047,7 +2047,7 @@ Full details: [0.6.59 release notes](RELEASE_NOTES_0.6.59-alpha.md).
   and immutable-target dispatch, with regressions that fail when the old routing
   or wrong queued target is restored.
 
-Full details: [0.6.56 release notes](RELEASE_NOTES_0.6.56-alpha.md).
+Full details: [0.6.56 release notes](releases/RELEASE_NOTES_0.6.56-alpha.md).
 
 ## 0.6.55-alpha
 
@@ -2064,7 +2064,7 @@ Full details: [0.6.56 release notes](RELEASE_NOTES_0.6.56-alpha.md).
 - Release graphics-panel test objects on their creating thread, preventing a
   later worker from collecting Tk state during the source regression suite.
 
-Full details: [0.6.55 release notes](RELEASE_NOTES_0.6.55-alpha.md).
+Full details: [0.6.55 release notes](releases/RELEASE_NOTES_0.6.55-alpha.md).
 
 ## 0.6.54-alpha
 
@@ -2128,7 +2128,7 @@ Full details: [0.6.55 release notes](RELEASE_NOTES_0.6.55-alpha.md).
   capability data was re-reviewed so hiding the game HUD, including the hero health
   panel, keeps working.
 
-Full details: [0.6.53 release notes](RELEASE_NOTES_0.6.53-alpha.md).
+Full details: [0.6.53 release notes](releases/RELEASE_NOTES_0.6.53-alpha.md).
 
 ## 0.6.52-alpha
 
@@ -2157,7 +2157,7 @@ Full details: [0.6.53 release notes](RELEASE_NOTES_0.6.53-alpha.md).
 Built on the in-game UI rework contributed by
 [@tbhtho](https://github.com/tbhtho) in [PR #20](https://github.com/cravvnn/deadlock-dolly/pull/20).
 
-Full details: [0.6.52 release notes](RELEASE_NOTES_0.6.52-alpha.md).
+Full details: [0.6.52 release notes](releases/RELEASE_NOTES_0.6.52-alpha.md).
 
 ## 0.6.51-alpha
 
@@ -2167,14 +2167,14 @@ Full details: [0.6.52 release notes](RELEASE_NOTES_0.6.52-alpha.md).
 
 Thanks to [@Hesykhia](https://github.com/Hesykhia) for the update-control feedback.
 
-Full details: [0.6.51 release notes](RELEASE_NOTES_0.6.51-alpha.md).
+Full details: [0.6.51 release notes](releases/RELEASE_NOTES_0.6.51-alpha.md).
 
 ## 0.6.50-alpha
 
 - **Visible recording controls.** *Before:* a paused replay could leave the recorder open while Finish recording was only available on Export. *After:* Finish recording stays visible on every editor tab, with a saving status during finalization.
 - **Safe camera clearing.** *Before:* Clear All could appear available while recording and raise a misleading playback error. *After:* camera edits stay locked until the take finishes, and queued Clear requests keep the cameras intact without an error popup.
 
-Full details: [0.6.50 release notes](RELEASE_NOTES_0.6.50-alpha.md).
+Full details: [0.6.50 release notes](releases/RELEASE_NOTES_0.6.50-alpha.md).
 
 ## 0.6.49-alpha
 
@@ -2185,7 +2185,7 @@ Full details: [0.6.50 release notes](RELEASE_NOTES_0.6.50-alpha.md).
 - **Optional pause after capture.** *Before:* Capture paused playback. *After:* in-game Capture keeps it running by default, with a remembered **Pause after capture** checkbox beside Resume/Pause for the previous behavior.
 - **Safer player selection.** *Before:* selecting a hero could produce an availability error. *After:* the timeline moves freecam near an available player; absent or settling targets show a status notice without moving the camera. The hideout shader-loading notice also has clearer wording, spacing and placement.
 
-Full details: [0.6.49 release notes](RELEASE_NOTES_0.6.49-alpha.md).
+Full details: [0.6.49 release notes](releases/RELEASE_NOTES_0.6.49-alpha.md).
 
 ## 0.6.48-alpha
 
@@ -2246,7 +2246,7 @@ Full details: [0.6.49 release notes](RELEASE_NOTES_0.6.49-alpha.md).
 
 - **Distinct update version.** *Before:* the 6769 compatibility package reused the already-published 0.6.35 version. *After:* the package and updater identify this build as 0.6.36-alpha. It includes the same reviewed 6769 compatibility, hero mappings, Hyperline handling and FFmpeg fixes.
 
-Full details: [0.6.36 release notes](RELEASE_NOTES_0.6.36-alpha.md).
+Full details: [0.6.36 release notes](releases/RELEASE_NOTES_0.6.36-alpha.md).
 
 ## 0.6.35 alpha - October 9 update compatibility
 
@@ -2257,7 +2257,7 @@ Full details: [0.6.36 release notes](RELEASE_NOTES_0.6.36-alpha.md).
 - **Hyperline mounts survive editor startup.** *Before:* Dolly's temporary editing configuration could omit Hyperline content mounts. *After:* those mounts are carried into the editing session, with verified configuration replacement and recovery.
 - **Hidden FFmpeg output steps.** *Before:* still assembly, Players/layer encoding, audio muxing and depth previews could open console windows or inherit the editor's DLL search path. *After:* these FFmpeg steps run hidden in a clean environment.
 
-Full details: [0.6.35 release notes](RELEASE_NOTES_0.6.35-alpha.md).
+Full details: [0.6.35 release notes](releases/RELEASE_NOTES_0.6.35-alpha.md).
 
 ## 0.6.34 alpha - Native Depth of Field without the game's shader compiler
 
@@ -2265,7 +2265,7 @@ Full details: [0.6.35 release notes](RELEASE_NOTES_0.6.35-alpha.md).
 
 - **Native Depth of Field works on installs that showed the black checkerboard.** *Before:* applying Native DOF forced the game to recompile its DOF shader, which fails on many installs, so the engine drew its magenta/black error material over the view. *After:* Dolly skips that forced recompile and the engine renders Native DOF from the shader it already ships, so the effect works and the checkerboard is gone.
 
-Full details: [0.6.34 release notes](RELEASE_NOTES_0.6.34-alpha.md).
+Full details: [0.6.34 release notes](releases/RELEASE_NOTES_0.6.34-alpha.md).
 
 ## 0.6.33 alpha - October 8 hotfix (6766)
 
@@ -2274,7 +2274,7 @@ Full details: [0.6.34 release notes](RELEASE_NOTES_0.6.34-alpha.md).
 - **Works with the October 8 Deadlock hotfix (6766).** *Before:* the updated client changed `client.dll` and `server.dll`, and Dolly refused the build so the replay editor would not start. *After:* native camera, replay startup, Game Follow and Players/Depth work on 6766, and the bundled cvar unlocker is rebuilt for the new server.
 - **A Players layer export no longer leaves a stuck command window.** *Before:* starting a Players layer export could pop up a command window that stayed open, and the encoder could fail if it picked up the wrong libraries. *After:* the bundled encoder runs hidden in its own clean environment and reports a clear error instead of leaving a window open.
 
-Full details: [0.6.33 release notes](RELEASE_NOTES_0.6.33-alpha.md).
+Full details: [0.6.33 release notes](releases/RELEASE_NOTES_0.6.33-alpha.md).
 
 ## 0.6.32 alpha - The health/ability panel restores after editing
 
@@ -2282,7 +2282,7 @@ Full details: [0.6.33 release notes](RELEASE_NOTES_0.6.33-alpha.md).
 
 - **The health/ability panel restores after editing.** *Before:* after Stop, Dolly could report the health panel as "pending" and leave the ability panel hidden until you re-selected a hero. *After:* Dolly reads the player-pawn predicate straight from the reviewed pawn vtable, so the panel restores on Stop.
 
-Full details: [0.6.32 release notes](RELEASE_NOTES_0.6.32-alpha.md).
+Full details: [0.6.32 release notes](releases/RELEASE_NOTES_0.6.32-alpha.md).
 
 ## 0.6.31 alpha - October 8 hotfix (6765) and follow-camera export without the replay HUD
 
@@ -2292,7 +2292,7 @@ Full details: [0.6.32 release notes](RELEASE_NOTES_0.6.32-alpha.md).
 - **Export a follow camera without turning on the replay HUD.** *Before:* recording a Player POV (follow camera) required pressing F9 and selecting a hero, and starting the export stopped the Game Follow and brought the replay HUD back. *After:* pick a hero with Game Follow (the replay HUD stays hidden) and record or export straight away â€” the follow keeps running while you record.
 - **Busier fights no longer break a Players capture.** *Before:* a Players layer capture failed with "failed player layer exceeded 64 draws per image; incomplete output rejected" when a frame contained more than 64 player draws. *After:* the per-image budget is doubled to 128 draws, so crowded moments capture completely.
 
-Full details: [0.6.31 release notes](RELEASE_NOTES_0.6.31-alpha.md).
+Full details: [0.6.31 release notes](releases/RELEASE_NOTES_0.6.31-alpha.md).
 
 ## 0.6.30 alpha - High-resolution stills and a Players fix for the October 7 builds
 
@@ -2303,7 +2303,7 @@ Full details: [0.6.31 release notes](RELEASE_NOTES_0.6.31-alpha.md).
 - **Clearer message when a camera is captured before the shot start.** *Before:* capturing a view with the replay positioned before the shot's start failed with "Camera keyframes timestamps must be nonnegative". *After:* Dolly explains the replay is before the shot's start and how to fix it.
 - **The held health panel is surfaced.** *Before:* a health/ability panel that could not be restored after Stop produced no prompt. *After:* Dolly shows the "Restore the game health panel" guidance for every camera backend.
 
-Full details: [0.6.30 release notes](RELEASE_NOTES_0.6.30-alpha.md).
+Full details: [0.6.30 release notes](releases/RELEASE_NOTES_0.6.30-alpha.md).
 
 ## 0.6.29 alpha - More reliable automatic updates
 
@@ -2311,7 +2311,7 @@ Full details: [0.6.30 release notes](RELEASE_NOTES_0.6.30-alpha.md).
 
 - **Automatic updates are more reliable.** *Before:* on some installs the update failed with "[WinError 5] Access is denied" while replacing a file, so the update never finished (your previous files were kept). *After:* Dolly clears a read-only attribute left by ZIP extraction, retries the file move briefly, and if Windows still blocks it, explains what to do (move Dolly out of a protected folder such as Downloads, or allow it in Controlled Folder Access) instead of just failing.
 
-Full details: [0.6.29 release notes](RELEASE_NOTES_0.6.29-alpha.md).
+Full details: [0.6.29 release notes](releases/RELEASE_NOTES_0.6.29-alpha.md).
 
 ## 0.6.28 alpha - Support for the October 7 Deadlock hotfix (6763)
 
@@ -2319,7 +2319,7 @@ Full details: [0.6.29 release notes](RELEASE_NOTES_0.6.29-alpha.md).
 
 - **Works with the October 7 Deadlock hotfix (6763).** *Before:* the updated client changed `client.dll`, and Dolly refused the build so the replay editor would not start. *After:* native camera, replay startup, Game Follow, the health panel and Players/Depth work on 6763, and the bundled cvar unlocker is rebuilt for the new server.
 
-Full details: [0.6.28 release notes](RELEASE_NOTES_0.6.28-alpha.md).
+Full details: [0.6.28 release notes](releases/RELEASE_NOTES_0.6.28-alpha.md).
 
 ## 0.6.27 alpha - Support for the October 7 Deadlock update (6762)
 
@@ -2330,7 +2330,7 @@ Full details: [0.6.28 release notes](RELEASE_NOTES_0.6.28-alpha.md).
 - **Dolly no longer freezes on a repeated error.** *Before:* a repeated failure (for example moving a DOF slider after a Native DOF error) could stack error dialogs and leave Dolly needing a hard close. *After:* Dolly shows one clear message and stays responsive.
 - **The Native DOF checkerboard guard is more reliable.** *Before:* the guard depended on the exact engine wording for a failed shader compiler, so some installs could still show the magenta/black checkerboard. *After:* the guard recognizes the failure regardless of wording and leaves Native DOF off with an explanation.
 
-Full details: [0.6.27 release notes](RELEASE_NOTES_0.6.27-alpha.md).
+Full details: [0.6.27 release notes](releases/RELEASE_NOTES_0.6.27-alpha.md).
 
 ## 0.6.26 alpha - Citadel DOF stays usable and error popups stop stacking
 
@@ -2340,7 +2340,7 @@ Full details: [0.6.27 release notes](RELEASE_NOTES_0.6.27-alpha.md).
 - **Dolly no longer freezes on a repeated error.** *Before:* a repeated failure (for example moving a DOF slider after a Native DOF error) could stack error dialogs and leave Dolly needing a hard close. *After:* Dolly shows one clear message and stays responsive.
 - **The Native DOF checkerboard guard is more reliable.** *Before:* the guard depended on the exact engine wording for a failed shader compiler, so some installs could still show the magenta/black checkerboard. *After:* the guard recognizes the failure regardless of wording and leaves Native DOF off with an explanation.
 
-Full details: [0.6.26 release notes](RELEASE_NOTES_0.6.26-alpha.md).
+Full details: [0.6.26 release notes](releases/RELEASE_NOTES_0.6.26-alpha.md).
 
 ## 0.6.25 alpha - October 6 Deadlock updates and health-panel hardening
 
@@ -2350,7 +2350,7 @@ Full details: [0.6.26 release notes](RELEASE_NOTES_0.6.26-alpha.md).
 - **Deleting the first camera now starts the shot there.** *Before:* removing the leading camera left the shot anchored to the old start, so a front-end mistake could not be corrected. *After:* the shot rebases onto the new first camera, effects shift with it, and Undo restores the original start.
 - **Export and F9 no longer stall on the health panel.** *Before:* a stale player-predicate value made the health-panel handoff retry for five seconds, so F9 was slow and exports were blocked with a pending-restoration error. *After:* the predicate is corrected, the handoff fails fast instead of retrying, and a cosmetic panel can no longer block export.
 
-Full details: [0.6.25 release notes](RELEASE_NOTES_0.6.25-alpha.md).
+Full details: [0.6.25 release notes](releases/RELEASE_NOTES_0.6.25-alpha.md).
 
 ## 0.6.24 alpha - Playback no longer dead-ends on health-panel restoration
 
@@ -2358,7 +2358,7 @@ Full details: [0.6.25 release notes](RELEASE_NOTES_0.6.25-alpha.md).
 
 - **Playback continues when the game's health panel cannot be verified.** *Before:* on a game build whose spectator player context could not be verified, the hidden own-health panel stayed pending and Play refused with "Previous settings still need restoration" with no way past it. *After:* playback proceeds with the panel left safely hidden, and the panel is restored on a later verified hero view.
 
-Full details: [0.6.24 release notes](RELEASE_NOTES_0.6.24-alpha.md).
+Full details: [0.6.24 release notes](releases/RELEASE_NOTES_0.6.24-alpha.md).
 
 ## 0.6.23 alpha - Native DOF guard against the checkerboard crash
 
@@ -2366,7 +2366,7 @@ Full details: [0.6.24 release notes](RELEASE_NOTES_0.6.24-alpha.md).
 
 - **Native DOF no longer shows the checkerboard or crashes when the game's vfx compiler is missing.** *Before:* enabling Native Depth of Field (`r_dof_override`) on a game install whose vfx shader compiler could not load made the engine render its magenta/black error material and could crash Deadlock. *After:* Dolly detects the failure before applying the pass, leaves Native DOF off for the session, and tells you to verify the game files; Native DOF still works normally on healthy installs.
 
-Full details: [0.6.23 release notes](RELEASE_NOTES_0.6.23-alpha.md).
+Full details: [0.6.23 release notes](releases/RELEASE_NOTES_0.6.23-alpha.md).
 
 ## 0.6.22 alpha - Vendor-aware encoder, camera feel and clean recordings
 
@@ -2376,7 +2376,7 @@ Full details: [0.6.23 release notes](RELEASE_NOTES_0.6.23-alpha.md).
 - **Camera feel chooser.** *Before:* the free-camera mouse speed was a small number box hidden in the keybinds tab, and high-DPI mice made the camera spin. *After:* Settings has a Camera feel card with a slider and Very slow / Slow / Normal / Fast / Very fast presets, kept in sync with the keybinds field.
 - **No more debug overlays over recordings.** *Before:* every Dolly session showed Deadlock's faint client-status logo mark and the match ID / server CPU debug text, even with the HUD hidden. *After:* both are hidden for the whole Dolly session, in the editor and while recording, and the rest of the replay HUD still works normally.
 
-Full details: [0.6.22 release notes](RELEASE_NOTES_0.6.22-alpha.md).
+Full details: [0.6.22 release notes](releases/RELEASE_NOTES_0.6.22-alpha.md).
 
 ## 0.6.21 alpha - Support for the October 5 Deadlock build (6753)
 
@@ -2385,7 +2385,7 @@ Full details: [0.6.22 release notes](RELEASE_NOTES_0.6.22-alpha.md).
 - **Works with the new game build.** *Before:* Dolly could not attach to the October 5 Deadlock update. *After:* startup, the unlocker, replay loading, camera editing and Players/audio work on build 6753.
 - **Rebuilt unlocker and updated module support.** *Before:* the console unlocker and the Players/audio module pins matched the previous server and engine builds. *After:* the unlocker is rebuilt for the new server, and the new scene, sound and renderer builds are recognized.
 
-Full details: [0.6.21 release notes](RELEASE_NOTES_0.6.21-alpha.md).
+Full details: [0.6.21 release notes](releases/RELEASE_NOTES_0.6.21-alpha.md).
 
 ## 0.6.20 alpha - Smoother desktop and in-game UI
 
@@ -2397,7 +2397,7 @@ Full details: [0.6.21 release notes](RELEASE_NOTES_0.6.21-alpha.md).
 - **No more panel flicker.** *Before:* moving the mouse quickly over the in-game panel could make it blink off and back. *After:* the overlay no longer skips a frame during fast mouse movement.
 - **Paused camera retired.** *Before:* the desktop Paused camera button duplicated features the game now provides. *After:* it is gone from the Camera tab and File menu.
 
-Full details: [0.6.20 release notes](RELEASE_NOTES_0.6.20-alpha.md).
+Full details: [0.6.20 release notes](releases/RELEASE_NOTES_0.6.20-alpha.md).
 
 ## 0.6.19 alpha - Timeline scrubbing and the smooth default
 
@@ -2406,7 +2406,7 @@ Full details: [0.6.20 release notes](RELEASE_NOTES_0.6.20-alpha.md).
 - **Scrub the Shot timeline without grabbing a camera.** *Before:* a press near a camera mark started moving it, so scrubbing was hard on a busy track. *After:* a plain drag always scrubs; hold **Alt** and drag a mark to retime that view, with the mark highlighted and its arrival time shown.
 - **Smooth is the default curve again.** *Before:* new shots and captures started on spline. *After:* they start on smooth, and spline is one click away in the new **Path curve** selector in the Camera tab header; saved shots keep the curve they were saved with.
 
-Full details: [0.6.19 release notes](RELEASE_NOTES_0.6.19-alpha.md).
+Full details: [0.6.19 release notes](releases/RELEASE_NOTES_0.6.19-alpha.md).
 
 ## 0.6.18 alpha - ReShade effect library setup
 
@@ -2415,7 +2415,7 @@ Full details: [0.6.19 release notes](RELEASE_NOTES_0.6.19-alpha.md).
 - **ReShade finds its shaders automatically.** *Before:* ReShade's menu could report no effect files and stay pointed at the game folder, so Dolly's bundled effects never loaded. *After:* Dolly registers the bundled shaders and any shader folder kept next to the selected runtime, so they load on the next ReShade start.
 - **No more silent failure.** *Before:* Dolly could still say the shader library was ready while ReShade found nothing. *After:* it reports when no library was found, and **Browse FX library...** points at any other folder.
 
-Full details: [0.6.18 release notes](RELEASE_NOTES_0.6.18-alpha.md).
+Full details: [0.6.18 release notes](releases/RELEASE_NOTES_0.6.18-alpha.md).
 
 ## 0.6.17 alpha - In-game camera editing, framing guide and spline motion
 
@@ -2427,7 +2427,7 @@ Full details: [0.6.18 release notes](RELEASE_NOTES_0.6.18-alpha.md).
 - **Spline camera motion, now the default.** *Before:* moves could feel mechanical, and rotation channels could flatten against a key. *After:* a smooth spline runs through your keys by default, for new captures and for shots saved before this update; deliberate Linear choices stay Linear.
 - **ReShade FX library recovery.** *Before:* if ReShade could not find its effect folder, its menu asked you to fix it and Dolly offered no way to. *After:* the bundled shaders and a shader folder beside the selected runtime are registered automatically, **Browse FX library...** covers anything else, and a missing library is reported instead of claiming it is ready.
 
-Full details: [0.6.17 release notes](RELEASE_NOTES_0.6.17-alpha.md).
+Full details: [0.6.17 release notes](releases/RELEASE_NOTES_0.6.17-alpha.md).
 
 ## 0.6.15 alpha - Session lifecycle maintenance
 
@@ -2436,7 +2436,7 @@ Full details: [0.6.17 release notes](RELEASE_NOTES_0.6.17-alpha.md).
 - **Session maintenance.** *Before:* Launching, configuration recovery and cleanup shared tightly connected code. *After:* These responsibilities are separated and regression-tested, preserving the existing editing workflow.
 - **Windows cleanup checks.** *Before:* A linked-folder safety test could be skipped without Windows symlink privileges. *After:* It also runs with a Windows junction, checking that cleanup leaves linked files untouched.
 
-Full details: [0.6.15 release notes](RELEASE_NOTES_0.6.15-alpha.md).
+Full details: [0.6.15 release notes](releases/RELEASE_NOTES_0.6.15-alpha.md).
 
 ## 0.6.14 alpha - Editor maintenance
 
@@ -2445,7 +2445,7 @@ Full details: [0.6.15 release notes](RELEASE_NOTES_0.6.15-alpha.md).
 - **Familiar controls, easier upkeep.** *Before:* Shared controls and editor actions were maintained in several large, connected files. *After:* They have clearer shared owners, while your layouts, shortcuts, camera tools and saved settings stay the same.
 - **In-game tools kept together.** *Before:* Panel and Bone Picker drawing shared a file with the graphics hook lifecycle. *After:* Their presentation is separated, with the existing input, resizing and cleanup behavior retained and checked against the previous version.
 
-Full details: [0.6.14 release notes](RELEASE_NOTES_0.6.14-alpha.md).
+Full details: [0.6.14 release notes](releases/RELEASE_NOTES_0.6.14-alpha.md).
 
 ## 0.6.13 alpha - Mods load with Dolly again
 
@@ -2454,7 +2454,7 @@ Full details: [0.6.14 release notes](RELEASE_NOTES_0.6.14-alpha.md).
 - **Mods load with Dolly again.** *Before:* launching through Dolly replaced `gameinfo.gi` with Dolly's own configuration and dropped every mod mount, so skin and HUD mods were missing for the whole session. *After:* Dolly carries your installed mod mounts (Deadlock Mod Manager, Grimoire or a manual setup) into its temporary configuration, and your original file is still restored exactly on exit.
 - **Uncompiled HUD files are still caught early.** *Before:* a stale loose Panorama file inside a mounted mod folder could crash the game before Dolly connected. *After:* Dolly names the exact file and refuses before changing anything.
 
-Full details: [0.6.13 release notes](RELEASE_NOTES_0.6.13-alpha.md).
+Full details: [0.6.13 release notes](releases/RELEASE_NOTES_0.6.13-alpha.md).
 
 ## 0.6.12 alpha - F9 startup, panel timing and display scaling
 
@@ -2464,7 +2464,7 @@ Full details: [0.6.13 release notes](RELEASE_NOTES_0.6.13-alpha.md).
 - **A cleaner startup.** *Before:* Closing the startup console or resetting the editor while loading could open Dolly's panel too early. *After:* The panel stays closed until camera support is verified, while recovery shortcuts remain available.
 - **The in-game panel scales correctly.** *Before:* Different rendering and window sizes could clip or misplace parts of the panel. *After:* Dolly scales its drawing and clipping to the actual render surface, keeping the panel correctly positioned without changing your resolution.
 
-Full details: [0.6.12 release notes](RELEASE_NOTES_0.6.12-alpha.md).
+Full details: [0.6.12 release notes](releases/RELEASE_NOTES_0.6.12-alpha.md).
 
 ## 0.6.11 alpha â€” Replay graphics profiles, capture fixes and compatibility hardening
 
@@ -2475,7 +2475,7 @@ Full details: [0.6.12 release notes](RELEASE_NOTES_0.6.12-alpha.md).
 - **Players capture and complete Depth exports.** *Before:* The current game's Players producer could be rejected, and automatically completed Depth takes could skip final output work or lose pending timing restoration. *After:* A reviewed scene/renderer profile fixes producer selection; export completion and verified restoration finish through the normal workflow. Players remains alpha with known appearance limits.
 - **Stronger compatibility and release checks.** *Before:* Optional feature failures could block independent camera functionality, compatibility facts were duplicated, and source archives omitted native files. *After:* Feature failures are better isolated, reviewed definitions are generated consistently, and complete source packages are checked with a clean local build.
 
-Full overnight changes, usage and validation limits: [0.6.11 release notes](RELEASE_NOTES_0.6.11-alpha.md).
+Full overnight changes, usage and validation limits: [0.6.11 release notes](releases/RELEASE_NOTES_0.6.11-alpha.md).
 
 ## 0.6.10 alpha â€” Game Follow and shot playback on build 6745
 

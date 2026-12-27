@@ -1,6 +1,6 @@
 # Updating Dolly and recovering an update
 
-[Documentation](README.md) · [User guide](USER_GUIDE.md)
+[Documentation](README.md) · [Getting started](GETTING_STARTED.md) · [Troubleshooting](TROUBLESHOOTING.md)
 
 This guide applies to the packaged Windows application. Source checkouts use
 the [source build workflow](BUILDING.md); the updater does not build or update
@@ -37,7 +37,8 @@ If an update is blocked by unsaved work or the app becomes busy before
 installation, finish that work and click **Update now** again. The request is
 not queued for later installation.
 
-Preferences, custom shortcuts and external tool paths stay in
+Preferences, custom shortcuts, ReShade presets, your persistent Custom FX folder
+(`%APPDATA%/DeadlockDolly/ReShade/Custom/`), and external tool paths stay in
 `%APPDATA%/DeadlockDolly`. Shots, replays, exports, logs and unknown custom files
 are preserved. Only application files in the manifest are replaced. A modified
 managed file, such as a custom native DLL, is backed up and replaced; an unowned
@@ -64,7 +65,7 @@ when asking for help.
 
 Update recovery is separate from restoring Deadlock's session configuration.
 For an interrupted editing session, close Deadlock and use **File → Recover
-game configuration**; see the [user guide](USER_GUIDE.md).
+game configuration**; see [Troubleshooting](TROUBLESHOOTING.md#interrupted-session--recovering-gameinfogi).
 
 ## First upgrade from 0.6.50-alpha or earlier
 

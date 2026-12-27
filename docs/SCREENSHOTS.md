@@ -1,21 +1,28 @@
-# High-resolution screenshots
+# High-resolution screenshots & stills
 
-[Documentation](README.md) · [User guide](USER_GUIDE.md)
+[Documentation](README.md) · [Getting started](GETTING_STARTED.md) · [Exporting](EXPORTING.md)
 
-A screenshot is a clean still of the current paused view, built for
-thumbnails: the normal game frame plus a players-only matte you can use as a
-mask in Photoshop.
+Dolly offers four still-capture options depending on whether you need a quick
+lossless frame, a cut-out hero thumbnail, ultra-high-resolution tiled output, or
+multi-sample photographic depth of field:
 
-## Taking one
+| Option | What it captures |
+| --- | --- |
+| **Screenshot** | Fast, lossless full-frame still of the current view (`plate.png`). |
+| **Hero + plate** (**Take screenshot**) | Full-frame plate plus a 16-bit players-only coverage matte, ready cut-out RGBA, isolated hero pass, and optional ZIP16 `depth.exr`. |
+| **4K / 8K / 16K Tiled Stills** | Deterministic fixed-step multi-tile renders up to 16K without resizing your monitor window. |
+| **True-Lens Optical HDR Stills** | Multi-sample camera-relative jitter accumulation for photographic optical bokeh in HDR. |
 
-1. Open a replay in Dolly, pause it and frame the shot with the Dolly camera.
-   You can start from free camera, Game Follow or a saved view. Finish or
-   cancel **Bone Picker** before starting the screenshot.
-2. Click **Take screenshot** on the desktop **Export** tab, or
-   **Screenshot (hero + plate)** on the in-game **F8 → Export** tab.
-3. Leave the game alone while Dolly records. It runs a lossless Color pass
-   (with depth when selected), then a Players pass, and assembles the still.
-   The status line and log show the folder when it is done.
+## Taking a Screenshot or Hero + Plate
+
+1. Open a replay or Stage in Dolly, pause it, and frame your shot. Finish or
+   cancel **Bone Picker** before starting a capture.
+2. In desktop **Export** or in-game **F8 → Export**, click **Screenshot** for a
+   clean full-frame still, or **Hero + plate** (**Take screenshot**) for a
+   plate + hero matte bundle.
+3. Leave the game alone while Dolly captures and assembles the still. The status
+   line and log show the output folder when finished (cancelled or failed
+   captures clean up empty output folders automatically).
 
 The still is written to a new `Dolly_Still_<shot>_<timestamp>` folder beside the
 Export tab's output file. If its output directory is unavailable, Dolly uses
@@ -27,7 +34,7 @@ your Pictures folder, or your home folder if Pictures is unavailable.
 | `hero_alpha.png` | Players-only coverage matte, 16-bit grayscale. White is hero. |
 | `hero_rgba.png` | The plate with that matte as its alpha, 16-bit RGBA: a ready cut-out. |
 | `hero_isolated.png` | The Players layer rendered on its own, with straight alpha and an 8-bit preview tonemap. Its colors need not match the plate. |
-| `depth.exr` | Float scene depth in game units (optional, **Include depth (EXR)**). |
+| `depth.exr` | Lossless ZIP16 float32 scene depth in game units (optional, **Include depth (EXR)**). |
 
 "Hero" means every player pawn and its equipment (weapons, attachments,
 carried objects). NPCs, creeps and the world are excluded, and scenery in
@@ -40,14 +47,21 @@ Open `plate.png`, then load `hero_alpha.png` as a layer mask (or
 applied. Use `hero_isolated.png` when the plate's edge pixels carry too much
 background color.
 
-## Resolution
+## Resolution, Tiled Stills & True-Lens Optical Stills
 
-Stills are saved at the game's capture size, like video export. To render
-larger than your monitor, pick a **Render size (next launch)** on the
-Screenshot card (up to 7680 × 4320), then close the game and open the replay
-again. Dolly saves `-windowed -noborder -w <width> -h <height>` in its own
-replay launch settings; it does not change Steam's launch options. Choose
-**Game window (no change)** to remove that size override from Dolly's settings.
+Standard screenshots save at the current game capture size. To render beyond
+your monitor resolution, you have two options:
+
+- **4K / 8K / 16K Tiled Stills:** select a tiled preset right on the Screenshot
+  card. Dolly captures deterministic fixed-step sub-frustum tiles and stitches
+  them automatically with zero monitor-size gymnastics.
+- **True-Lens Optical HDR Stills:** enable optical still accumulation to sample
+  camera-relative aperture jitter across multiple frames for clean, artifact-free
+  lens bokeh.
+- **Render size (next launch):** you can also choose an explicit window size up
+  to 7680 × 4320 for the next launch. Dolly saves `-windowed -noborder -w
+  <width> -h <height>` in its own launch settings without touching Steam's
+  launch options. Choose **Game window (no change)** to clear the override.
 
 The window then extends past the screen edges while you edit; this is
 expected. Rendering at 8K is heavy: expect lower editing frame rates and

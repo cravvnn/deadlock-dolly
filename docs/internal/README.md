@@ -41,4 +41,4 @@ Their versioned examples are not a substitute for the current UI guides.
 - [UI cleanup proposal](UI_CLEANUP_PROPOSAL.md)
 
 Planned features in these records may have changed or remained unimplemented.
-For current controls and layout, use the [in-game editor guide](../UI_REWORK.md).
+For current controls and layout, use the [in-game editor guide](../IN_GAME_EDITOR.md).
