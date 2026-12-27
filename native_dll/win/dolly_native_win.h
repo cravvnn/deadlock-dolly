@@ -1,0 +1,35 @@
+#ifndef DOLLY_NATIVE_WIN_H
+#define DOLLY_NATIVE_WIN_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Matches dolly::kBridgeAbi in native/include/dolly_protocol.hpp. */
+#define DOLLY_NATIVE_PROTOCOL_ABI 4u
+
+/* Portable Blood FFI helpers with non-Windows stubs. */
+uint32_t dolly_native_win_abi_version(void);
+uint64_t dolly_native_win_qpc_now(void);
+int32_t dolly_native_win_is_windows(void);
+uint32_t dolly_native_win_unlock_count(void);
+
+#ifdef _WIN32
+/* Windows DLL entry exports matching native_dll/win/dolly_native.def. */
+__declspec(dllexport) unsigned DollyNativeProtocolVersion(void);
+__declspec(dllexport) void *CreateInterface(const char *name, int *result);
+__declspec(dllexport) long DollyAtomicExchange32(volatile long *target, long value);
+__declspec(dllexport) long long DollyAtomicExchange64(volatile long long *target, long long value);
+__declspec(dllexport) long DollyAtomicCompareExchange32(
+    volatile long *target,
+    long value,
+    long comparand);
+#endif
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* DOLLY_NATIVE_WIN_H */

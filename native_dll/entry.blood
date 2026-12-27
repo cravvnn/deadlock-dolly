@@ -1,0 +1,27 @@
+namespace dolly_native
+
+/// PROTOCOL_ABI matches dolly::kBridgeAbi in native/include/dolly_protocol.hpp.
+pub const PROTOCOL_ABI: u32 = 4
+
+/// NativeRuntimeInfo captures the basic runtime state exposed by the Windows DLL shim.
+@derive(Eq)
+pub struct NativeRuntimeInfo {
+    /// abi_version is the native bridge protocol ABI reported by the C23 shim.
+    pub abi_version: u32,
+    /// is_windows is true when running against the Windows implementation.
+    pub is_windows: bool,
+    /// qpc_now is the counter sample read during the probe.
+    pub qpc_now: u64,
+    /// unlock_count is the number of cvars unlocked by the shim.
+    pub unlock_count: u32,
+}
+
+/// probe_native_runtime reads the protocol ABI, platform flag, counter, and unlock count.
+pub fn probe_native_runtime() -> NativeRuntimeInfo needs { dolly_native.win.NativeWinSys } {
+    NativeRuntimeInfo {
+        abi_version: dolly_native.win.native_abi_version(),
+        is_windows: dolly_native.win.native_is_windows(),
+        qpc_now: dolly_native.win.native_qpc_now(),
+        unlock_count: dolly_native.win.native_unlock_count(),
+    }
+}

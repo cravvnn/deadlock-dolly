@@ -1,0 +1,30 @@
+namespace dolly_native.tests
+
+test "native_dll win FFI wrappers match PROTOCOL_ABI and non-Windows stub contract" {
+    provide { dolly_native.win.NativeWinSys } {
+        let abi = dolly_native.win.native_abi_version()
+        let is_win = dolly_native.win.native_is_windows()
+        let t0 = dolly_native.win.native_qpc_now()
+        let t1 = dolly_native.win.native_qpc_now()
+        let unlocked = dolly_native.win.native_unlock_count()
+
+        assert abi == dolly_native.PROTOCOL_ABI
+        assert abi == 4
+        assert !is_win
+        assert t1 >= t0
+        assert unlocked == 0
+    }
+}
+
+test "probe_native_runtime populates NativeRuntimeInfo consistently" {
+    provide { dolly_native.win.NativeWinSys } {
+        let info = dolly_native.probe_native_runtime()
+        let t_after = dolly_native.win.native_qpc_now()
+
+        assert info.abi_version == dolly_native.PROTOCOL_ABI
+        assert info.is_windows == dolly_native.win.native_is_windows()
+        assert !info.is_windows
+        assert info.unlock_count == 0
+        assert t_after >= info.qpc_now
+    }
+}

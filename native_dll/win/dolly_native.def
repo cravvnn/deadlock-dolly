@@ -1,0 +1,7 @@
+LIBRARY server
+EXPORTS
+    CreateInterface
+    DollyNativeProtocolVersion
+    DollyAtomicExchange32
+    DollyAtomicExchange64
+    DollyAtomicCompareExchange32

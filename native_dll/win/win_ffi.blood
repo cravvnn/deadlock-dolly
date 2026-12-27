@@ -1,0 +1,33 @@
+namespace dolly_native.win
+
+/// NativeWinSys binds the C23 Windows DLL entry shim in dolly_native_win.c.
+pub extern service NativeWinSys {
+    /// abi_version returns DOLLY_NATIVE_PROTOCOL_ABI matching dolly::kBridgeAbi.
+    fn abi_version() -> u32 = "dolly_native_win_abi_version"
+    /// qpc_now returns a monotonic QPC counter tick on Windows or monotonic nanoseconds off Windows.
+    fn qpc_now() -> u64 = "dolly_native_win_qpc_now"
+    /// is_windows returns 1 on Windows builds and 0 on non-Windows stub builds.
+    fn is_windows() -> i32 = "dolly_native_win_is_windows"
+    /// unlock_count returns the count of cvars unlocked by the native shim.
+    fn unlock_count() -> u32 = "dolly_native_win_unlock_count"
+}
+
+/// native_abi_version returns the native bridge protocol ABI reported by the C23 shim.
+pub fn native_abi_version() -> u32 needs { NativeWinSys } {
+    NativeWinSys.abi_version()
+}
+
+/// native_qpc_now returns the current counter sample reported by the C23 shim.
+pub fn native_qpc_now() -> u64 needs { NativeWinSys } {
+    NativeWinSys.qpc_now()
+}
+
+/// native_is_windows reports whether the C23 shim was compiled for Windows.
+pub fn native_is_windows() -> bool needs { NativeWinSys } {
+    NativeWinSys.is_windows() != 0
+}
+
+/// native_unlock_count returns the number of cvars unlocked during DLL initialization.
+pub fn native_unlock_count() -> u32 needs { NativeWinSys } {
+    NativeWinSys.unlock_count()
+}
