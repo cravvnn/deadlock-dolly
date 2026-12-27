@@ -7,12 +7,16 @@ test "native_dll win FFI wrappers match PROTOCOL_ABI and non-Windows stub contra
         let t0 = dolly_native.win.native_qpc_now()
         let t1 = dolly_native.win.native_qpc_now()
         let unlocked = dolly_native.win.native_unlock_count()
+        let mask = dolly_native.win.native_hook_mask()
+        let shm = dolly_native.win.native_shm_connected()
 
         assert abi == dolly_native.PROTOCOL_ABI
         assert abi == 4
         assert !is_win
         assert t1 >= t0
         assert unlocked == 0
+        assert mask == 0
+        assert !shm
     }
 }
 
@@ -25,6 +29,8 @@ test "probe_native_runtime populates NativeRuntimeInfo consistently" {
         assert info.is_windows == dolly_native.win.native_is_windows()
         assert !info.is_windows
         assert info.unlock_count == 0
+        assert info.hook_mask == 0
+        assert !info.shm_connected
         assert t_after >= info.qpc_now
     }
 }

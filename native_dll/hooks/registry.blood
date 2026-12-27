@@ -1,0 +1,171 @@
+namespace dolly_native.hooks
+
+/// HOOK_COUNT is the total number of tracked native hook slots.
+pub const HOOK_COUNT: u64 = 7
+
+/// HookId identifies each native runtime hook tracked by HookRegistry.
+/// Bit positions match DOLLY_HOOK_BIT_* in native_dll/win/dolly_native_win.c.
+@derive(Copy, Eq)
+pub enum HookId {
+    /// CvarUnlock unlocks restricted development console variables (bit 0).
+    CvarUnlock,
+    /// CameraOverride overrides the engine view setup pose and FOV (bit 1).
+    CameraOverride,
+    /// PresentDx11 intercepts DX11 Present for overlays and captures (bit 2).
+    PresentDx11,
+    /// EntityList resolves entity iteration hooks for scene inspection (bit 3).
+    EntityList,
+    /// ReplayClock observes and controls replay clock playback state (bit 4).
+    ReplayClock,
+    /// StageFx drives optional stage particle and visual effect hooks (bit 5).
+    StageFx,
+    /// InputWndProc intercepts window messages for manual camera flight (bit 6).
+    InputWndProc,
+}
+
+/// HookStatus records the lifecycle state of a single native hook.
+@derive(Copy, Eq)
+pub enum HookStatus {
+    /// Pending indicates the hook has not yet been resolved or installed.
+    Pending,
+    /// Active indicates the hook is installed and contributing to active_mask.
+    Active,
+    /// Fallback indicates the hook fell back to a degraded or read-only mode.
+    Fallback,
+    /// Disabled indicates the hook is unavailable or intentionally turned off.
+    Disabled,
+}
+
+/// HookDiagnostics summarizes hook counts and the active capability bitmask.
+@derive(Copy, Eq)
+pub struct HookDiagnostics {
+    /// active counts hooks currently in HookStatus.Active.
+    pub active: u32,
+    /// fallback counts hooks currently in HookStatus.Fallback.
+    pub fallback: u32,
+    /// disabled counts hooks currently in HookStatus.Disabled.
+    pub disabled: u32,
+    /// pending counts hooks currently in HookStatus.Pending.
+    pub pending: u32,
+    /// mask is the bitmask of active hooks indexed by hook_bit.
+    pub mask: u32,
+}
+
+/// HookRegistry tracks the status of all 7 native hooks.
+@derive(Copy, Eq)
+pub struct HookRegistry {
+    /// statuses stores one HookStatus per HookId ordered by hook_index.
+    priv statuses: [HookStatus; 7],
+}
+
+/// hook_index returns the 0..6 array index and capability bit position for id.
+pub fn hook_index(id: HookId) -> u64 {
+    match id {
+        .CvarUnlock => 0,
+        .CameraOverride => 1,
+        .PresentDx11 => 2,
+        .EntityList => 3,
+        .ReplayClock => 4,
+        .StageFx => 5,
+        .InputWndProc => 6,
+    }
+}
+
+/// hook_bit returns the single-bit capability flag for id.
+pub fn hook_bit(id: HookId) -> u32 {
+    1u32 << (hook_index(id)).to_u32()
+}
+
+/// hook_name returns the stable diagnostic label for id.
+pub fn hook_name(id: HookId) -> str {
+    match id {
+        .CvarUnlock => "cvar_unlock",
+        .CameraOverride => "camera_override",
+        .PresentDx11 => "present_dx11",
+        .EntityList => "entity_list",
+        .ReplayClock => "replay_clock",
+        .StageFx => "stage_fx",
+        .InputWndProc => "input_wndproc",
+    }
+}
+
+/// hook_status_name returns the stable diagnostic label for status.
+pub fn hook_status_name(status: HookStatus) -> str {
+    match status {
+        .Pending => "pending",
+        .Active => "active",
+        .Fallback => "fallback",
+        .Disabled => "disabled",
+    }
+}
+
+/// new creates a HookRegistry with all 7 hooks initialized to HookStatus.Pending.
+pub fn HookRegistry.new() -> HookRegistry {
+    HookRegistry {
+        statuses: [
+            HookStatus.Pending,
+            HookStatus.Pending,
+            HookStatus.Pending,
+            HookStatus.Pending,
+            HookStatus.Pending,
+            HookStatus.Pending,
+            HookStatus.Pending,
+        ],
+    }
+}
+
+/// status returns the current HookStatus recorded for id.
+pub fn HookRegistry.status(reg: HookRegistry, id: HookId) -> HookStatus {
+    reg.statuses[hook_index(id)]
+}
+
+/// set_status updates the HookStatus recorded for id and returns the previous status.
+pub fn HookRegistry.set_status(mut reg: HookRegistry, id: HookId, status: HookStatus) -> HookStatus {
+    let idx = hook_index(id)
+    let prev = reg.statuses[idx]
+    reg.statuses[idx] = status
+    prev
+}
+
+/// active_mask computes the bitmask of hooks currently in HookStatus.Active.
+pub fn HookRegistry.active_mask(reg: HookRegistry) -> u32 {
+    let mask: u32 = 0
+    let idx: u64 = 0
+    while idx < HOOK_COUNT {
+        if reg.statuses[idx] == HookStatus.Active {
+            mask = mask | (1u32 << idx.to_u32())
+        }
+        idx += 1
+    }
+    mask
+}
+
+/// diagnostics returns per-state counts together with active_mask.
+pub fn HookRegistry.diagnostics(reg: HookRegistry) -> HookDiagnostics {
+    // Tally each lifecycle bucket and build the active bitmask in one pass.
+    let active: u32 = 0
+    let fallback: u32 = 0
+    let disabled: u32 = 0
+    let pending: u32 = 0
+    let mask: u32 = 0
+    let idx: u64 = 0
+    while idx < HOOK_COUNT {
+        match reg.statuses[idx] {
+            .Active => {
+                active += 1
+                mask = mask | (1u32 << idx.to_u32())
+            }
+            .Fallback => fallback += 1,
+            .Disabled => disabled += 1,
+            .Pending => pending += 1,
+        }
+        idx += 1
+    }
+    HookDiagnostics { active, fallback, disabled, pending, mask }
+}
+
+/// summary formats a concise single-line diagnostic summary of all 7 hooks.
+pub fn HookRegistry.summary(reg: HookRegistry) -> str {
+    let d = reg.diagnostics()
+    "hooks active=${d.active} fallback=${d.fallback} disabled=${d.disabled} pending=${d.pending} mask=${d.mask}"
+}

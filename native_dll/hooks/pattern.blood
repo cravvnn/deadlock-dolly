@@ -1,0 +1,159 @@
+namespace dolly_native.hooks
+
+/// U64_MAX is the largest representable unsigned 64-bit integer.
+priv const U64_MAX: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+
+/// PatternError describes why a hex byte signature string was rejected.
+@derive(Eq)
+pub struct PatternError {
+    /// message explains the syntax failure in the pattern specification.
+    pub message: str,
+}
+
+/// PatternByte represents a single concrete byte or wildcard slot in a signature.
+@derive(Copy, Eq)
+pub struct PatternByte {
+    /// value holds the expected byte when is_wildcard is false, or 0 when wildcarded.
+    pub value: u8,
+    /// is_wildcard is true when any byte value matches this position.
+    pub is_wildcard: bool,
+}
+
+/// pattern_error constructs a PatternError carrying message.
+priv fn pattern_error(message: str) -> PatternError {
+    PatternError { message: message.clone() }
+}
+
+/// is_ascii_space reports whether byte is a supported signature separator.
+priv fn is_ascii_space(byte: u8) -> bool {
+    byte == 32u8 || byte == 9u8 || byte == 13u8 || byte == 10u8
+}
+
+/// parse_hex_nibble decodes a single ASCII hexadecimal digit into 0..15.
+priv fn parse_hex_nibble(byte: u8) -> Option<u8> {
+    if byte >= 48u8 && byte <= 57u8 {
+        return .Some(byte - 48u8)
+    }
+    if byte >= 65u8 && byte <= 70u8 {
+        return .Some(byte - 65u8 + 10u8)
+    }
+    if byte >= 97u8 && byte <= 102u8 {
+        return .Some(byte - 97u8 + 10u8)
+    }
+    .None
+}
+
+/// parse_pattern parses a whitespace-separated hex byte signature with `?` or `??` wildcards.
+pub fn parse_pattern(spec: str) -> Vec<PatternByte> fails { PatternError } {
+    // Walk tokens separated by ASCII whitespace, accepting only "?", "??", or two hex digits.
+    let raw = std.bytes.of_str(spec)
+    let out: Vec<PatternByte> = []
+    let idx: u64 = 0
+    while idx < raw.len() {
+        while idx < raw.len() && is_ascii_space(raw[idx]) {
+            idx += 1
+        }
+        if idx >= raw.len() { break }
+
+        let start = idx
+        while idx < raw.len() && !is_ascii_space(raw[idx]) {
+            idx += 1
+        }
+        let token_len = idx - start
+        if token_len == 1 {
+            if raw[start] != 63u8 {
+                fail pattern_error("pattern token of length 1 must be '?'")
+            }
+            out.push(PatternByte { value: 0u8, is_wildcard: true })
+        } else if token_len == 2 {
+            let b0 = raw[start]
+            let b1 = raw[start + 1]
+            if b0 == 63u8 && b1 == 63u8 {
+                out.push(PatternByte { value: 0u8, is_wildcard: true })
+            } else {
+                let hi = parse_hex_nibble(b0)
+                let lo = parse_hex_nibble(b1)
+                match (hi, lo) {
+                    (.Some(h), .Some(l)) => {
+                        out.push(PatternByte { value: (h << 4u8) | l, is_wildcard: false })
+                    }
+                    _ => fail pattern_error("pattern byte token must be two hex digits or '??'"),
+                }
+            }
+        } else {
+            fail pattern_error("pattern token must be '?', '??', or two hex digits")
+        }
+    }
+
+    // Reject empty or whitespace-only signatures after tokenization.
+    if out.is_empty() {
+        fail pattern_error("pattern specification is empty")
+    }
+    out
+}
+
+/// matches_at checks whether pattern matches haystack starting at offset.
+priv fn matches_at(haystack: [u8], pattern: [PatternByte], offset: u64) -> bool {
+    let j: u64 = 0
+    while j < pattern.len() {
+        let slot = pattern[j]
+        if !slot.is_wildcard && haystack[offset + j] != slot.value {
+            return false
+        }
+        j += 1
+    }
+    true
+}
+
+/// scan_pattern returns the byte offset of the first match, or .None if absent or empty.
+pub fn scan_pattern(haystack: [u8], pattern: [PatternByte]) -> Option<u64> {
+    // Return the first matching offset within the bounded scan range.
+    if pattern.is_empty() || haystack.len() < pattern.len() { return .None }
+    let last = haystack.len() - pattern.len()
+    let i: u64 = 0
+    while i <= last {
+        if matches_at(haystack, pattern, i) {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+/// scan_pattern_unique returns .Some(offset) only when pattern matches haystack exactly once.
+/// Mirrors dolly::find_pattern in native/include/dolly_pattern_scan.hpp so ambiguous matches fail closed.
+pub fn scan_pattern_unique(haystack: [u8], pattern: [PatternByte]) -> Option<u64> {
+    // Fail closed as soon as a second match is observed.
+    if pattern.is_empty() || haystack.len() < pattern.len() { return .None }
+    let last = haystack.len() - pattern.len()
+    let found: Option<u64> = .None
+    let i: u64 = 0
+    while i <= last {
+        if matches_at(haystack, pattern, i) {
+            if found.is_some() { return .None }
+            found = .Some(i)
+        }
+        i += 1
+    }
+    found
+}
+
+/// resolve_rip_relative computes a checked 64-bit RIP-relative target address.
+/// Validates that the 4-byte displacement at disp_offset fits inside instr_len and
+/// rejects unsigned 64-bit overflow or underflow when applying disp_i32.
+pub fn resolve_rip_relative(match_offset: u64, disp_offset: u64, instr_len: u64, disp_i32: i32) -> Option<u64> {
+    // Validate instruction displacement bounds and compute next_ip without overflow.
+    if instr_len < 4u64 || disp_offset > instr_len - 4u64 { return .None }
+    if instr_len > U64_MAX - match_offset { return .None }
+    let next_ip = match_offset + instr_len
+    if disp_i32 >= 0 {
+        let delta = disp_i32.to_u64()
+        if delta > U64_MAX - next_ip { return .None }
+        return .Some(next_ip + delta)
+    }
+
+    // Negate in i64 so i32::MIN (-2147483648) produces its exact magnitude without overflow.
+    let mag = (-(disp_i32.to_i64())).to_u64()
+    if mag > next_ip { return .None }
+    .Some(next_ip - mag)
+}

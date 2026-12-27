@@ -10,6 +10,10 @@ pub extern service NativeWinSys {
     fn is_windows() -> i32 = "dolly_native_win_is_windows"
     /// unlock_count returns the count of cvars unlocked by the native shim.
     fn unlock_count() -> u32 = "dolly_native_win_unlock_count"
+    /// hook_mask returns the bitmask of active hooks recorded by the native shim.
+    fn hook_mask() -> u32 = "dolly_native_win_hook_mask"
+    /// shm_connected returns 1 while the shared-memory heartbeat worker is mapped, else 0.
+    fn shm_connected() -> i32 = "dolly_native_win_shm_connected"
 }
 
 /// native_abi_version returns the native bridge protocol ABI reported by the C23 shim.
@@ -30,4 +34,14 @@ pub fn native_is_windows() -> bool needs { NativeWinSys } {
 /// native_unlock_count returns the number of cvars unlocked during DLL initialization.
 pub fn native_unlock_count() -> u32 needs { NativeWinSys } {
     NativeWinSys.unlock_count()
+}
+
+/// native_hook_mask returns the active hook capability bitmask reported by the C23 shim.
+pub fn native_hook_mask() -> u32 needs { NativeWinSys } {
+    NativeWinSys.hook_mask()
+}
+
+/// native_shm_connected reports whether the shared-memory heartbeat worker is connected.
+pub fn native_shm_connected() -> bool needs { NativeWinSys } {
+    NativeWinSys.shm_connected() != 0
 }

@@ -15,6 +15,8 @@ uint32_t dolly_native_win_abi_version(void);
 uint64_t dolly_native_win_qpc_now(void);
 int32_t dolly_native_win_is_windows(void);
 uint32_t dolly_native_win_unlock_count(void);
+uint32_t dolly_native_win_hook_mask(void);
+int32_t dolly_native_win_shm_connected(void);
 
 #ifdef _WIN32
 /* Windows DLL entry exports matching native_dll/win/dolly_native.def. */

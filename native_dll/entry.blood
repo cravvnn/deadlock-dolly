@@ -14,14 +14,20 @@ pub struct NativeRuntimeInfo {
     pub qpc_now: u64,
     /// unlock_count is the number of cvars unlocked by the shim.
     pub unlock_count: u32,
+    /// hook_mask is the bitmask of active hooks recorded by the shim.
+    pub hook_mask: u32,
+    /// shm_connected is true while the shared-memory heartbeat worker is mapped.
+    pub shm_connected: bool,
 }
 
-/// probe_native_runtime reads the protocol ABI, platform flag, counter, and unlock count.
+/// probe_native_runtime reads the protocol ABI, platform flag, counter, unlock count, hook mask, and SHM state.
 pub fn probe_native_runtime() -> NativeRuntimeInfo needs { dolly_native.win.NativeWinSys } {
     NativeRuntimeInfo {
         abi_version: dolly_native.win.native_abi_version(),
         is_windows: dolly_native.win.native_is_windows(),
         qpc_now: dolly_native.win.native_qpc_now(),
         unlock_count: dolly_native.win.native_unlock_count(),
+        hook_mask: dolly_native.win.native_hook_mask(),
+        shm_connected: dolly_native.win.native_shm_connected(),
     }
 }

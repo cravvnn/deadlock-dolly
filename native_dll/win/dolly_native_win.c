@@ -16,6 +16,7 @@
 #endif
 
 #include <windows.h>
+#include <bcrypt.h>
 #include <shellapi.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -23,17 +24,41 @@
 #include <string.h>
 #include <wchar.h>
 
-/* DLYCAM01 ControlHeader offsets from native/include/dolly_protocol.hpp. */
-#define DOLLY_CAM01_MAGIC           "DLYCAM01"
-#define DOLLY_CAM01_MAGIC_LEN       8u
-#define DOLLY_CAM01_HEADER_BYTES    576u
-#define DOLLY_CAM01_HEARTBEAT_OFF   32u
-#define DOLLY_CFG_PREFIX            "DOLLY_NATIVE_1\n"
-#define DOLLY_CFG_TOKEN_LEN         32u
-#define DOLLY_MAPPING_PREFIX        "Local\\DeadlockDollyNative_"
-#define DOLLY_WORKER_INTERVAL_MS    250u
-#define DOLLY_PATH_CAP              32768u
-#define DOLLY_CFG_BUF_CAP           1024u
+/* DLYCAM01 and DLYSTAT1 offsets verified against native/include/dolly_protocol.hpp. */
+#define DOLLY_CAM01_MAGIC              "DLYCAM01"
+#define DOLLY_CAM01_MAGIC_LEN          8u
+#define DOLLY_CAM01_HEADER_BYTES       576u
+#define DOLLY_CAM01_HEARTBEAT_OFF      32u
+#define DOLLY_STAT1_MAGIC              "DLYSTAT1"
+#define DOLLY_STAT1_MAGIC_LEN          8u
+#define DOLLY_STAT1_OFFSET             2097152u
+#define DOLLY_STAT1_BYTES              1016u
+#define DOLLY_STAT1_SEQ_OFF            8u
+#define DOLLY_STAT1_ABI_OFF            12u
+#define DOLLY_STAT1_GAME_PID_OFF       20u
+#define DOLLY_STAT1_REAL_TIME_OFF      40u
+
+/* Reviewed Deadlock build 6965 module SHA-256 digests. */
+#define DOLLY_BUILD_6965_SERVER_SHA256 "ca17da04420939b6a752098b6c7ec4cffda152d620c510a1ba6cc426d82b6bbd"
+#define DOLLY_BUILD_6965_TIER0_SHA256  "f5567818eacdbf9643a76f3e15ea7acb345b3f4593f95971e5261e146643e0f0"
+#define DOLLY_SHA256_BYTES             32u
+#define DOLLY_SHA256_HEX_LEN           64u
+#define DOLLY_HASH_BUF_BYTES           65536u
+
+/* Hook capability bit positions matching dolly_native.hooks.HookId. */
+#define DOLLY_HOOK_BIT_CVAR_UNLOCK     (1u << 0)
+#define DOLLY_HOOK_BIT_CAMERA_OVERRIDE (1u << 1)
+#define DOLLY_HOOK_BIT_PRESENT_DX11    (1u << 2)
+#define DOLLY_HOOK_BIT_ENTITY_LIST     (1u << 3)
+#define DOLLY_HOOK_BIT_REPLAY_CLOCK    (1u << 4)
+#define DOLLY_HOOK_BIT_STAGE_FX        (1u << 5)
+#define DOLLY_HOOK_BIT_INPUT_WNDPROC   (1u << 6)
+
+#define DOLLY_CFG_TOKEN_LEN            32u
+#define DOLLY_MAPPING_PREFIX           "Local\\DeadlockDollyNative_"
+#define DOLLY_WORKER_INTERVAL_MS       250u
+#define DOLLY_PATH_CAP                 32768u
+#define DOLLY_CFG_BUF_CAP              1024u
 
 typedef void *(*dolly_factory_fn)(const char *name, int *result);
 
@@ -45,6 +70,9 @@ static HMODULE g_real_server = NULL;
 static dolly_factory_fn g_original_factory = NULL;
 static void *g_cvar_interface = NULL;
 static volatile LONG g_unlock_count = 0;
+static volatile LONG g_build_verified = 0;
+static volatile LONG g_hook_mask = 0;
+static volatile LONG g_shm_connected = 0;
 static volatile LONG g_stop_worker = 0;
 static HANDLE g_stop_event = NULL;
 
@@ -80,7 +108,7 @@ static int beside_module(const wchar_t *name, wchar_t *out, size_t cap) {
     return 1;
 }
 
-/* Record loader failure stage and Win32 error beside the DLL for diagnostics. */
+/* Record loader stage and Win32 error beside the DLL for diagnostics. */
 static void report_unlocker(const char *stage, DWORD error) {
     wchar_t *path = (wchar_t *)calloc(DOLLY_PATH_CAP, sizeof(wchar_t));
     if (path == NULL) {
@@ -105,6 +133,144 @@ static void report_unlocker(const char *stage, DWORD error) {
         }
     }
     free(path);
+}
+
+/* Stream a file through Windows CNG SHA-256 and emit 64 lowercase hex characters. */
+static int sha256_file_hex(const wchar_t *path, char out_hex[DOLLY_SHA256_HEX_LEN + 1u]) {
+    if (path == NULL || out_hex == NULL) {
+        return 0;
+    }
+    out_hex[0] = '\0';
+
+    HANDLE file = CreateFileW(
+        path,
+        GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL,
+        OPEN_EXISTING,
+        FILE_FLAG_SEQUENTIAL_SCAN,
+        NULL);
+    if (file == INVALID_HANDLE_VALUE) {
+        return 0;
+    }
+
+    int ok = 0;
+    BCRYPT_ALG_HANDLE alg = NULL;
+    BCRYPT_HASH_HANDLE hash = NULL;
+    unsigned char *hash_obj = NULL;
+    unsigned char *buf = NULL;
+    DWORD hash_obj_len = 0;
+    DWORD hash_len = 0;
+    DWORD cb_data = 0;
+
+    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, NULL, 0) < 0) {
+        goto cleanup;
+    }
+    if (BCryptGetProperty(
+            alg,
+            BCRYPT_OBJECT_LENGTH,
+            (PUCHAR)&hash_obj_len,
+            sizeof(hash_obj_len),
+            &cb_data,
+            0) < 0 ||
+        hash_obj_len == 0u) {
+        goto cleanup;
+    }
+    if (BCryptGetProperty(
+            alg,
+            BCRYPT_HASH_LENGTH,
+            (PUCHAR)&hash_len,
+            sizeof(hash_len),
+            &cb_data,
+            0) < 0 ||
+        hash_len != DOLLY_SHA256_BYTES) {
+        goto cleanup;
+    }
+
+    hash_obj = (unsigned char *)malloc(hash_obj_len);
+    buf = (unsigned char *)malloc(DOLLY_HASH_BUF_BYTES);
+    if (hash_obj == NULL || buf == NULL) {
+        goto cleanup;
+    }
+    if (BCryptCreateHash(alg, &hash, hash_obj, hash_obj_len, NULL, 0, 0) < 0) {
+        goto cleanup;
+    }
+
+    for (;;) {
+        DWORD read = 0;
+        if (!ReadFile(file, buf, DOLLY_HASH_BUF_BYTES, &read, NULL)) {
+            goto cleanup;
+        }
+        if (read == 0u) {
+            break;
+        }
+        if (BCryptHashData(hash, buf, read, 0) < 0) {
+            goto cleanup;
+        }
+    }
+
+    unsigned char digest[DOLLY_SHA256_BYTES];
+    if (BCryptFinishHash(hash, digest, DOLLY_SHA256_BYTES, 0) < 0) {
+        goto cleanup;
+    }
+
+    static const char hex_digits[] = "0123456789abcdef";
+    for (size_t i = 0; i < DOLLY_SHA256_BYTES; ++i) {
+        out_hex[i * 2u] = hex_digits[(digest[i] >> 4) & 0x0fu];
+        out_hex[i * 2u + 1u] = hex_digits[digest[i] & 0x0fu];
+    }
+    out_hex[DOLLY_SHA256_HEX_LEN] = '\0';
+    ok = 1;
+
+cleanup:
+    if (hash != NULL) {
+        BCryptDestroyHash(hash);
+    }
+    if (alg != NULL) {
+        BCryptCloseAlgorithmProvider(alg, 0);
+    }
+    free(buf);
+    free(hash_obj);
+    CloseHandle(file);
+    return ok;
+}
+
+/* Verify Deadlock's real server.dll and tier0.dll pair against reviewed build 6965.
+ * Newer or unknown builds are logged cleanly and allowed to forward CreateInterface. */
+static int verify_build_pair(const wchar_t *server_path) {
+    char server_hex[DOLLY_SHA256_HEX_LEN + 1u];
+    char tier0_hex[DOLLY_SHA256_HEX_LEN + 1u];
+    int server_ok = sha256_file_hex(server_path, server_hex);
+
+    int tier0_ok = 0;
+    HMODULE tier0 = GetModuleHandleW(L"tier0.dll");
+    if (tier0 != NULL) {
+        wchar_t *tier0_path = (wchar_t *)calloc(DOLLY_PATH_CAP, sizeof(wchar_t));
+        if (tier0_path != NULL) {
+            if (get_module_path(tier0, tier0_path, DOLLY_PATH_CAP)) {
+                tier0_ok = sha256_file_hex(tier0_path, tier0_hex);
+            }
+            free(tier0_path);
+        }
+    }
+
+    if (server_ok && tier0_ok &&
+        strcmp(server_hex, DOLLY_BUILD_6965_SERVER_SHA256) == 0 &&
+        strcmp(tier0_hex, DOLLY_BUILD_6965_TIER0_SHA256) == 0) {
+        InterlockedExchange(&g_build_verified, 1);
+        OutputDebugStringA("Dolly native: verified Deadlock build 6965 server.dll and tier0.dll.\n");
+        return 1;
+    }
+
+    InterlockedExchange(&g_build_verified, 0);
+    if (!server_ok || !tier0_ok) {
+        OutputDebugStringA("Dolly native: unable to hash server.dll or tier0.dll; continuing unverified.\n");
+        report_unlocker("hash_unavailable", GetLastError());
+    } else {
+        OutputDebugStringA("Dolly native: unverified Deadlock build pair; continuing without 6965 hooks.\n");
+        report_unlocker("build_unverified", 0);
+    }
+    return 0;
 }
 
 /* Require both -dev and -insecure so Dolly never attaches to secure sessions. */
@@ -225,8 +391,8 @@ static int ptr_is_readable(const void *ptr, size_t bytes) {
 }
 
 /* Safely probe tier0.dll's VEngineCvar007 interface without mutating unverified
- * build-specific ConVar field offsets. Exact flag stripping belongs to the
- * build-verified unlocker phase once tier0 layout signatures are checked. */
+ * build-specific ConVar field offsets. Record the CvarUnlock hook bit only when
+ * the server.dll and tier0.dll SHA-256 pair matches reviewed build 6965. */
 static void try_unlock_cvars(void) {
     HMODULE tier0 = GetModuleHandleW(L"tier0.dll");
     if (tier0 == NULL) {
@@ -250,6 +416,9 @@ static void try_unlock_cvars(void) {
         return;
     }
     g_cvar_interface = cvar;
+    if (InterlockedCompareExchange(&g_build_verified, 0, 0) != 0) {
+        InterlockedOr(&g_hook_mask, (LONG)DOLLY_HOOK_BIT_CVAR_UNLOCK);
+    }
 }
 
 static int is_lower_hex(char c) {
@@ -323,6 +492,43 @@ static int read_cfg_mapping_name(char *out_name, size_t out_cap) {
     return ok;
 }
 
+static int is_zero_bytes(const unsigned char *buf, size_t len) {
+    for (size_t i = 0; i < len; ++i) {
+        if (buf[i] != 0u) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Publish a seqlock-guarded DLYSTAT1 liveness heartbeat when the Status slot is
+ * empty or already owned by DLYSTAT1. */
+static void update_status_heartbeat(unsigned char *stat_view, uint64_t tick) {
+    if (stat_view == NULL) {
+        return;
+    }
+    if (memcmp(stat_view, DOLLY_STAT1_MAGIC, DOLLY_STAT1_MAGIC_LEN) != 0 &&
+        !is_zero_bytes(stat_view, DOLLY_STAT1_MAGIC_LEN)) {
+        return;
+    }
+    volatile LONG *seq = (volatile LONG *)(stat_view + DOLLY_STAT1_SEQ_OFF);
+    LONG old_seq = InterlockedCompareExchange(seq, 0, 0);
+    LONG even_seq = (old_seq & 1) ? (old_seq + 1) : old_seq;
+    InterlockedExchange(seq, even_seq + 1);
+
+    memcpy(stat_view, DOLLY_STAT1_MAGIC, DOLLY_STAT1_MAGIC_LEN);
+    uint32_t abi = DOLLY_NATIVE_PROTOCOL_ABI;
+    memcpy(stat_view + DOLLY_STAT1_ABI_OFF, &abi, sizeof(abi));
+    uint32_t pid = (uint32_t)GetCurrentProcessId();
+    memcpy(stat_view + DOLLY_STAT1_GAME_PID_OFF, &pid, sizeof(pid));
+    if (g_qpc_freq.QuadPart > 0) {
+        double real_time = (double)tick / (double)g_qpc_freq.QuadPart;
+        memcpy(stat_view + DOLLY_STAT1_REAL_TIME_OFF, &real_time, sizeof(real_time));
+    }
+
+    InterlockedExchange(seq, even_seq + 2);
+}
+
 static DWORD WINAPI dolly_heartbeat_worker(LPVOID unused) {
     (void)unused;
     char mapping_name[128];
@@ -339,12 +545,19 @@ static DWORD WINAPI dolly_heartbeat_worker(LPVOID unused) {
         CloseHandle(mapping);
         return 0;
     }
+    unsigned char *stat_view = (unsigned char *)MapViewOfFile(
+        mapping, FILE_MAP_ALL_ACCESS, 0, DOLLY_STAT1_OFFSET, DOLLY_STAT1_BYTES);
+
+    InterlockedExchange(&g_shm_connected, 1);
 
     while (InterlockedCompareExchange(&g_stop_worker, 0, 0) == 0) {
+        uint64_t tick = dolly_native_win_qpc_now();
         if (memcmp(view, DOLLY_CAM01_MAGIC, DOLLY_CAM01_MAGIC_LEN) == 0) {
-            uint64_t tick = dolly_native_win_qpc_now();
             InterlockedExchange64(
                 (volatile LONG64 *)(view + DOLLY_CAM01_HEARTBEAT_OFF), (LONG64)tick);
+        }
+        if (stat_view != NULL) {
+            update_status_heartbeat(stat_view, tick);
         }
         HANDLE ev = (HANDLE)InterlockedCompareExchangePointer(
             (volatile PVOID *)&g_stop_event, NULL, NULL);
@@ -357,6 +570,10 @@ static DWORD WINAPI dolly_heartbeat_worker(LPVOID unused) {
         }
     }
 
+    InterlockedExchange(&g_shm_connected, 0);
+    if (stat_view != NULL) {
+        UnmapViewOfFile(stat_view);
+    }
     UnmapViewOfFile(view);
     CloseHandle(mapping);
     return 0;
@@ -382,18 +599,23 @@ static BOOL CALLBACK init_once_callback(PINIT_ONCE once, PVOID param, PVOID *con
     }
     SetLastError(0);
     HMODULE mod = LoadLibraryExW(real_path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
-    free(real_path);
     if (mod == NULL) {
-        report_unlocker("load", GetLastError());
+        DWORD err = GetLastError();
+        free(real_path);
+        report_unlocker("load", err);
         return TRUE;
     }
     g_real_server = mod;
     FARPROC raw = GetProcAddress(mod, "CreateInterface");
     if (raw == NULL) {
-        report_unlocker("export", GetLastError());
+        DWORD err = GetLastError();
+        free(real_path);
+        report_unlocker("export", err);
         return TRUE;
     }
     g_original_factory = (dolly_factory_fn)(uintptr_t)raw;
+    (void)verify_build_pair(real_path);
+    free(real_path);
     try_unlock_cvars();
     return TRUE;
 }
@@ -439,6 +661,14 @@ int32_t dolly_native_win_is_windows(void) {
 
 uint32_t dolly_native_win_unlock_count(void) {
     return (uint32_t)InterlockedCompareExchange(&g_unlock_count, 0, 0);
+}
+
+uint32_t dolly_native_win_hook_mask(void) {
+    return (uint32_t)InterlockedCompareExchange(&g_hook_mask, 0, 0);
+}
+
+int32_t dolly_native_win_shm_connected(void) {
+    return (int32_t)InterlockedCompareExchange(&g_shm_connected, 0, 0);
 }
 
 __declspec(dllexport) unsigned DollyNativeProtocolVersion(void) {
@@ -522,6 +752,14 @@ int32_t dolly_native_win_is_windows(void) {
 
 uint32_t dolly_native_win_unlock_count(void) {
     return 0u;
+}
+
+uint32_t dolly_native_win_hook_mask(void) {
+    return 0u;
+}
+
+int32_t dolly_native_win_shm_connected(void) {
+    return 0;
 }
 
 #endif /* _WIN32 */

@@ -1,0 +1,128 @@
+namespace dolly_native.hooks
+
+priv fn pattern_err_message(result: Result<Vec<PatternByte>, PatternError>) -> str {
+    match result {
+        .Ok(_) => "",
+        .Err(err) => err.message.clone(),
+    }
+}
+
+test "parse_pattern handles hex case, single and double wildcards, and whitespace" {
+    let parsed = parse_pattern("48 8b  05\t?\n??\r\nff")?
+    assert parsed.len() == 6
+    assert parsed[0] == PatternByte { value: 0x48u8, is_wildcard: false }
+    assert parsed[1] == PatternByte { value: 0x8bu8, is_wildcard: false }
+    assert parsed[2] == PatternByte { value: 0x05u8, is_wildcard: false }
+    assert parsed[3] == PatternByte { value: 0x00u8, is_wildcard: true }
+    assert parsed[4] == PatternByte { value: 0x00u8, is_wildcard: true }
+    assert parsed[5] == PatternByte { value: 0xffu8, is_wildcard: false }
+
+    let upper = parse_pattern("  DE AD BE EF  ")?
+    assert upper.len() == 4
+    assert upper[0].value == 0xdeu8
+    assert upper[3].value == 0xefu8
+}
+
+test "parse_pattern rejects empty and malformed signatures" {
+    assert !pattern_err_message(try parse_pattern("")).is_empty()
+    assert !pattern_err_message(try parse_pattern("   \t\r\n ")).is_empty()
+    assert !pattern_err_message(try parse_pattern("4")).is_empty()
+    assert !pattern_err_message(try parse_pattern("488")).is_empty()
+    assert !pattern_err_message(try parse_pattern("ZZ")).is_empty()
+    assert !pattern_err_message(try parse_pattern("4?")).is_empty()
+    assert !pattern_err_message(try parse_pattern("?4")).is_empty()
+    assert !pattern_err_message(try parse_pattern("48 8B 05 ???")).is_empty()
+}
+
+test "scan_pattern and scan_pattern_unique handle unique, ambiguous, and boundary cases" {
+    let unique_pat = parse_pattern("48 8B ? ? ? ? C3")?
+    let haystack: Vec<u8> = [
+        0x90u8, 0x90u8,
+        0x48u8, 0x8bu8, 0x05u8, 0x11u8, 0x22u8, 0x33u8, 0xc3u8,
+        0x90u8,
+    ]
+    assert scan_pattern(haystack, unique_pat) == .Some(2u64)
+    assert scan_pattern_unique(haystack, unique_pat) == .Some(2u64)
+
+    let dup_haystack: Vec<u8> = [
+        0x48u8, 0x8bu8, 0x05u8, 0x00u8, 0x00u8, 0x00u8, 0xc3u8,
+        0x90u8,
+        0x48u8, 0x8bu8, 0x0du8, 0xffu8, 0xffu8, 0xffu8, 0xc3u8,
+    ]
+    assert scan_pattern(dup_haystack, unique_pat) == .Some(0u64)
+    assert scan_pattern_unique(dup_haystack, unique_pat) == .None
+
+    let missing_pat = parse_pattern("CC CC")?
+    assert scan_pattern(haystack, missing_pat) == .None
+    assert scan_pattern_unique(haystack, missing_pat) == .None
+
+    let empty_pat: Vec<PatternByte> = []
+    assert scan_pattern(haystack, empty_pat) == .None
+    assert scan_pattern_unique(haystack, empty_pat) == .None
+
+    let short_haystack: Vec<u8> = [0x48u8, 0x8bu8]
+    assert scan_pattern(short_haystack, unique_pat) == .None
+    assert scan_pattern_unique(short_haystack, unique_pat) == .None
+
+    let end_pat = parse_pattern("? C3 90")?
+    assert scan_pattern_unique(haystack, end_pat) == .Some(7u64)
+}
+
+test "resolve_rip_relative handles positive, negative, i32 min, and overflow/underflow" {
+    assert resolve_rip_relative(0x1000u64, 3u64, 7u64, 0x20i32) == .Some(0x1027u64)
+    assert resolve_rip_relative(0x1000u64, 3u64, 7u64, 0i32) == .Some(0x1007u64)
+    assert resolve_rip_relative(0x1000u64, 3u64, 7u64, -0x10i32) == .Some(0x0ff7u64)
+    assert resolve_rip_relative(0x8000_0000u64, 3u64, 7u64, -2147483647i32 - 1i32) == .Some(7u64)
+
+    // Underflow below 0.
+    assert resolve_rip_relative(0x10u64, 3u64, 7u64, -0x20i32) == .None
+    // Overflow past u64 max on next_ip or displacement addition.
+    assert resolve_rip_relative(0xFFFF_FFFF_FFFF_FFFCu64, 3u64, 7u64, 0i32) == .None
+    assert resolve_rip_relative(0xFFFF_FFFF_FFFF_FFF0u64, 3u64, 7u64, 0x20i32) == .None
+    // Invalid displacement slice inside instruction bounds.
+    assert resolve_rip_relative(0x1000u64, 0u64, 3u64, 0i32) == .None
+    assert resolve_rip_relative(0x1000u64, 4u64, 7u64, 0i32) == .None
+}
+
+test "HookRegistry tracks all 7 hooks, bitmask transitions, and diagnostics" {
+    let reg = HookRegistry.new()
+    assert reg.active_mask() == 0u32
+    assert reg.diagnostics() == HookDiagnostics {
+        active: 0u32,
+        fallback: 0u32,
+        disabled: 0u32,
+        pending: 7u32,
+        mask: 0u32,
+    }
+    assert reg.summary() == "hooks active=0 fallback=0 disabled=0 pending=7 mask=0"
+
+    assert reg.set_status(HookId.CvarUnlock, HookStatus.Active) == HookStatus.Pending
+    assert reg.status(HookId.CvarUnlock) == HookStatus.Active
+    assert reg.active_mask() == 0x01u32
+
+    let _ = reg.set_status(HookId.CameraOverride, HookStatus.Active)
+    let _ = reg.set_status(HookId.PresentDx11, HookStatus.Active)
+    let _ = reg.set_status(HookId.EntityList, HookStatus.Active)
+    let _ = reg.set_status(HookId.ReplayClock, HookStatus.Active)
+    let _ = reg.set_status(HookId.StageFx, HookStatus.Active)
+    let _ = reg.set_status(HookId.InputWndProc, HookStatus.Active)
+    assert reg.active_mask() == 0x7fu32
+    assert reg.diagnostics().active == 7u32
+
+    assert reg.set_status(HookId.PresentDx11, HookStatus.Fallback) == HookStatus.Active
+    assert reg.set_status(HookId.StageFx, HookStatus.Disabled) == HookStatus.Active
+    assert reg.set_status(HookId.InputWndProc, HookStatus.Pending) == HookStatus.Active
+    assert reg.active_mask() == (0x01u32 | 0x02u32 | 0x08u32 | 0x10u32)
+
+    let d = reg.diagnostics()
+    assert d.active == 4u32
+    assert d.fallback == 1u32
+    assert d.disabled == 1u32
+    assert d.pending == 1u32
+    assert d.mask == 0x1bu32
+    assert reg.summary() == "hooks active=4 fallback=1 disabled=1 pending=1 mask=27"
+    assert hook_name(HookId.CvarUnlock) == "cvar_unlock"
+    assert hook_name(HookId.InputWndProc) == "input_wndproc"
+    assert hook_bit(HookId.InputWndProc) == 64u32
+    assert hook_status_name(HookStatus.Fallback) == "fallback"
+}
