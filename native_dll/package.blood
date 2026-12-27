@@ -1,0 +1,9 @@
+Package {
+    name: "dolly_native"
+    caps: [.Fs, .Clock, .Env]
+    allow_ffi: true
+    deps: {
+        dolly_common: { path: "../common" }
+        dolly_bridge: { path: "../bridge" }
+    }
+}
