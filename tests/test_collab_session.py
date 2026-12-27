@@ -247,7 +247,7 @@ class CollabWireTests(unittest.TestCase):
         from dolly.editor_actions import ACTION_ORDER
         names = ACTION_ORDER + editor_wire.EXTRA_ACTIONS
         self.assertEqual(editor_wire.LAST_ACTION, 278)
-        self.assertEqual(len(names), 277)
+        self.assertEqual(len(names), 279)
         self.assertEqual(names[218], "collab_command")
         self.assertEqual(names[217], "set_sky_tint")
         self.assertEqual(editor_wire.EXTRA_ACTIONS[-61:-60], editor_wire.COLLAB_ACTIONS)
