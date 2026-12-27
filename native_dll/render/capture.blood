@@ -1,0 +1,862 @@
+namespace dolly_native.render
+
+/// LUT_MIN_SIZE is the minimum valid 3D .cube edge dimension.
+pub const LUT_MIN_SIZE: u32 = 2
+
+/// LUT_MAX_SIZE is the maximum valid 3D .cube edge dimension.
+pub const LUT_MAX_SIZE: u32 = 65
+
+/// MAX_CUBE_FILE_BYTES is the largest accepted .cube payload size (16 MiB).
+pub const MAX_CUBE_FILE_BYTES: u64 = 16 * 1024 * 1024
+
+/// MAX_CUBE_VALUE is the maximum finite absolute value allowed in a .cube entry (HALF_MAX).
+priv const MAX_CUBE_VALUE: f64 = 65504.0
+
+/// EXR_MAGIC is the little-endian OpenEXR v2 magic number (0x01312f76).
+pub const EXR_MAGIC: u32 = 0x01312f76
+
+/// EXR_VERSION_SCANLINE is the OpenEXR v2 single-part scanline version field.
+pub const EXR_VERSION_SCANLINE: u32 = 2
+
+/// CaptureMode enumerates supported frame and AOV capture workflows.
+@derive(Copy, Eq)
+pub enum CaptureMode {
+    /// SingleFrame captures a single color image.
+    SingleFrame,
+    /// Sequence captures a numbered image sequence.
+    Sequence,
+    /// Video captures encoded video frames through the ring cadence.
+    Video,
+    /// DepthAov captures linearized depth AOV frames.
+    DepthAov,
+    /// MultiAov captures synchronized beauty, depth, and optional HDR EXR outputs.
+    MultiAov,
+}
+
+/// CaptureState models the high-level capture lifecycle state machine.
+@derive(Copy, Eq)
+pub enum CaptureState {
+    /// Idle indicates no capture session is active.
+    Idle,
+    /// Recording indicates active frame production.
+    Recording,
+    /// Flushing indicates queued images and proofs are draining to disk.
+    Flushing,
+    /// Failed indicates the session stopped with an explicit failure reason.
+    Failed,
+    /// Completed indicates all frames flushed and terminal status published cleanly.
+    Completed,
+}
+
+/// CaptureFailureReason enumerates terminal failure causes for capture sessions.
+@derive(Copy, Eq)
+pub enum CaptureFailureReason {
+    /// None indicates no failure occurred.
+    None,
+    /// CadenceLost indicates the replay clock failed to advance monotonically.
+    CadenceLost,
+    /// WriterError indicates the asynchronous writer hit an I/O or encoding error.
+    WriterError,
+    /// WatchdogExpired indicates the progress watchdog fired during slot wait.
+    WatchdogExpired,
+    /// FlushFailed indicates the writer flush failed during shutdown.
+    FlushFailed,
+    /// HdrProofMissing indicates HDR EXR output lacked a verified pre-tonemap proof.
+    HdrProofMissing,
+    /// DeviceLost indicates the DX11 device was removed mid-capture.
+    DeviceLost,
+    /// InvalidConfig indicates capture configuration parameters were rejected.
+    InvalidConfig,
+}
+
+/// CaptureLifecycle tracks CaptureFailure invariants from recording through terminal drain.
+@derive(Copy, Eq)
+pub struct CaptureLifecycle {
+    /// mode identifies the active capture mode.
+    pub mode: CaptureMode = .SingleFrame,
+    /// state holds the current CaptureState.
+    pub state: CaptureState = .Idle,
+    /// failure_reason holds the explicit reason when state is Failed.
+    pub failure_reason: CaptureFailureReason = .None,
+    /// pending_images counts in-flight image readbacks.
+    pub pending_images: u32 = 0,
+    /// pending_proofs counts in-flight HDR/draw proof readbacks.
+    pub pending_proofs: u32 = 0,
+    /// callback_active is true while a completion callback has not returned.
+    pub callback_active: bool = false,
+    /// closed is true once drain ownership closed after all pending work retired.
+    pub closed: bool = false,
+    /// flushed is true once the writer flush completed without error.
+    pub flushed: bool = false,
+    /// terminal_published is true once terminal status became visible.
+    pub terminal_published: bool = false,
+}
+
+/// new_capture_lifecycle creates an Idle CaptureLifecycle for mode.
+pub fn new_capture_lifecycle(mode: CaptureMode) -> CaptureLifecycle {
+    CaptureLifecycle { mode }
+}
+
+/// begin_capture transitions an Idle lifecycle into Recording.
+pub fn begin_capture(mut lc: CaptureLifecycle) fails { RenderError } {
+    // Reject non-idle sessions before clearing terminal flags.
+    if lc.state != .Idle {
+        fail render_error("Capture must be idle before starting")
+    }
+    lc.state = .Recording
+    lc.failure_reason = .None
+    lc.closed = false
+    lc.flushed = false
+    lc.terminal_published = false
+}
+
+/// fail_capture records an explicit failure reason and moves Recording or Flushing to Failed.
+pub fn fail_capture(mut lc: CaptureLifecycle, reason: CaptureFailureReason) fails { RenderError } {
+    // Require a concrete failure reason and an active capture session.
+    if reason == .None {
+        fail render_error("Failure transition requires a non-None reason")
+    }
+    if lc.state == .Idle {
+        fail render_error("Cannot fail an idle capture")
+    }
+    lc.state = .Failed
+    lc.failure_reason = reason
+    lc.terminal_published = true
+}
+
+/// begin_flush transitions Recording to Flushing once drain begins.
+pub fn begin_flush(mut lc: CaptureLifecycle) fails { RenderError } {
+    if lc.state != .Recording {
+        fail render_error("Capture must be recording before flushing")
+    }
+    lc.state = .Flushing
+}
+
+/// finish_capture_flush enforces CaptureFailure drain-and-flush invariants before completing.
+pub fn finish_capture_flush(mut lc: CaptureLifecycle, flush_ok: bool) fails { RenderError } {
+    // Refuse closing or completing while images, proofs, or callbacks are still active.
+    if lc.state != .Flushing {
+        fail render_error("Capture must be flushing before completion")
+    }
+    if lc.pending_images != 0u32 || lc.pending_proofs != 0u32 || lc.callback_active {
+        fail render_error("Cannot close capture while readbacks or callbacks remain active")
+    }
+
+    // Mark closed and publish Completed only when the writer flush succeeded.
+    lc.closed = true
+    if !flush_ok {
+        lc.flushed = false
+        lc.state = .Failed
+        lc.failure_reason = .FlushFailed
+        lc.terminal_published = true
+        return
+    }
+    lc.flushed = true
+    lc.state = .Completed
+    lc.failure_reason = .None
+    lc.terminal_published = true
+}
+
+/// reset_capture clears a Failed or Completed capture back to Idle after drain completes.
+pub fn reset_capture(mut lc: CaptureLifecycle) fails { RenderError } {
+    // Require a terminal state with no pending readbacks or callbacks.
+    if lc.state != .Failed && lc.state != .Completed {
+        fail render_error("Only Failed or Completed captures can be reset")
+    }
+    if lc.pending_images != 0u32 || lc.pending_proofs != 0u32 || lc.callback_active {
+        fail render_error("Cannot reset capture with active readbacks or callbacks")
+    }
+    lc.state = .Idle
+    lc.failure_reason = .None
+    lc.closed = false
+    lc.flushed = false
+    lc.terminal_published = false
+}
+
+/// VideoRingSlotState tracks ownership of one slot in the player capture ring.
+@derive(Copy, Eq)
+pub enum VideoRingSlotState {
+    /// Free indicates the slot is ready for preparation.
+    Free,
+    /// Prepared indicates draw phase reserved the slot for the current frame.
+    Prepared,
+    /// SealedGpu indicates Present sealed the frame for GPU readback.
+    SealedGpu,
+    /// Writing indicates the asynchronous writer owns the slot.
+    Writing,
+}
+
+/// VideoRingCadence models PlayerCaptureRingCadence slot tracking, drops, and monotonic phases.
+@derive(Eq)
+pub struct VideoRingCadence {
+    /// slots tracks the state of every ring buffer slot.
+    pub slots: Vec<VideoRingSlotState> = [],
+    /// color_index is the next slot index to prepare and seal.
+    pub color_index: u64 = 0,
+    /// frame_cap is the target total number of frames to capture.
+    pub frame_cap: u64 = 0,
+    /// sealed_count counts frames sealed into the ring.
+    pub sealed_count: u64 = 0,
+    /// written_count counts frames completed by the writer.
+    pub written_count: u64 = 0,
+    /// dropped_count counts frames dropped due to stall, cadence loss, or writer failure.
+    pub dropped_count: u64 = 0,
+    /// last_phase is the strictly monotonic phase index of the last sealed frame.
+    pub last_phase: u64 = 0,
+    /// stall is true once any error or watchdog event halts forward sealing.
+    pub stall: bool = false,
+    /// cadence_lost is true when live_phase failed to strictly advance.
+    pub cadence_lost: bool = false,
+    /// writer_error is true when the async writer reported a failure.
+    pub writer_error: bool = false,
+    /// draining is true after an external stop signal requests drain.
+    pub draining: bool = false,
+    /// watchdog_expired is true after a slot-wait watchdog timeout.
+    pub watchdog_expired: bool = false,
+    /// terminal stores Completed or Failed once all in-flight slots drain.
+    pub terminal: Option<CaptureState> = .None,
+}
+
+/// new_video_ring_cadence constructs a VideoRingCadence with ring_size Free slots.
+pub fn new_video_ring_cadence(ring_size: u64, frame_cap: u64) -> VideoRingCadence fails { RenderError } {
+    // Reject empty rings or zero frame caps.
+    if ring_size == 0u64 || frame_cap == 0u64 {
+        fail render_error("Ring size and frame cap must be positive")
+    }
+
+    // Allocate all ring slots in the Free state.
+    let slots: Vec<VideoRingSlotState> = []
+    for _ in 0..ring_size {
+        slots.push(.Free)
+    }
+    VideoRingCadence { slots, frame_cap }
+}
+
+/// has_pending_slots reports whether any ring slot is SealedGpu or Writing.
+pub fn has_pending_slots(ring: VideoRingCadence) -> bool {
+    for slot in ring.slots {
+        if slot == .SealedGpu || slot == .Writing {
+            return true
+        }
+    }
+    false
+}
+
+/// prepare_ring_slot prepares the current free slot when live_phase strictly advances.
+pub fn prepare_ring_slot(mut ring: VideoRingCadence, live_phase: u64) fails { RenderError } {
+    // Refuse preparing after terminal, during stall/drain, or past the frame cap.
+    if ring.terminal.is_some() || ring.stall || ring.draining {
+        fail render_error("Cannot prepare ring slot while stopped or stalled")
+    }
+    if ring.sealed_count >= ring.frame_cap {
+        fail render_error("Capture frame cap already reached")
+    }
+    if ring.slots[ring.color_index] != .Free {
+        fail render_error("Target ring slot is busy")
+    }
+
+    // Require strictly monotonic phase advancement before reserving the slot.
+    if live_phase <= ring.last_phase {
+        ring.cadence_lost = true
+        ring.stall = true
+        ring.dropped_count += 1u64
+        fail render_error("Replay phase did not strictly advance")
+    }
+    ring.slots[ring.color_index] = .Prepared
+}
+
+/// seal_ring_slot seals the prepared slot and advances the monotonic frame index.
+pub fn seal_ring_slot(mut ring: VideoRingCadence, live_phase: u64) fails { RenderError } {
+    // Require a prepared slot at color_index without overwriting busy slots.
+    if ring.slots[ring.color_index] != .Prepared {
+        fail render_error("Ring slot must be Prepared before sealing")
+    }
+    if live_phase <= ring.last_phase {
+        ring.slots[ring.color_index] = .Free
+        ring.cadence_lost = true
+        ring.stall = true
+        ring.dropped_count += 1u64
+        fail render_error("Replay phase cadence lost while sealing slot")
+    }
+
+    // Seal slot, update monotonic phase, and advance color_index modulo ring length.
+    ring.slots[ring.color_index] = .SealedGpu
+    ring.sealed_count += 1u64
+    ring.last_phase = live_phase
+    ring.color_index = (ring.color_index + 1u64) % ring.slots.len()
+}
+
+/// retire_sealed_slot moves a SealedGpu slot to Writing, or frees and counts a drop when stalled.
+pub fn retire_sealed_slot(mut ring: VideoRingCadence, slot_index: u64) fails { RenderError } {
+    if slot_index >= ring.slots.len() || ring.slots[slot_index] != .SealedGpu {
+        fail render_error("Slot is not in SealedGpu state")
+    }
+    if ring.stall {
+        ring.slots[slot_index] = .Free
+        ring.dropped_count += 1u64
+        return
+    }
+    ring.slots[slot_index] = .Writing
+}
+
+/// complete_writer_slot releases a Writing slot and increments written_count unless writer failed.
+pub fn complete_writer_slot(mut ring: VideoRingCadence, slot_index: u64) fails { RenderError } {
+    if slot_index >= ring.slots.len() || ring.slots[slot_index] != .Writing {
+        fail render_error("Slot is not in Writing state")
+    }
+    ring.slots[slot_index] = .Free
+    if !ring.writer_error && ring.written_count < ring.frame_cap {
+        ring.written_count += 1u64
+    } else {
+        ring.dropped_count += 1u64
+    }
+}
+
+/// record_ring_writer_failure frees slot_index, drops the frame, and latches writer_error and stall.
+pub fn record_ring_writer_failure(mut ring: VideoRingCadence, slot_index: u64) fails { RenderError } {
+    // Verify slot ownership before releasing the slot and latching stall flags.
+    if slot_index >= ring.slots.len() || ring.slots[slot_index] != .Writing {
+        fail render_error("Slot is not in Writing state")
+    }
+    ring.slots[slot_index] = .Free
+    ring.writer_error = true
+    ring.stall = true
+    ring.dropped_count += 1u64
+}
+
+/// try_publish_ring_terminal publishes Completed or Failed once all in-flight slots drain.
+pub fn try_publish_ring_terminal(mut ring: VideoRingCadence) -> Option<CaptureState> {
+    // Wait until every SealedGpu and Writing slot has drained before deciding terminal state.
+    if ring.terminal.is_some() { return ring.terminal }
+    if has_pending_slots(ring) { return .None }
+    let should_stop = ring.draining || ring.sealed_count == ring.frame_cap || ring.stall || ring.writer_error
+    if !should_stop { return .None }
+
+    // Publish Completed only when every frame up to frame_cap was sealed and written cleanly.
+    let ok = !ring.stall
+        && !ring.cadence_lost
+        && !ring.writer_error
+        && ring.written_count == ring.frame_cap
+        && ring.sealed_count == ring.frame_cap
+    let outcome: CaptureState = if ok { .Completed } else { .Failed }
+    ring.terminal = .Some(outcome)
+    .Some(outcome)
+}
+
+/// RgbColor holds a linear or LUT-graded RGB triplet.
+@derive(Copy, Eq)
+pub struct RgbColor {
+    /// r is the red channel value.
+    pub r: f64,
+    /// g is the green channel value.
+    pub g: f64,
+    /// b is the blue channel value.
+    pub b: f64,
+}
+
+/// CubeLut3D stores a parsed 3D .cube lookup table ordered red fastest.
+@derive(Eq)
+pub struct CubeLut3D {
+    /// size is the cube edge dimension in [LUT_MIN_SIZE, LUT_MAX_SIZE].
+    pub size: u32 = 0,
+    /// domain_min holds the [r, g, b] input domain lower bounds.
+    pub domain_min: RgbColor = RgbColor { r: 0.0, g: 0.0, b: 0.0 },
+    /// domain_max holds the [r, g, b] input domain upper bounds.
+    pub domain_max: RgbColor = RgbColor { r: 1.0, g: 1.0, b: 1.0 },
+    /// rgb stores size^3 * 3 float values ordered ((b * size + g) * size + r) * 3.
+    pub rgb: Vec<f64> = [],
+}
+
+/// is_valid_lut checks size bounds, domain ordering, and exact backing vector length.
+pub fn is_valid_lut(lut: CubeLut3D) -> bool {
+    if lut.size < LUT_MIN_SIZE || lut.size > LUT_MAX_SIZE { return false }
+    let n = lut.size.to_u64()
+    if lut.rgb.len() != n * n * n * 3u64 { return false }
+    lut.domain_max.r > lut.domain_min.r
+        && lut.domain_max.g > lut.domain_min.g
+        && lut.domain_max.b > lut.domain_min.b
+}
+
+/// is_cube_space reports whether byte is ASCII horizontal whitespace.
+priv fn is_cube_space(byte: u8) -> bool {
+    byte == 32u8 || byte == 9u8 || byte == 13u8 || byte == 11u8 || byte == 12u8
+}
+
+/// split_cube_tokens splits one uncommented line into whitespace-separated UTF-8 tokens.
+priv fn split_cube_tokens(line: [u8]) -> Vec<str> {
+    // Scan contiguous non-whitespace runs without mutating the source slice.
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < line.len() {
+        while i < line.len() && is_cube_space(line[i]) {
+            i += 1
+        }
+        if i >= line.len() { break }
+        let start = i
+        while i < line.len() && !is_cube_space(line[i]) {
+            i += 1
+        }
+        let tok = (try std.text.from_utf8(line[start..i].to_vec())).unwrap_or("")
+        out.push(tok)
+    }
+    out
+}
+
+/// parse_cube_float parses a finite f64, allowing an optional leading '+' sign.
+priv fn parse_cube_float(token: str) -> f64 fails { RenderError } {
+    // Strip a leading '+' because std.num.parse_f64 may reject explicit positive signs.
+    let raw = std.bytes.of_str(token)
+    if raw.is_empty() {
+        fail render_error("Empty numeric token in .cube file")
+    }
+    let trimmed = if raw[0] == 43u8 {
+        (try std.text.from_utf8(raw[1..raw.len()].to_vec())).unwrap_or("")
+    } else {
+        token.clone()
+    }
+
+    // Parse and verify finiteness before returning.
+    let .Ok(val) = try std.num.parse_f64(trimmed) else {
+        fail render_error("Malformed float token in .cube file")
+    }
+    if !val.is_finite() {
+        fail render_error("Non-finite float value in .cube file")
+    }
+    val
+}
+
+/// parse_cube_size parses LUT_3D_SIZE as an unsigned integer in [LUT_MIN_SIZE, LUT_MAX_SIZE].
+priv fn parse_cube_size(token: str) -> u32 fails { RenderError } {
+    // Require ASCII digits only and accumulate with an upper bound check.
+    let raw = std.bytes.of_str(token)
+    if raw.is_empty() {
+        fail render_error("LUT_3D_SIZE is missing")
+    }
+    let acc: u64 = 0
+    for byte in raw {
+        if byte < 48u8 || byte > 57u8 {
+            fail render_error("LUT_3D_SIZE must contain only digits")
+        }
+        acc = acc * 10u64 + (byte - 48u8).to_u64()
+        if acc > LUT_MAX_SIZE.to_u64() {
+            fail render_error("LUT_3D_SIZE must be between 2 and 65")
+        }
+    }
+
+    // Enforce the minimum 3D edge size.
+    if acc < LUT_MIN_SIZE.to_u64() {
+        fail render_error("LUT_3D_SIZE must be between 2 and 65")
+    }
+    acc.to_u32()
+}
+
+/// parse_cube_line_keyword dispatches a .cube keyword line into lut metadata.
+priv fn parse_cube_line_keyword(tokens: [str], mut lut: CubeLut3D) fails { RenderError } {
+    // Skip titles and reject unsupported 1D LUT declarations.
+    let kw = tokens[0]
+    if kw == "TITLE" { return }
+    if kw == "LUT_1D_SIZE" || kw == "LUT_1D_INPUT_RANGE" {
+        fail render_error("1D LUTs are not supported; use a 3D .cube")
+    }
+    if kw == "LUT_3D_SIZE" {
+        if tokens.len() != 2 || lut.size != 0u32 {
+            fail render_error("LUT_3D_SIZE is malformed or duplicated")
+        }
+        lut.size = parse_cube_size(tokens[1])?
+        return
+    }
+
+    // Parse domain min/max or combined input range keywords.
+    if kw == "DOMAIN_MIN" || kw == "DOMAIN_MAX" {
+        if tokens.len() != 4 {
+            fail render_error("DOMAIN_MIN or DOMAIN_MAX is malformed")
+        }
+        let color = RgbColor {
+            r: parse_cube_float(tokens[1])?,
+            g: parse_cube_float(tokens[2])?,
+            b: parse_cube_float(tokens[3])?,
+        }
+        if kw == "DOMAIN_MIN" {
+            lut.domain_min = color
+        } else {
+            lut.domain_max = color
+        }
+        return
+    }
+    if kw == "LUT_3D_INPUT_RANGE" {
+        if tokens.len() != 3 {
+            fail render_error("LUT_3D_INPUT_RANGE is malformed")
+        }
+        let lo = parse_cube_float(tokens[1])?
+        let hi = parse_cube_float(tokens[2])?
+        lut.domain_min = RgbColor { r: lo, g: lo, b: lo }
+        lut.domain_max = RgbColor { r: hi, g: hi, b: hi }
+        return
+    }
+    fail render_error("Unknown keyword in .cube file")
+}
+
+/// strip_comment_and_check_nul rejects embedded NUL bytes and truncates at the first '#'.
+priv fn strip_comment_and_check_nul(line: [u8]) -> [u8] fails { RenderError } {
+    let end = line.len()
+    for i in 0..line.len() {
+        let b = line[i]
+        if b == 0u8 {
+            fail render_error("The .cube file contains a NUL byte")
+        }
+        if b == 35u8 && end == line.len() {
+            end = i
+        }
+    }
+    line[0..end]
+}
+
+/// parse_cube_lut parses a 3D .cube LUT text payload into a validated CubeLut3D.
+pub fn parse_cube_lut(text: str) -> CubeLut3D fails { RenderError } {
+    // Enforce max size and strip an optional UTF-8 BOM prefix.
+    let raw = std.bytes.of_str(text)
+    if raw.len() > MAX_CUBE_FILE_BYTES {
+        fail render_error("The .cube file is too large")
+    }
+    let start: u64 = if raw.len() >= 3 && raw[0] == 0xEFu8 && raw[1] == 0xBBu8 && raw[2] == 0xBFu8 { 3u64 } else { 0u64 }
+    let lut = CubeLut3D {}
+    let rows: u64 = 0
+    let expected: u64 = 0
+
+    // Walk LF-delimited lines, parsing header keywords before RGB table rows.
+    let pos = start
+    while pos <= raw.len() {
+        let end = pos
+        while end < raw.len() && raw[end] != 10u8 {
+            end += 1
+        }
+        let uncommented = strip_comment_and_check_nul(raw[pos..end])?
+        let tokens = split_cube_tokens(uncommented)
+        let reached_eof = end == raw.len()
+        pos = end + 1
+        if tokens.is_empty() {
+            if reached_eof { break }
+            continue
+        }
+        let first_bytes = std.bytes.of_str(tokens[0])
+        let lead = first_bytes[0]
+        let is_kw = (lead >= 65u8 && lead <= 90u8) || (lead >= 97u8 && lead <= 122u8)
+        if is_kw {
+            if rows > 0u64 {
+                fail render_error("A .cube keyword follows table data")
+            }
+            parse_cube_line_keyword(tokens.view_of(), mut lut)?
+            let n = lut.size.to_u64()
+            expected = n * n * n
+        } else {
+            if lut.size == 0u32 {
+                fail render_error("Table data precedes LUT_3D_SIZE")
+            }
+            if tokens.len() != 3 || rows >= expected {
+                fail render_error("Malformed or excessive .cube data row")
+            }
+            let r = parse_cube_float(tokens[0])?
+            let g = parse_cube_float(tokens[1])?
+            let b = parse_cube_float(tokens[2])?
+            if std.f64.abs(r) > MAX_CUBE_VALUE || std.f64.abs(g) > MAX_CUBE_VALUE || std.f64.abs(b) > MAX_CUBE_VALUE {
+                fail render_error("A .cube table entry exceeds HALF_MAX")
+            }
+            lut.rgb.push(r)
+            lut.rgb.push(g)
+            lut.rgb.push(b)
+            rows += 1
+        }
+        if reached_eof { break }
+    }
+
+    // Verify row count and strict domain ordering.
+    if lut.size == 0u32 || rows != expected {
+        fail render_error("The .cube row count does not match LUT_3D_SIZE cubed")
+    }
+    if !is_valid_lut(lut) {
+        fail render_error("DOMAIN_MAX must exceed DOMAIN_MIN on every channel")
+    }
+    lut
+}
+
+/// clamp_unit clamps value into [0.0, 1.0].
+priv fn clamp_unit(value: f64) -> f64 {
+    if !value.is_finite() || value < 0.0 { return 0.0 }
+    if value > 1.0 { return 1.0 }
+    value
+}
+
+/// lut_axis_index_and_frac computes the lower grid cell index and blend fraction for one channel.
+priv fn lut_axis_index_and_frac(value: f64, lo: f64, hi: f64, size: u32) -> (u64, f64) {
+    // Normalize value across [lo, hi] and clamp the base cell index to [0, size - 2].
+    let t = clamp_unit((value - lo) / (hi - lo)) * (size - 1u32).to_f64()
+    let max_i0 = (size - 2u32).to_u64()
+    let raw_i0 = std.f64.floor(t).to_u64()
+    let i0 = if raw_i0 > max_i0 { max_i0 } else { raw_i0 }
+    (i0, t - i0.to_f64())
+}
+
+/// sample_trilinear evaluates lut at (r, g, b) using clamped trilinear interpolation.
+pub fn sample_trilinear(lut: CubeLut3D, r: f64, g: f64, b: f64) -> RgbColor {
+    // Pass through input unchanged if the LUT has not been populated validly.
+    if !is_valid_lut(lut) {
+        return RgbColor { r, g, b }
+    }
+
+    // Resolve lower cell indices and fractional weights along R, G, and B.
+    let (ir, fr) = lut_axis_index_and_frac(r, lut.domain_min.r, lut.domain_max.r, lut.size)
+    let (ig, fg) = lut_axis_index_and_frac(g, lut.domain_min.g, lut.domain_max.g, lut.size)
+    let (ib, fb) = lut_axis_index_and_frac(b, lut.domain_min.b, lut.domain_max.b, lut.size)
+    let n = lut.size.to_u64()
+
+    // Accumulate the eight surrounding lattice corners in red-fastest layout.
+    let out_r = 0.0
+    let out_g = 0.0
+    let out_b = 0.0
+    for db in 0..2u64 {
+        let wb = if db == 1u64 { fb } else { 1.0 - fb }
+        for dg in 0..2u64 {
+            let wg = if dg == 1u64 { fg } else { 1.0 - fg }
+            for dr in 0..2u64 {
+                let wr = if dr == 1u64 { fr } else { 1.0 - fr }
+                let w = wr * wg * wb
+                let idx = (((ib + db) * n + (ig + dg)) * n + (ir + dr)) * 3u64
+                out_r += w * lut.rgb[idx]
+                out_g += w * lut.rgb[idx + 1u64]
+                out_b += w * lut.rgb[idx + 2u64]
+            }
+        }
+    }
+    RgbColor { r: out_r, g: out_g, b: out_b }
+}
+
+/// float_to_half_bits converts an IEEE 754 binary32 float into IEEE 754 binary16 bits.
+pub fn float_to_half_bits(value: f32) -> u16 {
+    // Unpack sign, exponent, and mantissa fields from the binary32 representation.
+    let bits = std.f32.to_bits(value)
+    let sign = (bits >> 16) & 0x8000u32
+    let exp_raw = (bits >> 23) & 0xFFu32
+    let mant = bits & 0x7FFFFFu32
+
+    // Handle Inf/NaN, overflow clamping to HALF_MAX, subnormals, and normal values.
+    if exp_raw == 0xFFu32 {
+        let nan_bit = if mant != 0u32 { 0x200u32 } else { 0u32 }
+        return (sign | 0x7C00u32 | nan_bit).to_u16()
+    }
+    let exp = exp_raw.cast_signed() - 127 + 15
+    if exp >= 31 {
+        return (sign | 0x7BFFu32).to_u16()
+    }
+    if exp <= 0 {
+        if exp < -10 { return sign.to_u16() }
+        let full_mant = mant | 0x800000u32
+        let shift = (14 - exp).cast_unsigned()
+        let half = full_mant >> shift
+        let round_bit = (full_mant >> (shift - 1u32)) & 1u32
+        return (sign | (half + round_bit)).to_u16()
+    }
+    let rounded = (sign | (exp.cast_unsigned() << 10) | (mant >> 13)) + (if (mant & 0x1000u32) != 0u32 { 1u32 } else { 0u32 })
+    rounded.to_u16()
+}
+
+/// ExrCompression enumerates OpenEXR scanline compression IDs.
+@derive(Copy, Eq)
+pub enum ExrCompression {
+    /// None stores uncompressed pixel scanlines (ID 0).
+    None,
+    /// Rle stores run-length encoded scanlines (ID 1).
+    Rle,
+    /// Zips stores single-scanline zlib compression (ID 2).
+    Zips,
+    /// Zip stores 16-scanline zlib compression (ID 3).
+    Zip,
+    /// Piz stores wavelet compression (ID 4).
+    Piz,
+}
+
+/// exr_compression_code returns the OpenEXR header byte code for comp.
+priv fn exr_compression_code(comp: ExrCompression) -> u8 {
+    match comp {
+        .None => 0u8,
+        .Rle => 1u8,
+        .Zips => 2u8,
+        .Zip => 3u8,
+        .Piz => 4u8,
+    }
+}
+
+/// ExrPixelType enumerates OpenEXR channel storage types.
+@derive(Copy, Eq)
+pub enum ExrPixelType {
+    /// Uint stores 32-bit unsigned integers (ID 0).
+    Uint,
+    /// Half stores 16-bit IEEE binary16 floats (ID 1).
+    Half,
+    /// Float stores 32-bit IEEE binary32 floats (ID 2).
+    Float,
+}
+
+/// exr_pixel_type_code returns the OpenEXR chlist pixel type integer for pixel_type.
+priv fn exr_pixel_type_code(pixel_type: ExrPixelType) -> i32 {
+    match pixel_type {
+        .Uint => 0,
+        .Half => 1,
+        .Float => 2,
+    }
+}
+
+/// ExrChannel describes one channel entry inside an OpenEXR chlist attribute.
+@derive(Eq)
+pub struct ExrChannel {
+    /// name is the channel identifier (for example "R", "G", "B", "A", or "Z").
+    pub name: str,
+    /// pixel_type selects Uint, Half, or Float storage.
+    pub pixel_type: ExrPixelType = .Half,
+    /// perceptual_linear sets the OpenEXR pLinear hint byte.
+    pub perceptual_linear: bool = false,
+    /// x_sampling is the horizontal subsampling factor (normally 1).
+    pub x_sampling: i32 = 1,
+    /// y_sampling is the vertical subsampling factor (normally 1).
+    pub y_sampling: i32 = 1,
+}
+
+/// ExrHeader describes a single-part OpenEXR v2 scanline image header.
+@derive(Eq)
+pub struct ExrHeader {
+    /// width is the image width in pixels.
+    pub width: u32,
+    /// height is the image height in pixels.
+    pub height: u32,
+    /// compression selects the scanline compression method.
+    pub compression: ExrCompression = .Zip,
+    /// channels lists the image channels (sorted alphabetically during encoding).
+    pub channels: Vec<ExrChannel> = [],
+    /// write_rec709 emits a Rec.709 chromaticities attribute when true.
+    pub write_rec709: bool = true,
+    /// pixel_aspect_ratio sets the pixelAspectRatio attribute (normally 1.0).
+    pub pixel_aspect_ratio: f32 = 1.0,
+}
+
+/// default_rgba_f16_header builds a standard RGBA HALF single-part scanline ExrHeader.
+pub fn default_rgba_f16_header(width: u32, height: u32, compression: ExrCompression) -> ExrHeader {
+    let channels: Vec<ExrChannel> = [
+        ExrChannel { name: "R", pixel_type: .Half, perceptual_linear: false, x_sampling: 1, y_sampling: 1 },
+        ExrChannel { name: "G", pixel_type: .Half, perceptual_linear: false, x_sampling: 1, y_sampling: 1 },
+        ExrChannel { name: "B", pixel_type: .Half, perceptual_linear: false, x_sampling: 1, y_sampling: 1 },
+        ExrChannel { name: "A", pixel_type: .Half, perceptual_linear: false, x_sampling: 1, y_sampling: 1 },
+    ]
+    ExrHeader { width, height, compression, channels, write_rec709: true, pixel_aspect_ratio: 1.0 }
+}
+
+/// push_cstr appends text followed by a single NUL terminator byte.
+priv fn push_cstr(mut out: std.bytes.Bytes, text: str) {
+    out.push_bytes(std.bytes.of_str(text))
+    out.push_byte(0u8)
+}
+
+/// push_exr_attr_header writes the name, type, and byte-length prefix for an OpenEXR attribute.
+priv fn push_exr_attr_header(mut out: std.bytes.Bytes, name: str, type_name: str, payload_len: u32) {
+    push_cstr(mut out, name)
+    push_cstr(mut out, type_name)
+    out.push_u32_le(payload_len)
+}
+
+/// push_f32_le appends a little-endian IEEE 754 binary32 float.
+priv fn push_f32_le(mut out: std.bytes.Bytes, value: f32) {
+    out.push_u32_le(std.f32.to_bits(value))
+}
+
+/// push_box2i_attr appends a box2i OpenEXR attribute spanning [0, 0]..[width - 1, height - 1].
+priv fn push_box2i_attr(mut out: std.bytes.Bytes, name: str, width: u32, height: u32) {
+    // Write attribute header and inclusive [0, 0]..[width - 1, height - 1] bounds.
+    push_exr_attr_header(mut out, name, "box2i", 16u32)
+    out.push_u32_le(0u32)
+    out.push_u32_le(0u32)
+    out.push_u32_le(width - 1u32)
+    out.push_u32_le(height - 1u32)
+}
+
+/// encode_exr_chlist encodes header channels in ascending name order into a chlist payload.
+priv fn encode_exr_chlist(channels: [ExrChannel]) -> Vec<u8> fails { RenderError } {
+    // Copy and sort channel names alphabetically as required by the OpenEXR spec.
+    let sorted = channels.to_vec()
+    sorted.sort_by({ a, b => a.name.cmp(b.name) })
+
+    // Encode each channel record and validate non-empty names and positive sampling.
+    let buf = std.bytes.Bytes.new()
+    for ch in sorted {
+        let name_bytes = std.bytes.of_str(ch.name)
+        if name_bytes.is_empty() || ch.x_sampling <= 0 || ch.y_sampling <= 0 {
+            fail render_error("Invalid OpenEXR channel name or sampling factor")
+        }
+        push_cstr(mut buf, ch.name)
+        buf.push_u32_le(exr_pixel_type_code(ch.pixel_type).cast_unsigned())
+        buf.push_byte(if ch.perceptual_linear { 1u8 } else { 0u8 })
+        buf.push_byte(0u8)
+        buf.push_byte(0u8)
+        buf.push_byte(0u8)
+        buf.push_u32_le(ch.x_sampling.cast_unsigned())
+        buf.push_u32_le(ch.y_sampling.cast_unsigned())
+    }
+    buf.push_byte(0u8)
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+/// encode_exr_scanline_f16_header encodes a valid OpenEXR v2 single-part scanline header.
+pub fn encode_exr_scanline_f16_header(header: ExrHeader) -> Vec<u8> fails { RenderError } {
+    // Validate dimensions, channel list, and pixel aspect ratio before emitting bytes.
+    if !valid_dimensions(header.width, header.height) {
+        fail render_error("OpenEXR dimensions are invalid")
+    }
+    if header.channels.is_empty() {
+        fail render_error("OpenEXR header requires at least one channel")
+    }
+    let aspect = header.pixel_aspect_ratio.to_f64()
+    if !aspect.is_finite() || aspect <= 0.0 {
+        fail render_error("OpenEXR pixelAspectRatio must be positive and finite")
+    }
+
+    // Write OpenEXR v2 magic and single-part scanline version field.
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(EXR_MAGIC)
+    out.push_u32_le(EXR_VERSION_SCANLINE)
+
+    // Write required channels, compression, dataWindow, and displayWindow attributes.
+    let chlist = encode_exr_chlist(header.channels.view_of())?
+    push_exr_attr_header(mut out, "channels", "chlist", chlist.len().to_u32())
+    out.push_bytes(chlist.view_of())
+    push_exr_attr_header(mut out, "compression", "compression", 1u32)
+    out.push_byte(exr_compression_code(header.compression))
+    push_box2i_attr(mut out, "dataWindow", header.width, header.height)
+    push_box2i_attr(mut out, "displayWindow", header.width, header.height)
+
+    // Write required lineOrder, pixelAspectRatio, screenWindowCenter, and screenWindowWidth.
+    push_exr_attr_header(mut out, "lineOrder", "lineOrder", 1u32)
+    out.push_byte(0u8)
+    push_exr_attr_header(mut out, "pixelAspectRatio", "float", 4u32)
+    push_f32_le(mut out, header.pixel_aspect_ratio)
+
+    // Write screen window center and width attributes.
+    push_exr_attr_header(mut out, "screenWindowCenter", "v2f", 8u32)
+    push_f32_le(mut out, 0.0)
+    push_f32_le(mut out, 0.0)
+    push_exr_attr_header(mut out, "screenWindowWidth", "float", 4u32)
+    push_f32_le(mut out, 1.0)
+
+    // Emit optional Rec.709 chromaticities attribute matching the EXR writer contract.
+    if header.write_rec709 {
+        push_exr_attr_header(mut out, "chromaticities", "chromaticities", 32u32)
+        push_f32_le(mut out, 0.64)
+        push_f32_le(mut out, 0.33)
+        push_f32_le(mut out, 0.30)
+        push_f32_le(mut out, 0.60)
+        push_f32_le(mut out, 0.15)
+        push_f32_le(mut out, 0.06)
+        push_f32_le(mut out, 0.3127)
+        push_f32_le(mut out, 0.3290)
+    }
+
+    // Terminate the header attribute list with a single NUL byte.
+    out.push_byte(0u8)
+    std.bytes.Bytes.into_vec(move out)
+}

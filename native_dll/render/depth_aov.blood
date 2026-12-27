@@ -1,0 +1,688 @@
+namespace dolly_native.render
+
+/// LENS_RAIN_STEP_SECONDS is the fixed simulation timestep (60 Hz) for lens rain droplets.
+pub const LENS_RAIN_STEP_SECONDS: f64 = 1.0 / 60.0
+
+/// LENS_RAIN_BASE_RATE is the baseline droplet spawn rate per second at full rain and amount.
+priv const LENS_RAIN_BASE_RATE: f64 = 70.0
+
+/// LENS_RAIN_MAX_DROPS is the maximum concurrent droplet count tracked in LensRainSim.
+pub const LENS_RAIN_MAX_DROPS: u64 = 256
+
+/// LENS_RAIN_MAX_BEADS is the maximum concurrent trail bead count tracked in LensRainSim.
+pub const LENS_RAIN_MAX_BEADS: u64 = 512
+
+/// LENS_RAIN_TRAIL_WIDTH is the bead radius ratio relative to its parent runner droplet.
+priv const LENS_RAIN_TRAIL_WIDTH: f64 = 0.24
+
+/// MAX_FOG_RAYMARCH_STEPS is the upper cap on volumetric fog raymarch steps.
+pub const MAX_FOG_RAYMARCH_STEPS: u32 = 256
+
+/// ReverseZProjection holds the rational inverse-Z mapping coefficients for depth linearization.
+@derive(Copy, Eq)
+pub struct ReverseZProjection {
+    /// inv_z_a is the z coefficient in the numerator of -(a*z + b) / (c*z + d).
+    pub inv_z_a: f64,
+    /// inv_z_b is the constant term in the numerator of -(a*z + b) / (c*z + d).
+    pub inv_z_b: f64,
+    /// inv_z_c is the z coefficient in the denominator of -(a*z + b) / (c*z + d).
+    pub inv_z_c: f64,
+    /// inv_z_d is the constant term in the denominator of -(a*z + b) / (c*z + d).
+    pub inv_z_d: f64,
+    /// viewport_min is the lower depth-range bound (normally 0.0).
+    pub viewport_min: f64,
+    /// viewport_max is the upper depth-range bound (normally 1.0).
+    pub viewport_max: f64,
+}
+
+/// make_reverse_z_projection builds a standard reverse-Z projection (near -> 1.0, far -> 0.0).
+pub fn make_reverse_z_projection(near_plane: f64, far_plane: f64) -> ReverseZProjection fails { RenderError } {
+    // Validate near_plane > 0 and far_plane > near_plane (allowing +inf for infinite reverse-Z).
+    if !near_plane.is_finite() || near_plane <= 0.0 {
+        fail render_error("Near plane must be finite and positive")
+    }
+    if far_plane.is_nan() || far_plane <= near_plane {
+        fail render_error("Far plane must be greater than near plane")
+    }
+
+    // Build exact rational coefficients matching -(a*z + b) / (c*z + d).
+    if !far_plane.is_finite() {
+        return ReverseZProjection {
+            inv_z_a: 0.0,
+            inv_z_b: -near_plane,
+            inv_z_c: 1.0,
+            inv_z_d: 0.0,
+            viewport_min: 0.0,
+            viewport_max: 1.0,
+        }
+    }
+    ReverseZProjection {
+        inv_z_a: 0.0,
+        inv_z_b: -(near_plane * far_plane),
+        inv_z_c: far_plane - near_plane,
+        inv_z_d: near_plane,
+        viewport_min: 0.0,
+        viewport_max: 1.0,
+    }
+}
+
+/// is_valid_projection verifies finite coefficients, viewport range, non-zero determinant, and no interior pole.
+pub fn is_valid_projection(proj: ReverseZProjection) -> bool {
+    // Check finiteness of coefficients and valid [0, 1] viewport depth range.
+    if !proj.inv_z_a.is_finite() || !proj.inv_z_b.is_finite() || !proj.inv_z_c.is_finite() || !proj.inv_z_d.is_finite() {
+        return false
+    }
+    if !proj.viewport_min.is_finite() || !proj.viewport_max.is_finite() {
+        return false
+    }
+    if proj.viewport_min < 0.0 || proj.viewport_max > 1.0 || proj.viewport_min >= proj.viewport_max {
+        return false
+    }
+
+    // Reject singular transforms or poles strictly inside (0, 1).
+    let det = proj.inv_z_a * proj.inv_z_d - proj.inv_z_b * proj.inv_z_c
+    if !det.is_finite() || det == 0.0 { return false }
+    if proj.inv_z_c != 0.0 {
+        let pole = -proj.inv_z_d / proj.inv_z_c
+        if pole > 0.0 && pole < 1.0 { return false }
+    }
+    true
+}
+
+/// linearize_projection converts a device depth sample in [viewport_min, viewport_max] to world units.
+pub fn linearize_projection(proj: ReverseZProjection, device_z: f64) -> f64 fails { RenderError } {
+    // Validate the projection contract and sample range.
+    if !is_valid_projection(proj) {
+        fail render_error("Invalid reverse-Z projection")
+    }
+    if !device_z.is_finite() || device_z < proj.viewport_min || device_z > proj.viewport_max {
+        fail render_error("Device Z sample is out of viewport range")
+    }
+
+    // Evaluate the rational inverse-Z formula, returning +inf at a zero denominator.
+    let z = (device_z - proj.viewport_min) / (proj.viewport_max - proj.viewport_min)
+    let denom = proj.inv_z_c * z + proj.inv_z_d
+    if denom == 0.0 {
+        return std.f64.INFINITY
+    }
+    let dist = -(proj.inv_z_a * z + proj.inv_z_b) / denom
+    if !dist.is_finite() || dist <= 0.0 {
+        fail render_error("Linearized depth is non-positive or non-finite")
+    }
+    dist
+}
+
+/// linearize_reverse_z linearizes a [0, 1] reverse-Z depth sample for near_plane and far_plane.
+pub fn linearize_reverse_z(near_plane: f64, far_plane: f64, device_z: f64) -> f64 fails { RenderError } {
+    let proj = make_reverse_z_projection(near_plane, far_plane)?
+    linearize_projection(proj, device_z)?
+}
+
+/// DofParams holds physical thin-lens parameters for circle-of-confusion evaluation.
+@derive(Copy, Eq)
+pub struct DofParams {
+    /// focus_distance is the in-focus plane distance in world units (meters).
+    pub focus_distance: f64,
+    /// f_stop is the lens aperture f-number (must be > 0).
+    pub f_stop: f64,
+    /// focal_length_mm is the lens focal length in millimeters (must be > 0).
+    pub focal_length_mm: f64,
+    /// sensor_height_mm is the vertical imaging sensor height in millimeters (must be > 0).
+    pub sensor_height_mm: f64,
+    /// viewport_height_px is the output viewport height in pixels (must be > 0).
+    pub viewport_height_px: u32,
+    /// max_coc_px clamps the maximum blur radius magnitude in pixels.
+    pub max_coc_px: f64,
+}
+
+/// DofSample holds the evaluated thin-lens circle-of-confusion at one depth sample.
+@derive(Copy, Eq)
+pub struct DofSample {
+    /// signed_coc_mm is negative in the near field, zero at focus, and positive in the far field.
+    pub signed_coc_mm: f64,
+    /// coc_px is the clamped unsigned circle-of-confusion diameter in pixels.
+    pub coc_px: f64,
+    /// blur_factor is coc_px normalized by max_coc_px in [0.0, 1.0].
+    pub blur_factor: f64,
+    /// is_near_field is true when the sample lies closer than focus_distance.
+    pub is_near_field: bool,
+}
+
+/// compute_dof_coc computes the thin-lens circle-of-confusion for depth under params.
+pub fn compute_dof_coc(params: DofParams, depth: f64) -> DofSample fails { RenderError } {
+    // Validate positive finite optical parameters and sample depth.
+    if !params.focus_distance.is_finite() || !params.f_stop.is_finite() || !params.focal_length_mm.is_finite() {
+        fail render_error("DoF parameters must be finite")
+    }
+    if !params.sensor_height_mm.is_finite() || !params.max_coc_px.is_finite() || !depth.is_finite() {
+        fail render_error("DoF sensor, clamp, and depth must be finite")
+    }
+    if params.f_stop <= 0.0 || params.focal_length_mm <= 0.0 || params.sensor_height_mm <= 0.0 || params.max_coc_px <= 0.0 {
+        fail render_error("DoF aperture, focal length, sensor height, and max CoC must be positive")
+    }
+    let focal_m = params.focal_length_mm * 0.001
+    if params.viewport_height_px == 0u32 || depth <= 0.0 || params.focus_distance <= focal_m {
+        fail render_error("DoF focus distance must exceed focal length and depth must be positive")
+    }
+
+    // Evaluate thin-lens CoC in millimeters, then project onto clamped pixel units.
+    let aperture_m = focal_m / params.f_stop
+    let denom = depth * (params.focus_distance - focal_m)
+    let signed_coc_m = (aperture_m * (depth - params.focus_distance) * focal_m) / denom
+    let signed_coc_mm = signed_coc_m * 1000.0
+    let raw_px = (std.f64.abs(signed_coc_mm) / params.sensor_height_mm) * params.viewport_height_px.to_f64()
+    let coc_px = if raw_px > params.max_coc_px { params.max_coc_px } else { raw_px }
+    DofSample {
+        signed_coc_mm,
+        coc_px,
+        blur_factor: coc_px / params.max_coc_px,
+        is_near_field: depth < params.focus_distance,
+    }
+}
+
+/// FogShape selects the signed-distance primitive for a local fog volume.
+@derive(Copy, Eq)
+pub enum FogShape {
+    /// Box defines an oriented box SDF volume.
+    Box,
+    /// Sphere defines an oriented ellipsoid SDF volume.
+    Sphere,
+}
+
+/// Vec3f64 represents a 3-component double-precision vector.
+@derive(Copy, Eq)
+pub struct Vec3f64 {
+    /// x is the X component.
+    pub x: f64,
+    /// y is the Y component.
+    pub y: f64,
+    /// z is the Z component.
+    pub z: f64,
+}
+
+/// FogVolumeParams describes one oriented volumetric fog region.
+@derive(Eq)
+pub struct FogVolumeParams {
+    /// shape selects Box or Sphere SDF evaluation.
+    pub shape: FogShape = .Box,
+    /// center is the world-space volume center.
+    pub center: Vec3f64 = Vec3f64 { x: 0.0, y: 0.0, z: 0.0 },
+    /// half_extents stores the local half-sizes along each oriented axis.
+    pub half_extents: Vec3f64 = Vec3f64 { x: 100.0, y: 100.0, z: 100.0 },
+    /// axis_x is the unit local X basis vector.
+    pub axis_x: Vec3f64 = Vec3f64 { x: 1.0, y: 0.0, z: 0.0 },
+    /// axis_y is the unit local Y basis vector.
+    pub axis_y: Vec3f64 = Vec3f64 { x: 0.0, y: 1.0, z: 0.0 },
+    /// axis_z is the unit local Z basis vector.
+    pub axis_z: Vec3f64 = Vec3f64 { x: 0.0, y: 0.0, z: 1.0 },
+    /// density is the extinction density inside the volume core.
+    pub density: f64 = 0.0,
+    /// active_weight blends the volume in [0.0, 1.0].
+    pub active_weight: f64 = 1.0,
+    /// edge_falloff feathers the SDF boundary as a fraction of the smallest half-extent.
+    pub edge_falloff: f64 = 0.2,
+    /// height_falloff attenuates density exponentially along local +Z.
+    pub height_falloff: f64 = 0.0,
+}
+
+/// FogRaymarchPlan holds validated raymarch step counts and spans for a fog volume pass.
+@derive(Copy, Eq)
+pub struct FogRaymarchPlan {
+    /// near_distance is the starting ray distance in world units.
+    pub near_distance: f64,
+    /// far_distance is the ending ray distance in world units.
+    pub far_distance: f64,
+    /// step_count is the clamped number of march samples in [1, MAX_FOG_RAYMARCH_STEPS].
+    pub step_count: u32,
+    /// step_size is the uniform distance increment per raymarch step.
+    pub step_size: f64,
+    /// extinction_scale is the active weighted density multiplier per world unit.
+    pub extinction_scale: f64,
+    /// active is true when density and active_weight produce visible attenuation.
+    pub active: bool,
+}
+
+/// clamp_f64 clamps finite value to [lo, hi] and maps non-finite input to lo.
+priv fn clamp_f64(value: f64, lo: f64, hi: f64) -> f64 {
+    if !value.is_finite() || value < lo { return lo }
+    if value > hi { return hi }
+    value
+}
+
+/// smoothstep_f64 evaluates Hermite smoothstep on [edge0, edge1].
+priv fn smoothstep_f64(edge0: f64, edge1: f64, x: f64) -> f64 {
+    if edge1 <= edge0 {
+        return if x >= edge1 { 1.0 } else { 0.0 }
+    }
+    let t = clamp_f64((x - edge0) / (edge1 - edge0), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// dot_vec3 computes the dot product of a and b.
+priv fn dot_vec3(a: Vec3f64, b: Vec3f64) -> f64 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+/// evaluate_fog_sdf_density evaluates volumetric fog density at world point (px, py, pz).
+pub fn evaluate_fog_sdf_density(volume: FogVolumeParams, px: f64, py: f64, pz: f64) -> f64 {
+    // Early out when the volume is inactive or has zero density.
+    if volume.active_weight <= 0.001 || volume.density <= 0.0 {
+        return 0.0
+    }
+    let hx = if volume.half_extents.x > 1.0 { volume.half_extents.x } else { 1.0 }
+    let hy = if volume.half_extents.y > 1.0 { volume.half_extents.y } else { 1.0 }
+    let hz = if volume.half_extents.z > 1.0 { volume.half_extents.z } else { 1.0 }
+    let rel = Vec3f64 { x: px - volume.center.x, y: py - volume.center.y, z: pz - volume.center.z }
+    let lx = dot_vec3(rel, volume.axis_x)
+    let ly = dot_vec3(rel, volume.axis_y)
+    let lz = dot_vec3(rel, volume.axis_z)
+
+    // Compute signed distance to the oriented ellipsoid or box primitive.
+    let min_ext = if hx < hy { if hx < hz { hx } else { hz } } else { if hy < hz { hy } else { hz } }
+    let signed_dist = match volume.shape {
+        .Sphere => {
+            let nx = lx / hx
+            let ny = ly / hy
+            let nz = lz / hz
+            (std.f64.sqrt(nx * nx + ny * ny + nz * nz) - 1.0) * min_ext
+        },
+        .Box => {
+            let qx = std.f64.abs(lx) - hx
+            let qy = std.f64.abs(ly) - hy
+            let qz = std.f64.abs(lz) - hz
+            let ox = if qx > 0.0 { qx } else { 0.0 }
+            let oy = if qy > 0.0 { qy } else { 0.0 }
+            let oz = if qz > 0.0 { qz } else { 0.0 }
+            let max_q = if qx > qy { if qx > qz { qx } else { qz } } else { if qy > qz { qy } else { qz } }
+            std.f64.sqrt(ox * ox + oy * oy + oz * oz) + (if max_q < 0.0 { max_q } else { 0.0 })
+        },
+    }
+    if signed_dist >= 0.0 { return 0.0 }
+
+    // Apply boundary feathering and exponential height attenuation.
+    let feather_raw = clamp_f64(volume.edge_falloff, 0.0, 1.0) * min_ext
+    let feather = if feather_raw > 1e-3 { feather_raw } else { 1e-3 }
+    let edge_w = smoothstep_f64(0.0, feather, -signed_dist)
+    let hf = clamp_f64(volume.height_falloff, 0.0, 1.0)
+    let h_norm = clamp_f64((lz + hz) / (2.0 * hz), 0.0, 1.0)
+    let height_w = if hf > 0.0 { std.f64.exp(-hf * 4.0 * h_norm) } else { 1.0 }
+    volume.density * volume.active_weight * edge_w * height_w
+}
+
+/// build_fog_raymarch_plan computes uniform march parameters for volume between near_dist and max_dist.
+pub fn build_fog_raymarch_plan(
+    volume: FogVolumeParams,
+    near_dist: f64,
+    max_dist: f64,
+    requested_steps: u32,
+) -> FogRaymarchPlan fails { RenderError } {
+    // Reject invalid ray intervals or zero step counts.
+    if !near_dist.is_finite() || !max_dist.is_finite() || near_dist < 0.0 || max_dist <= near_dist {
+        fail render_error("Fog raymarch interval must be finite with max_dist > near_dist")
+    }
+    if requested_steps == 0u32 {
+        fail render_error("Fog raymarch step count must be positive")
+    }
+
+    // Clamp step count and derive step size and extinction multiplier.
+    let steps = if requested_steps > MAX_FOG_RAYMARCH_STEPS { MAX_FOG_RAYMARCH_STEPS } else { requested_steps }
+    let span = max_dist - near_dist
+    let step_size = span / steps.to_f64()
+    let ext = if volume.density > 0.0 && volume.active_weight > 0.001 {
+        volume.density * clamp_f64(volume.active_weight, 0.0, 1.0)
+    } else {
+        0.0
+    }
+    FogRaymarchPlan {
+        near_distance: near_dist,
+        far_distance: max_dist,
+        step_count: steps,
+        step_size,
+        extinction_scale: ext,
+        active: ext > 0.0,
+    }
+}
+
+/// LensRainSettings holds clamped user controls for deterministic lens rain simulation.
+@derive(Copy, Eq)
+pub struct LensRainSettings {
+    /// amount scales droplet spawn rate in [0.0, 1.0].
+    pub amount: f64 = 0.5,
+    /// size scales droplet radii in [0.3, 3.0].
+    pub size: f64 = 1.0,
+    /// slide scales gravity and wind sliding velocity in [0.0, 2.0].
+    pub slide: f64 = 1.0,
+    /// trails scales trail bead lifetime in [0.0, 1.0].
+    pub trails: f64 = 0.5,
+    /// seed seeds the deterministic SplitMix64 droplet RNG.
+    pub seed: u64 = 1,
+}
+
+/// DEFAULT_LENS_ASPECT is the default 16:9 viewport aspect ratio for lens rain simulation.
+priv const DEFAULT_LENS_ASPECT: f64 = 1.7777777777777777
+
+/// LensRainInputs holds weather and screen-space force inputs for one fixed simulation step.
+@derive(Copy, Eq)
+pub struct LensRainInputs {
+    /// rain scales ambient precipitation in [0.0, 1.0].
+    pub rain: f64 = 1.0,
+    /// cover scales overhead shelter occlusion in [0.0, 1.0].
+    pub cover: f64 = 0.0,
+    /// aspect is the viewport width-to-height ratio in [0.2, 8.0].
+    pub aspect: f64 = DEFAULT_LENS_ASPECT,
+    /// gravity_u is the screen-space horizontal gravity component.
+    pub gravity_u: f64 = 0.0,
+    /// gravity_v is the screen-space vertical gravity component (positive downward).
+    pub gravity_v: f64 = 1.0,
+    /// wind_u is the screen-space horizontal wind component in [-2.0, 2.0].
+    pub wind_u: f64 = 0.0,
+    /// wind_v is the screen-space vertical wind component in [-2.0, 2.0].
+    pub wind_v: f64 = 0.0,
+    /// wind_in is the head-on wind factor in [0.0, 2.0].
+    pub wind_in: f64 = 0.0,
+}
+
+/// LensRainDrop holds the state of one rain droplet on the camera lens.
+@derive(Eq)
+pub struct LensRainDrop {
+    /// id is the monotonically assigned droplet identifier.
+    pub id: u64,
+    /// u is the horizontal coordinate in [0, aspect].
+    pub u: f64,
+    /// v is the vertical coordinate in [0, 1].
+    pub v: f64,
+    /// vu is the horizontal sliding velocity.
+    pub vu: f64,
+    /// vv is the vertical sliding velocity.
+    pub vv: f64,
+    /// radius is the droplet radius in normalized screen height units.
+    pub radius: f64,
+    /// water is remaining evaporation lifetime normalized to [0, 1].
+    pub water: f64,
+    /// travel accumulates slide distance since the last trail bead emitted.
+    pub travel: f64,
+    /// tu is the anchor U coordinate of the current trail segment.
+    pub tu: f64,
+    /// tv is the anchor V coordinate of the current trail segment.
+    pub tv: f64,
+    /// sliding is true while the droplet exceeds the sliding threshold.
+    pub sliding: bool,
+}
+
+/// LensRainBead holds one trailing micro-bead emitted behind a sliding droplet.
+@derive(Copy, Eq)
+pub struct LensRainBead {
+    /// u0 is the trail segment start U coordinate.
+    pub u0: f64,
+    /// v0 is the trail segment start V coordinate.
+    pub v0: f64,
+    /// u is the bead center U coordinate.
+    pub u: f64,
+    /// v is the bead center V coordinate.
+    pub v: f64,
+    /// radius is the bead radius in normalized screen height units.
+    pub radius: f64,
+    /// life is the remaining bead lifetime in seconds.
+    pub life: f64,
+    /// max_life is the initial bead lifetime in seconds.
+    pub max_life: f64,
+}
+
+/// LensRainSim owns the deterministic droplet and trail-bead simulation state.
+@derive(Eq)
+pub struct LensRainSim {
+    /// drops holds all active lens droplets.
+    pub drops: Vec<LensRainDrop> = [],
+    /// beads holds all active trail beads.
+    pub beads: Vec<LensRainBead> = [],
+    /// step_index counts fixed 60 Hz steps applied since reset.
+    pub step_index: u64 = 0,
+    /// next_id is the next droplet identifier to assign.
+    pub next_id: u64 = 1,
+    /// aspect records the most recent clamped viewport aspect ratio.
+    pub aspect: f64 = DEFAULT_LENS_ASPECT,
+}
+
+/// new_lens_rain_sim returns an empty initialized LensRainSim.
+pub fn new_lens_rain_sim() -> LensRainSim {
+    LensRainSim {}
+}
+
+/// rain_mix applies the SplitMix64 finalizer used for deterministic droplet spawning and wander.
+priv fn rain_mix(x: u64) -> u64 {
+    let z = x.wrapping_add(0x9e3779b97f4a7c15u64)
+    let z1 = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9u64)
+    let z2 = (z1 ^ (z1 >> 27)).wrapping_mul(0x94d049bb133111ebu64)
+    z2 ^ (z2 >> 31)
+}
+
+/// rain_hash3 mixes three 64-bit keys deterministically.
+priv fn rain_hash3(a: u64, b: u64, c: u64) -> u64 {
+    rain_mix(rain_mix(rain_mix(a) ^ b) ^ c)
+}
+
+/// rain_unit maps a 64-bit hash to [0.0, 1.0) with 24 bits of resolution.
+priv fn rain_unit(h: u64) -> f64 {
+    ((h >> 40) & 0xFFFFFFu64).to_f64() / 16777216.0
+}
+
+/// cbrt_pos computes the cube root of a non-negative finite number via Newton iterations.
+priv fn cbrt_pos(x: f64) -> f64 {
+    if !x.is_finite() || x <= 0.0 { return 0.0 }
+    let guess = if x > 1.0 { x / 3.0 } else { 1.0 }
+    for _ in 0..16 {
+        let g2 = guess * guess
+        if g2 <= 0.0 { return 0.0 }
+        guess = (2.0 * guess + x / g2) / 3.0
+    }
+    guess
+}
+
+/// spawn_rain_drops generates deterministic droplets for step_idx and merges overlapping drops.
+priv fn spawn_rain_drops(mut sim: LensRainSim, s: LensRainSettings, inp: LensRainInputs, step_idx: u64) {
+    // Compute expected droplet arrivals for one fixed timestep.
+    let impact = 1.0 + 0.6 * clamp_f64(inp.wind_in, 0.0, 2.0)
+    let rain = clamp_f64(inp.rain, 0.0, 1.0)
+    let cover = clamp_f64(inp.cover, 0.0, 1.0)
+    let expected = s.amount * rain * (1.0 - cover) * LENS_RAIN_BASE_RATE * impact * LENS_RAIN_STEP_SECONDS
+    if !(expected > 0.0) { return }
+    let base_count = std.f64.floor(expected).to_u64()
+    let extra: u64 = if rain_unit(rain_hash3(s.seed, step_idx, 0u64)) < expected - base_count.to_f64() { 1u64 } else { 0u64 }
+    let total = base_count + extra
+
+    // Spawn each drop and coalesce if it overlaps an existing droplet.
+    for k in 0..total {
+        let h = rain_hash3(s.seed, step_idx, k + 1u64)
+        let u = rain_unit(rain_mix(h ^ 1u64)) * inp.aspect
+        let v = rain_unit(rain_mix(h ^ 2u64))
+        let grain = rain_unit(rain_mix(h ^ 3u64))
+        let radius = s.size * (0.0045 + 0.0170 * grain * grain * grain)
+        let merged = for i in 0..sim.drops.len() {
+            let other = sim.drops[i].clone()
+            let du = other.u - u
+            let dv = other.v - v
+            let reach = (other.radius + radius) * 0.8
+            if du * du + dv * dv < reach * reach {
+                let va = other.radius * other.radius * other.radius
+                let vb = radius * radius * radius
+                let sum = va + vb
+                other.u = (other.u * va + u * vb) / sum
+                other.v = (other.v * va + v * vb) / sum
+                other.radius = cbrt_pos(sum)
+                other.water = 1.0
+                sim.drops[i] = other
+                break true
+            }
+        } else {
+            false
+        }
+        if !merged && sim.drops.len() < LENS_RAIN_MAX_DROPS {
+            let drop = LensRainDrop {
+                id: sim.next_id,
+                u,
+                v,
+                vu: 0.0,
+                vv: 0.0,
+                radius,
+                water: 1.0,
+                travel: 0.0,
+                tu: u,
+                tv: v,
+                sliding: false,
+            }
+            sim.next_id += 1u64
+            sim.drops.push(drop)
+        }
+    }
+}
+
+/// step_lens_rain advances sim by one deterministic fixed-dt (1/60s) lens-rain step.
+pub fn step_lens_rain(mut sim: LensRainSim, raw_settings: LensRainSettings, raw_inputs: LensRainInputs) {
+    // Clamp user settings and input forces so outputs remain strictly bounded.
+    let s = LensRainSettings {
+        amount: clamp_f64(raw_settings.amount, 0.0, 1.0),
+        size: clamp_f64(raw_settings.size, 0.3, 3.0),
+        slide: clamp_f64(raw_settings.slide, 0.0, 2.0),
+        trails: clamp_f64(raw_settings.trails, 0.0, 1.0),
+        seed: raw_settings.seed,
+    }
+    let inp = LensRainInputs {
+        rain: clamp_f64(raw_inputs.rain, 0.0, 1.0),
+        cover: clamp_f64(raw_inputs.cover, 0.0, 1.0),
+        aspect: clamp_f64(raw_inputs.aspect, 0.2, 8.0),
+        gravity_u: clamp_f64(raw_inputs.gravity_u, -1.0, 1.0),
+        gravity_v: clamp_f64(raw_inputs.gravity_v, -1.0, 1.0),
+        wind_u: clamp_f64(raw_inputs.wind_u, -2.0, 2.0),
+        wind_v: clamp_f64(raw_inputs.wind_v, -2.0, 2.0),
+        wind_in: clamp_f64(raw_inputs.wind_in, 0.0, 2.0),
+    }
+    sim.aspect = inp.aspect
+    sim.step_index += 1u64
+    spawn_rain_drops(mut sim, s, inp, sim.step_index)
+
+    // Integrate evaporation, gravity/wind acceleration, friction, and trail bead emission.
+    let dt = LENS_RAIN_STEP_SECONDS
+    let drop_life = if inp.rain > 0.0 { 22.0 } else { 5.0 }
+    let threshold = 0.0105 * s.size
+    let g_len = std.f64.sqrt(inp.gravity_u * inp.gravity_u + inp.gravity_v * inp.gravity_v)
+    let bead_life = 0.6 + 5.0 * s.trails
+    let friction = 1.0 - 4.0 * dt
+    let max_speed = 0.8 * s.slide
+
+    // Update each droplet's motion, friction clamping, and trail bead emission.
+    let wiggle_key = sim.step_index / 15u64
+    for i in 0..sim.drops.len() {
+        let d = sim.drops[i].clone()
+        d.water -= dt / drop_life
+        let was_sliding = d.sliding
+        d.sliding = false
+        let runs = s.slide > 0.0 && d.radius > threshold && g_len >= 0.05
+        if !runs {
+            d.vu = 0.0
+            d.vv = 0.0
+            sim.drops[i] = d
+            continue
+        }
+        d.sliding = true
+        if !was_sliding {
+            d.tu = d.u
+            d.tv = d.v
+            d.travel = 0.0
+        }
+        let weight_raw = (d.radius - threshold) / threshold
+        let weight = if weight_raw > 3.0 { 3.0 } else { weight_raw }
+        let wander = (rain_unit(rain_hash3(s.seed ^ 0x5a17u64, d.id, wiggle_key)) * 2.0 - 1.0) * 0.35
+        let accel = 0.9 * s.slide * weight
+        d.vu = (d.vu + (inp.gravity_u + 0.4 * inp.wind_u + wander * -inp.gravity_v) * accel * dt) * friction
+        d.vv = (d.vv + (inp.gravity_v + 0.4 * inp.wind_v + wander * inp.gravity_u) * accel * dt) * friction
+        let speed = std.f64.sqrt(d.vu * d.vu + d.vv * d.vv)
+        if speed > max_speed && speed > 0.0 {
+            d.vu *= max_speed / speed
+            d.vv *= max_speed / speed
+        }
+        let old_u = d.u
+        let old_v = d.v
+        d.u += d.vu * dt
+        d.v += d.vv * dt
+        d.travel += speed * dt
+        if s.trails > 0.0 && d.travel > d.radius * 1.2 {
+            d.travel = 0.0
+            if sim.beads.len() < LENS_RAIN_MAX_BEADS {
+                let bead = LensRainBead {
+                    u0: d.tu,
+                    v0: d.tv,
+                    u: old_u,
+                    v: old_v,
+                    radius: d.radius * LENS_RAIN_TRAIL_WIDTH,
+                    life: bead_life,
+                    max_life: bead_life,
+                }
+                let du = bead.u - bead.u0
+                let dv = bead.v - bead.v0
+                let seg_len = std.f64.sqrt(du * du + dv * dv)
+                let lost = bead.radius * bead.radius * seg_len * 0.04
+                let vol = d.radius * d.radius * d.radius - lost
+                d.radius = if vol > 0.0 { cbrt_pos(vol) } else { 0.0 }
+                sim.beads.push(bead)
+            }
+            d.tu = old_u
+            d.tv = old_v
+        }
+        sim.drops[i] = d
+    }
+
+    // Cull expired or off-screen droplets and decay active trail beads.
+    let kept_drops: Vec<LensRainDrop> = []
+    for d in sim.drops {
+        let on_screen = d.v <= 1.05 && d.v >= -0.05 && d.u >= -0.05 && d.u <= inp.aspect + 0.05
+        if d.water > 0.0 && d.radius >= 0.0015 && on_screen {
+            kept_drops.push(d.clone())
+        }
+    }
+    sim.drops = kept_drops
+    let kept_beads: Vec<LensRainBead> = []
+    for b in sim.beads {
+        let next_life = b.life - dt
+        if next_life > 0.0 {
+            let nb = LensRainBead { u0: b.u0, v0: b.v0, u: b.u, v: b.v, radius: b.radius, life: next_life, max_life: b.max_life }
+            kept_beads.push(nb)
+        }
+    }
+    sim.beads = kept_beads
+}
+
+/// fnv_mix_u64 folds one 64-bit word into an FNV-1a running hash state.
+priv fn fnv_mix_u64(hash: u64, value: u64) -> u64 {
+    let h = hash
+    for shift in 0..8u64 {
+        let byte = (value >> (shift * 8u64)) & 0xFFu64
+        h = (h ^ byte).wrapping_mul(0x100000001b3u64)
+    }
+    h
+}
+
+/// lens_rain_state_hash returns a deterministic FNV-1a digest of the simulation state.
+pub fn lens_rain_state_hash(sim: LensRainSim) -> u64 {
+    // Mix step metadata and active collection counts.
+    let h: u64 = 0xcbf29ce484222325u64
+    h = fnv_mix_u64(h, sim.step_index)
+    h = fnv_mix_u64(h, sim.next_id)
+    h = fnv_mix_u64(h, sim.aspect.to_bits())
+    h = fnv_mix_u64(h, sim.drops.len())
+    h = fnv_mix_u64(h, sim.beads.len())
+
+    // Fold every active droplet and trail bead bit pattern into the digest.
+    for d in sim.drops {
+        h = fnv_mix_u64(h, d.id)
+        h = fnv_mix_u64(h, d.u.to_bits())
+        h = fnv_mix_u64(h, d.v.to_bits())
+        h = fnv_mix_u64(h, d.radius.to_bits())
+        h = fnv_mix_u64(h, d.water.to_bits())
+    }
+    for b in sim.beads {
+        h = fnv_mix_u64(h, b.u.to_bits())
+        h = fnv_mix_u64(h, b.v.to_bits())
+        h = fnv_mix_u64(h, b.life.to_bits())
+    }
+    h
+}

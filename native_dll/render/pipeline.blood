@@ -1,0 +1,504 @@
+namespace dolly_native.render
+
+/// MAX_RENDER_DIMENSION is the maximum supported width or height in pixels.
+pub const MAX_RENDER_DIMENSION: u32 = 16384
+
+/// MAX_RENDER_PIXELS is the maximum supported backbuffer pixel count.
+pub const MAX_RENDER_PIXELS: u64 = 64 * 1024 * 1024
+
+/// RenderError reports a validation or state-transition failure in the render module.
+@derive(Eq)
+pub struct RenderError {
+    /// message explains why the render operation was rejected.
+    pub message: str,
+}
+
+/// render_error constructs a RenderError carrying message.
+pub fn render_error(message: str) -> RenderError {
+    RenderError { message: message.clone() }
+}
+
+/// RenderPassId enumerates the DX11 render and post-processing passes in deterministic pipeline order.
+@derive(Copy, Eq)
+pub enum RenderPassId {
+    /// Atmosphere renders procedural or replacement sky domes and distant aerial haze.
+    Atmosphere,
+    /// FogVolume raymarches volumetric SDF fog regions against scene depth.
+    FogVolume,
+    /// WindFluid advances and composites the local wind and fluid displacement field.
+    WindFluid,
+    /// ShutterMotionBlur accumulates linear-light subframes for shutter-angle motion blur.
+    ShutterMotionBlur,
+    /// DepthOfField applies thin-lens circle-of-confusion blur using linearized depth.
+    DepthOfField,
+    /// LensRain renders screen-space refracted rain droplets and trailing beads.
+    LensRain,
+    /// CubeLut grades color through the active 3D .cube lookup table.
+    CubeLut,
+    /// CameraPip composites secondary picture-in-picture camera views.
+    CameraPip,
+    /// Visualization draws diagnostic depth, mask, or bounds visualization overlays.
+    Visualization,
+    /// Overlay composites the interactive UI and HUD pass last.
+    Overlay,
+}
+
+/// pass_bit returns the unique single-bit mask associated with pass_id.
+pub fn pass_bit(pass_id: RenderPassId) -> u32 {
+    match pass_id {
+        .Atmosphere => 1u32 << 0,
+        .FogVolume => 1u32 << 1,
+        .WindFluid => 1u32 << 2,
+        .ShutterMotionBlur => 1u32 << 3,
+        .DepthOfField => 1u32 << 4,
+        .LensRain => 1u32 << 5,
+        .CubeLut => 1u32 << 6,
+        .CameraPip => 1u32 << 7,
+        .Visualization => 1u32 << 8,
+        .Overlay => 1u32 << 9,
+    }
+}
+
+/// pass_name returns the canonical identifier string for pass_id.
+pub fn pass_name(pass_id: RenderPassId) -> str {
+    match pass_id {
+        .Atmosphere => "atmosphere",
+        .FogVolume => "fog_volume",
+        .WindFluid => "wind_fluid",
+        .ShutterMotionBlur => "shutter_motion_blur",
+        .DepthOfField => "depth_of_field",
+        .LensRain => "lens_rain",
+        .CubeLut => "cube_lut",
+        .CameraPip => "camera_pip",
+        .Visualization => "visualization",
+        .Overlay => "overlay",
+    }
+}
+
+/// pass_requires_depth reports whether pass_id reads the linearized scene depth buffer.
+pub fn pass_requires_depth(pass_id: RenderPassId) -> bool {
+    match pass_id {
+        .FogVolume => true,
+        .DepthOfField => true,
+        .Visualization => true,
+        _ => false,
+    }
+}
+
+/// HdrTapState models the HdrTapLifecycle state for pre-tonemap RGBA16F capture.
+@derive(Copy, Eq)
+pub enum HdrTapState {
+    /// Idle indicates no HDR tap capture is armed for the current frame.
+    Idle,
+    /// Armed indicates the tap is watching scene draws and post-process SRV binds.
+    Armed,
+    /// Captured indicates a verified pre-tonemap RGBA16F tap latched for this frame.
+    Captured,
+    /// Detached indicates all COM texture refs were released for resize or device loss.
+    Detached,
+}
+
+/// HdrPublishOutcome reports the fail-closed Present publication decision.
+@derive(Copy, Eq)
+pub enum HdrPublishOutcome {
+    /// None indicates Present has not published a frame yet.
+    None,
+    /// HdrExr indicates verified pre-tonemap HDR data passed HDR proof checks.
+    HdrExr,
+    /// FailClosed indicates HDR publication was withheld instead of substituting SDR bytes.
+    FailClosed,
+}
+
+/// ViewportSubrect describes an active render viewport inside a backing texture.
+@derive(Copy, Eq)
+pub struct ViewportSubrect {
+    /// tex_width is the backing texture width in pixels.
+    pub tex_width: u32,
+    /// tex_height is the backing texture height in pixels.
+    pub tex_height: u32,
+    /// vp_x is the viewport left origin in pixels.
+    pub vp_x: u32,
+    /// vp_y is the viewport top origin in pixels.
+    pub vp_y: u32,
+    /// vp_w is the viewport width in pixels.
+    pub vp_w: u32,
+    /// vp_h is the viewport height in pixels.
+    pub vp_h: u32,
+}
+
+/// full_viewport constructs a ViewportSubrect covering the entire backbuffer.
+pub fn full_viewport(width: u32, height: u32) -> ViewportSubrect {
+    ViewportSubrect { tex_width: width, tex_height: height, vp_x: 0u32, vp_y: 0u32, vp_w: width, vp_h: height }
+}
+
+/// valid_dimensions checks non-zero bounds within MAX_RENDER_DIMENSION and MAX_RENDER_PIXELS.
+pub fn valid_dimensions(width: u32, height: u32) -> bool {
+    if width == 0u32 || height == 0u32 { return false }
+    if width > MAX_RENDER_DIMENSION || height > MAX_RENDER_DIMENSION { return false }
+    width.to_u64() * height.to_u64() <= MAX_RENDER_PIXELS
+}
+
+/// validate_viewport_subrect enforces ViewportSubrectContract non-zero and in-bounds invariants.
+pub fn validate_viewport_subrect(sub: ViewportSubrect) -> bool {
+    if !valid_dimensions(sub.tex_width, sub.tex_height) { return false }
+    if sub.vp_w == 0u32 || sub.vp_h == 0u32 { return false }
+    if sub.vp_x >= sub.tex_width || sub.vp_y >= sub.tex_height { return false }
+    sub.vp_w <= sub.tex_width - sub.vp_x && sub.vp_h <= sub.tex_height - sub.vp_y
+}
+
+/// clamp_viewport_subrect clamps sub into [0, bb_w] x [0, bb_h] and rejects empty regions.
+pub fn clamp_viewport_subrect(sub: ViewportSubrect, bb_w: u32, bb_h: u32) -> ViewportSubrect fails { RenderError } {
+    // Reject invalid backbuffer dimensions or an origin past the backbuffer edge.
+    if !valid_dimensions(bb_w, bb_h) {
+        fail render_error("Backbuffer dimensions are invalid")
+    }
+    if sub.vp_x >= bb_w || sub.vp_y >= bb_h || sub.vp_w == 0u32 || sub.vp_h == 0u32 {
+        fail render_error("Viewport subrect lies outside backbuffer bounds")
+    }
+
+    // Clamp width and height so the subrect never crosses the texture boundary.
+    let max_w = bb_w - sub.vp_x
+    let max_h = bb_h - sub.vp_y
+    let clamped_w = if sub.vp_w < max_w { sub.vp_w } else { max_w }
+    let clamped_h = if sub.vp_h < max_h { sub.vp_h } else { max_h }
+    ViewportSubrect {
+        tex_width: bb_w,
+        tex_height: bb_h,
+        vp_x: sub.vp_x,
+        vp_y: sub.vp_y,
+        vp_w: clamped_w,
+        vp_h: clamped_h,
+    }
+}
+
+/// inward_clamped_texel_index maps normalized coord in [0, 1] with a 0.5-texel inward clamp.
+pub fn inward_clamped_texel_index(vp_size: u32, norm_coord: f64) -> u32 fails { RenderError } {
+    // Reject zero-sized viewports or non-finite sampling coordinates.
+    if vp_size == 0u32 {
+        fail render_error("Viewport size must be positive")
+    }
+    if !norm_coord.is_finite() {
+        fail render_error("Sample coordinate must be finite")
+    }
+
+    // Clamp the sample center to [0.5, vp_size - 0.5] so edge reads stay inside the active subrect.
+    let size_f = vp_size.to_f64()
+    let clamped_u = if norm_coord < 0.0 { 0.0 } else if norm_coord > 1.0 { 1.0 } else { norm_coord }
+    let half_lo = 0.5
+    let half_hi = size_f - 0.5
+    let texel_pos = clamped_u * size_f
+    let safe_pos = if texel_pos < half_lo { half_lo } else if texel_pos > half_hi { half_hi } else { texel_pos }
+    let idx = std.f64.floor(safe_pos).to_u32()
+    if idx >= vp_size { vp_size - 1u32 } else { idx }
+}
+
+/// Dx11DeviceState owns the DX11 backbuffer, resize generation, HDR tap lifecycle, and pass masks.
+@derive(Copy, Eq)
+pub struct Dx11DeviceState {
+    /// backbuffer_width is the current swapchain backbuffer width in pixels.
+    pub backbuffer_width: u32 = 0,
+    /// backbuffer_height is the current swapchain backbuffer height in pixels.
+    pub backbuffer_height: u32 = 0,
+    /// resize_generation increments monotonically on every ResizeBuffers transition.
+    pub resize_generation: u64 = 0,
+    /// hdr_tap tracks the HdrTapLifecycle state.
+    pub hdr_tap: HdrTapState = .Idle,
+    /// shader_cache_ready_mask tracks which RenderPassId bits have compiled shaders ready.
+    pub shader_cache_ready_mask: u32 = 0,
+    /// active_pass_mask tracks the RenderPassId bits enabled in the latest FramePlan.
+    pub active_pass_mask: u32 = 0,
+    /// com_ref_count tracks held COM texture references (must be 0 while Detached).
+    pub com_ref_count: u32 = 0,
+    /// tap_a_count records how many times Tap A latched in the current frame (at most 1).
+    pub tap_a_count: u32 = 0,
+    /// tap_b_count records how many times Tap B latched in the current frame (at most 1).
+    pub tap_b_count: u32 = 0,
+    /// scene_dsv_bound is true while the scene depth-stencil view is still bound.
+    pub scene_dsv_bound: bool = false,
+    /// hdr_proven is true only after finite >1.0 scene radiance verification passes.
+    pub hdr_proven: bool = false,
+    /// resizing is true between ResizeBuffers start and completion.
+    pub resizing: bool = false,
+    /// device_lost is true after DeviceRemoved until device recreation completes.
+    pub device_lost: bool = false,
+    /// scale_pinned is true while mat_viewportscale restore journal holds a pin.
+    pub scale_pinned: bool = false,
+}
+
+/// new_dx11_device_state constructs an initialized Dx11DeviceState for the given backbuffer size.
+pub fn new_dx11_device_state(width: u32, height: u32) -> Dx11DeviceState fails { RenderError } {
+    if !valid_dimensions(width, height) {
+        fail render_error("Backbuffer dimensions are invalid")
+    }
+    Dx11DeviceState {
+        backbuffer_width: width,
+        backbuffer_height: height,
+        resize_generation: 0u64,
+        hdr_tap: .Idle,
+        shader_cache_ready_mask: 0u32,
+        active_pass_mask: 0u32,
+        com_ref_count: 0u32,
+        tap_a_count: 0u32,
+        tap_b_count: 0u32,
+        scene_dsv_bound: false,
+        hdr_proven: false,
+        resizing: false,
+        device_lost: false,
+        scale_pinned: false,
+    }
+}
+
+/// clear_frame_tap_latches resets per-frame HDR tap counters and proof flags.
+priv fn clear_frame_tap_latches(mut state: Dx11DeviceState) {
+    state.tap_a_count = 0u32
+    state.tap_b_count = 0u32
+    state.scene_dsv_bound = false
+    state.hdr_proven = false
+}
+
+/// arm_hdr_tap transitions an Idle device state into Armed for the next scene frame.
+pub fn arm_hdr_tap(mut state: Dx11DeviceState) fails { RenderError } {
+    // Refuse arming while detached by resize or device loss.
+    if state.resizing || state.device_lost || state.hdr_tap == .Detached {
+        fail render_error("Cannot arm HDR tap while detached")
+    }
+    if state.hdr_tap == .Captured {
+        fail render_error("Cannot arm HDR tap before finishing the captured frame")
+    }
+
+    // Reset per-frame latches and enter Armed.
+    clear_frame_tap_latches(mut state)
+    state.hdr_tap = .Armed
+}
+
+/// capture_hdr_tap_a latches Tap Point A from a verified RGBA16F pre-tonemap target.
+pub fn capture_hdr_tap_a(mut state: Dx11DeviceState, is_rgba16f: bool) fails { RenderError } {
+    // Reject non-HDR formats, active DSV binds, detached states, and duplicate latches.
+    if state.resizing || state.device_lost || state.hdr_tap == .Detached {
+        fail render_error("Cannot capture HDR tap while detached")
+    }
+    if state.hdr_tap != .Armed {
+        fail render_error("HDR tap must be armed before Tap A capture")
+    }
+    if !is_rgba16f {
+        fail render_error("HDR tap requires R16G16B16A16_FLOAT target")
+    }
+    if state.scene_dsv_bound {
+        fail render_error("Scene DSV must be unbound before Tap A capture")
+    }
+    if state.tap_a_count >= 1u32 {
+        fail render_error("Tap A already latched in this frame")
+    }
+
+    // Latch Tap A and hold COM references for the scene target and tap copy.
+    state.tap_a_count = 1u32
+    state.hdr_tap = .Captured
+    if state.com_ref_count < 2u32 {
+        state.com_ref_count = 2u32
+    }
+}
+
+/// capture_hdr_tap_b latches Tap Point B after Tap A on a verified RGBA16F post-TAA target.
+pub fn capture_hdr_tap_b(mut state: Dx11DeviceState, is_rgba16f: bool) fails { RenderError } {
+    // Enforce single Tap B latch after Tap A while not detached.
+    if state.resizing || state.device_lost || state.hdr_tap != .Captured {
+        fail render_error("Tap B requires an active Tap A capture")
+    }
+    if !is_rgba16f {
+        fail render_error("Tap B requires R16G16B16A16_FLOAT target")
+    }
+    if state.tap_b_count >= 1u32 {
+        fail render_error("Tap B already latched in this frame")
+    }
+
+    // Record Tap B and ensure the third COM texture reference is tracked.
+    state.tap_b_count = 1u32
+    if state.com_ref_count < 3u32 {
+        state.com_ref_count = 3u32
+    }
+}
+
+/// present_publish_hdr returns HdrExr only when a pre-tonemap tap is captured and HDR-proven.
+pub fn present_publish_hdr(state: Dx11DeviceState) -> HdrPublishOutcome {
+    if state.resizing || state.device_lost || state.hdr_tap == .Detached {
+        return .None
+    }
+    if state.hdr_tap == .Captured && state.tap_a_count == 1u32 && state.hdr_proven {
+        return .HdrExr
+    }
+    .FailClosed
+}
+
+/// on_resize_buffers detaches the HDR tap, releases all COM refs, and bumps resize_generation.
+pub fn on_resize_buffers(mut state: Dx11DeviceState, next_w: u32, next_h: u32) fails { RenderError } {
+    // Validate the target swapchain dimensions before mutating state.
+    if !valid_dimensions(next_w, next_h) {
+        fail render_error("ResizeBuffers dimensions are invalid")
+    }
+    if state.device_lost {
+        fail render_error("Cannot resize a lost DX11 device")
+    }
+
+    // Release every COM reference, clear per-frame latches, and mark Detached.
+    state.backbuffer_width = next_w
+    state.backbuffer_height = next_h
+    state.resize_generation += 1u64
+    state.com_ref_count = 0u32
+    state.hdr_tap = .Detached
+    state.resizing = true
+    state.active_pass_mask = 0u32
+    clear_frame_tap_latches(mut state)
+}
+
+/// finish_resize transitions a resizing device back to Idle while preserving zero COM refs.
+pub fn finish_resize(mut state: Dx11DeviceState) {
+    if !state.resizing || state.device_lost { return }
+    state.resizing = false
+    state.com_ref_count = 0u32
+    state.hdr_tap = .Idle
+}
+
+/// on_device_lost releases all COM refs and transitions the HDR tap to Detached.
+pub fn on_device_lost(mut state: Dx11DeviceState) {
+    // Drop held COM references, clear active passes, and mark Detached.
+    state.device_lost = true
+    state.resizing = false
+    state.com_ref_count = 0u32
+    state.hdr_tap = .Detached
+    state.active_pass_mask = 0u32
+    clear_frame_tap_latches(mut state)
+}
+
+/// on_device_recreate recovers a lost device back to Idle with cleared latches and zero COM refs.
+pub fn on_device_recreate(mut state: Dx11DeviceState, width: u32, height: u32) fails { RenderError } {
+    // Require valid new backbuffer dimensions.
+    if !valid_dimensions(width, height) {
+        fail render_error("Recreated device dimensions are invalid")
+    }
+
+    // Clear lost state and bump the resize generation.
+    state.backbuffer_width = width
+    state.backbuffer_height = height
+    state.resize_generation += 1u64
+    state.device_lost = false
+    state.resizing = false
+
+    // Release refs, reset pass masks, and clear frame tap latches.
+    state.com_ref_count = 0u32
+    state.hdr_tap = .Idle
+    state.active_pass_mask = 0u32
+    clear_frame_tap_latches(mut state)
+}
+
+/// FrameFlags holds per-frame FX, film, weather, depth, and overlay switches.
+@derive(Copy, Eq)
+pub struct FrameFlags {
+    /// atmosphere_enabled enables the sky and aerial haze pass.
+    pub atmosphere_enabled: bool = false,
+    /// fog_volume_enabled enables volumetric SDF fog raymarching.
+    pub fog_volume_enabled: bool = false,
+    /// wind_fluid_enabled enables the wind and fluid displacement pass.
+    pub wind_fluid_enabled: bool = false,
+    /// shutter_blur_enabled enables shutter-angle motion blur accumulation.
+    pub shutter_blur_enabled: bool = false,
+    /// depth_of_field_enabled enables thin-lens depth-of-field blur.
+    pub depth_of_field_enabled: bool = false,
+    /// lens_rain_enabled enables screen-space lens rain droplets and trails.
+    pub lens_rain_enabled: bool = false,
+    /// cube_lut_enabled enables 3D .cube LUT color grading.
+    pub cube_lut_enabled: bool = false,
+    /// camera_pip_enabled enables picture-in-picture secondary camera compositing.
+    pub camera_pip_enabled: bool = false,
+    /// visualization_enabled enables diagnostic depth or bounds visualization.
+    pub visualization_enabled: bool = false,
+    /// overlay_enabled enables the UI overlay pass.
+    pub overlay_enabled: bool = false,
+    /// require_depth forces a depth copy even if no depth-reading pass is enabled.
+    pub require_depth: bool = false,
+}
+
+/// FramePlan stores the ordered DX11 passes and resource flags for a single frame.
+@derive(Eq)
+pub struct FramePlan {
+    /// passes holds enabled RenderPassId entries in deterministic execution order.
+    pub passes: Vec<RenderPassId> = [],
+    /// active_pass_mask is the bitwise OR of pass_bit(p) for every pass in passes.
+    pub active_pass_mask: u32 = 0,
+    /// viewport is the validated and clamped active ViewportSubrect.
+    pub viewport: ViewportSubrect,
+    /// needs_depth_copy is true when any enabled pass or flag requires scene depth.
+    pub needs_depth_copy: bool = false,
+    /// uses_hdr_tap is true when the device HDR tap is armed or captured for this frame.
+    pub uses_hdr_tap: bool = false,
+    /// resize_generation records the Dx11DeviceState generation this plan was built against.
+    pub resize_generation: u64 = 0,
+}
+
+/// push_pass_if appends pass_id to plan when enabled and ready in shader_mask.
+priv fn push_pass_if(
+    mut passes: Vec<RenderPassId>,
+    mut mask: u32,
+    mut needs_depth: bool,
+    pass_id: RenderPassId,
+    enabled: bool,
+    shader_mask: u32,
+) {
+    // Skip disabled passes or passes missing from a non-zero shader readiness mask.
+    let bit = pass_bit(pass_id)
+    if !enabled { return }
+    if shader_mask != 0u32 && (shader_mask & bit) == 0u32 { return }
+    passes.push(pass_id)
+    mask = mask | bit
+    if pass_requires_depth(pass_id) {
+        needs_depth = true
+    }
+}
+
+/// build_frame_plan constructs a deterministic FramePlan from device state, viewport, and flags.
+pub fn build_frame_plan(
+    state: Dx11DeviceState,
+    subrect: ViewportSubrect,
+    flags: FrameFlags,
+) -> FramePlan fails { RenderError } {
+    // Clamp the requested viewport against the active backbuffer dimensions.
+    let clamped = clamp_viewport_subrect(subrect, state.backbuffer_width, state.backbuffer_height)?
+    if state.resizing || state.device_lost {
+        return FramePlan {
+            passes: [],
+            active_pass_mask: 0u32,
+            viewport: clamped,
+            needs_depth_copy: false,
+            uses_hdr_tap: false,
+            resize_generation: state.resize_generation,
+        }
+    }
+
+    // Emit enabled passes in fixed world -> optical post -> color -> composite order.
+    let passes: Vec<RenderPassId> = []
+    let mask: u32 = 0u32
+    let needs_depth = flags.require_depth
+    let sm = state.shader_cache_ready_mask
+    push_pass_if(mut passes, mut mask, mut needs_depth, .Atmosphere, flags.atmosphere_enabled, sm)
+    push_pass_if(mut passes, mut mask, mut needs_depth, .FogVolume, flags.fog_volume_enabled, sm)
+    push_pass_if(mut passes, mut mask, mut needs_depth, .WindFluid, flags.wind_fluid_enabled, sm)
+    push_pass_if(mut passes, mut mask, mut needs_depth, .ShutterMotionBlur, flags.shutter_blur_enabled, sm)
+
+    // Append optical glass, grading, picture-in-picture, visualization, and overlay passes.
+    push_pass_if(mut passes, mut mask, mut needs_depth, .DepthOfField, flags.depth_of_field_enabled, sm)
+    push_pass_if(mut passes, mut mask, mut needs_depth, .LensRain, flags.lens_rain_enabled, sm)
+    push_pass_if(mut passes, mut mask, mut needs_depth, .CubeLut, flags.cube_lut_enabled, sm)
+    push_pass_if(mut passes, mut mask, mut needs_depth, .CameraPip, flags.camera_pip_enabled, sm)
+    push_pass_if(mut passes, mut mask, mut needs_depth, .Visualization, flags.visualization_enabled, sm)
+    push_pass_if(mut passes, mut mask, mut needs_depth, .Overlay, flags.overlay_enabled, sm)
+
+    // Return the assembled plan bound to the current resize generation.
+    let uses_hdr = state.hdr_tap == .Armed || state.hdr_tap == .Captured
+    FramePlan {
+        passes,
+        active_pass_mask: mask,
+        viewport: clamped,
+        needs_depth_copy: needs_depth,
+        uses_hdr_tap: uses_hdr,
+        resize_generation: state.resize_generation,
+    }
+}

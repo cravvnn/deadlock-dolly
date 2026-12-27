@@ -1,0 +1,321 @@
+namespace dolly_native.render.tests
+
+/// approx checks whether a and b agree within eps.
+priv fn approx(a: f64, b: f64, eps: f64) -> bool {
+    a.is_finite() && b.is_finite() && std.f64.abs(a - b) <= eps
+}
+
+/// read_u32_le reads a little-endian u32 from data at offset.
+priv fn read_u32_le(data: [u8], offset: u64) -> u32 {
+    data[offset].to_u32()
+        | (data[offset + 1u64].to_u32() << 8)
+        | (data[offset + 2u64].to_u32() << 16)
+        | (data[offset + 3u64].to_u32() << 24)
+}
+
+/// find_bytes returns true if needle appears anywhere inside haystack.
+priv fn find_bytes(haystack: [u8], needle: str) -> bool {
+    let nb = std.bytes.of_str(needle)
+    if nb.is_empty() || nb.len() > haystack.len() { return false }
+    let limit = haystack.len() - nb.len() + 1u64
+    for i in 0..limit {
+        let matched = true
+        for j in 0..nb.len() {
+            if haystack[i + j] != nb[j] {
+                matched = false
+                break
+            }
+        }
+        if matched { return true }
+    }
+    false
+}
+
+test "FramePlan orders enabled passes deterministically and suppresses passes when detached" {
+    let state = dolly_native.render.new_dx11_device_state(1920u32, 1080u32)?
+    let vp = dolly_native.render.full_viewport(1920u32, 1080u32)
+    let flags = dolly_native.render.FrameFlags {
+        atmosphere_enabled: true,
+        fog_volume_enabled: true,
+        wind_fluid_enabled: true,
+        shutter_blur_enabled: true,
+        depth_of_field_enabled: true,
+        lens_rain_enabled: true,
+        cube_lut_enabled: true,
+        camera_pip_enabled: true,
+        visualization_enabled: true,
+        overlay_enabled: true,
+        require_depth: false,
+    }
+    let plan = dolly_native.render.build_frame_plan(state, vp, flags)?
+    assert plan.passes.len() == 10
+    assert plan.passes[0] == .Atmosphere
+    assert plan.passes[1] == .FogVolume
+    assert plan.passes[2] == .WindFluid
+    assert plan.passes[3] == .ShutterMotionBlur
+    assert plan.passes[4] == .DepthOfField
+    assert plan.passes[5] == .LensRain
+    assert plan.passes[6] == .CubeLut
+    assert plan.passes[7] == .CameraPip
+    assert plan.passes[8] == .Visualization
+    assert plan.passes[9] == .Overlay
+    assert plan.needs_depth_copy
+    assert plan.active_pass_mask == 0x3FFu32
+    assert !plan.uses_hdr_tap
+
+    // Filtering via shader_cache_ready_mask omits uncompiled passes and recomputes depth demand.
+    state.shader_cache_ready_mask = dolly_native.render.pass_bit(.Atmosphere)
+        | dolly_native.render.pass_bit(.CubeLut)
+        | dolly_native.render.pass_bit(.Overlay)
+    dolly_native.render.arm_hdr_tap(mut state)?
+    let filtered = dolly_native.render.build_frame_plan(state, vp, flags)?
+    assert filtered.passes.len() == 3
+    assert filtered.passes[0] == .Atmosphere
+    assert filtered.passes[1] == .CubeLut
+    assert filtered.passes[2] == .Overlay
+    assert !filtered.needs_depth_copy
+    assert filtered.uses_hdr_tap
+
+    // ResizeBuffers suppresses all passes while resizing.
+    dolly_native.render.on_resize_buffers(mut state, 1280u32, 720u32)?
+    let resized_plan = dolly_native.render.build_frame_plan(state, dolly_native.render.full_viewport(1280u32, 720u32), flags)?
+    assert resized_plan.passes.is_empty()
+    assert resized_plan.active_pass_mask == 0u32
+    assert resized_plan.resize_generation == 1u64
+}
+
+test "HdrTapState enforces HdrTapLifecycle transitions across capture, ResizeBuffers, and device loss" {
+    let state = dolly_native.render.new_dx11_device_state(1920u32, 1080u32)?
+    assert state.hdr_tap == .Idle
+    assert dolly_native.render.present_publish_hdr(state) == .FailClosed
+
+    // Arm and reject SDR or bound-DSV captures.
+    dolly_native.render.arm_hdr_tap(mut state)?
+    assert state.hdr_tap == .Armed
+    let sdr_res = try dolly_native.render.capture_hdr_tap_a(mut state, false)
+    assert sdr_res.is_err()
+    state.scene_dsv_bound = true
+    let dsv_res = try dolly_native.render.capture_hdr_tap_a(mut state, true)
+    assert dsv_res.is_err()
+    state.scene_dsv_bound = false
+
+    // Latch Tap A and Tap B once each; verify fail-closed until hdr_proven is set.
+    dolly_native.render.capture_hdr_tap_a(mut state, true)?
+    assert state.hdr_tap == .Captured
+    assert state.tap_a_count == 1u32
+    assert state.com_ref_count >= 2u32
+    assert dolly_native.render.present_publish_hdr(state) == .FailClosed
+    let dup_a = try dolly_native.render.capture_hdr_tap_a(mut state, true)
+    assert dup_a.is_err()
+    dolly_native.render.capture_hdr_tap_b(mut state, true)?
+    assert state.tap_b_count == 1u32
+    let dup_b = try dolly_native.render.capture_hdr_tap_b(mut state, true)
+    assert dup_b.is_err()
+    state.hdr_proven = true
+    assert dolly_native.render.present_publish_hdr(state) == .HdrExr
+
+    // ResizeBuffers releases all COM refs and transitions to Detached.
+    dolly_native.render.on_resize_buffers(mut state, 2560u32, 1440u32)?
+    assert state.hdr_tap == .Detached
+    assert state.com_ref_count == 0u32
+    assert state.tap_a_count == 0u32
+    assert state.tap_b_count == 0u32
+    assert !state.hdr_proven
+    assert dolly_native.render.present_publish_hdr(state) == .None
+    let arm_while_resizing = try dolly_native.render.arm_hdr_tap(mut state)
+    assert arm_while_resizing.is_err()
+
+    // Complete resize, arm again, then verify device loss also detaches and recovers cleanly.
+    dolly_native.render.finish_resize(mut state)
+    assert state.hdr_tap == .Idle
+    dolly_native.render.arm_hdr_tap(mut state)?
+    dolly_native.render.capture_hdr_tap_a(mut state, true)?
+    dolly_native.render.on_device_lost(mut state)
+    assert state.hdr_tap == .Detached
+    assert state.com_ref_count == 0u32
+    dolly_native.render.on_device_recreate(mut state, 1920u32, 1080u32)?
+    assert state.hdr_tap == .Idle
+    assert !state.device_lost
+    assert state.resize_generation == 2u64
+}
+
+test "ViewportSubrect validation, clamping, and 0.5-texel inward clamp enforce contract invariants" {
+    let valid_sub = dolly_native.render.ViewportSubrect {
+        tex_width: 1920u32, tex_height: 1080u32, vp_x: 0u32, vp_y: 0u32, vp_w: 1280u32, vp_h: 720u32,
+    }
+    assert dolly_native.render.validate_viewport_subrect(valid_sub)
+
+    let zero_sub = dolly_native.render.ViewportSubrect {
+        tex_width: 1920u32, tex_height: 1080u32, vp_x: 0u32, vp_y: 0u32, vp_w: 0u32, vp_h: 720u32,
+    }
+    assert !dolly_native.render.validate_viewport_subrect(zero_sub)
+
+    let over_sub = dolly_native.render.ViewportSubrect {
+        tex_width: 1920u32, tex_height: 1080u32, vp_x: 1000u32, vp_y: 500u32, vp_w: 1200u32, vp_h: 900u32,
+    }
+    assert !dolly_native.render.validate_viewport_subrect(over_sub)
+    let clamped = dolly_native.render.clamp_viewport_subrect(over_sub, 1920u32, 1080u32)?
+    assert clamped.vp_w == 920u32
+    assert clamped.vp_h == 580u32
+    assert dolly_native.render.validate_viewport_subrect(clamped)
+
+    let oob_origin = dolly_native.render.ViewportSubrect {
+        tex_width: 1920u32, tex_height: 1080u32, vp_x: 1920u32, vp_y: 0u32, vp_w: 100u32, vp_h: 100u32,
+    }
+    let oob_res = try dolly_native.render.clamp_viewport_subrect(oob_origin, 1920u32, 1080u32)
+    assert oob_res.is_err()
+
+    // Inward clamp keeps edge samples inside [0, vp_size - 1].
+    assert dolly_native.render.inward_clamped_texel_index(100u32, 0.0)? == 0u32
+    assert dolly_native.render.inward_clamped_texel_index(100u32, -2.0)? == 0u32
+    assert dolly_native.render.inward_clamped_texel_index(100u32, 1.0)? == 99u32
+    assert dolly_native.render.inward_clamped_texel_index(100u32, 5.0)? == 99u32
+    assert dolly_native.render.inward_clamped_texel_index(100u32, 0.5)? == 50u32
+}
+
+test "CubeLut3D parses .cube payloads, interpolates trilinearly, and rejects invalid inputs" {
+    let cube_hdr = "TITLE \"Identity2\"\n# Comment line\nLUT_3D_SIZE 2\nDOMAIN_MIN 0.0 0.0 0.0\nDOMAIN_MAX 1.0 1.0 1.0\n"
+    let cube_lo = "0.0 0.0 0.0\n1.0 0.0 0.0\n0.0 1.0 0.0\n1.0 1.0 0.0\n"
+    let cube_hi = "0.0 0.0 1.0\n1.0 0.0 1.0\n0.0 1.0 1.0\n1.0 1.0 1.0\n"
+    let cube_text = "${cube_hdr}${cube_lo}${cube_hi}"
+    let lut = dolly_native.render.parse_cube_lut(cube_text)?
+    assert lut.size == 2u32
+    assert dolly_native.render.is_valid_lut(lut)
+
+    let mid = dolly_native.render.sample_trilinear(lut, 0.25, 0.5, 0.75)
+    assert approx(mid.r, 0.25, 1e-9)
+    assert approx(mid.g, 0.5, 1e-9)
+    assert approx(mid.b, 0.75, 1e-9)
+
+    // Inputs outside domain clamp to [0, 1].
+    let clamped = dolly_native.render.sample_trilinear(lut, -0.5, 1.5, 0.5)
+    assert approx(clamped.r, 0.0, 1e-9)
+    assert approx(clamped.g, 1.0, 1e-9)
+    assert approx(clamped.b, 0.5, 1e-9)
+
+    // Reject 1D LUTs, wrong row count, and inverted domains.
+    let bad_1d = try dolly_native.render.parse_cube_lut("LUT_1D_SIZE 2\n0 0 0\n1 1 1\n")
+    assert bad_1d.is_err()
+    let bad_rows = try dolly_native.render.parse_cube_lut("LUT_3D_SIZE 2\n0 0 0\n1 0 0\n")
+    assert bad_rows.is_err()
+    let bad_domain = try dolly_native.render.parse_cube_lut("LUT_3D_SIZE 2\nDOMAIN_MIN 1 0 0\nDOMAIN_MAX 0 1 1\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n")
+    assert bad_domain.is_err()
+}
+
+test "OpenEXR v2 scanline header encodes magic, version, sorted channels, windows, and terminator" {
+    let header = dolly_native.render.default_rgba_f16_header(1280u32, 720u32, .Zip)
+    let bytes = dolly_native.render.encode_exr_scanline_f16_header(header)?
+    assert bytes.len() > 64u64
+    assert read_u32_le(bytes.view_of(), 0u64) == dolly_native.render.EXR_MAGIC
+    assert read_u32_le(bytes.view_of(), 4u64) == dolly_native.render.EXR_VERSION_SCANLINE
+    assert bytes[bytes.len() - 1u64] == 0u8
+    assert find_bytes(bytes.view_of(), "channels")
+    assert find_bytes(bytes.view_of(), "chlist")
+    assert find_bytes(bytes.view_of(), "dataWindow")
+    assert find_bytes(bytes.view_of(), "displayWindow")
+    assert find_bytes(bytes.view_of(), "compression")
+    assert find_bytes(bytes.view_of(), "lineOrder")
+    assert find_bytes(bytes.view_of(), "pixelAspectRatio")
+    assert find_bytes(bytes.view_of(), "screenWindowCenter")
+    assert find_bytes(bytes.view_of(), "screenWindowWidth")
+    assert find_bytes(bytes.view_of(), "chromaticities")
+
+    // Reject zero dimensions or empty channel lists.
+    let bad_dim = dolly_native.render.default_rgba_f16_header(0u32, 720u32, .None)
+    assert (try dolly_native.render.encode_exr_scanline_f16_header(bad_dim)).is_err()
+    let empty_ch = dolly_native.render.ExrHeader {
+        width: 64u32, height: 64u32, compression: .None, channels: [], write_rec709: false, pixel_aspect_ratio: 1.0,
+    }
+    assert (try dolly_native.render.encode_exr_scanline_f16_header(empty_ch)).is_err()
+
+    // Check binary16 encoding for 0.0, 1.0, and -2.0.
+    assert dolly_native.render.float_to_half_bits(0.0) == 0x0000u16
+    assert dolly_native.render.float_to_half_bits(1.0) == 0x3C00u16
+    assert dolly_native.render.float_to_half_bits(-2.0) == 0xC000u16
+}
+
+test "reverse-Z linearizer and thin-lens CoC match analytical endpoints and handle infinite far plane" {
+    let near = 1.0
+    let far = 100.0
+    let d_near = dolly_native.render.linearize_reverse_z(near, far, 1.0)?
+    let d_far = dolly_native.render.linearize_reverse_z(near, far, 0.0)?
+    let d_mid = dolly_native.render.linearize_reverse_z(near, far, 0.5)?
+    assert approx(d_near, near, 1e-9)
+    assert approx(d_far, far, 1e-9)
+    assert approx(d_mid, (near * far) / (near + 0.5 * (far - near)), 1e-9)
+
+    // Infinite far plane returns near at z = 1.0 and +infinity at z = 0.0.
+    let inf_near = dolly_native.render.linearize_reverse_z(2.0, std.f64.INFINITY, 1.0)?
+    let inf_far = dolly_native.render.linearize_reverse_z(2.0, std.f64.INFINITY, 0.0)?
+    let inf_half = dolly_native.render.linearize_reverse_z(2.0, std.f64.INFINITY, 0.5)?
+    assert approx(inf_near, 2.0, 1e-9)
+    assert inf_far.is_infinite() && inf_far > 0.0
+    assert approx(inf_half, 4.0, 1e-9)
+
+    // Thin-lens CoC vanishes at focus_distance, goes negative near, and positive far.
+    let params = dolly_native.render.DofParams {
+        focus_distance: 10.0,
+        f_stop: 2.0,
+        focal_length_mm: 50.0,
+        sensor_height_mm: 24.0,
+        viewport_height_px: 1080u32,
+        max_coc_px: 32.0,
+    }
+    let at_focus = dolly_native.render.compute_dof_coc(params, 10.0)?
+    let near_sample = dolly_native.render.compute_dof_coc(params, 5.0)?
+    let far_sample = dolly_native.render.compute_dof_coc(params, 20.0)?
+    assert approx(at_focus.signed_coc_mm, 0.0, 1e-12)
+    assert approx(at_focus.coc_px, 0.0, 1e-12)
+    assert near_sample.is_near_field && near_sample.signed_coc_mm < 0.0
+    assert !far_sample.is_near_field && far_sample.signed_coc_mm > 0.0
+    assert far_sample.coc_px > 0.0 && far_sample.coc_px <= 32.0
+    assert (try dolly_native.render.compute_dof_coc(params, -1.0)).is_err()
+}
+
+test "VideoRingCadence, CaptureLifecycle, FogVolume, and LensRainSim satisfy determinism and drain invariants" {
+    let ring = dolly_native.render.new_video_ring_cadence(2u64, 2u64)?
+    dolly_native.render.prepare_ring_slot(mut ring, 1u64)?
+    dolly_native.render.seal_ring_slot(mut ring, 1u64)?
+    assert ring.sealed_count == 1u64 && ring.last_phase == 1u64
+    dolly_native.render.retire_sealed_slot(mut ring, 0u64)?
+    dolly_native.render.prepare_ring_slot(mut ring, 2u64)?
+    dolly_native.render.seal_ring_slot(mut ring, 2u64)?
+    dolly_native.render.complete_writer_slot(mut ring, 0u64)?
+    assert dolly_native.render.try_publish_ring_terminal(mut ring).is_none()
+    dolly_native.render.retire_sealed_slot(mut ring, 1u64)?
+    dolly_native.render.complete_writer_slot(mut ring, 1u64)?
+    assert dolly_native.render.try_publish_ring_terminal(mut ring) == .Some(.Completed)
+
+    // CaptureLifecycle requires drain before flush completion and recovers via reset_capture.
+    let lc = dolly_native.render.new_capture_lifecycle(.MultiAov)
+    dolly_native.render.begin_capture(mut lc)?
+    dolly_native.render.begin_flush(mut lc)?
+    lc.pending_images = 1u32
+    assert (try dolly_native.render.finish_capture_flush(mut lc, true)).is_err()
+    lc.pending_images = 0u32
+    dolly_native.render.finish_capture_flush(mut lc, false)?
+    assert lc.state == .Failed && lc.failure_reason == .FlushFailed
+    dolly_native.render.reset_capture(mut lc)?
+    assert lc.state == .Idle
+
+    // Fog volume SDF peaks inside the core and vanishes outside bounds.
+    let fog = dolly_native.render.FogVolumeParams { density: 0.5, active_weight: 1.0, edge_falloff: 0.2, height_falloff: 0.0 }
+    let core_d = dolly_native.render.evaluate_fog_sdf_density(fog, 0.0, 0.0, 0.0)
+    let out_d = dolly_native.render.evaluate_fog_sdf_density(fog, 500.0, 0.0, 0.0)
+    assert approx(core_d, 0.5, 1e-9)
+    assert approx(out_d, 0.0, 1e-9)
+    let march = dolly_native.render.build_fog_raymarch_plan(fog, 10.0, 510.0, 50u32)?
+    assert march.step_count == 50u32 && approx(march.step_size, 10.0, 1e-9) && march.active
+
+    // LensRainSim produces identical state digests for identical seeded runs.
+    let settings = dolly_native.render.LensRainSettings { amount: 0.9, size: 1.5, slide: 1.2, trails: 0.8, seed: 42u64 }
+    let inputs = dolly_native.render.LensRainInputs {}
+    let sim_a = dolly_native.render.new_lens_rain_sim()
+    let sim_b = dolly_native.render.new_lens_rain_sim()
+    for _ in 0..30 {
+        dolly_native.render.step_lens_rain(mut sim_a, settings, inputs)
+        dolly_native.render.step_lens_rain(mut sim_b, settings, inputs)
+    }
+    assert !sim_a.drops.is_empty()
+    assert dolly_native.render.lens_rain_state_hash(sim_a) == dolly_native.render.lens_rain_state_hash(sim_b)
+}
