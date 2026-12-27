@@ -1,0 +1,71 @@
+namespace dolly_native.config
+
+/// cfg_err_message returns the validation error message or empty text when ok.
+priv fn cfg_err_message(result: Result<NativeConfig, ConfigError>) -> str {
+    match result {
+        .Ok(_) => "",
+        .Err(err) => err.message.clone(),
+    }
+}
+
+test "parse valid LF and CRLF native configs and derive mapping names" {
+    let lf = parse_native_cfg("DOLLY_NATIVE_1\nabcDEF_0123-xyz\n4242\n")?
+    assert lf.token == "abcDEF_0123-xyz"
+    assert lf.editor_pid == 4242u32
+    assert mapping_name(lf) == "Local\\DeadlockDollyNative_abcDEF_0123-xyz"
+    assert media_mapping_name(lf) == "Local\\DeadlockDollyNative_abcDEF_0123-xyz.media"
+
+    let crlf = parse_native_cfg("DOLLY_NATIVE_1\r\n0123456789abcdef0123456789abcdef\r\n1\r\n")?
+    assert crlf.token == "0123456789abcdef0123456789abcdef"
+    assert crlf.editor_pid == 1u32
+    assert mapping_name(crlf) == "Local\\DeadlockDollyNative_0123456789abcdef0123456789abcdef"
+    assert media_mapping_name(crlf) == "Local\\DeadlockDollyNative_0123456789abcdef0123456789abcdef.media"
+
+    let max_pid = parse_native_cfg("DOLLY_NATIVE_1\na\n4294967295\n")?
+    assert max_pid.token == "a"
+    assert max_pid.editor_pid == 4294967295u32
+
+    let no_final_lf = parse_native_cfg("DOLLY_NATIVE_1\ntok_1\n99")?
+    assert no_final_lf.token == "tok_1"
+    assert no_final_lf.editor_pid == 99u32
+}
+
+test "token validation enforces length 1..64 and ASCII charset" {
+    assert is_valid_token("a")
+    assert is_valid_token("A_b-9")
+    let token64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    assert token64.len() == 64
+    assert is_valid_token(token64)
+    let parsed64 = parse_native_cfg("DOLLY_NATIVE_1\n${token64}\n7\n")?
+    assert parsed64.token == token64
+
+    let token65 = "${token64}x"
+    assert !is_valid_token("")
+    assert !is_valid_token(token65)
+    assert !is_valid_token("bad token")
+    assert !is_valid_token("bad/token")
+    assert !is_valid_token("bad\\token")
+    assert !is_valid_token("bad.token")
+    assert !is_valid_token("café")
+    assert !cfg_err_message(try parse_native_cfg("DOLLY_NATIVE_1\n\n7\n")).is_empty()
+    assert !cfg_err_message(try parse_native_cfg("DOLLY_NATIVE_1\n${token65}\n7\n")).is_empty()
+    assert !cfg_err_message(try parse_native_cfg("DOLLY_NATIVE_1\nbad.tok\n7\n")).is_empty()
+}
+
+test "reject malformed headers, invalid PIDs, bare CR, and trailing garbage" {
+    assert !cfg_err_message(try parse_native_cfg("")).is_empty()
+    assert !cfg_err_message(try parse_native_cfg("DOLLY_NATIVE_2\nabc\n10\n")).is_empty()
+    assert !cfg_err_message(try parse_native_cfg("DOLLY_NATIVE_1 \nabc\n10\n")).is_empty()
+    assert !cfg_err_message(try parse_native_cfg("DOLLY_NATIVE_1\nabc\n0\n")).is_empty()
+    assert !cfg_err_message(try parse_native_cfg("DOLLY_NATIVE_1\nabc\n-5\n")).is_empty()
+    assert !cfg_err_message(try parse_native_cfg("DOLLY_NATIVE_1\nabc\n+5\n")).is_empty()
+    assert !cfg_err_message(try parse_native_cfg("DOLLY_NATIVE_1\nabc\n12x\n")).is_empty()
+    assert !cfg_err_message(try parse_native_cfg("DOLLY_NATIVE_1\nabc\n4294967296\n")).is_empty()
+    assert !cfg_err_message(try parse_native_cfg("DOLLY_NATIVE_1\nabc\n 10\n")).is_empty()
+    assert !cfg_err_message(try parse_native_cfg("DOLLY_NATIVE_1\nabc\n10 \n")).is_empty()
+    assert !cfg_err_message(try parse_native_cfg("DOLLY_NATIVE_1\nabc\n10\nextra\n")).is_empty()
+    assert !cfg_err_message(try parse_native_cfg("DOLLY_NATIVE_1\nabc\n10\n\n")).is_empty()
+    assert !cfg_err_message(try parse_native_cfg("DOLLY_NATIVE_1\r\nabc\r\n10\r\n\r\n")).is_empty()
+    assert !cfg_err_message(try parse_native_cfg("DOLLY_NATIVE_1\rabc\n10\n")).is_empty()
+    assert !cfg_err_message(try parse_native_cfg("DOLLY_NATIVE_1\nabc\n")).is_empty()
+}

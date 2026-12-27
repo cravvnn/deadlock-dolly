@@ -1,0 +1,301 @@
+namespace dolly_native.shm
+
+/// sample_config builds a deterministic NativeConfig for unit tests.
+priv fn sample_config() -> dolly_native.config.NativeConfig {
+    dolly_native.config.NativeConfig { token: "0123456789abcdef0123456789abcdef", editor_pid: 4242 }
+}
+
+/// copy_into copies src bytes into dst starting at offset.
+priv fn copy_into(mut dst: Vec<u8>, offset: u64, src: [u8]) {
+    for i in 0..src.len() {
+        dst[offset + i] = src[i]
+    }
+}
+
+/// proto_err_message extracts the ProtocolError text or empty string on ok.
+priv fn proto_err_message<T>(result: Result<T, ProtocolError>) -> str {
+    match result {
+        .Ok(_) => "",
+        .Err(err) => err.message.clone(),
+    }
+}
+
+test "protocol constants match native headers byte for byte" {
+    assert BRIDGE_ABI == 4u32
+    assert CONTROL_BYTES == 2097152u64
+    assert MAPPING_BYTES == 2400256u64
+    assert PAYLOAD_OFFSET == 1024u64
+    assert MAX_PAYLOAD_BYTES == 2096128u64
+
+    assert CAM01_MAGIC == "DLYCAM01"
+    assert CAM01_OFFSET == 0u64
+    assert CAM01_BYTES == 576u64
+    assert CAM01_SEQ_OFFSET == 12u64
+    assert CAM01_HEARTBEAT_OFFSET == 32u64
+    assert CAM01_DEMO_NAME_OFFSET == 64u64
+    assert CAM01_DEMO_NAME_BYTES == 512u64
+
+    assert STAT1_MAGIC == "DLYSTAT1"
+    assert STAT1_OFFSET == 2097152u64
+    assert STAT1_BYTES == 1016u64
+    assert STAT1_SEQ_OFFSET == 8u64
+    assert STAT1_ORIGINAL_POSE_OFFSET == 72u64
+    assert STAT1_APPLIED_POSE_OFFSET == 128u64
+    assert STAT1_MESSAGE_OFFSET == 208u64
+    assert STAT1_DEMO_NAME_OFFSET == 464u64
+
+    assert EDIT1_MAGIC == "DLYEDIT1"
+    assert EDIT1_ABI == 2u32
+    assert EDIT1_OFFSET == 576u64
+    assert EDIT1_BYTES == 448u64
+    assert EDIT1_OFFSET + EDIT1_BYTES == PAYLOAD_OFFSET
+
+    assert FLM01_MAGIC == "DLYFLM01"
+    assert FLM01_OFFSET == 2375680u64
+    assert FLM01_PAGE_BYTES == 8192u64
+    assert FX003_MAGIC == "DLYFX003"
+    assert FX003_OFFSET == 2383872u64
+    assert FX003_PAGE_BYTES == 16384u64
+    assert FLM01_OFFSET + FLM01_PAGE_BYTES == FX003_OFFSET
+    assert FX003_OFFSET + FX003_PAGE_BYTES == MAPPING_BYTES
+
+    assert CONFETTI_CONTROL_MASK == 0xFFFF_FFE8u32
+}
+
+test "seqlock stability accepts matching even sequences and rejects odd or mismatched" {
+    assert seqlock_is_stable(0u32, 0u32)
+    assert seqlock_is_stable(2u32, 2u32)
+    assert seqlock_is_stable(0xFFFF_FFFEu32, 0xFFFF_FFFEu32)
+    assert !seqlock_is_stable(1u32, 1u32)
+    assert !seqlock_is_stable(3u32, 3u32)
+    assert !seqlock_is_stable(2u32, 4u32)
+    assert !seqlock_is_stable(4u32, 2u32)
+    assert !seqlock_is_stable(2u32, 3u32)
+}
+
+test "DLYCAM01 ControlHeader round trips with exact little-endian field offsets" {
+    let header = ControlHeader {
+        sequence: 14u32,
+        command: 7u32,
+        mode: MODE_MANUAL,
+        editor_pid: 4242u32,
+        game_pid: 9900u32,
+        heartbeat: 0x0102_0304_0506_0708u64,
+        flags: FLAG_FROZEN | FLAG_ASPECT | FLAG_CONFETTI,
+        payload_bytes: 56u32,
+        start_phase: 12.5,
+        speed: 0.75,
+        demo_name: "stage:dl_midtown",
+    }
+    let encoded = encode_control_header(header)?
+    assert encoded.len() == CAM01_BYTES
+    assert has_magic_at(encoded, 0, CAM01_MAGIC)
+    assert read_u32_le(encoded, 8)? == BRIDGE_ABI
+    assert read_u32_le(encoded, CAM01_SEQ_OFFSET)? == 14u32
+    assert read_u32_le(encoded, 16)? == 7u32
+    assert read_u32_le(encoded, 20)? == MODE_MANUAL
+    assert read_u32_le(encoded, 24)? == 4242u32
+    assert read_u32_le(encoded, 28)? == 9900u32
+    assert read_u64_le(encoded, CAM01_HEARTBEAT_OFFSET)? == 0x0102_0304_0506_0708u64
+    assert read_heartbeat(encoded)? == 0x0102_0304_0506_0708u64
+    assert read_u32_le(encoded, 40)? == (FLAG_FROZEN | FLAG_ASPECT | FLAG_CONFETTI)
+    assert read_u32_le(encoded, 44)? == 56u32
+    assert read_f64_le(encoded, 48)? == 12.5
+    assert read_f64_le(encoded, 56)? == 0.75
+
+    let decoded = decode_control_header(encoded)?
+    assert decoded == header
+
+    // Update heartbeat in place at offset 32 without touching adjacent fields.
+    write_heartbeat(mut encoded, 77u64)?
+    assert read_heartbeat(encoded)? == 77u64
+    assert read_u32_le(encoded, 28)? == 9900u32
+    assert read_u32_le(encoded, 40)? == (FLAG_FROZEN | FLAG_ASPECT | FLAG_CONFETTI)
+
+    // Reject bad magic, bad ABI, short buffer, and oversized payload_bytes.
+    let bad_abi = encode_control_header(header)?
+    write_u32_le(mut bad_abi, 8, 99u32)?
+    assert !proto_err_message(try decode_control_header(bad_abi)).is_empty()
+
+    let bad_magic = encode_control_header(header)?
+    bad_magic[0] = 88u8
+    assert !proto_err_message(try decode_control_header(bad_magic)).is_empty()
+    assert !proto_err_message(try decode_control_header(encoded[0..100])).is_empty()
+
+    let bad_payload = encode_control_header(header)?
+    write_u32_le(mut bad_payload, 44, (MAX_PAYLOAD_BYTES + 1).to_u32())?
+    assert !proto_err_message(try decode_control_header(bad_payload)).is_empty()
+}
+
+test "DLYSTAT1 Status snapshot round trips with exact offsets" {
+    let orig = CameraPose { x: 1.0, y: 2.0, z: 3.0, pitch: 4.0, yaw: 5.0, roll: 6.0, fov: 1.5 }
+    let applied = CameraPose { x: 11.0, y: 12.0, z: 13.0, pitch: 14.0, yaw: 15.0, roll: 16.0, fov: 2.0 }
+    let status = StatusSnapshot {
+        sequence: 6u32,
+        state: STATE_ARMED,
+        game_pid: 9900u32,
+        ack_command: 7u32,
+        frame_count: 1000u64,
+        real_time: 10.5,
+        engine_time: 20.5,
+        phase: 1.25,
+        tick: -12i32,
+        paused: 1u32,
+        original_pose: orig,
+        applied_pose: applied,
+        original_fov: 90.0,
+        applied_fov: 75.0,
+        hook_calls: 3000u64,
+        message: "armed",
+        demo_name: "match.dem",
+        max_frame_interval_ms: 16.5,
+        frame_interval_ms: 8.25,
+        effect_count: 3u32,
+        effect_error: 0u32,
+        effect_frames: 4000u64,
+        effect_phase: 1.5,
+    }
+    let encoded = encode_status(status)?
+    assert encoded.len() == STAT1_BYTES
+    assert decode_camera_pose(encoded, STAT1_ORIGINAL_POSE_OFFSET)? == orig
+    assert decode_camera_pose(encoded, STAT1_APPLIED_POSE_OFFSET)? == applied
+    assert read_i32_le(encoded, 64)? == -12i32
+    assert read_f64_le(encoded, 184)? == 90.0
+    assert read_f64_le(encoded, 192)? == 75.0
+    assert decode_status(encoded)? == status
+}
+
+test "step_session validates seqlock, advances heartbeat, tracks sequences, and extracts camera pose" {
+    let state = new_session_state(sample_config())
+    let short_res = step_session(mut state, Vec.zeroed_u8(128), 100u64)
+    assert short_res == NativeStepResult.ShortBuffer { needed: 576u64, got: 128u64 }
+    assert state.diagnostics.short_reads == 1u64
+    assert state.heartbeat == 0u64
+
+    // Odd sequence indicates an in-flight write and must not advance heartbeat.
+    let odd_header = encode_control_header(ControlHeader {
+        sequence: 3u32,
+        command: 1u32,
+        mode: MODE_MANUAL,
+        editor_pid: 4242u32,
+        heartbeat: 10u64,
+    })?
+    let busy_res = step_session(mut state, odd_header, 110u64)
+    assert busy_res == NativeStepResult.Busy { seq_before: 3u32, seq_after: 3u32 }
+    assert state.diagnostics.seqlock_retries == 1u64
+    assert state.heartbeat == 0u64
+    assert !state.attached
+
+    // Build a buffer containing DLYCAM01, DLYEDIT1, and a valid Manual CameraPose payload.
+    let shm = Vec.zeroed_u8(PAYLOAD_OFFSET + CAMERA_POSE_BYTES)
+    let valid_header = encode_control_header(ControlHeader {
+        sequence: 4u32,
+        command: 2u32,
+        mode: MODE_MANUAL,
+        editor_pid: 4242u32,
+        game_pid: 888u32,
+        heartbeat: 22u64,
+        flags: FLAG_FROZEN,
+        payload_bytes: CAMERA_POSE_BYTES.to_u32(),
+        demo_name: "stage:dl_midtown",
+    })?
+    copy_into(mut shm, CAM01_OFFSET, valid_header)
+    let edit_magic = std.bytes.of_str(EDIT1_MAGIC)
+    copy_into(mut shm, EDIT1_OFFSET, edit_magic)
+    write_u32_le(mut shm, EDIT1_OFFSET + EDIT1_SEQ_OFFSET, 10u32)?
+    let pose = CameraPose { x: 100.0, y: -200.0, z: 300.0, pitch: 5.0, yaw: 90.0, roll: -2.0, fov: 1.25 }
+    encode_camera_pose(mut shm, PAYLOAD_OFFSET, pose)?
+
+    let first = step_session(mut state, shm, 200u64)
+    assert first == NativeStepResult.Updated {
+        cam_changed: true,
+        edit_changed: true,
+        flm_changed: false,
+        sequence: 4u32,
+        command: 2u32,
+        mode: MODE_MANUAL,
+        flags: FLAG_FROZEN,
+        header_heartbeat: 22u64,
+        heartbeat: 1u64,
+        camera_override: .Some(pose),
+    }
+    assert state.attached
+    assert state.last_cam_seq == 4u32
+    assert state.last_edit_seq == 10u32
+    assert state.last_header_heartbeat == 22u64
+    assert state.heartbeat == 1u64
+    assert state.last_step_ms == 200u64
+    assert state.last_camera_pose == .Some(pose)
+
+    // Repeat with Release mode and same sequence: heartbeat advances, result is Unchanged.
+    let release_header = encode_control_header(ControlHeader {
+        sequence: 4u32,
+        command: 2u32,
+        mode: MODE_RELEASE,
+        editor_pid: 4242u32,
+        heartbeat: 23u64,
+    })?
+    copy_into(mut shm, CAM01_OFFSET, release_header)
+    let second = step_session(mut state, shm, 250u64)
+    assert second == NativeStepResult.Unchanged { sequence: 4u32, header_heartbeat: 23u64, heartbeat: 2u64 }
+    assert state.heartbeat == 2u64
+    assert state.diagnostics.steps == 2u64
+
+    // Invalid Manual pose increments invalid_poses diagnostic without overwriting last_camera_pose.
+    let bad_pose_header = encode_control_header(ControlHeader {
+        sequence: 6u32,
+        command: 3u32,
+        mode: MODE_MANUAL,
+        editor_pid: 4242u32,
+        heartbeat: 24u64,
+        payload_bytes: CAMERA_POSE_BYTES.to_u32(),
+    })?
+    copy_into(mut shm, CAM01_OFFSET, bad_pose_header)
+    encode_camera_pose(mut shm, PAYLOAD_OFFSET, CameraPose { fov: 99.0 })?
+    let third = step_session(mut state, shm, 300u64)
+    assert third == NativeStepResult.Updated {
+        cam_changed: true,
+        edit_changed: false,
+        flm_changed: false,
+        sequence: 6u32,
+        command: 3u32,
+        mode: MODE_MANUAL,
+        flags: 0u32,
+        header_heartbeat: 24u64,
+        heartbeat: 3u64,
+        camera_override: .None,
+    }
+    assert state.diagnostics.invalid_poses == 1u64
+    assert state.last_camera_pose == .Some(pose)
+}
+
+test "step_session tracks DLYFLM01 sequence updates across full mapping buffer" {
+    let state = new_session_state(sample_config())
+    let mapping = Vec.zeroed_u8(MAPPING_BYTES)
+    let header = encode_control_header(ControlHeader {
+        sequence: 2u32,
+        command: 1u32,
+        mode: MODE_RELEASE,
+        editor_pid: 4242u32,
+        heartbeat: 5u64,
+    })?
+    copy_into(mut mapping, CAM01_OFFSET, header)
+    copy_into(mut mapping, FLM01_OFFSET, std.bytes.of_str(FLM01_MAGIC))
+    write_u32_le(mut mapping, FLM01_OFFSET + FLM01_SEQ_OFFSET, 12u32)?
+
+    let res = step_session(mut state, mapping, 500u64)
+    assert res == NativeStepResult.Updated {
+        cam_changed: true,
+        edit_changed: false,
+        flm_changed: true,
+        sequence: 2u32,
+        command: 1u32,
+        mode: MODE_RELEASE,
+        flags: 0u32,
+        header_heartbeat: 5u64,
+        heartbeat: 1u64,
+        camera_override: .None,
+    }
+    assert state.last_flm_seq == 12u32
+    assert state.heartbeat == 1u64
+}

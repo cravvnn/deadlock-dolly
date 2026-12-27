@@ -1,0 +1,659 @@
+namespace dolly_native.shm
+
+/// BRIDGE_ABI is the ControlHeader and Status protocol version (kBridgeAbi).
+pub const BRIDGE_ABI: u32 = 4
+
+/// CONTROL_BYTES is the size of the primary control region (kControlBytes = 2 MiB).
+pub const CONTROL_BYTES: u64 = 2097152
+
+/// MAPPING_BYTES is the full shared-memory mapping size (kMappingBytes).
+pub const MAPPING_BYTES: u64 = 2400256
+
+/// PAYLOAD_OFFSET is the start of the shot or manual camera pose payload (kPayloadOffset).
+pub const PAYLOAD_OFFSET: u64 = 1024
+
+/// MAX_PAYLOAD_BYTES is the maximum ControlHeader payload size (kMaxPayloadBytes).
+pub const MAX_PAYLOAD_BYTES: u64 = CONTROL_BYTES - PAYLOAD_OFFSET
+
+/// CAM01_MAGIC identifies the ControlHeader block (kControlMagic).
+pub const CAM01_MAGIC: str = "DLYCAM01"
+
+/// CAM01_OFFSET is the byte offset of ControlHeader in the mapping.
+pub const CAM01_OFFSET: u64 = 0
+
+/// CAM01_BYTES is the exact packed size of dolly::ControlHeader.
+pub const CAM01_BYTES: u64 = 576
+
+/// CAM01_SEQ_OFFSET is the offset of sequence within ControlHeader.
+pub const CAM01_SEQ_OFFSET: u64 = 12
+
+/// CAM01_HEARTBEAT_OFFSET is the offset of the atomic u64 heartbeat within ControlHeader.
+pub const CAM01_HEARTBEAT_OFFSET: u64 = 32
+
+/// CAM01_DEMO_NAME_OFFSET is the offset of demo_name[512] within ControlHeader.
+pub const CAM01_DEMO_NAME_OFFSET: u64 = 64
+
+/// CAM01_DEMO_NAME_BYTES is the fixed size of ControlHeader.demo_name.
+pub const CAM01_DEMO_NAME_BYTES: u64 = 512
+
+/// STAT1_MAGIC identifies the Status block (kStatusMagic).
+pub const STAT1_MAGIC: str = "DLYSTAT1"
+
+/// STAT1_OFFSET is the byte offset of Status in the mapping (kControlBytes).
+pub const STAT1_OFFSET: u64 = CONTROL_BYTES
+
+/// STAT1_BYTES is the exact packed size of dolly::Status.
+pub const STAT1_BYTES: u64 = 1016
+
+/// STAT1_SEQ_OFFSET is the offset of sequence within Status.
+pub const STAT1_SEQ_OFFSET: u64 = 8
+
+/// STAT1_ORIGINAL_POSE_OFFSET is the offset of Status.original_pose[7].
+pub const STAT1_ORIGINAL_POSE_OFFSET: u64 = 72
+
+/// STAT1_APPLIED_POSE_OFFSET is the offset of Status.applied_pose[7].
+pub const STAT1_APPLIED_POSE_OFFSET: u64 = 128
+
+/// STAT1_MESSAGE_OFFSET is the offset of Status.message[256].
+pub const STAT1_MESSAGE_OFFSET: u64 = 208
+
+/// STAT1_MESSAGE_BYTES is the fixed size of Status.message.
+pub const STAT1_MESSAGE_BYTES: u64 = 256
+
+/// STAT1_DEMO_NAME_OFFSET is the offset of Status.demo_name[512].
+pub const STAT1_DEMO_NAME_OFFSET: u64 = 464
+
+/// STAT1_DEMO_NAME_BYTES is the fixed size of Status.demo_name.
+pub const STAT1_DEMO_NAME_BYTES: u64 = 512
+
+/// EDIT1_MAGIC identifies the EditorConfig block (dolly_editor.hpp).
+pub const EDIT1_MAGIC: str = "DLYEDIT1"
+
+/// EDIT1_ABI is the supported EditorConfig ABI version (kEditorAbi).
+pub const EDIT1_ABI: u32 = 2
+
+/// EDIT1_OFFSET is the byte offset of EditorConfig (kEditorConfigOffset).
+pub const EDIT1_OFFSET: u64 = 576
+
+/// EDIT1_BYTES is the exact packed size of dolly::EditorConfig.
+pub const EDIT1_BYTES: u64 = 448
+
+/// EDIT1_SEQ_OFFSET is the offset of sequence within EditorConfig.
+pub const EDIT1_SEQ_OFFSET: u64 = 8
+
+/// FLM01_MAGIC identifies the multi-shot film strip block (film_wire::kMagic).
+pub const FLM01_MAGIC: str = "DLYFLM01"
+
+/// FLM01_ABI is the supported DLYFLM01 ABI version (film_wire::kAbi).
+pub const FLM01_ABI: u32 = 1
+
+/// FLM01_OFFSET is the byte offset of DLYFLM01 (kEditorFilmStripOffset).
+pub const FLM01_OFFSET: u64 = 2375680
+
+/// FLM01_PAGE_BYTES is the dedicated page size of DLYFLM01.
+pub const FLM01_PAGE_BYTES: u64 = 8192
+
+/// FLM01_SEQ_OFFSET is the offset of sequence within DLYFLM01.
+pub const FLM01_SEQ_OFFSET: u64 = 8
+
+/// FX003_MAGIC identifies the overflow Stage FX cue block (stage_fx::kExtWireMagic).
+pub const FX003_MAGIC: str = "DLYFX003"
+
+/// FX003_ABI is the supported DLYFX003 ABI version (stage_fx::kExtWireAbi).
+pub const FX003_ABI: u32 = 1
+
+/// FX003_OFFSET is the byte offset of DLYFX003 (kEditorStageFxExtOffset).
+pub const FX003_OFFSET: u64 = 2383872
+
+/// FX003_PAGE_BYTES is the dedicated page size of DLYFX003.
+pub const FX003_PAGE_BYTES: u64 = 16384
+
+/// FX003_SEQ_OFFSET is the offset of sequence within DLYFX003.
+pub const FX003_SEQ_OFFSET: u64 = 8
+
+/// CAMERA_POSE_BYTES is the packed byte size of CameraPose (7 little-endian f64 values).
+pub const CAMERA_POSE_BYTES: u64 = 56
+
+/// MODE_RELEASE releases camera control back to the game (Mode::Release).
+pub const MODE_RELEASE: u32 = 0
+
+/// MODE_HOLD holds the current shot phase (Mode::Hold).
+pub const MODE_HOLD: u32 = 1
+
+/// MODE_PLAY plays the prepared camera path (Mode::Play).
+pub const MODE_PLAY: u32 = 2
+
+/// MODE_HOLD_CURRENT holds the current camera pose (Mode::HoldCurrent).
+pub const MODE_HOLD_CURRENT: u32 = 3
+
+/// MODE_MANUAL enables manual flight camera override (Mode::Manual).
+pub const MODE_MANUAL: u32 = 4
+
+/// FLAG_FROZEN requests a paused replay (kFrozen).
+pub const FLAG_FROZEN: u32 = 1
+
+/// FLAG_ASPECT requests aspect ratio framing (kAspect).
+pub const FLAG_ASPECT: u32 = 2
+
+/// FLAG_NO_SEEK_RELIEF disables seek relief (kNoSeekRelief).
+pub const FLAG_NO_SEEK_RELIEF: u32 = 4
+
+/// FLAG_CONFETTI enables confetti particles (kConfetti).
+pub const FLAG_CONFETTI: u32 = 8
+
+/// FLAG_GAME_POV keeps the game POV camera (kGamePov).
+pub const FLAG_GAME_POV: u32 = 16
+
+/// FLAG_CONFETTI_DESPAWN_ON_GROUND despawns confetti on ground contact.
+pub const FLAG_CONFETTI_DESPAWN_ON_GROUND: u32 = 32
+
+/// PARTICLE_PRESET_SHIFT is the bit shift of the particle preset inside ControlHeader.flags.
+pub const PARTICLE_PRESET_SHIFT: u32 = 6
+
+/// PARTICLE_PRESET_MASK masks the 4-bit particle preset value.
+pub const PARTICLE_PRESET_MASK: u32 = 0xFu32
+
+/// PARTICLE_INTENSITY_SHIFT is the bit shift of particle intensity inside ControlHeader.flags.
+pub const PARTICLE_INTENSITY_SHIFT: u32 = 10
+
+/// PARTICLE_INTENSITY_MASK masks the 6-bit particle intensity value.
+pub const PARTICLE_INTENSITY_MASK: u32 = 0x3Fu32
+
+/// PARTICLE_INTENSITY_DEFAULT is the default encoded particle intensity.
+pub const PARTICLE_INTENSITY_DEFAULT: u32 = 20
+
+/// CONFETTI_HEIGHT_SHIFT is the bit shift of confetti spawn height inside ControlHeader.flags.
+pub const CONFETTI_HEIGHT_SHIFT: u32 = 16
+
+/// CONFETTI_HEIGHT_MASK masks the 16-bit confetti spawn height value.
+pub const CONFETTI_HEIGHT_MASK: u32 = 0xFFFFu32
+
+/// CONFETTI_CONTROL_MASK covers all flag bits mutable under an already acknowledged command.
+pub const CONFETTI_CONTROL_MASK: u32 =
+    FLAG_CONFETTI
+    | FLAG_CONFETTI_DESPAWN_ON_GROUND
+    | (CONFETTI_HEIGHT_MASK << CONFETTI_HEIGHT_SHIFT)
+    | (PARTICLE_PRESET_MASK << PARTICLE_PRESET_SHIFT)
+    | (PARTICLE_INTENSITY_MASK << PARTICLE_INTENSITY_SHIFT)
+
+/// STATE_STARTING reports initial worker startup (State::Starting).
+pub const STATE_STARTING: u32 = 0
+
+/// STATE_PROBE reports game build probing (State::Probe).
+pub const STATE_PROBE: u32 = 1
+
+/// STATE_ARMED reports a prepared shot or manual flight ready (State::Armed).
+pub const STATE_ARMED: u32 = 2
+
+/// STATE_PLAYING reports active playback (State::Playing).
+pub const STATE_PLAYING: u32 = 3
+
+/// STATE_COMPLETED reports finished playback (State::Completed).
+pub const STATE_COMPLETED: u32 = 4
+
+/// STATE_STOPPED reports released camera control (State::Stopped).
+pub const STATE_STOPPED: u32 = 5
+
+/// STATE_FAULT reports a refused or faulted command (State::Fault).
+pub const STATE_FAULT: u32 = 6
+
+/// STATE_UNSUPPORTED reports an unsupported game build (State::Unsupported).
+pub const STATE_UNSUPPORTED: u32 = 7
+
+/// ProtocolError describes a wire decoding or encoding failure.
+@derive(Eq)
+pub struct ProtocolError {
+    /// message explains why the block was rejected.
+    pub message: str,
+}
+
+/// proto_error constructs a ProtocolError carrying message.
+priv fn proto_error(message: str) -> ProtocolError {
+    ProtocolError { message: message.clone() }
+}
+
+/// CameraPose represents the 7-double camera state (x, y, z, pitch, yaw, roll, fov).
+/// Note: in dolly_path.hpp and Manual payloads, the 7th element holds framing/FOV scale in [0.25, 8.0].
+@derive(Copy, Eq)
+pub struct CameraPose {
+    /// x is the world X position.
+    pub x: f64 = 0.0,
+    /// y is the world Y position.
+    pub y: f64 = 0.0,
+    /// z is the world Z position.
+    pub z: f64 = 0.0,
+    /// pitch is the vertical camera angle in degrees.
+    pub pitch: f64 = 0.0,
+    /// yaw is the horizontal camera angle in degrees.
+    pub yaw: f64 = 0.0,
+    /// roll is the bank camera angle in degrees.
+    pub roll: f64 = 0.0,
+    /// fov is the framing/FOV scale factor carried in pose[6].
+    pub fov: f64 = 1.0,
+}
+
+/// ControlHeader mirrors dolly::ControlHeader (DLYCAM01, 576 bytes) byte-for-byte.
+/// Manual camera poses ride in the payload at PAYLOAD_OFFSET (1024), not inside this header.
+@derive(Eq)
+pub struct ControlHeader {
+    /// magic is the 8-byte signature "DLYCAM01".
+    pub magic: str = CAM01_MAGIC,
+    /// abi is the protocol ABI version (BRIDGE_ABI = 4).
+    pub abi: u32 = BRIDGE_ABI,
+    /// sequence is the seqlock counter at byte offset 12 (odd while writing).
+    pub sequence: u32 = 0,
+    /// command is the monotonically increasing command ID.
+    pub command: u32 = 0,
+    /// mode is one of MODE_RELEASE..MODE_MANUAL.
+    pub mode: u32 = MODE_RELEASE,
+    /// editor_pid is the host editor process identifier.
+    pub editor_pid: u32 = 0,
+    /// game_pid is the target game process identifier.
+    pub game_pid: u32 = 0,
+    /// heartbeat is the atomic u64 liveness counter at byte offset 32.
+    pub heartbeat: u64 = 0,
+    /// flags holds FLAG_* and packed confetti/particle control fields.
+    pub flags: u32 = 0,
+    /// payload_bytes is the payload byte length starting at PAYLOAD_OFFSET.
+    pub payload_bytes: u32 = 0,
+    /// start_phase is the starting shot time in seconds.
+    pub start_phase: f64 = 0.0,
+    /// speed is the shot playback speed multiplier.
+    pub speed: f64 = 1.0,
+    /// demo_name is the NUL-terminated replay or stage session name (max 511 UTF-8 bytes).
+    pub demo_name: str = "",
+}
+
+/// StatusSnapshot mirrors dolly::Status (DLYSTAT1, 1016 bytes) byte-for-byte.
+@derive(Eq)
+pub struct StatusSnapshot {
+    /// magic is the 8-byte signature "DLYSTAT1".
+    pub magic: str = STAT1_MAGIC,
+    /// sequence is the seqlock counter at byte offset 8 (odd while writing).
+    pub sequence: u32 = 0,
+    /// abi is the protocol ABI version (BRIDGE_ABI = 4).
+    pub abi: u32 = BRIDGE_ABI,
+    /// state is one of STATE_STARTING..STATE_UNSUPPORTED.
+    pub state: u32 = STATE_STARTING,
+    /// game_pid is the running game process identifier.
+    pub game_pid: u32 = 0,
+    /// ack_command is the last acknowledged ControlHeader.command.
+    pub ack_command: u32 = 0,
+    /// error is the status error code (0 when none).
+    pub error: u32 = 0,
+    /// frame_count is the total rendered frames observed by the hook.
+    pub frame_count: u64 = 0,
+    /// real_time is the monotonic wall-clock time in seconds.
+    pub real_time: f64 = 0.0,
+    /// engine_time is the engine clock time in seconds.
+    pub engine_time: f64 = 0.0,
+    /// phase is the current shot phase in seconds.
+    pub phase: f64 = 0.0,
+    /// tick is the current replay tick.
+    pub tick: i32 = 0,
+    /// paused is non-zero when replay playback is paused.
+    pub paused: u32 = 0,
+    /// original_pose is the unedited camera pose at offset 72.
+    pub original_pose: CameraPose = CameraPose {},
+    /// applied_pose is the overridden camera pose at offset 128.
+    pub applied_pose: CameraPose = CameraPose {},
+    /// original_fov is the game camera FOV before override at offset 184.
+    pub original_fov: f64 = 0.0,
+    /// applied_fov is the camera FOV after override at offset 192.
+    pub applied_fov: f64 = 0.0,
+    /// hook_calls is the cumulative render-hook invocation count at offset 200.
+    pub hook_calls: u64 = 0,
+    /// message is the human-readable status message (max 255 UTF-8 bytes) at offset 208.
+    pub message: str = "",
+    /// demo_name is the active replay or stage name (max 511 UTF-8 bytes) at offset 464.
+    pub demo_name: str = "",
+    /// max_frame_interval_ms is the worst observed frame delta in ms at offset 976.
+    pub max_frame_interval_ms: f64 = 0.0,
+    /// frame_interval_ms is the latest observed frame delta in ms at offset 984.
+    pub frame_interval_ms: f64 = 0.0,
+    /// effect_count is the active effect count at offset 992.
+    pub effect_count: u32 = 0,
+    /// effect_error is the latest effect error code at offset 996.
+    pub effect_error: u32 = 0,
+    /// effect_frames is the cumulative effect frame count at offset 1000.
+    pub effect_frames: u64 = 0,
+    /// effect_phase is the latest effect phase at offset 1008.
+    pub effect_phase: f64 = 0.0,
+}
+
+/// seqlock_is_stable reports whether two sequence reads match and are even.
+/// Odd values indicate an in-flight write; mismatched values indicate a torn read.
+pub fn seqlock_is_stable(seq_before: u32, seq_after: u32) -> bool {
+    seq_before == seq_after && (seq_before & 1u32) == 0u32
+}
+
+/// check_bounds verifies that [offset, offset + count) fits inside len.
+priv fn check_bounds(len: u64, offset: u64, count: u64, label: str) fails { ProtocolError } {
+    if offset > len || count > len - offset {
+        fail proto_error("$label is out of bounds")
+    }
+}
+
+/// read_u32_le reads a little-endian u32 at offset.
+pub fn read_u32_le(data: [u8], offset: u64) -> u32 fails { ProtocolError } {
+    check_bounds(data.len(), offset, 4, "u32")?
+    data[offset].to_u32()
+        | (data[offset + 1].to_u32() << 8)
+        | (data[offset + 2].to_u32() << 16)
+        | (data[offset + 3].to_u32() << 24)
+}
+
+/// read_i32_le reads a little-endian i32 at offset.
+pub fn read_i32_le(data: [u8], offset: u64) -> i32 fails { ProtocolError } {
+    read_u32_le(data, offset)?.cast_signed()
+}
+
+/// read_u64_le reads a little-endian u64 at offset.
+pub fn read_u64_le(data: [u8], offset: u64) -> u64 fails { ProtocolError } {
+    check_bounds(data.len(), offset, 8, "u64")?
+    let lo = read_u32_le(data, offset)?.to_u64()
+    let hi = read_u32_le(data, offset + 4)?.to_u64()
+    lo | (hi << 32)
+}
+
+/// read_f64_le reads a little-endian IEEE 754 f64 at offset.
+pub fn read_f64_le(data: [u8], offset: u64) -> f64 fails { ProtocolError } {
+    std.f64.from_bits(read_u64_le(data, offset)?)
+}
+
+/// write_u32_le writes a little-endian u32 at offset.
+pub fn write_u32_le(mut buf: Vec<u8>, offset: u64, value: u32) fails { ProtocolError } {
+    // Store the four bytes in little-endian order after checking bounds.
+    check_bounds(buf.len(), offset, 4, "u32")?
+    buf[offset] = (value & 0xFFu32).to_u8()
+    buf[offset + 1] = ((value >> 8) & 0xFFu32).to_u8()
+    buf[offset + 2] = ((value >> 16) & 0xFFu32).to_u8()
+    buf[offset + 3] = ((value >> 24) & 0xFFu32).to_u8()
+}
+
+/// write_i32_le writes a little-endian i32 at offset.
+pub fn write_i32_le(mut buf: Vec<u8>, offset: u64, value: i32) fails { ProtocolError } {
+    write_u32_le(mut buf, offset, value.cast_unsigned())?
+}
+
+/// write_u64_le writes a little-endian u64 at offset.
+pub fn write_u64_le(mut buf: Vec<u8>, offset: u64, value: u64) fails { ProtocolError } {
+    check_bounds(buf.len(), offset, 8, "u64")?
+    write_u32_le(mut buf, offset, (value & 0xFFFF_FFFFu64).to_u32())?
+    write_u32_le(mut buf, offset + 4, (value >> 32).to_u32())?
+}
+
+/// write_f64_le writes a little-endian IEEE 754 f64 at offset.
+pub fn write_f64_le(mut buf: Vec<u8>, offset: u64, value: f64) fails { ProtocolError } {
+    write_u64_le(mut buf, offset, value.to_bits())?
+}
+
+/// has_magic_at reports whether data[offset..offset + magic.len()] matches magic.
+pub fn has_magic_at(data: [u8], offset: u64, magic: str) -> bool {
+    let expected = std.bytes.of_str(magic)
+    if offset > data.len() || expected.len() > data.len() - offset { return false }
+    for i in 0..expected.len() {
+        if data[offset + i] != expected[i] { return false }
+    }
+    true
+}
+
+/// write_magic_at copies an 8-byte ASCII magic header into buf at offset.
+priv fn write_magic_at(mut buf: Vec<u8>, offset: u64, magic: str) fails { ProtocolError } {
+    let bytes = std.bytes.of_str(magic)
+    if bytes.len() != 8 {
+        fail proto_error("Wire magic must be exactly 8 bytes")
+    }
+    check_bounds(buf.len(), offset, 8, "magic")?
+    for i in 0..8u64 {
+        buf[offset + i] = bytes[i]
+    }
+}
+
+/// read_cstr decodes a NUL-terminated UTF-8 string inside [offset, offset + cap).
+priv fn read_cstr(data: [u8], offset: u64, cap: u64, label: str) -> str fails { ProtocolError } {
+    // Stop at the first NUL byte inside the fixed field capacity.
+    check_bounds(data.len(), offset, cap, label)?
+    let end: u64 = 0
+    while end < cap && data[offset + end] != 0u8 {
+        end += 1
+    }
+
+    // Validate the kept prefix as UTF-8.
+    let slice = (data[offset..offset + end]).to_vec()
+    let parsed = try std.text.from_utf8(slice)
+    let .Ok(text) = parsed else {
+        fail proto_error("$label contains invalid UTF-8")
+    }
+    text
+}
+
+/// write_cstr writes a NUL-terminated UTF-8 string into a zero-padded field of cap bytes.
+priv fn write_cstr(mut buf: Vec<u8>, offset: u64, cap: u64, text: str, label: str) fails { ProtocolError } {
+    // Ensure the string fits with a trailing NUL byte.
+    check_bounds(buf.len(), offset, cap, label)?
+    let raw = std.bytes.of_str(text)
+    if raw.len() >= cap {
+        fail proto_error("$label exceeds field capacity")
+    }
+
+    // Copy the bytes and zero-fill the remainder of the fixed field.
+    for i in 0..raw.len() {
+        buf[offset + i] = raw[i]
+    }
+    for i in raw.len()..cap {
+        buf[offset + i] = 0u8
+    }
+}
+
+/// is_valid_camera_pose matches pose_valid in native/src/bridge_win.cpp.
+pub fn is_valid_camera_pose(pose: CameraPose) -> bool {
+    let vals: [f64; 7] = [pose.x, pose.y, pose.z, pose.pitch, pose.yaw, pose.roll, pose.fov]
+    for v in vals {
+        if !v.is_finite() || v.abs() > 1e8 { return false }
+    }
+    pose.fov >= 0.25 && pose.fov <= 8.0
+}
+
+/// decode_camera_pose reads a 56-byte little-endian CameraPose at offset.
+pub fn decode_camera_pose(data: [u8], offset: u64) -> CameraPose fails { ProtocolError } {
+    // Unpack seven consecutive little-endian f64 values.
+    check_bounds(data.len(), offset, CAMERA_POSE_BYTES, "CameraPose")?
+    CameraPose {
+        x: read_f64_le(data, offset)?,
+        y: read_f64_le(data, offset + 8)?,
+        z: read_f64_le(data, offset + 16)?,
+        pitch: read_f64_le(data, offset + 24)?,
+        yaw: read_f64_le(data, offset + 32)?,
+        roll: read_f64_le(data, offset + 40)?,
+        fov: read_f64_le(data, offset + 48)?,
+    }
+}
+
+/// encode_camera_pose writes a 56-byte little-endian CameraPose at offset.
+pub fn encode_camera_pose(mut buf: Vec<u8>, offset: u64, pose: CameraPose) fails { ProtocolError } {
+    // Pack seven consecutive little-endian f64 values.
+    check_bounds(buf.len(), offset, CAMERA_POSE_BYTES, "CameraPose")?
+    write_f64_le(mut buf, offset, pose.x)?
+    write_f64_le(mut buf, offset + 8, pose.y)?
+    write_f64_le(mut buf, offset + 16, pose.z)?
+    write_f64_le(mut buf, offset + 24, pose.pitch)?
+    write_f64_le(mut buf, offset + 32, pose.yaw)?
+    write_f64_le(mut buf, offset + 40, pose.roll)?
+    write_f64_le(mut buf, offset + 48, pose.fov)?
+}
+
+/// read_heartbeat reads the atomic u64 heartbeat field from ControlHeader offset 32.
+pub fn read_heartbeat(data: [u8]) -> u64 fails { ProtocolError } {
+    read_u64_le(data, CAM01_HEARTBEAT_OFFSET)?
+}
+
+/// write_heartbeat updates the atomic u64 heartbeat field at ControlHeader offset 32.
+pub fn write_heartbeat(mut buf: Vec<u8>, heartbeat: u64) fails { ProtocolError } {
+    write_u64_le(mut buf, CAM01_HEARTBEAT_OFFSET, heartbeat)?
+}
+
+/// decode_control_header validates and decodes a 576-byte DLYCAM01 ControlHeader.
+pub fn decode_control_header(data: [u8]) -> ControlHeader fails { ProtocolError } {
+    // Validate buffer size, signature, ABI, and payload length bound.
+    if data.len() < CAM01_BYTES {
+        fail proto_error("DLYCAM01 buffer is shorter than 576 bytes")
+    }
+    if !has_magic_at(data, 0, CAM01_MAGIC) {
+        fail proto_error("DLYCAM01 magic mismatch")
+    }
+    let abi = read_u32_le(data, 8)?
+    if abi != BRIDGE_ABI {
+        fail proto_error("DLYCAM01 ABI mismatch")
+    }
+    let payload_bytes = read_u32_le(data, 44)?
+    if payload_bytes.to_u64() > MAX_PAYLOAD_BYTES {
+        fail proto_error("DLYCAM01 payload_bytes exceeds capacity")
+    }
+
+    // Decode all remaining ControlHeader fields at their exact packed offsets.
+    ControlHeader {
+        magic: CAM01_MAGIC,
+        abi,
+        sequence: read_u32_le(data, CAM01_SEQ_OFFSET)?,
+        command: read_u32_le(data, 16)?,
+        mode: read_u32_le(data, 20)?,
+        editor_pid: read_u32_le(data, 24)?,
+        game_pid: read_u32_le(data, 28)?,
+        heartbeat: read_u64_le(data, CAM01_HEARTBEAT_OFFSET)?,
+        flags: read_u32_le(data, 40)?,
+        payload_bytes,
+        start_phase: read_f64_le(data, 48)?,
+        speed: read_f64_le(data, 56)?,
+        demo_name: read_cstr(data, CAM01_DEMO_NAME_OFFSET, CAM01_DEMO_NAME_BYTES, "DLYCAM01 demo_name")?,
+    }
+}
+
+/// encode_control_header encodes header into an exact 576-byte DLYCAM01 buffer.
+pub fn encode_control_header(header: ControlHeader) -> Vec<u8> fails { ProtocolError } {
+    // Reject mismatched magic, ABI, or oversized payload bounds before allocating.
+    if header.magic != CAM01_MAGIC {
+        fail proto_error("DLYCAM01 magic mismatch")
+    }
+    if header.abi != BRIDGE_ABI {
+        fail proto_error("DLYCAM01 ABI mismatch")
+    }
+    if header.payload_bytes.to_u64() > MAX_PAYLOAD_BYTES {
+        fail proto_error("DLYCAM01 payload_bytes exceeds capacity")
+    }
+
+    // Write the header scalars and process/sequence fields.
+    let buf = Vec.zeroed_u8(CAM01_BYTES)
+    write_magic_at(mut buf, 0, header.magic)?
+    write_u32_le(mut buf, 8, header.abi)?
+    write_u32_le(mut buf, CAM01_SEQ_OFFSET, header.sequence)?
+    write_u32_le(mut buf, 16, header.command)?
+    write_u32_le(mut buf, 20, header.mode)?
+    write_u32_le(mut buf, 24, header.editor_pid)?
+    write_u32_le(mut buf, 28, header.game_pid)?
+
+    // Write heartbeat, flags, payload size, timing doubles, and demo name.
+    write_u64_le(mut buf, CAM01_HEARTBEAT_OFFSET, header.heartbeat)?
+    write_u32_le(mut buf, 40, header.flags)?
+    write_u32_le(mut buf, 44, header.payload_bytes)?
+    write_f64_le(mut buf, 48, header.start_phase)?
+    write_f64_le(mut buf, 56, header.speed)?
+    write_cstr(mut buf, CAM01_DEMO_NAME_OFFSET, CAM01_DEMO_NAME_BYTES, header.demo_name, "DLYCAM01 demo_name")?
+    buf
+}
+
+/// decode_status validates and decodes a 1016-byte DLYSTAT1 Status snapshot.
+pub fn decode_status(data: [u8]) -> StatusSnapshot fails { ProtocolError } {
+    // Validate buffer size, signature, and ABI before decoding fields.
+    if data.len() < STAT1_BYTES {
+        fail proto_error("DLYSTAT1 buffer is shorter than 1016 bytes")
+    }
+    if !has_magic_at(data, 0, STAT1_MAGIC) {
+        fail proto_error("DLYSTAT1 magic mismatch")
+    }
+    let abi = read_u32_le(data, 12)?
+    if abi != BRIDGE_ABI {
+        fail proto_error("DLYSTAT1 ABI mismatch")
+    }
+
+    // Decode all Status fields at their exact packed offsets.
+    StatusSnapshot {
+        magic: STAT1_MAGIC,
+        sequence: read_u32_le(data, STAT1_SEQ_OFFSET)?,
+        abi,
+        state: read_u32_le(data, 16)?,
+        game_pid: read_u32_le(data, 20)?,
+        ack_command: read_u32_le(data, 24)?,
+        error: read_u32_le(data, 28)?,
+        frame_count: read_u64_le(data, 32)?,
+        real_time: read_f64_le(data, 40)?,
+        engine_time: read_f64_le(data, 48)?,
+        phase: read_f64_le(data, 56)?,
+        tick: read_i32_le(data, 64)?,
+        paused: read_u32_le(data, 68)?,
+        original_pose: decode_camera_pose(data, STAT1_ORIGINAL_POSE_OFFSET)?,
+        applied_pose: decode_camera_pose(data, STAT1_APPLIED_POSE_OFFSET)?,
+        original_fov: read_f64_le(data, 184)?,
+        applied_fov: read_f64_le(data, 192)?,
+        hook_calls: read_u64_le(data, 200)?,
+        message: read_cstr(data, STAT1_MESSAGE_OFFSET, STAT1_MESSAGE_BYTES, "DLYSTAT1 message")?,
+        demo_name: read_cstr(data, STAT1_DEMO_NAME_OFFSET, STAT1_DEMO_NAME_BYTES, "DLYSTAT1 demo_name")?,
+        max_frame_interval_ms: read_f64_le(data, 976)?,
+        frame_interval_ms: read_f64_le(data, 984)?,
+        effect_count: read_u32_le(data, 992)?,
+        effect_error: read_u32_le(data, 996)?,
+        effect_frames: read_u64_le(data, 1000)?,
+        effect_phase: read_f64_le(data, 1008)?,
+    }
+}
+
+/// encode_status encodes status into an exact 1016-byte DLYSTAT1 buffer.
+pub fn encode_status(status: StatusSnapshot) -> Vec<u8> fails { ProtocolError } {
+    // Reject mismatched magic or ABI before allocating.
+    if status.magic != STAT1_MAGIC {
+        fail proto_error("DLYSTAT1 magic mismatch")
+    }
+    if status.abi != BRIDGE_ABI {
+        fail proto_error("DLYSTAT1 ABI mismatch")
+    }
+
+    // Write the header magic, sequence, ABI, and state word.
+    let buf = Vec.zeroed_u8(STAT1_BYTES)
+    write_magic_at(mut buf, 0, status.magic)?
+    write_u32_le(mut buf, STAT1_SEQ_OFFSET, status.sequence)?
+    write_u32_le(mut buf, 12, status.abi)?
+    write_u32_le(mut buf, 16, status.state)?
+
+    // Write process, command acknowledgment, error, and frame counter.
+    write_u32_le(mut buf, 20, status.game_pid)?
+    write_u32_le(mut buf, 24, status.ack_command)?
+    write_u32_le(mut buf, 28, status.error)?
+    write_u64_le(mut buf, 32, status.frame_count)?
+
+    // Write engine timing, tick, and paused flag.
+    write_f64_le(mut buf, 40, status.real_time)?
+    write_f64_le(mut buf, 48, status.engine_time)?
+    write_f64_le(mut buf, 56, status.phase)?
+    write_i32_le(mut buf, 64, status.tick)?
+    write_u32_le(mut buf, 68, status.paused)?
+
+    // Write original and applied camera pose and FOV snapshots.
+    encode_camera_pose(mut buf, STAT1_ORIGINAL_POSE_OFFSET, status.original_pose)?
+    encode_camera_pose(mut buf, STAT1_APPLIED_POSE_OFFSET, status.applied_pose)?
+    write_f64_le(mut buf, 184, status.original_fov)?
+    write_f64_le(mut buf, 192, status.applied_fov)?
+
+    // Write hook counter, status message, and demo name.
+    write_u64_le(mut buf, 200, status.hook_calls)?
+    write_cstr(mut buf, STAT1_MESSAGE_OFFSET, STAT1_MESSAGE_BYTES, status.message, "DLYSTAT1 message")?
+    write_cstr(mut buf, STAT1_DEMO_NAME_OFFSET, STAT1_DEMO_NAME_BYTES, status.demo_name, "DLYSTAT1 demo_name")?
+
+    // Write frame interval timings and effect diagnostics.
+    write_f64_le(mut buf, 976, status.max_frame_interval_ms)?
+    write_f64_le(mut buf, 984, status.frame_interval_ms)?
+    write_u32_le(mut buf, 992, status.effect_count)?
+    write_u32_le(mut buf, 996, status.effect_error)?
+    write_u64_le(mut buf, 1000, status.effect_frames)?
+    write_f64_le(mut buf, 1008, status.effect_phase)?
+    buf
+}

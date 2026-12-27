@@ -1,0 +1,209 @@
+namespace dolly_native.shm
+
+/// SessionDiagnostics tracks counters accumulated by step_session.
+@derive(Copy, Eq)
+pub struct SessionDiagnostics {
+    /// steps counts completed valid header reads.
+    pub steps: u64 = 0,
+    /// short_reads counts calls where shm_head was shorter than CAM01_BYTES.
+    pub short_reads: u64 = 0,
+    /// seqlock_retries counts odd or mismatched seqlock observations.
+    pub seqlock_retries: u64 = 0,
+    /// invalid_headers counts magic, ABI, or decode rejections.
+    pub invalid_headers: u64 = 0,
+    /// invalid_poses counts rejected Manual camera override payloads.
+    pub invalid_poses: u64 = 0,
+}
+
+/// NativeSessionState holds pure state for stepping against shared-memory snapshots.
+@derive(Eq)
+pub struct NativeSessionState {
+    /// config is the validated dolly_native.cfg configuration.
+    pub config: dolly_native.config.NativeConfig,
+    /// attached reports whether at least one valid DLYCAM01 header has been observed.
+    pub attached: bool = false,
+    /// last_cam_seq is the last accepted DLYCAM01 seqlock sequence.
+    pub last_cam_seq: u32 = 0,
+    /// last_edit_seq is the last accepted DLYEDIT1 seqlock sequence.
+    pub last_edit_seq: u32 = 0,
+    /// last_flm_seq is the last accepted DLYFLM01 seqlock sequence.
+    pub last_flm_seq: u32 = 0,
+    /// last_command is the last accepted ControlHeader.command.
+    pub last_command: u32 = 0,
+    /// last_mode is the last accepted ControlHeader.mode.
+    pub last_mode: u32 = MODE_RELEASE,
+    /// last_flags is the last accepted ControlHeader.flags.
+    pub last_flags: u32 = 0,
+    /// last_header_heartbeat is the latest heartbeat read from DLYCAM01.
+    pub last_header_heartbeat: u64 = 0,
+    /// heartbeat is the local session heartbeat counter incremented on each valid step.
+    pub heartbeat: u64 = 0,
+    /// last_step_ms is the timestamp passed to the latest valid step_session call.
+    pub last_step_ms: u64 = 0,
+    /// last_camera_pose stores the latest valid Manual camera pose override.
+    pub last_camera_pose: Option<CameraPose> = .None,
+    /// diagnostics counts accepted steps and rejected snapshots.
+    pub diagnostics: SessionDiagnostics = SessionDiagnostics {},
+}
+
+/// NativeStepResult describes what changed during a single step_session call.
+@derive(Eq)
+pub enum NativeStepResult {
+    /// Updated reports that control, editor, film, or pose state changed.
+    Updated {
+        cam_changed: bool,
+        edit_changed: bool,
+        flm_changed: bool,
+        sequence: u32,
+        command: u32,
+        mode: u32,
+        flags: u32,
+        header_heartbeat: u64,
+        heartbeat: u64,
+        camera_override: Option<CameraPose>,
+    },
+    /// Unchanged reports a valid header with no sequence or pose changes.
+    Unchanged {
+        sequence: u32,
+        header_heartbeat: u64,
+        heartbeat: u64,
+    },
+    /// Busy reports an odd or mismatched seqlock sequence.
+    Busy {
+        seq_before: u32,
+        seq_after: u32,
+    },
+    /// ShortBuffer reports shm_head lacked the 576-byte DLYCAM01 header.
+    ShortBuffer {
+        needed: u64,
+        got: u64,
+    },
+    /// InvalidHeader reports a failed magic, ABI, or header field check.
+    InvalidHeader {
+        reason: str,
+    },
+}
+
+/// new_session_state initializes a detached NativeSessionState for config.
+pub fn new_session_state(config: dolly_native.config.NativeConfig) -> NativeSessionState {
+    NativeSessionState { config: config.clone() }
+}
+
+/// observe_block_seq reads and updates a block's seqlock sequence when present and stable.
+priv fn observe_block_seq(shm_head: [u8], offset: u64, magic: str, seq_offset: u64, last_seq: u32) -> (u32, bool) {
+    // Skip blocks absent from shm_head or lacking the expected magic header.
+    let needed = offset + seq_offset + 4
+    if shm_head.len() < needed || !has_magic_at(shm_head, offset, magic) {
+        return (last_seq, false)
+    }
+
+    // Read the sequence word and accept it only when even and stable.
+    let seq_res = try read_u32_le(shm_head, offset + seq_offset)
+    let .Ok(seq) = seq_res else { return (last_seq, false) }
+    if !seqlock_is_stable(seq, seq) { return (last_seq, false) }
+    (seq, seq != last_seq)
+}
+
+/// extract_camera_override reads a validated Manual camera pose from PAYLOAD_OFFSET when active.
+priv fn extract_camera_override(mut state: NativeSessionState, shm_head: [u8], header: ControlHeader) -> Option<CameraPose> {
+    // Only Manual commands carrying a complete 56-byte seed carry a camera override.
+    if header.mode != MODE_MANUAL || header.payload_bytes.to_u64() != CAMERA_POSE_BYTES {
+        return .None
+    }
+    if shm_head.len() < PAYLOAD_OFFSET + CAMERA_POSE_BYTES {
+        return .None
+    }
+
+    // Decode and validate the 7-double camera pose before caching it.
+    let decoded = try decode_camera_pose(shm_head, PAYLOAD_OFFSET)
+    let .Ok(pose) = decoded else {
+        state.diagnostics.invalid_poses = state.diagnostics.invalid_poses.wrapping_add(1)
+        return .None
+    }
+    if !is_valid_camera_pose(pose) {
+        state.diagnostics.invalid_poses = state.diagnostics.invalid_poses.wrapping_add(1)
+        return .None
+    }
+    state.last_camera_pose = .Some(pose.clone())
+    .Some(pose)
+}
+
+/// step_session reads DLYCAM01 (plus optional DLYEDIT1, DLYFLM01, and Manual pose payload),
+/// validates magic/ABI/seqlock, advances heartbeat, and reports what changed.
+pub fn step_session(mut state: NativeSessionState, shm_head: [u8], now_ms: u64) -> NativeStepResult {
+    // Ensure the buffer contains a complete 576-byte DLYCAM01 header.
+    if shm_head.len() < CAM01_BYTES {
+        state.diagnostics.short_reads = state.diagnostics.short_reads.wrapping_add(1)
+        return NativeStepResult.ShortBuffer { needed: CAM01_BYTES, got: shm_head.len() }
+    }
+
+    // Read the seqlock before decoding and reject odd or torn snapshots.
+    let before_res = try read_u32_le(shm_head, CAM01_SEQ_OFFSET)
+    let .Ok(seq_before) = before_res else {
+        state.diagnostics.invalid_headers = state.diagnostics.invalid_headers.wrapping_add(1)
+        return NativeStepResult.InvalidHeader { reason: "Failed to read DLYCAM01 sequence" }
+    }
+    if !seqlock_is_stable(seq_before, seq_before) {
+        state.diagnostics.seqlock_retries = state.diagnostics.seqlock_retries.wrapping_add(1)
+        return NativeStepResult.Busy { seq_before, seq_after: seq_before }
+    }
+
+    // Decode and validate magic, ABI, payload bound, and UTF-8 demo name.
+    let header_res = try decode_control_header(shm_head)
+    let .Ok(header) = header_res else {
+        state.diagnostics.invalid_headers = state.diagnostics.invalid_headers.wrapping_add(1)
+        let reason = match header_res {
+            .Ok(_) => "",
+            .Err(err) => err.message,
+        }
+        return NativeStepResult.InvalidHeader { reason }
+    }
+    if !seqlock_is_stable(seq_before, header.sequence) {
+        state.diagnostics.seqlock_retries = state.diagnostics.seqlock_retries.wrapping_add(1)
+        return NativeStepResult.Busy { seq_before, seq_after: header.sequence }
+    }
+
+    // Observe optional sibling block sequences and extract any active Manual pose override.
+    let (edit_seq, edit_changed) = observe_block_seq(shm_head, EDIT1_OFFSET, EDIT1_MAGIC, EDIT1_SEQ_OFFSET, state.last_edit_seq)
+    let (flm_seq, flm_changed) = observe_block_seq(shm_head, FLM01_OFFSET, FLM01_MAGIC, FLM01_SEQ_OFFSET, state.last_flm_seq)
+    let camera_override = extract_camera_override(mut state, shm_head, header)
+
+    // Advance session attachment, sequence tracking, and control metadata.
+    let was_attached = state.attached
+    let cam_changed = !was_attached || header.sequence != state.last_cam_seq
+    state.attached = true
+    state.last_cam_seq = header.sequence
+    state.last_edit_seq = edit_seq
+    state.last_flm_seq = flm_seq
+    state.last_command = header.command
+
+    // Update mode, flags, heartbeat counters, timestamp, and step diagnostics.
+    state.last_mode = header.mode
+    state.last_flags = header.flags
+    state.last_header_heartbeat = header.heartbeat
+    state.heartbeat = state.heartbeat.wrapping_add(1)
+    state.last_step_ms = now_ms
+    state.diagnostics.steps = state.diagnostics.steps.wrapping_add(1)
+
+    // Report Updated when any observed sequence or camera override changed.
+    if cam_changed || edit_changed || flm_changed || camera_override.is_some() {
+        NativeStepResult.Updated {
+            cam_changed,
+            edit_changed,
+            flm_changed,
+            sequence: header.sequence,
+            command: header.command,
+            mode: header.mode,
+            flags: header.flags,
+            header_heartbeat: header.heartbeat,
+            heartbeat: state.heartbeat,
+            camera_override,
+        }
+    } else {
+        NativeStepResult.Unchanged {
+            sequence: header.sequence,
+            header_heartbeat: header.heartbeat,
+            heartbeat: state.heartbeat,
+        }
+    }
+}

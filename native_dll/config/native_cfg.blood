@@ -1,0 +1,159 @@
+namespace dolly_native.config
+
+/// MAX_TOKEN_BYTES is the maximum allowed session token length in bytes.
+pub const MAX_TOKEN_BYTES: u64 = 64
+
+/// CFG_HEADER is the required first line of dolly_native.cfg.
+pub const CFG_HEADER: str = "DOLLY_NATIVE_1"
+
+/// MAPPING_PREFIX prefixes every Windows shared-memory mapping name.
+priv const MAPPING_PREFIX: str = "Local\\DeadlockDollyNative_"
+
+/// ConfigError describes why a dolly_native.cfg payload was rejected.
+@derive(Eq)
+pub struct ConfigError {
+    /// message explains the validation failure.
+    pub message: str,
+}
+
+/// NativeConfig holds the validated session parameters loaded from dolly_native.cfg.
+@derive(Eq)
+pub struct NativeConfig {
+    /// token is the 1..64 byte ASCII session token in [0-9A-Za-z_-].
+    pub token: str,
+    /// editor_pid is the positive host editor process identifier.
+    pub editor_pid: u32,
+}
+
+/// cfg_error constructs a ConfigError carrying message.
+priv fn cfg_error(message: str) -> ConfigError {
+    ConfigError { message: message.clone() }
+}
+
+/// is_token_byte reports whether byte belongs to ASCII [0-9A-Za-z_-].
+priv fn is_token_byte(byte: u8) -> bool {
+    (byte >= 48u8 && byte <= 57u8)
+        || (byte >= 65u8 && byte <= 90u8)
+        || (byte >= 97u8 && byte <= 122u8)
+        || byte == 95u8
+        || byte == 45u8
+}
+
+/// is_valid_token reports whether token has 1..64 ASCII bytes in [0-9A-Za-z_-].
+pub fn is_valid_token(token: str) -> bool {
+    let raw = std.bytes.of_str(token)
+    if raw.is_empty() || raw.len() > MAX_TOKEN_BYTES { return false }
+    for byte in raw {
+        if !is_token_byte(byte) { return false }
+    }
+    true
+}
+
+/// split_strict_lines splits text on LF or CRLF while rejecting lone CR bytes.
+priv fn split_strict_lines(raw: [u8]) -> Vec<Vec<u8>> fails { ConfigError } {
+    // Reject empty input and walk each line boundary without tolerating bare CR.
+    let lines: Vec<Vec<u8>> = []
+    let start: u64 = 0
+    let idx: u64 = 0
+    while idx < raw.len() {
+        let byte = raw[idx]
+        if byte == 13u8 {
+            if idx + 1 >= raw.len() || raw[idx + 1] != 10u8 {
+                fail cfg_error("dolly_native.cfg contains a bare carriage return")
+            }
+            lines.push((raw[start..idx]).to_vec())
+            idx += 2
+            start = idx
+        } else if byte == 10u8 {
+            lines.push((raw[start..idx]).to_vec())
+            idx += 1
+            start = idx
+        } else {
+            idx += 1
+        }
+    }
+
+    // Include trailing content after the last newline; omit an empty final slot.
+    if start < raw.len() {
+        lines.push((raw[start..raw.len()]).to_vec())
+    }
+    lines
+}
+
+/// parse_positive_pid parses a strict base-10 positive u32 PID with no signs or spaces.
+priv fn parse_positive_pid(raw: [u8]) -> u32 fails { ConfigError } {
+    // Reject empty fields and accumulate digits with checked u32 overflow bounds.
+    if raw.is_empty() {
+        fail cfg_error("dolly_native.cfg PID is missing")
+    }
+    let value: u64 = 0
+    for byte in raw {
+        if byte < 48u8 || byte > 57u8 {
+            fail cfg_error("dolly_native.cfg PID must contain only ASCII digits")
+        }
+        let digit = (byte - 48u8).to_u64()
+        if value > (0xFFFF_FFFFu64 - digit) / 10u64 {
+            fail cfg_error("dolly_native.cfg PID overflows u32")
+        }
+        value = value * 10u64 + digit
+    }
+
+    // Require a strictly positive process identifier.
+    if value == 0u64 {
+        fail cfg_error("dolly_native.cfg PID must be positive")
+    }
+    value.to_u32()
+}
+
+/// has_trailing_blank_line reports whether text ends with two consecutive line endings.
+priv fn has_trailing_blank_line(raw: [u8]) -> bool {
+    // Match trailing LF+LF or CRLF+CRLF sequences without allocating.
+    let n = raw.len()
+    if n < 2 || raw[n - 1] != 10u8 { return false }
+    if raw[n - 2] == 10u8 { return true }
+    if n >= 3 && raw[n - 2] == 13u8 && raw[n - 3] == 10u8 { return true }
+    false
+}
+
+/// parse_native_cfg parses and validates DOLLY_NATIVE_1\n<token>\n<pid>\n (LF or CRLF).
+pub fn parse_native_cfg(text: str) -> NativeConfig fails { ConfigError } {
+    // Reject empty payloads and double trailing newlines that would hide extra blank lines.
+    let raw = std.bytes.of_str(text)
+    if raw.is_empty() {
+        fail cfg_error("dolly_native.cfg is empty")
+    }
+    if has_trailing_blank_line(raw) {
+        fail cfg_error("dolly_native.cfg contains trailing blank lines")
+    }
+
+    // Require exactly header, token, and PID lines with no trailing garbage.
+    let lines = split_strict_lines(raw)?
+    if lines.len() != 3 {
+        fail cfg_error("dolly_native.cfg must contain exactly header, token, and PID lines")
+    }
+    let header_bytes = std.bytes.of_str(CFG_HEADER)
+    if lines[0].len() != header_bytes.len() || lines[0] != header_bytes {
+        fail cfg_error("dolly_native.cfg header must be DOLLY_NATIVE_1")
+    }
+
+    // Validate the token charset/length and parse the positive editor PID.
+    let token_res = try std.text.from_utf8(lines[1].clone())
+    let .Ok(token) = token_res else {
+        fail cfg_error("dolly_native.cfg token must be ASCII")
+    }
+    if !is_valid_token(token) {
+        fail cfg_error("dolly_native.cfg token must be 1..64 ASCII chars in [0-9A-Za-z_-]")
+    }
+    let editor_pid = parse_positive_pid(lines[2])?
+    NativeConfig { token: move token, editor_pid }
+}
+
+/// mapping_name returns the Windows shared-memory mapping name for cfg.
+pub fn mapping_name(cfg: NativeConfig) -> str {
+    "${MAPPING_PREFIX}${cfg.token}"
+}
+
+/// media_mapping_name returns the Windows media shared-memory mapping name for cfg.
+pub fn media_mapping_name(cfg: NativeConfig) -> str {
+    "${MAPPING_PREFIX}${cfg.token}.media"
+}
