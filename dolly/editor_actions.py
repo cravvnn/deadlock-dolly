@@ -45,7 +45,7 @@ SCENE_BUILDER_DEFAULTS = {
     "scene_axis_z": ("Z", False, False, False),
     "scene_outliner": ("O", False, False, False),
     "scene_whisper": ("T", False, False, False),
-    "scene_search": ("K", False, False, False),
+    "scene_search": ("K", True, True, False),
     "scene_drop": ("D", False, False, True),
     "scene_studio_layout": ("U", False, False, False),
     "scene_settings": ("Comma", True, False, False),

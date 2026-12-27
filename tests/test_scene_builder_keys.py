@@ -20,7 +20,7 @@ class SceneBuilderBindingTests(unittest.TestCase):
     def test_defaults_labels_and_stable_action_table(self):
         defaults = default_action_bindings()
         self.assertEqual([defaults[name].label for name in SCENE_BUILDER_ACTIONS],
-                         ["G", "R", "S", "X", "Y", "Z", "O", "T", "K", "Shift+D", "U", "Ctrl+Comma",
+                         ["G", "R", "S", "X", "Y", "Z", "O", "T", "Ctrl+Alt+K", "Shift+D", "U", "Ctrl+Comma",
                           "V"])
         self.assertEqual([ACTION_LABELS[name] for name in SCENE_BUILDER_ACTIONS],
                          ["Move object", "Rotate object", "Scale object",
@@ -51,14 +51,14 @@ class SceneBuilderBindingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_action_bindings({"scene_axis_y": EditorBinding("X")})
         with self.assertRaisesRegex(ValueError, "Quick search palette"):
-            validate_action_bindings({"scene_outliner": EditorBinding("K")})
+            validate_action_bindings({"scene_outliner": EditorBinding("K", ctrl=True, alt=True)})
         with self.assertRaisesRegex(ValueError, "Toggle Studio / Classic layout"):
             validate_action_bindings({"scene_whisper": EditorBinding("U")})
         # Scene Studio keys also reject overlaps with Replay shortcuts in both directions.
         with self.assertRaisesRegex(ValueError, "Pause / resume replay and Quick search palette"):
             validate_action_bindings({"scene_search": EditorBinding("P")})
         with self.assertRaisesRegex(ValueError, "Pause / resume replay and Quick search palette"):
-            validate_action_bindings({"play_pause": EditorBinding("K")})
+            validate_action_bindings({"play_pause": EditorBinding("K", ctrl=True, alt=True)})
         # Clearing one frees its key for another.
         bindings = validate_action_bindings({"scene_move": None, "scene_rotate": EditorBinding("G")})
         self.assertIsNone(bindings["scene_move"])
@@ -116,7 +116,7 @@ class SceneBuilderBindingTests(unittest.TestCase):
             path.write_text(json.dumps(raw), encoding="utf-8")
             loaded = load_settings(path)
             self.assertEqual([loaded.action_bindings[name].label for name in SCENE_BUILDER_ACTIONS],
-                             ["G", "R", "S", "X", "Y", "Z", "O", "T", "K", "Shift+D", "U", "Ctrl+Comma",
+                             ["G", "R", "S", "X", "Y", "Z", "O", "T", "Ctrl+Alt+K", "Shift+D", "U", "Ctrl+Comma",
                           "V"])
             # A rebinding round-trips.
             changed = dict(loaded.action_bindings)
@@ -124,6 +124,30 @@ class SceneBuilderBindingTests(unittest.TestCase):
             save_settings(loaded.with_action_bindings(changed), path)
             self.assertEqual(load_settings(path).action_bindings["scene_move"],
                              EditorBinding("T", ctrl=True))
+
+    def test_existing_user_bindings_are_never_overwritten_by_new_defaults(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "settings.json"
+            # Case 1: User already has saved bindings (previous defaults or custom binds).
+            save_settings(AppSettings(), path)
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            raw["capture_binding"] = {"key": "K", "ctrl": True, "alt": True, "shift": False}
+            raw["action_bindings"]["capture"] = {"key": "K", "ctrl": True, "alt": True, "shift": False}
+            raw["action_bindings"]["scene_search"] = {"key": "K", "ctrl": False, "alt": False, "shift": False}
+            path.write_text(json.dumps(raw), encoding="utf-8")
+            loaded = load_settings(path)
+            self.assertEqual(loaded.capture_binding.label, "Ctrl+Alt+K")
+            self.assertEqual(loaded.action_bindings["capture"].label, "Ctrl+Alt+K")
+            self.assertEqual(loaded.action_bindings["scene_search"].label, "K")
+
+            # Case 2: Older settings file with capture=Ctrl+Alt+K and no scene_search entry yet.
+            raw["action_bindings"].pop("scene_search")
+            raw["action_bindings"].pop("capture")
+            path.write_text(json.dumps(raw), encoding="utf-8")
+            legacy = load_settings(path)
+            self.assertEqual(legacy.capture_binding.label, "Ctrl+Alt+K")
+            self.assertEqual(legacy.action_bindings["capture"].label, "Ctrl+Alt+K")
+            self.assertIsNone(legacy.action_bindings["scene_search"])
 
 
 class SceneKeysWireTests(unittest.TestCase):
@@ -145,7 +169,7 @@ class SceneKeysWireTests(unittest.TestCase):
         self.assertEqual((magic, sequence, abi), (b"DLYSCNK1", 6, 1))
         self.assertEqual(keys, [ord("G"), 0, ord("R"), 5, 0, 0,
                                 ord("X"), 0, ord("Y"), 0, ord("Z"), 0,
-                                ord("O"), 0, ord("T"), 0, ord("K"), 0,
+                                ord("O"), 0, ord("T"), 0, ord("K"), 3,
                                 ord("D"), 4, ord("U"), 0, 0xBC, 1])
         with self.assertRaises(ValueError):
             editor_wire.pack_scene_keys(2, {"scene_move": "G"})

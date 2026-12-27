@@ -7468,7 +7468,7 @@ class DollyApp:
             self._enqueue_log(f"Preferences could not be loaded; using defaults. {exc}")
             self.root.after(200, lambda detail=str(exc): self._background_dialog(
                 messagebox.showwarning,
-                "Dolly preferences", "Dolly could not load your preferences, so this launch uses defaults (capture: Ctrl+Alt+K).\n"
+                "Dolly preferences", "Dolly could not load your preferences, so this launch uses defaults (capture: K).\n"
                 "Open Controls to review and save your shortcuts.\n\n" + detail))
             return AppSettings()
 

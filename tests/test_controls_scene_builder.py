@@ -185,7 +185,7 @@ class ControlsSceneBuilderTests(unittest.TestCase):
         view.select_tab(TAB_SCENE_BUILDER)
         self.assertTrue(view.rows["scene_scale"].visible)
         self.assertTrue(view.rows["scene_search"].visible)
-        self.assertEqual(view.binding_buttons["scene_search"].cget("text"), "K")
+        self.assertEqual(view.binding_buttons["scene_search"].cget("text"), "Ctrl+Alt+K")
         self.assertFalse(view.groups["Camera"].visible)
 
 

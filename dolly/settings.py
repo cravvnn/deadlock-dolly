@@ -550,6 +550,10 @@ def _decode_settings(data: bytes) -> AppSettings:
         # defaults, keep the user's binding and leave the new shortcut unbound.
         saved_chords = set()
         owners = {}
+        cap_eb = EditorBinding.from_dict(values["capture_binding"].to_dict())
+        cap_chord = (cap_eb.vk, cap_eb.modifiers)
+        saved_chords.add(cap_chord)
+        owners.setdefault(cap_chord, "capture")
         for owner, entry in raw_bindings.items():
             if isinstance(entry, dict) and set(entry) == {"key", "ctrl", "alt", "shift"}:
                 try:
@@ -572,6 +576,8 @@ def _decode_settings(data: bytes) -> AppSettings:
         if saved_chords:
             defaults = default_action_bindings()
             patched = dict(raw_bindings)
+            if "capture" not in patched:
+                patched["capture"] = raw["capture_binding"]
             for name in SCENE_STUDIO_ACTIONS:
                 if name not in patched:
                     default_b = defaults[name]

@@ -21,8 +21,8 @@ KEY_CHOICES = tuple(_KEY_CODES)
 class CaptureBinding:
 
     key: str = "K"
-    ctrl: bool = True
-    alt: bool = True
+    ctrl: bool = False
+    alt: bool = False
     shift: bool = False
 
     def __post_init__(self) -> None:
