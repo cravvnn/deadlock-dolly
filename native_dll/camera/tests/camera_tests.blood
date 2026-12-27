@@ -1,0 +1,302 @@
+namespace dolly_native.camera
+
+/// approx reports whether a and b differ by at most tol.
+priv fn approx(a: f64, b: f64, tol: f64) -> bool {
+    (a - b).abs() <= tol
+}
+
+/// vec_approx reports whether two Vec3 values match component-wise within tol.
+priv fn vec_approx(a: Vec3, b: Vec3, tol: f64) -> bool {
+    approx(a.x, b.x, tol) && approx(a.y, b.y, tol) && approx(a.z, b.z, tol)
+}
+
+/// assert_orthonormal verifies unit lengths, pairwise orthogonality, and right-handedness.
+priv fn assert_orthonormal(basis: CameraBasis) {
+    assert approx(vec3_len(basis.forward), 1.0, 1e-12)
+    assert approx(vec3_len(basis.right), 1.0, 1e-12)
+    assert approx(vec3_len(basis.up), 1.0, 1e-12)
+    assert approx(vec3_dot(basis.forward, basis.right), 0.0, 1e-12)
+    assert approx(vec3_dot(basis.forward, basis.up), 0.0, 1e-12)
+    assert approx(vec3_dot(basis.right, basis.up), 0.0, 1e-12)
+    assert vec_approx(vec3_cross(basis.right, basis.forward), basis.up, 1e-12)
+}
+
+test "basis_from_angles matches Source 2 axes and stays orthonormal" {
+    let id = basis_from_angles(0.0, 0.0, 0.0)
+    assert_orthonormal(id)
+    assert vec_approx(id.forward, Vec3 { x: 1.0, y: 0.0, z: 0.0 }, 1e-12)
+    assert vec_approx(id.right, Vec3 { x: 0.0, y: -1.0, z: 0.0 }, 1e-12)
+    assert vec_approx(id.up, Vec3 { x: 0.0, y: 0.0, z: 1.0 }, 1e-12)
+
+    let yaw90 = basis_from_angles(0.0, 90.0, 0.0)
+    assert_orthonormal(yaw90)
+    assert vec_approx(yaw90.forward, Vec3 { x: 0.0, y: 1.0, z: 0.0 }, 1e-12)
+    assert vec_approx(yaw90.right, Vec3 { x: 1.0, y: 0.0, z: 0.0 }, 1e-12)
+
+    // Positive pitch looks down (-Z).
+    let pitch_down = basis_from_angles(90.0, 0.0, 0.0)
+    assert_orthonormal(pitch_down)
+    assert vec_approx(pitch_down.forward, Vec3 { x: 0.0, y: 0.0, z: -1.0 }, 1e-12)
+
+    let tilted = basis_from_angles(23.5, -137.25, 38.0)
+    assert_orthonormal(tilted)
+
+    let nan = 0.0 / 0.0
+    let safe = basis_from_angles(nan, nan, nan)
+    assert_orthonormal(safe)
+    assert vec_approx(safe.forward, Vec3 { x: 1.0, y: 0.0, z: 0.0 }, 1e-12)
+}
+
+test "boundless look allows unclamped pitch and roll and blends shortest angles" {
+    let look = new_boundless_look(80.0, 170.0, 175.0)
+    add_boundless_look_delta(mut look, 45.0, 20.0, 195.0)
+    assert approx(look.pitch, 125.0, 1e-12)
+    assert approx(look.yaw, 190.0, 1e-12)
+    assert approx(look.roll, 370.0, 1e-12)
+    assert look.packets == 1u64
+
+    // Non-finite deltas are dropped without changing state or packet count.
+    let nan = 0.0 / 0.0
+    add_boundless_look_delta(mut look, nan, 5.0, 0.0)
+    assert approx(look.pitch, 125.0, 1e-12)
+    assert look.packets == 1u64
+
+    // Shortest-angle blend from yaw 170 toward -170 turns +20 degrees, not -340.
+    let wrap = new_boundless_look(0.0, 170.0, 0.0)
+    blend_boundless_look(mut wrap, 0.0, -170.0, 0.0, 0.5)
+    assert approx(wrap.yaw, 180.0, 1e-12)
+    assert_orthonormal(boundless_look_basis(wrap))
+
+    // Roll wraps cleanly from 370 (= 10) toward -10 via -20 delta.
+    blend_boundless_look(mut look, 125.0, 190.0, -10.0, 0.5)
+    assert approx(look.roll, 360.0, 1e-12)
+}
+
+test "camera cut blend evaluates linear, smoothstep, shortest angle, and hard cuts" {
+    let a = dolly_native.shm.CameraPose {
+        x: 0.0, y: 10.0, z: 20.0, pitch: 0.0, yaw: 170.0, roll: 0.0, fov: 1.0,
+    }
+    let b = dolly_native.shm.CameraPose {
+        x: 100.0, y: 30.0, z: 60.0, pitch: 40.0, yaw: -170.0, roll: 20.0, fov: 2.0,
+    }
+
+    assert evaluate_cut_blend(a, b, -0.5, false) == a
+    assert evaluate_cut_blend(a, b, 1.5, true) == b
+    assert evaluate_cut_blend(a, b, 0.0 / 0.0, true) == a
+
+    // Linear quarter point vs cubic smoothstep quarter point (0.15625).
+    let lin_q = evaluate_cut_blend(a, b, 0.25, false)
+    let sm_q = evaluate_cut_blend(a, b, 0.25, true)
+    assert approx(lin_q.x, 25.0, 1e-12)
+    assert approx(sm_q.x, 15.625, 1e-12)
+    assert approx(lin_q.fov, 1.25, 1e-12)
+
+    // Midpoint takes shortest yaw arc from 170 to -170 through 180.
+    let mid = evaluate_cut_blend(a, b, 0.5, true)
+    assert approx(mid.x, 50.0, 1e-12)
+    assert approx(mid.yaw, 180.0, 1e-12)
+    assert approx(mid.pitch, 20.0, 1e-12)
+
+    let hard = CameraCutSpec { from_pose: a, to_pose: b, start_s: 2.0, duration_s: 0.0, ease_smooth: false }
+    assert evaluate_cut_spec(hard, 1.99) == a
+    assert evaluate_cut_spec(hard, 2.0) == b
+
+    let timed = CameraCutSpec { from_pose: a, to_pose: b, start_s: 2.0, duration_s: 4.0, ease_smooth: false }
+    assert approx(evaluate_cut_spec(timed, 3.0).x, 25.0, 1e-12)
+}
+
+test "step_flight damps velocity, scales sprint and slow, normalizes diagonal, and clamps FOV" {
+    let cfg = FlightConfig {
+        base_speed: 100.0,
+        sprint_mult: 2.0,
+        slow_mult: 0.5,
+        damping: 10.0,
+        min_fov: 0.5,
+        max_fov: 3.0,
+    }
+    let state = new_flight_state(dolly_native.shm.CameraPose { fov: 1.0 })
+
+    // Non-positive or NaN dt leaves pose unchanged.
+    let p_zero = step_flight(mut state, cfg, FlightInput { forward: 1.0 }, 0.0)
+    assert p_zero.x == 0.0
+    let p_nan = step_flight(mut state, cfg, FlightInput { forward: 1.0 }, 0.0 / 0.0)
+    assert p_nan.x == 0.0
+
+    // Sprint doubles speed, damped over dt = 0.1s.
+    let sprint_pose = step_flight(
+        mut state,
+        cfg,
+        FlightInput { forward: 1.0, sprint: true, fov_delta: 5.0 },
+        0.1,
+    )
+    let expected_blend = 1.0 - std.f64.exp(-1.0)
+    let expected_v = 200.0 * expected_blend
+    assert approx(state.velocity.x, expected_v, 1e-12)
+    assert approx(sprint_pose.x, expected_v * 0.1, 1e-12)
+    assert approx(sprint_pose.fov, 3.0, 1e-12)
+
+    // Slow halves speed; both sprint and slow held together stays at base_speed.
+    let slow_state = new_flight_state(dolly_native.shm.CameraPose { fov: 1.0 })
+    let undamped = FlightConfig {
+        base_speed: 100.0,
+        sprint_mult: 2.0,
+        slow_mult: 0.5,
+        damping: 0.0,
+        min_fov: 0.5,
+        max_fov: 3.0,
+    }
+    let slow_pose = step_flight(
+        mut slow_state,
+        undamped,
+        FlightInput { forward: 1.0, slow: true, fov_delta: -2.0 },
+        0.05,
+    )
+    assert approx(slow_pose.x, 2.5, 1e-12)
+    assert approx(slow_pose.fov, 0.5, 1e-12)
+
+    let both_state = new_flight_state(dolly_native.shm.CameraPose { fov: 1.0 })
+    let both_pose = step_flight(
+        mut both_state,
+        undamped,
+        FlightInput { forward: 1.0, right: 1.0, sprint: true, slow: true },
+        0.05,
+    )
+    assert approx(vec3_len(both_state.velocity), 100.0, 1e-12)
+    assert approx(both_pose.x, 100.0 / std.f64.sqrt(2.0) * 0.05, 1e-12)
+    assert approx(both_pose.y, -100.0 / std.f64.sqrt(2.0) * 0.05, 1e-12)
+
+    // Pitch clamps to [-89.9, 89.9] and yaw wraps into [-180, 180].
+    let rot_state = new_flight_state(dolly_native.shm.CameraPose { pitch: 80.0, yaw: 170.0, fov: 1.0 })
+    let rot_pose = step_flight(mut rot_state, undamped, FlightInput { pitch_delta: 30.0, yaw_delta: 25.0 }, 0.05)
+    assert approx(rot_pose.pitch, FLIGHT_PITCH_LIMIT_DEG, 1e-12)
+    assert approx(rot_pose.yaw, -165.0, 1e-12)
+}
+
+test "speed curve evaluates piecewise-linear speeds and exact integrals" {
+    let empty = new_speed_curve([])
+    assert approx(speed_at(empty, 5.0), 1.0, 1e-12)
+    assert approx(integrate_demo_time(empty, 2.0, 5.0), 3.0, 1e-12)
+
+    // Unsorted keys with out-of-range speeds get sorted and clamped to [SPEED_MIN, SPEED_MAX].
+    let curve = new_speed_curve([
+        SpeedKey { time_s: 4.0, speed: 10.0 },
+        SpeedKey { time_s: 2.0, speed: 1.0 },
+        SpeedKey { time_s: 0.0, speed: 0.01 },
+    ])
+    assert approx(speed_at(curve, -1.0), SPEED_MIN, 1e-12)
+    assert approx(speed_at(curve, 1.0), 0.525, 1e-12)
+    assert approx(speed_at(curve, 3.0), 2.5, 1e-12)
+    assert approx(speed_at(curve, 10.0), SPEED_MAX, 1e-12)
+
+    // Integral over [0, 4] = 0.5*(0.05+1)*2 + 0.5*(1+4)*2 = 1.05 + 5.0 = 6.05.
+    assert approx(integrate_demo_time(curve, 0.0, 4.0), 6.05, 1e-12)
+    assert approx(integrate_demo_time(curve, 4.0, 0.0), -6.05, 1e-12)
+    // Tail from [-1, 5] adds 1*0.05 + 1*4.0 = 4.05.
+    assert approx(integrate_demo_time(curve, -1.0, 5.0), 10.1, 1e-12)
+}
+
+test "replay clock accumulates fractional ticks, pauses, scales speed, and clamps" {
+    let clock = ReplayClockState {
+        tick: 0u32,
+        total_ticks: 10u32,
+        tick_rate: 64.0,
+        paused: false,
+        playback_speed: 1.0,
+    }
+
+    // Half a tick per step advances tick on every second step without precision loss.
+    let half_dt = 0.5 / 64.0
+    let t1 = step_replay_clock(mut clock, half_dt)
+    assert clock.tick == 0u32
+    assert approx(clock.frac_tick, 0.5, 1e-12)
+    assert approx(t1, half_dt, 1e-12)
+
+    let t2 = step_replay_clock(mut clock, half_dt)
+    assert clock.tick == 1u32
+    assert approx(clock.frac_tick, 0.0, 1e-12)
+    assert approx(t2, 1.0 / 64.0, 1e-12)
+
+    // Paused clock holds exact tick and fractional remainder.
+    clock.paused = true
+    let t_paused = step_replay_clock(mut clock, 5.0)
+    assert clock.tick == 1u32
+    assert approx(t_paused, 1.0 / 64.0, 1e-12)
+
+    // Double playback speed advances twice as fast and clamps cleanly at total_ticks.
+    clock.paused = false
+    clock.playback_speed = 2.0
+    let t_end = step_replay_clock(mut clock, 10.0)
+    assert clock.tick == 10u32
+    assert approx(clock.frac_tick, 0.0, 1e-12)
+    assert approx(t_end, 10.0 / 64.0, 1e-12)
+
+    let empty = ReplayClockState { total_ticks: 0u32, tick_rate: 64.0 }
+    assert approx(step_replay_clock(mut empty, 1.0), 0.0, 1e-12)
+}
+
+test "CameraOverrideEngine transitions across modes and populates StatusSnapshot" {
+    assert override_mode_from_shm(dolly_native.shm.MODE_RELEASE) == OverrideMode.Passthrough
+    assert override_mode_from_shm(dolly_native.shm.MODE_MANUAL) == OverrideMode.ManualShm
+    assert override_mode_from_shm(dolly_native.shm.MODE_PLAY) == OverrideMode.ReplayPath
+    assert override_mode_from_shm(dolly_native.shm.MODE_HOLD) == OverrideMode.ReplayPath
+
+    let orig = dolly_native.shm.CameraPose { x: 1.0, y: 2.0, z: 3.0, fov: 1.0 }
+    let manual = dolly_native.shm.CameraPose { x: 10.0, y: 20.0, z: 30.0, yaw: 45.0, fov: 1.5 }
+    let replay = dolly_native.shm.CameraPose { x: 50.0, y: 60.0, z: 70.0, pitch: -10.0, fov: 2.0 }
+    let flight_pose = dolly_native.shm.CameraPose { x: 90.0, y: 80.0, z: 70.0, fov: 1.25 }
+    let flight = new_flight_state(flight_pose)
+    let base_status = dolly_native.shm.StatusSnapshot { game_pid: 4242u32, ack_command: 9u32, demo_name: "mid.dem" }
+
+    let engine = new_override_engine()
+    let out_pass = step_override_status(mut engine, orig, flight, 0.0, 0u32, base_status)
+    assert out_pass.pose == orig
+    assert out_pass.flags == 0u32
+    assert out_pass.status.original_pose == orig
+    assert out_pass.status.applied_pose == orig
+    assert out_pass.status.state == dolly_native.shm.STATE_STOPPED
+    assert out_pass.status.paused == 0u32
+
+    // Invalid Manual pose falls back to original_pose.
+    set_override_mode(mut engine, OverrideMode.ManualShm)
+    set_manual_pose(mut engine, .Some(dolly_native.shm.CameraPose { fov: 99.0 }))
+    let out_bad_manual = step_override_status(mut engine, orig, flight, 0.0, dolly_native.shm.FLAG_FROZEN, base_status)
+    assert out_bad_manual.pose == orig
+    assert out_bad_manual.status.paused == 1u32
+    assert out_bad_manual.status.state == dolly_native.shm.STATE_ARMED
+
+    // Valid Manual pose overrides original_pose and updates flags and counters.
+    set_manual_pose(mut engine, .Some(manual))
+    let out_manual = step_override_status(mut engine, orig, flight, 0.0, dolly_native.shm.FLAG_ASPECT, base_status)
+    assert out_manual.pose == manual
+    assert out_manual.flags == dolly_native.shm.FLAG_ASPECT
+    assert out_manual.status.original_pose == orig
+    assert out_manual.status.applied_pose == manual
+    assert approx(out_manual.status.original_fov, 1.0, 1e-12)
+    assert approx(out_manual.status.applied_fov, 1.5, 1e-12)
+
+    // Flight mode applies initialized FlightState.pose.
+    set_override_mode(mut engine, OverrideMode.Flight)
+    let out_flight = step_override_status(mut engine, orig, flight, 0.0, 0u32, base_status)
+    assert out_flight.pose == flight_pose
+
+    // ReplayPath applies replay_pose and blends when active_cut is set.
+    set_override_mode(mut engine, OverrideMode.ReplayPath)
+    set_replay_pose(mut engine, .Some(replay))
+    let out_replay = step_override_status(mut engine, orig, flight, 0.0, 0u32, base_status)
+    assert out_replay.pose == replay
+    assert out_replay.status.state == dolly_native.shm.STATE_PLAYING
+
+    set_active_cut(mut engine, .Some(CameraCutSpec {
+        from_pose: orig,
+        to_pose: replay,
+        start_s: 0.0,
+        duration_s: 2.0,
+        ease_smooth: false,
+    }))
+    let out_cut = step_override_status(mut engine, orig, flight, 1.0, dolly_native.shm.FLAG_FROZEN, base_status)
+    assert approx(out_cut.pose.x, 25.5, 1e-12)
+    assert out_cut.status.hook_calls == 6u64
+    assert out_cut.status.frame_count == 6u64
+    assert out_cut.status.game_pid == 4242u32
+    assert out_cut.status.demo_name == "mid.dem"
+}

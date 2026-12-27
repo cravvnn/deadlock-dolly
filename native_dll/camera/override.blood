@@ -1,0 +1,201 @@
+namespace dolly_native.camera
+
+/// OverrideMode selects which camera source drives the rendered view.
+@derive(Copy, Eq)
+pub enum OverrideMode {
+    /// Passthrough returns the game engine's original camera pose untouched.
+    Passthrough,
+    /// ManualShm applies the validated Manual camera pose from shared memory.
+    ManualShm,
+    /// Flight applies the local free-flight camera pose.
+    Flight,
+    /// ReplayPath applies the evaluated replay camera path pose.
+    ReplayPath,
+}
+
+/// CameraOverrideEngine arbitrates the active camera pose and status metrics.
+@derive(Eq)
+pub struct CameraOverrideEngine {
+    /// mode is the active camera override selection.
+    pub mode: OverrideMode = OverrideMode.Passthrough,
+    /// last_original is the most recent game engine camera pose observed.
+    pub last_original: dolly_native.shm.CameraPose = dolly_native.shm.CameraPose {},
+    /// last_applied is the most recent camera pose returned to the hook.
+    pub last_applied: dolly_native.shm.CameraPose = dolly_native.shm.CameraPose {},
+    /// flags stores the latest ControlHeader flags bitmask applied with the override.
+    pub flags: u32 = 0,
+    /// manual_pose holds the latest Manual camera override candidate from SHM.
+    pub manual_pose: Option<dolly_native.shm.CameraPose> = .None,
+    /// replay_pose holds the latest evaluated replay path pose candidate.
+    pub replay_pose: Option<dolly_native.shm.CameraPose> = .None,
+    /// active_cut optionally blends the active override pose across a CameraCutSpec.
+    pub active_cut: Option<CameraCutSpec> = .None,
+    /// hook_calls counts total evaluate_override invocations.
+    pub hook_calls: u64 = 0,
+    /// frame_count counts total frames processed by evaluate_override.
+    pub frame_count: u64 = 0,
+}
+
+/// OverrideOutput bundles the resolved camera pose, control flags, and updated StatusSnapshot.
+@derive(Eq)
+pub struct OverrideOutput {
+    /// pose is the active CameraPose to apply in the render hook.
+    pub pose: dolly_native.shm.CameraPose,
+    /// flags carries the ControlHeader flags bitmask associated with this step.
+    pub flags: u32,
+    /// status is the updated DLYSTAT1 StatusSnapshot mirroring original and applied poses.
+    pub status: dolly_native.shm.StatusSnapshot,
+}
+
+/// new_override_engine initializes a CameraOverrideEngine in Passthrough mode.
+pub fn new_override_engine() -> CameraOverrideEngine {
+    CameraOverrideEngine {}
+}
+
+/// override_mode_from_shm maps a DLYCAM01 ControlHeader.mode value to OverrideMode.
+pub fn override_mode_from_shm(shm_mode: u32) -> OverrideMode {
+    if shm_mode == dolly_native.shm.MODE_MANUAL {
+        OverrideMode.ManualShm
+    } else if shm_mode == dolly_native.shm.MODE_PLAY
+        || shm_mode == dolly_native.shm.MODE_HOLD
+        || shm_mode == dolly_native.shm.MODE_HOLD_CURRENT
+    {
+        OverrideMode.ReplayPath
+    } else {
+        OverrideMode.Passthrough
+    }
+}
+
+/// set_override_mode switches the active override mode.
+pub fn set_override_mode(mut engine: CameraOverrideEngine, mode: OverrideMode) {
+    engine.mode = mode
+}
+
+/// set_manual_pose updates the cached Manual SHM pose candidate.
+pub fn set_manual_pose(mut engine: CameraOverrideEngine, pose: Option<dolly_native.shm.CameraPose>) {
+    engine.manual_pose = pose
+}
+
+/// set_replay_pose updates the cached replay path pose candidate.
+pub fn set_replay_pose(mut engine: CameraOverrideEngine, pose: Option<dolly_native.shm.CameraPose>) {
+    engine.replay_pose = pose
+}
+
+/// set_active_cut sets or clears the optional CameraCutSpec blend applied during overrides.
+pub fn set_active_cut(mut engine: CameraOverrideEngine, cut: Option<CameraCutSpec>) {
+    engine.active_cut = cut.clone()
+}
+
+/// valid_pose_or returns candidate when valid under protocol bounds, otherwise fallback.
+priv fn valid_pose_or(
+    candidate: Option<dolly_native.shm.CameraPose>,
+    fallback: dolly_native.shm.CameraPose,
+) -> dolly_native.shm.CameraPose {
+    match candidate {
+        .Some(pose) => if dolly_native.shm.is_valid_camera_pose(pose) { pose } else { fallback },
+        .None => fallback,
+    }
+}
+
+/// evaluate_override chooses the active camera pose for the current frame and records diagnostics.
+pub fn evaluate_override(
+    mut engine: CameraOverrideEngine,
+    original_pose: dolly_native.shm.CameraPose,
+    flight_state: FlightState,
+    cut_time_s: f64,
+    control_flags: u32,
+) -> dolly_native.shm.CameraPose {
+    // Select the base pose for the active mode, falling back to original_pose if invalid.
+    let base_pose = match engine.mode {
+        OverrideMode.Passthrough => original_pose,
+        OverrideMode.ManualShm => valid_pose_or(engine.manual_pose, original_pose),
+        OverrideMode.Flight => {
+            if flight_state.initialized && dolly_native.shm.is_valid_camera_pose(flight_state.pose) {
+                flight_state.pose
+            } else {
+                original_pose
+            }
+        },
+        OverrideMode.ReplayPath => valid_pose_or(engine.replay_pose, original_pose),
+    }
+
+    // Apply an active cut blend when overriding the engine camera.
+    let applied = match engine.mode {
+        OverrideMode.Passthrough => base_pose,
+        _ => match engine.active_cut {
+            .Some(spec) => {
+                let blended = evaluate_cut_spec(spec, cut_time_s)
+                if dolly_native.shm.is_valid_camera_pose(blended) { blended } else { base_pose }
+            },
+            .None => base_pose,
+        },
+    }
+
+    // Record poses, flags, and counters for StatusSnapshot reporting.
+    engine.last_original = original_pose
+    engine.last_applied = applied
+    engine.flags = control_flags
+    engine.hook_calls = engine.hook_calls.wrapping_add(1)
+    engine.frame_count = engine.frame_count.wrapping_add(1)
+    applied
+}
+
+/// status_state_for_mode maps OverrideMode onto the corresponding DLYSTAT1 state constant.
+priv fn status_state_for_mode(mode: OverrideMode) -> u32 {
+    match mode {
+        OverrideMode.Passthrough => dolly_native.shm.STATE_STOPPED,
+        OverrideMode.ManualShm => dolly_native.shm.STATE_ARMED,
+        OverrideMode.Flight => dolly_native.shm.STATE_ARMED,
+        OverrideMode.ReplayPath => dolly_native.shm.STATE_PLAYING,
+    }
+}
+
+/// apply_override_status copies engine poses, FOVs, counters, state, and pause flag onto base.
+pub fn apply_override_status(
+    engine: CameraOverrideEngine,
+    base: dolly_native.shm.StatusSnapshot,
+) -> dolly_native.shm.StatusSnapshot {
+    let paused = if (engine.flags & dolly_native.shm.FLAG_FROZEN) != 0u32 { 1u32 } else { 0u32 }
+    dolly_native.shm.StatusSnapshot {
+        magic: base.magic.clone(),
+        sequence: base.sequence,
+        abi: base.abi,
+        state: status_state_for_mode(engine.mode),
+        game_pid: base.game_pid,
+        ack_command: base.ack_command,
+        error: base.error,
+        frame_count: engine.frame_count,
+        real_time: base.real_time,
+        engine_time: base.engine_time,
+        phase: base.phase,
+        tick: base.tick,
+        paused,
+        original_pose: engine.last_original,
+        applied_pose: engine.last_applied,
+        original_fov: engine.last_original.fov,
+        applied_fov: engine.last_applied.fov,
+        hook_calls: engine.hook_calls,
+        message: base.message.clone(),
+        demo_name: base.demo_name.clone(),
+        max_frame_interval_ms: base.max_frame_interval_ms,
+        frame_interval_ms: base.frame_interval_ms,
+        effect_count: base.effect_count,
+        effect_error: base.effect_error,
+        effect_frames: base.effect_frames,
+        effect_phase: base.effect_phase,
+    }
+}
+
+/// step_override_status evaluates the active camera override and returns the pose, flags, and snapshot.
+pub fn step_override_status(
+    mut engine: CameraOverrideEngine,
+    original_pose: dolly_native.shm.CameraPose,
+    flight_state: FlightState,
+    cut_time_s: f64,
+    control_flags: u32,
+    base: dolly_native.shm.StatusSnapshot,
+) -> OverrideOutput {
+    let pose = evaluate_override(mut engine, original_pose, flight_state, cut_time_s, control_flags)
+    let status = apply_override_status(engine, base)
+    OverrideOutput { pose, flags: engine.flags, status }
+}

@@ -1,0 +1,158 @@
+namespace dolly_native.camera
+
+/// FLIGHT_MAX_DT_S caps a single integration step to prevent runaway motion on stalls.
+pub const FLIGHT_MAX_DT_S: f64 = 0.1
+
+/// FLIGHT_PITCH_LIMIT_DEG matches flight_pitch in native/include/dolly_flight.hpp.
+pub const FLIGHT_PITCH_LIMIT_DEG: f64 = 89.9
+
+/// FlightInput captures one frame of camera flight movement and angular input.
+@derive(Copy, Eq)
+pub struct FlightInput {
+    /// forward requests motion along the camera forward axis.
+    pub forward: f64 = 0.0,
+    /// right requests motion along the camera right axis.
+    pub right: f64 = 0.0,
+    /// up requests motion along the camera up axis.
+    pub up: f64 = 0.0,
+    /// yaw_delta is the horizontal rotation delta in degrees for this step.
+    pub yaw_delta: f64 = 0.0,
+    /// pitch_delta is the vertical rotation delta in degrees for this step.
+    pub pitch_delta: f64 = 0.0,
+    /// roll_delta is the bank rotation delta in degrees for this step.
+    pub roll_delta: f64 = 0.0,
+    /// fov_delta is the change added to pose.fov before clamping.
+    pub fov_delta: f64 = 0.0,
+    /// sprint multiplies base_speed by sprint_mult when slow is false.
+    pub sprint: bool = false,
+    /// slow multiplies base_speed by slow_mult when sprint is false.
+    pub slow: bool = false,
+}
+
+/// FlightConfig configures speed, velocity damping, and FOV clamping for free-flight camera motion.
+@derive(Copy, Eq)
+pub struct FlightConfig {
+    /// base_speed is the cruise speed in world units per second.
+    pub base_speed: f64 = 400.0,
+    /// sprint_mult scales base_speed when sprint is held alone.
+    pub sprint_mult: f64 = 2.5,
+    /// slow_mult scales base_speed when slow is held alone.
+    pub slow_mult: f64 = 0.25,
+    /// damping is the exponential velocity damping rate in 1/seconds (0 = immediate).
+    pub damping: f64 = 10.0,
+    /// min_fov is the minimum allowed value for CameraPose.fov.
+    pub min_fov: f64 = 0.25,
+    /// max_fov is the maximum allowed value for CameraPose.fov.
+    pub max_fov: f64 = 8.0,
+}
+
+/// FlightState holds the persistent pose and damped velocity of the free-flight camera.
+@derive(Eq)
+pub struct FlightState {
+    /// pose is the current camera pose.
+    pub pose: dolly_native.shm.CameraPose = dolly_native.shm.CameraPose {},
+    /// velocity is the current damped world-space velocity in units per second.
+    pub velocity: Vec3 = Vec3 {},
+    /// initialized reports whether pose has been seeded or stepped.
+    pub initialized: bool = false,
+}
+
+/// new_flight_state seeds a FlightState from pose with zero initial velocity.
+pub fn new_flight_state(pose: dolly_native.shm.CameraPose) -> FlightState {
+    FlightState {
+        pose: sanitize_flight_pose(pose),
+        velocity: Vec3 {},
+        initialized: true,
+    }
+}
+
+/// sanitize_flight_pose replaces non-finite pose fields with safe defaults.
+priv fn sanitize_flight_pose(pose: dolly_native.shm.CameraPose) -> dolly_native.shm.CameraPose {
+    dolly_native.shm.CameraPose {
+        x: finite_or(pose.x, 0.0),
+        y: finite_or(pose.y, 0.0),
+        z: finite_or(pose.z, 0.0),
+        pitch: finite_or(pose.pitch, 0.0),
+        yaw: finite_or(pose.yaw, 0.0),
+        roll: finite_or(pose.roll, 0.0),
+        fov: finite_or(pose.fov, 1.0),
+    }
+}
+
+/// effective_flight_speed computes the target speed after sprint/slow modifiers and finite guards.
+priv fn effective_flight_speed(cfg: FlightConfig, input: FlightInput) -> f64 {
+    let base = if cfg.base_speed.is_finite() && cfg.base_speed > 0.0 { cfg.base_speed } else { 0.0 }
+    let mult = if input.sprint && !input.slow {
+        if cfg.sprint_mult.is_finite() && cfg.sprint_mult > 0.0 { cfg.sprint_mult } else { 1.0 }
+    } else if input.slow && !input.sprint {
+        if cfg.slow_mult.is_finite() && cfg.slow_mult > 0.0 { cfg.slow_mult } else { 1.0 }
+    } else {
+        1.0
+    }
+    base * mult
+}
+
+/// step_flight integrates one frame of free-flight motion with exponential damping and FOV clamping.
+pub fn step_flight(
+    mut state: FlightState,
+    cfg: FlightConfig,
+    input: FlightInput,
+    dt_s: f64,
+) -> dolly_native.shm.CameraPose {
+    // Sanitize current state and resolve FOV bounds even when dt_s is skipped.
+    let min_fov = finite_or(cfg.min_fov, 0.25)
+    let max_fov = finite_or(cfg.max_fov, 8.0)
+    let pose = sanitize_flight_pose(state.pose)
+    if !dt_s.is_finite() || dt_s <= 0.0 {
+        pose.fov = clamp_f64(pose.fov, min_fov, max_fov)
+        state.pose = pose
+        return pose
+    }
+
+    // Clamp dt_s and integrate orientation using flight pitch limits and wrapped yaw/roll.
+    let dt = clamp_f64(dt_s, 0.0, FLIGHT_MAX_DT_S)
+    pose.pitch = clamp_f64(
+        wrap_angle_deg(pose.pitch) + finite_or(input.pitch_delta, 0.0),
+        -FLIGHT_PITCH_LIMIT_DEG,
+        FLIGHT_PITCH_LIMIT_DEG,
+    )
+    pose.yaw = wrap_angle_deg(pose.yaw + finite_or(input.yaw_delta, 0.0))
+    pose.roll = wrap_angle_deg(pose.roll + finite_or(input.roll_delta, 0.0))
+
+    // Project movement axes into world space via Source 2 basis and cap diagonal length at 1.
+    let basis = basis_from_angles(pose.pitch, pose.yaw, pose.roll)
+    let move_f = finite_or(input.forward, 0.0)
+    let move_r = finite_or(input.right, 0.0)
+    let move_u = finite_or(input.up, 0.0)
+    let raw_dir = vec3_add(
+        vec3_add(vec3_scale(basis.forward, move_f), vec3_scale(basis.right, move_r)),
+        vec3_scale(basis.up, move_u),
+    )
+    let dir_len = vec3_len(raw_dir)
+    let dir = if dir_len > 1.0 { vec3_scale(raw_dir, 1.0 / dir_len) } else { raw_dir }
+    let target_vel = vec3_scale(dir, effective_flight_speed(cfg, input))
+
+    // Apply exponential damping toward target_vel; zero damping snaps immediately.
+    let cur_vel = Vec3 {
+        x: finite_or(state.velocity.x, 0.0),
+        y: finite_or(state.velocity.y, 0.0),
+        z: finite_or(state.velocity.z, 0.0),
+    }
+    let damping = if cfg.damping.is_finite() && cfg.damping > 0.0 { cfg.damping } else { 0.0 }
+    let next_vel = if damping > 0.0 {
+        let blend = 1.0 - std.f64.exp(-damping * dt)
+        vec3_add(cur_vel, vec3_scale(vec3_sub(target_vel, cur_vel), blend))
+    } else {
+        target_vel
+    }
+
+    // Integrate position and FOV, guard finiteness, and commit updated state.
+    pose.x = finite_or(pose.x + next_vel.x * dt, state.pose.x)
+    pose.y = finite_or(pose.y + next_vel.y * dt, state.pose.y)
+    pose.z = finite_or(pose.z + next_vel.z * dt, state.pose.z)
+    pose.fov = clamp_f64(pose.fov + finite_or(input.fov_delta, 0.0), min_fov, max_fov)
+    state.velocity = next_vel
+    state.pose = pose
+    state.initialized = true
+    pose
+}

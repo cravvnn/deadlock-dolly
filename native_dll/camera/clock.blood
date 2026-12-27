@@ -1,0 +1,189 @@
+namespace dolly_native.camera
+
+/// SPEED_MIN matches dolly::speed_curve::kSpeedMin.
+pub const SPEED_MIN: f64 = 0.05
+
+/// SPEED_MAX matches dolly::speed_curve::kSpeedMax.
+pub const SPEED_MAX: f64 = 4.0
+
+/// SpeedKey represents one authored speed multiplier sample at time_s seconds.
+@derive(Copy, Eq)
+pub struct SpeedKey {
+    /// time_s is the shot or demo timestamp in seconds.
+    pub time_s: f64 = 0.0,
+    /// speed is the playback speed multiplier at time_s.
+    pub speed: f64 = 1.0,
+}
+
+/// SpeedCurve stores sorted, clamped SpeedKey samples for piecewise-linear speed evaluation.
+@derive(Eq)
+pub struct SpeedCurve {
+    /// keys holds finite SpeedKey entries sorted in ascending time_s order.
+    pub keys: Vec<SpeedKey>,
+}
+
+/// ReplayClockState tracks discrete tick and fractional sub-tick replay playback time.
+@derive(Copy, Eq)
+pub struct ReplayClockState {
+    /// tick is the current whole replay tick in [0, total_ticks].
+    pub tick: u32 = 0,
+    /// total_ticks is the replay end tick clamp.
+    pub total_ticks: u32 = 0,
+    /// tick_rate is the number of ticks per second (for example 64.0 in Deadlock).
+    pub tick_rate: f64 = 64.0,
+    /// paused halts clock advancement when true.
+    pub paused: bool = false,
+    /// playback_speed scales elapsed wall-clock time when advancing.
+    pub playback_speed: f64 = 1.0,
+    /// frac_tick stores the sub-tick remainder in [0.0, 1.0).
+    pub frac_tick: f64 = 0.0,
+}
+
+/// new_speed_curve builds a sorted SpeedCurve, dropping non-finite entries and clamping speeds.
+pub fn new_speed_curve(raw_keys: [SpeedKey]) -> SpeedCurve {
+    // Filter non-finite samples and clamp speeds into [SPEED_MIN, SPEED_MAX].
+    let keys: Vec<SpeedKey> = []
+    for key in raw_keys {
+        if key.time_s.is_finite() && key.speed.is_finite() {
+            let clamped = SpeedKey {
+                time_s: key.time_s,
+                speed: clamp_f64(key.speed, SPEED_MIN, SPEED_MAX),
+            }
+            // Insertion sort preserves arrival order for equal timestamps.
+            let idx = keys.len()
+            keys.push(clamped)
+            while idx > 0 && keys[idx - 1].time_s > clamped.time_s {
+                keys[idx] = keys[idx - 1]
+                idx -= 1
+            }
+            keys[idx] = clamped
+        }
+    }
+    SpeedCurve { keys }
+}
+
+/// speed_at evaluates the piecewise-linear speed multiplier at time_s, holding endpoint values.
+pub fn speed_at(curve: SpeedCurve, time_s: f64) -> f64 {
+    // Handle empty curves, non-finite inputs, and endpoint clamping.
+    if curve.keys.len() == 0 || !time_s.is_finite() {
+        return 1.0
+    }
+    let last_idx = curve.keys.len() - 1
+    if time_s <= curve.keys[0].time_s {
+        return curve.keys[0].speed
+    }
+    if time_s >= curve.keys[last_idx].time_s {
+        return curve.keys[last_idx].speed
+    }
+
+    // Locate the bracket containing time_s and linearly interpolate between endpoints.
+    for i in 0..last_idx {
+        let a = curve.keys[i]
+        let b = curve.keys[i + 1]
+        if time_s <= b.time_s {
+            let span = b.time_s - a.time_s
+            if span <= 0.0 {
+                return b.speed
+            }
+            let u = clamp_f64((time_s - a.time_s) / span, 0.0, 1.0)
+            return clamp_f64(a.speed + (b.speed - a.speed) * u, SPEED_MIN, SPEED_MAX)
+        }
+    }
+    curve.keys[last_idx].speed
+}
+
+/// integrate_demo_time integrates the piecewise-linear speed curve from start_s to end_s.
+/// Reversed bounds return the negated forward integral.
+pub fn integrate_demo_time(curve: SpeedCurve, start_s: f64, end_s: f64) -> f64 {
+    // Handle non-finite, empty, and reversed integration ranges.
+    if !start_s.is_finite() || !end_s.is_finite() || start_s == end_s {
+        return 0.0
+    }
+    if end_s < start_s {
+        return -integrate_demo_time(curve, end_s, start_s)
+    }
+    if curve.keys.len() == 0 {
+        return end_s - start_s
+    }
+
+    // Integrate constant tail before the first key if [start_s, end_s] overlaps it.
+    let total = 0.0
+    let first = curve.keys[0]
+    if start_s < first.time_s {
+        let seg_end = if end_s < first.time_s { end_s } else { first.time_s }
+        total += (seg_end - start_s) * first.speed
+    }
+
+    // Integrate each key bracket overlapping [start_s, end_s] using exact trapezoid area.
+    let last_idx = curve.keys.len() - 1
+    for i in 0..last_idx {
+        let a = curve.keys[i]
+        let b = curve.keys[i + 1]
+        if b.time_s <= start_s || a.time_s >= end_s || b.time_s <= a.time_s {
+            continue
+        }
+        let seg_a = if start_s > a.time_s { start_s } else { a.time_s }
+        let seg_b = if end_s < b.time_s { end_s } else { b.time_s }
+        let span = b.time_s - a.time_s
+        let sa = a.speed + (b.speed - a.speed) * ((seg_a - a.time_s) / span)
+        let sb = a.speed + (b.speed - a.speed) * ((seg_b - a.time_s) / span)
+        total += 0.5 * (sa + sb) * (seg_b - seg_a)
+    }
+
+    // Integrate constant tail after the last key if [start_s, end_s] overlaps it.
+    let last = curve.keys[last_idx]
+    if end_s > last.time_s {
+        let seg_start = if start_s > last.time_s { start_s } else { last.time_s }
+        total += (end_s - seg_start) * last.speed
+    }
+    total
+}
+
+/// replay_clock_seconds returns the current replay timestamp in seconds.
+pub fn replay_clock_seconds(clock: ReplayClockState) -> f64 {
+    // Reject invalid rates or empty replays before normalizing the tick position.
+    if !clock.tick_rate.is_finite() || clock.tick_rate <= 0.0 || clock.total_ticks == 0u32 {
+        return 0.0
+    }
+    let frac = if clock.frac_tick.is_finite() { clamp_f64(clock.frac_tick, 0.0, 1.0) } else { 0.0 }
+    let raw_pos = clock.tick.to_f64() + frac
+    let max_pos = clock.total_ticks.to_f64()
+    let clamped = if raw_pos > max_pos { max_pos } else { raw_pos }
+    clamped / clock.tick_rate
+}
+
+/// step_replay_clock advances clock by dt_s seconds (scaled by playback_speed),
+/// preserving sub-tick precision and clamping to [0, total_ticks]. Returns replay time in seconds.
+pub fn step_replay_clock(mut clock: ReplayClockState, dt_s: f64) -> f64 {
+    // Reject invalid clock rate or empty replay ranges without drifting.
+    if !clock.tick_rate.is_finite() || clock.tick_rate <= 0.0 {
+        clock.frac_tick = 0.0
+        return 0.0
+    }
+    if clock.total_ticks == 0u32 {
+        clock.tick = 0u32
+        clock.frac_tick = 0.0
+        return 0.0
+    }
+
+    // Normalize existing fractional tick position before deciding whether to advance.
+    let max_pos = clock.total_ticks.to_f64()
+    let cur_frac = if clock.frac_tick.is_finite() { clamp_f64(clock.frac_tick, 0.0, 1.0) } else { 0.0 }
+    let pos = clamp_f64(clock.tick.to_f64() + cur_frac, 0.0, max_pos)
+
+    // Advance only when unpaused with positive finite dt_s and non-negative finite playback_speed.
+    if !clock.paused && dt_s.is_finite() && dt_s > 0.0 {
+        let speed = if clock.playback_speed.is_finite() && clock.playback_speed > 0.0 {
+            clock.playback_speed
+        } else {
+            0.0
+        }
+        pos = clamp_f64(pos + dt_s * speed * clock.tick_rate, 0.0, max_pos)
+    }
+
+    // Split clamped continuous tick position back into whole tick and sub-tick fraction.
+    let whole = std.f64.floor(pos)
+    clock.tick = whole.to_u32()
+    clock.frac_tick = if clock.tick >= clock.total_ticks { 0.0 } else { pos - whole }
+    pos / clock.tick_rate
+}

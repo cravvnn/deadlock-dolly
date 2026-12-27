@@ -1,0 +1,245 @@
+namespace dolly_native.camera
+
+/// DEG_TO_RAD converts degrees to radians.
+priv const DEG_TO_RAD: f64 = std.f64.PI / 180.0
+
+/// Vec3 holds a 3D double-precision vector in Source 2 world space (Z up).
+@derive(Copy, Eq)
+pub struct Vec3 {
+    /// x is the forward/east world coordinate.
+    pub x: f64 = 0.0,
+    /// y is the left/north world coordinate.
+    pub y: f64 = 0.0,
+    /// z is the vertical up world coordinate.
+    pub z: f64 = 0.0,
+}
+
+/// CameraBasis holds the orthonormal camera axes derived from Source 2 QAngle degrees.
+@derive(Eq)
+pub struct CameraBasis {
+    /// forward points where the camera looks.
+    pub forward: Vec3,
+    /// right points to the right of the frame (-Y at yaw zero).
+    pub right: Vec3,
+    /// up points toward the top of the frame (+Z at pitch/roll zero).
+    pub up: Vec3,
+}
+
+/// BoundlessLookState tracks unclamped pitch, yaw, and roll angles in degrees.
+@derive(Copy, Eq)
+pub struct BoundlessLookState {
+    /// pitch is the accumulated vertical angle in degrees (unclamped).
+    pub pitch: f64 = 0.0,
+    /// yaw is the accumulated horizontal angle in degrees (unclamped).
+    pub yaw: f64 = 0.0,
+    /// roll is the accumulated bank angle in degrees (unclamped).
+    pub roll: f64 = 0.0,
+    /// engaged reports whether boundless look input is currently active.
+    pub engaged: bool = false,
+    /// packets counts accepted raw delta updates.
+    pub packets: u64 = 0,
+}
+
+/// CameraCutSpec describes a transition between two camera poses over time.
+@derive(Eq)
+pub struct CameraCutSpec {
+    /// from_pose is the outgoing camera pose.
+    pub from_pose: dolly_native.shm.CameraPose = dolly_native.shm.CameraPose {},
+    /// to_pose is the incoming camera pose.
+    pub to_pose: dolly_native.shm.CameraPose = dolly_native.shm.CameraPose {},
+    /// start_s is the blend start time in seconds.
+    pub start_s: f64 = 0.0,
+    /// duration_s is the blend duration in seconds (zero means a hard cut).
+    pub duration_s: f64 = 0.0,
+    /// ease_smooth selects cubic smoothstep easing when true, or linear when false.
+    pub ease_smooth: bool = true,
+}
+
+/// finite_or returns value when finite, otherwise fallback.
+pub fn finite_or(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() { value } else { fallback }
+}
+
+/// clamp_f64 clamps value into [low, high], guarding non-finite inputs to low.
+pub fn clamp_f64(value: f64, low: f64, high: f64) -> f64 {
+    let lo = if low <= high { low } else { high }
+    let hi = if low <= high { high } else { low }
+    if !value.is_finite() { return lo }
+    if value < lo { lo } else if value > hi { hi } else { value }
+}
+
+/// vec3_add returns the component-wise sum a + b.
+pub fn vec3_add(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+}
+
+/// vec3_sub returns the component-wise difference a - b.
+pub fn vec3_sub(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+/// vec3_scale multiplies each component of v by scalar.
+pub fn vec3_scale(v: Vec3, scalar: f64) -> Vec3 {
+    Vec3 { x: v.x * scalar, y: v.y * scalar, z: v.z * scalar }
+}
+
+/// vec3_dot returns the dot product of a and b.
+pub fn vec3_dot(a: Vec3, b: Vec3) -> f64 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+/// vec3_cross returns the right-handed cross product a x b.
+pub fn vec3_cross(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 {
+        x: a.y * b.z - a.z * b.y,
+        y: a.z * b.x - a.x * b.z,
+        z: a.x * b.y - a.y * b.x,
+    }
+}
+
+/// vec3_len returns the Euclidean length of v.
+pub fn vec3_len(v: Vec3) -> f64 {
+    (v.x * v.x + v.y * v.y + v.z * v.z).sqrt()
+}
+
+/// vec3_normalize returns v scaled to unit length, or zero when degenerate.
+pub fn vec3_normalize(v: Vec3) -> Vec3 {
+    let length = vec3_len(v)
+    if !length.is_finite() || length <= 1e-12 {
+        return Vec3 {}
+    }
+    vec3_scale(v, 1.0 / length)
+}
+
+/// wrap_angle_deg wraps degrees into [-180.0, 180.0], matching std::remainder(deg, 360.0).
+pub fn wrap_angle_deg(degrees: f64) -> f64 {
+    if !degrees.is_finite() { return 0.0 }
+    let wrapped = degrees - 360.0 * std.f64.floor((degrees + 180.0) / 360.0)
+    if wrapped >= 180.0 { wrapped - 360.0 } else { wrapped }
+}
+
+/// shortest_angle_delta_deg returns the signed shortest turn from from_deg to to_deg.
+pub fn shortest_angle_delta_deg(from_deg: f64, to_deg: f64) -> f64 {
+    wrap_angle_deg(finite_or(to_deg, 0.0) - finite_or(from_deg, 0.0))
+}
+
+/// blend_angle_deg blends from from_deg toward to_deg along the shortest angular arc.
+pub fn blend_angle_deg(from_deg: f64, to_deg: f64, t: f64) -> f64 {
+    let start = finite_or(from_deg, 0.0)
+    let alpha = clamp_f64(t, 0.0, 1.0)
+    start + shortest_angle_delta_deg(start, to_deg) * alpha
+}
+
+/// basis_from_angles converts Source 2 QAngle degrees into an orthonormal CameraBasis.
+/// Z is up, yaw zero faces +X, positive pitch looks down, and right is -Y at yaw zero.
+pub fn basis_from_angles(pitch: f64, yaw: f64, roll: f64) -> CameraBasis {
+    // Sanitize angles before computing trigonometric terms.
+    let p = finite_or(pitch, 0.0) * DEG_TO_RAD
+    let y = finite_or(yaw, 0.0) * DEG_TO_RAD
+    let r = finite_or(roll, 0.0) * DEG_TO_RAD
+
+    // Match dolly::source_axes in native/include/dolly_source_axes.hpp.
+    let (sp, cp) = std.f64.sin_cos(p)
+    let (sy, cy) = std.f64.sin_cos(y)
+    let (sr, cr) = std.f64.sin_cos(r)
+    CameraBasis {
+        forward: Vec3 { x: cp * cy, y: cp * sy, z: -sp },
+        right: Vec3 {
+            x: -sr * sp * cy + cr * sy,
+            y: -sr * sp * sy - cr * cy,
+            z: -sr * cp,
+        },
+        up: Vec3 {
+            x: cr * sp * cy + sr * sy,
+            y: cr * sp * sy - sr * cy,
+            z: cr * cp,
+        },
+    }
+}
+
+/// new_boundless_look creates an unclamped look accumulator seeded with the given angles.
+pub fn new_boundless_look(pitch: f64, yaw: f64, roll: f64) -> BoundlessLookState {
+    BoundlessLookState {
+        pitch: finite_or(pitch, 0.0),
+        yaw: finite_or(yaw, 0.0),
+        roll: finite_or(roll, 0.0),
+        engaged: true,
+        packets: 0,
+    }
+}
+
+/// add_boundless_look_delta accumulates unclamped pitch, yaw, and roll deltas in degrees.
+pub fn add_boundless_look_delta(
+    mut state: BoundlessLookState,
+    dpitch: f64,
+    dyaw: f64,
+    droll: f64,
+) {
+    // Ignore packets containing non-finite deltas so accumulated angles stay valid.
+    if !dpitch.is_finite() || !dyaw.is_finite() || !droll.is_finite() {
+        return
+    }
+    state.pitch = finite_or(state.pitch, 0.0) + dpitch
+    state.yaw = finite_or(state.yaw, 0.0) + dyaw
+    state.roll = finite_or(state.roll, 0.0) + droll
+    state.engaged = true
+    state.packets = state.packets.wrapping_add(1)
+}
+
+/// blend_boundless_look turns state toward target angles using shortest-angle deltas.
+pub fn blend_boundless_look(
+    mut state: BoundlessLookState,
+    target_pitch: f64,
+    target_yaw: f64,
+    target_roll: f64,
+    alpha: f64,
+) {
+    // Blend along the shortest signed delta on each axis to avoid 360-degree jumps.
+    let weight = clamp_f64(alpha, 0.0, 1.0)
+    state.pitch = finite_or(state.pitch, 0.0) + shortest_angle_delta_deg(state.pitch, target_pitch) * weight
+    state.yaw = finite_or(state.yaw, 0.0) + shortest_angle_delta_deg(state.yaw, target_yaw) * weight
+    state.roll = finite_or(state.roll, 0.0) + shortest_angle_delta_deg(state.roll, target_roll) * weight
+}
+
+/// boundless_look_basis returns the CameraBasis for the accumulated angles.
+pub fn boundless_look_basis(state: BoundlessLookState) -> CameraBasis {
+    basis_from_angles(state.pitch, state.yaw, state.roll)
+}
+
+/// evaluate_cut_blend interpolates between pose_a and pose_b at normalized progress t.
+/// Angles follow the shortest arc; smoothstep is applied when ease_smooth is true.
+pub fn evaluate_cut_blend(
+    pose_a: dolly_native.shm.CameraPose,
+    pose_b: dolly_native.shm.CameraPose,
+    t: f64,
+    ease_smooth: bool,
+) -> dolly_native.shm.CameraPose {
+    // Clamp progress and return exact endpoints when outside (0, 1).
+    let clamped = clamp_f64(t, 0.0, 1.0)
+    if clamped <= 0.0 { return pose_a }
+    if clamped >= 1.0 { return pose_b }
+
+    // Apply cubic smoothstep when requested, then interpolate position, angles, and FOV.
+    let u = if ease_smooth { clamped * clamped * (3.0 - 2.0 * clamped) } else { clamped }
+    dolly_native.shm.CameraPose {
+        x: pose_a.x + (pose_b.x - pose_a.x) * u,
+        y: pose_a.y + (pose_b.y - pose_a.y) * u,
+        z: pose_a.z + (pose_b.z - pose_a.z) * u,
+        pitch: blend_angle_deg(pose_a.pitch, pose_b.pitch, u),
+        yaw: blend_angle_deg(pose_a.yaw, pose_b.yaw, u),
+        roll: blend_angle_deg(pose_a.roll, pose_b.roll, u),
+        fov: pose_a.fov + (pose_b.fov - pose_a.fov) * u,
+    }
+}
+
+/// evaluate_cut_spec evaluates a CameraCutSpec at time_s, treating non-positive durations as hard cuts.
+pub fn evaluate_cut_spec(spec: CameraCutSpec, time_s: f64) -> dolly_native.shm.CameraPose {
+    if !time_s.is_finite() || !spec.start_s.is_finite() || !spec.duration_s.is_finite() {
+        return spec.from_pose
+    }
+    if spec.duration_s <= 0.0 {
+        return if time_s >= spec.start_s { spec.to_pose } else { spec.from_pose }
+    }
+    let progress = (time_s - spec.start_s) / spec.duration_s
+    evaluate_cut_blend(spec.from_pose, spec.to_pose, progress, spec.ease_smooth)
+}
