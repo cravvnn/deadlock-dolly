@@ -34,3 +34,68 @@ test "probe_native_runtime populates NativeRuntimeInfo consistently" {
         assert t_after >= info.qpc_now
     }
 }
+
+test "decode_dx11_status decodes individual bits, combinations, and ignores unknown bits" {
+    let empty = dolly_native.decode_dx11_status(0)
+    assert !empty.probed
+    assert !empty.present_vtable
+    assert !empty.resize_vtable
+    assert !empty.present_hooked
+    assert !empty.wndproc_hooked
+    assert !empty.overlay_visible
+
+    let probed = dolly_native.decode_dx11_status(dolly_native.DX11_PROBED)
+    assert probed.probed && !probed.present_vtable && !probed.overlay_visible
+
+    let vtables = dolly_native.decode_dx11_status(dolly_native.DX11_PRESENT_VTABLE | dolly_native.DX11_RESIZE_VTABLE)
+    assert !vtables.probed
+    assert vtables.present_vtable
+    assert vtables.resize_vtable
+    assert !vtables.present_hooked
+    assert !vtables.wndproc_hooked
+    assert !vtables.overlay_visible
+
+    let hooked = dolly_native.decode_dx11_status(dolly_native.DX11_PRESENT_HOOKED | dolly_native.DX11_WNDPROC_HOOKED)
+    assert !hooked.probed && !hooked.present_vtable && !hooked.resize_vtable
+    assert hooked.present_hooked && hooked.wndproc_hooked && !hooked.overlay_visible
+
+    let visible = dolly_native.decode_dx11_status(dolly_native.DX11_OVERLAY_VISIBLE)
+    assert visible.overlay_visible && !visible.probed
+
+    let all_plus_high = dolly_native.decode_dx11_status(0xFFFF003Fu32)
+    assert all_plus_high.probed
+    assert all_plus_high.present_vtable
+    assert all_plus_high.resize_vtable
+    assert all_plus_high.present_hooked
+    assert all_plus_high.wndproc_hooked
+    assert all_plus_high.overlay_visible
+}
+
+test "DollyNativeRuntime reports DX11 status and toggles overlay visibility" {
+    provide { dolly_native.win.NativeWinSys } {
+        let rt = dolly_native.DollyNativeRuntime.snapshot()
+        assert rt.abi_version == dolly_native.PROTOCOL_ABI
+        assert !rt.is_windows
+        assert rt.dx11_status == 0
+        assert !rt.overlay_visible
+        assert !rt.dx11_flags.overlay_visible
+        assert rt.present_count == 0
+        assert rt.viewport_width == 0
+        assert rt.viewport_height == 0
+
+        let shown = rt.toggle_overlay()
+        assert shown
+        assert rt.overlay_visible
+        assert rt.dx11_flags.overlay_visible
+        assert (rt.dx11_status & dolly_native.DX11_OVERLAY_VISIBLE) != 0
+        assert (dolly_native.win.native_dx11_status() & dolly_native.DX11_OVERLAY_VISIBLE) != 0
+
+        // Toggle back so non-Windows stub state returns cleanly to zero.
+        let hidden = rt.toggle_overlay()
+        assert !hidden
+        assert !rt.overlay_visible
+        assert !rt.dx11_flags.overlay_visible
+        assert rt.dx11_status == 0
+        assert dolly_native.win.native_dx11_status() == 0
+    }
+}

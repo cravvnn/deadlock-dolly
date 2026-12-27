@@ -17,6 +17,8 @@
 
 #include <windows.h>
 #include <bcrypt.h>
+#include <d3d11.h>
+#include <dxgi.h>
 #include <shellapi.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -36,7 +38,10 @@
 #define DOLLY_STAT1_SEQ_OFF            8u
 #define DOLLY_STAT1_ABI_OFF            12u
 #define DOLLY_STAT1_GAME_PID_OFF       20u
+#define DOLLY_STAT1_FRAME_COUNT_OFF    32u
 #define DOLLY_STAT1_REAL_TIME_OFF      40u
+#define DOLLY_STAT1_MESSAGE_OFF        208u
+#define DOLLY_STAT1_MESSAGE_BYTES      256u
 
 /* Reviewed Deadlock build 6965 module SHA-256 digests. */
 #define DOLLY_BUILD_6965_SERVER_SHA256 "ca17da04420939b6a752098b6c7ec4cffda152d620c510a1ba6cc426d82b6bbd"
@@ -61,17 +66,37 @@
 #define DOLLY_CFG_BUF_CAP              1024u
 
 typedef void *(*dolly_factory_fn)(const char *name, int *result);
+typedef HRESULT(WINAPI *dolly_d3d11_create_fn)(
+    IDXGIAdapter *adapter,
+    D3D_DRIVER_TYPE driver_type,
+    HMODULE software,
+    UINT flags,
+    const D3D_FEATURE_LEVEL *feature_levels,
+    UINT feature_levels_count,
+    UINT sdk_version,
+    const DXGI_SWAP_CHAIN_DESC *swap_chain_desc,
+    IDXGISwapChain **swap_chain,
+    ID3D11Device **device,
+    D3D_FEATURE_LEVEL *feature_level,
+    ID3D11DeviceContext **immediate_context);
 
 static HMODULE g_module = NULL;
 static LARGE_INTEGER g_qpc_freq = {0};
 static INIT_ONCE g_loader_once = INIT_ONCE_STATIC_INIT;
 static INIT_ONCE g_worker_once = INIT_ONCE_STATIC_INIT;
+static INIT_ONCE g_dx11_probe_once = INIT_ONCE_STATIC_INIT;
 static HMODULE g_real_server = NULL;
 static dolly_factory_fn g_original_factory = NULL;
 static void *g_cvar_interface = NULL;
 static volatile LONG g_unlock_count = 0;
 static volatile LONG g_build_verified = 0;
 static volatile LONG g_hook_mask = 0;
+static volatile LONG g_dx11_status = 0;
+static volatile LONG64 g_present_count = 0;
+static volatile LONG g_viewport_w = 0;
+static volatile LONG g_viewport_h = 0;
+static void *volatile g_dxgi_present_addr = NULL;
+static void *volatile g_dxgi_resize_addr = NULL;
 static volatile LONG g_shm_connected = 0;
 static volatile LONG g_stop_worker = 0;
 static HANDLE g_stop_event = NULL;
@@ -501,6 +526,164 @@ static int is_zero_bytes(const unsigned char *buf, size_t len) {
     return 1;
 }
 
+/* Dynamically load d3d11.dll on the worker thread and inspect IDXGISwapChain
+ * vtable slots 8 (Present) and 13 (ResizeBuffers) via a hidden 2x2 swapchain.
+ * Failures leave the corresponding status bits unset without aborting the game. */
+static BOOL CALLBACK probe_dx11_once_callback(PINIT_ONCE once, PVOID param, PVOID *context) {
+    (void)once;
+    (void)param;
+    (void)context;
+
+    InterlockedOr(&g_dx11_status, (LONG)DOLLY_DX11_PROBED);
+
+    /* Keep d3d11.dll loaded after lookup to avoid driver teardown races. */
+    HMODULE d3d11 = GetModuleHandleA("d3d11.dll");
+    if (d3d11 == NULL) {
+        d3d11 = LoadLibraryA("d3d11.dll");
+    }
+    if (d3d11 == NULL) {
+        return TRUE;
+    }
+
+    FARPROC raw = GetProcAddress(d3d11, "D3D11CreateDeviceAndSwapChain");
+    if (raw == NULL) {
+        return TRUE;
+    }
+    dolly_d3d11_create_fn create_fn = (dolly_d3d11_create_fn)(uintptr_t)raw;
+
+    const wchar_t class_name[] = L"DeadlockDolly.DX11.Probe";
+    HINSTANCE instance = GetModuleHandleW(NULL);
+    WNDCLASSW wc;
+    memset(&wc, 0, sizeof(wc));
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = instance;
+    wc.lpszClassName = class_name;
+
+    int registered_here = 0;
+    ATOM atom = RegisterClassW(&wc);
+    if (atom != 0) {
+        registered_here = 1;
+    } else if (GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+        return TRUE;
+    }
+
+    HWND window = CreateWindowExW(
+        0,
+        class_name,
+        L"",
+        0,
+        0,
+        0,
+        2,
+        2,
+        HWND_MESSAGE,
+        NULL,
+        instance,
+        NULL);
+    if (window == NULL) {
+        if (registered_here) {
+            UnregisterClassW(class_name, instance);
+        }
+        return TRUE;
+    }
+
+    DXGI_SWAP_CHAIN_DESC desc;
+    memset(&desc, 0, sizeof(desc));
+    desc.BufferCount = 1u;
+    desc.BufferDesc.Width = 2u;
+    desc.BufferDesc.Height = 2u;
+    desc.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.OutputWindow = window;
+    desc.SampleDesc.Count = 1u;
+    desc.Windowed = TRUE;
+    desc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+
+    const D3D_FEATURE_LEVEL levels[] = {
+        D3D_FEATURE_LEVEL_11_0,
+        D3D_FEATURE_LEVEL_10_1,
+        D3D_FEATURE_LEVEL_10_0,
+    };
+
+    IDXGISwapChain *swapchain = NULL;
+    ID3D11Device *device = NULL;
+    ID3D11DeviceContext *dev_ctx = NULL;
+
+    HRESULT hr = create_fn(
+        NULL,
+        D3D_DRIVER_TYPE_HARDWARE,
+        NULL,
+        0u,
+        levels,
+        (UINT)(sizeof(levels) / sizeof(levels[0])),
+        D3D11_SDK_VERSION,
+        &desc,
+        &swapchain,
+        &device,
+        NULL,
+        &dev_ctx);
+    if (FAILED(hr)) {
+        if (dev_ctx != NULL) {
+            dev_ctx->lpVtbl->Release(dev_ctx);
+            dev_ctx = NULL;
+        }
+        if (device != NULL) {
+            device->lpVtbl->Release(device);
+            device = NULL;
+        }
+        if (swapchain != NULL) {
+            swapchain->lpVtbl->Release(swapchain);
+            swapchain = NULL;
+        }
+        hr = create_fn(
+            NULL,
+            D3D_DRIVER_TYPE_WARP,
+            NULL,
+            0u,
+            levels,
+            (UINT)(sizeof(levels) / sizeof(levels[0])),
+            D3D11_SDK_VERSION,
+            &desc,
+            &swapchain,
+            &device,
+            NULL,
+            &dev_ctx);
+    }
+
+    if (SUCCEEDED(hr) && swapchain != NULL && ptr_is_readable(swapchain, sizeof(void *))) {
+        void **vtable = *(void ***)swapchain;
+        if (ptr_is_readable(vtable, 14u * sizeof(void *))) {
+            LONG bits = 0;
+            if (vtable[8] != NULL) {
+                InterlockedExchangePointer(&g_dxgi_present_addr, vtable[8]);
+                bits |= (LONG)DOLLY_DX11_PRESENT_VTABLE;
+            }
+            if (vtable[13] != NULL) {
+                InterlockedExchangePointer(&g_dxgi_resize_addr, vtable[13]);
+                bits |= (LONG)DOLLY_DX11_RESIZE_VTABLE;
+            }
+            if (bits != 0) {
+                InterlockedOr(&g_dx11_status, bits);
+            }
+        }
+    }
+
+    if (dev_ctx != NULL) {
+        dev_ctx->lpVtbl->Release(dev_ctx);
+    }
+    if (device != NULL) {
+        device->lpVtbl->Release(device);
+    }
+    if (swapchain != NULL) {
+        swapchain->lpVtbl->Release(swapchain);
+    }
+    DestroyWindow(window);
+    if (registered_here) {
+        UnregisterClassW(class_name, instance);
+    }
+    return TRUE;
+}
+
 /* Publish a seqlock-guarded DLYSTAT1 liveness heartbeat when the Status slot is
  * empty or already owned by DLYSTAT1. */
 static void update_status_heartbeat(unsigned char *stat_view, uint64_t tick) {
@@ -521,9 +704,35 @@ static void update_status_heartbeat(unsigned char *stat_view, uint64_t tick) {
     memcpy(stat_view + DOLLY_STAT1_ABI_OFF, &abi, sizeof(abi));
     uint32_t pid = (uint32_t)GetCurrentProcessId();
     memcpy(stat_view + DOLLY_STAT1_GAME_PID_OFF, &pid, sizeof(pid));
+    uint64_t frames = dolly_native_win_present_count();
+    memcpy(stat_view + DOLLY_STAT1_FRAME_COUNT_OFF, &frames, sizeof(frames));
     if (g_qpc_freq.QuadPart > 0) {
         double real_time = (double)tick / (double)g_qpc_freq.QuadPart;
         memcpy(stat_view + DOLLY_STAT1_REAL_TIME_OFF, &real_time, sizeof(real_time));
+    }
+
+    /* DLYSTAT1 has no dedicated flags field, so publish DX11 bits in message. */
+    uint32_t dx11 = dolly_native_win_dx11_status();
+    uint32_t hooks = dolly_native_win_hook_mask();
+    uint32_t view_w = 0u;
+    uint32_t view_h = 0u;
+    dolly_native_win_viewport_dims(&view_w, &view_h);
+    char msg[DOLLY_STAT1_MESSAGE_BYTES];
+    int msg_len = snprintf(
+        msg,
+        sizeof(msg),
+        "dx11=0x%02x hooks=0x%02x view=%ux%u",
+        (unsigned)dx11,
+        (unsigned)hooks,
+        (unsigned)view_w,
+        (unsigned)view_h);
+    if (msg_len > 0) {
+        size_t copy_len = (size_t)msg_len;
+        if (copy_len >= DOLLY_STAT1_MESSAGE_BYTES) {
+            copy_len = DOLLY_STAT1_MESSAGE_BYTES - 1u;
+        }
+        memcpy(stat_view + DOLLY_STAT1_MESSAGE_OFF, msg, copy_len);
+        stat_view[DOLLY_STAT1_MESSAGE_OFF + copy_len] = '\0';
     }
 
     InterlockedExchange(seq, even_seq + 2);
@@ -531,6 +740,11 @@ static void update_status_heartbeat(unsigned char *stat_view, uint64_t tick) {
 
 static DWORD WINAPI dolly_heartbeat_worker(LPVOID unused) {
     (void)unused;
+    if (InterlockedCompareExchange(&g_stop_worker, 0, 0) != 0) {
+        return 0;
+    }
+    InitOnceExecuteOnce(&g_dx11_probe_once, probe_dx11_once_callback, NULL, NULL);
+
     char mapping_name[128];
     if (!read_cfg_mapping_name(mapping_name, sizeof(mapping_name))) {
         return 0;
@@ -671,6 +885,40 @@ int32_t dolly_native_win_shm_connected(void) {
     return (int32_t)InterlockedCompareExchange(&g_shm_connected, 0, 0);
 }
 
+uint32_t dolly_native_win_dx11_status(void) {
+    return (uint32_t)InterlockedCompareExchange(&g_dx11_status, 0, 0);
+}
+
+uint64_t dolly_native_win_present_count(void) {
+    return (uint64_t)InterlockedCompareExchange64(&g_present_count, 0, 0);
+}
+
+void dolly_native_win_viewport_dims(uint32_t *out_w, uint32_t *out_h) {
+    if (out_w != NULL) {
+        *out_w = (uint32_t)InterlockedCompareExchange(&g_viewport_w, 0, 0);
+    }
+    if (out_h != NULL) {
+        *out_h = (uint32_t)InterlockedCompareExchange(&g_viewport_h, 0, 0);
+    }
+}
+
+uint64_t dolly_native_win_viewport_packed(void) {
+    uint32_t w = 0u;
+    uint32_t h = 0u;
+    dolly_native_win_viewport_dims(&w, &h);
+    return (uint64_t)w | ((uint64_t)h << 32);
+}
+
+uint32_t dolly_native_win_toggle_overlay(void) {
+    for (;;) {
+        LONG cur = InterlockedCompareExchange(&g_dx11_status, 0, 0);
+        LONG next = cur ^ (LONG)DOLLY_DX11_OVERLAY_VISIBLE;
+        if (InterlockedCompareExchange(&g_dx11_status, next, cur) == cur) {
+            return (uint32_t)next;
+        }
+    }
+}
+
 __declspec(dllexport) unsigned DollyNativeProtocolVersion(void) {
     return DOLLY_NATIVE_PROTOCOL_ABI;
 }
@@ -724,7 +972,10 @@ BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID reserved) {
 
 #else
 
+#include <stdatomic.h>
 #include <time.h>
+
+static _Atomic uint32_t g_stub_dx11_status = 0u;
 
 uint32_t dolly_native_win_abi_version(void) {
     return DOLLY_NATIVE_PROTOCOL_ABI;
@@ -760,6 +1011,33 @@ uint32_t dolly_native_win_hook_mask(void) {
 
 int32_t dolly_native_win_shm_connected(void) {
     return 0;
+}
+
+uint32_t dolly_native_win_dx11_status(void) {
+    return atomic_load_explicit(&g_stub_dx11_status, memory_order_acquire);
+}
+
+uint64_t dolly_native_win_present_count(void) {
+    return 0u;
+}
+
+void dolly_native_win_viewport_dims(uint32_t *out_w, uint32_t *out_h) {
+    if (out_w != NULL) {
+        *out_w = 0u;
+    }
+    if (out_h != NULL) {
+        *out_h = 0u;
+    }
+}
+
+uint64_t dolly_native_win_viewport_packed(void) {
+    return 0u;
+}
+
+uint32_t dolly_native_win_toggle_overlay(void) {
+    uint32_t prev = atomic_fetch_xor_explicit(
+        &g_stub_dx11_status, DOLLY_DX11_OVERLAY_VISIBLE, memory_order_acq_rel);
+    return prev ^ DOLLY_DX11_OVERLAY_VISIBLE;
 }
 
 #endif /* _WIN32 */

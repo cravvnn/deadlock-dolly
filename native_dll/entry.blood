@@ -3,6 +3,53 @@ namespace dolly_native
 /// PROTOCOL_ABI matches dolly::kBridgeAbi in native/include/dolly_protocol.hpp.
 pub const PROTOCOL_ABI: u32 = 4
 
+/// DX11_PROBED matches DOLLY_DX11_PROBED in native_dll/win/dolly_native_win.h.
+pub const DX11_PROBED: u32 = 1
+
+/// DX11_PRESENT_VTABLE matches DOLLY_DX11_PRESENT_VTABLE in native_dll/win/dolly_native_win.h.
+pub const DX11_PRESENT_VTABLE: u32 = 2
+
+/// DX11_RESIZE_VTABLE matches DOLLY_DX11_RESIZE_VTABLE in native_dll/win/dolly_native_win.h.
+pub const DX11_RESIZE_VTABLE: u32 = 4
+
+/// DX11_PRESENT_HOOKED matches DOLLY_DX11_PRESENT_HOOKED in native_dll/win/dolly_native_win.h.
+pub const DX11_PRESENT_HOOKED: u32 = 8
+
+/// DX11_WNDPROC_HOOKED matches DOLLY_DX11_WNDPROC_HOOKED in native_dll/win/dolly_native_win.h.
+pub const DX11_WNDPROC_HOOKED: u32 = 16
+
+/// DX11_OVERLAY_VISIBLE matches DOLLY_DX11_OVERLAY_VISIBLE in native_dll/win/dolly_native_win.h.
+pub const DX11_OVERLAY_VISIBLE: u32 = 32
+
+/// Dx11StatusFlags decodes the DOLLY_DX11_* status bitmask into named boolean flags.
+@derive(Copy, Eq)
+pub struct Dx11StatusFlags {
+    /// probed is true after the background worker runs the DX11 SwapChain probe.
+    pub probed: bool,
+    /// present_vtable is true when IDXGISwapChain::Present (slot 8) resolved to a non-null pointer.
+    pub present_vtable: bool,
+    /// resize_vtable is true when IDXGISwapChain::ResizeBuffers (slot 13) resolved to a non-null pointer.
+    pub resize_vtable: bool,
+    /// present_hooked is true when the DX11 Present hook is installed.
+    pub present_hooked: bool,
+    /// wndproc_hooked is true when the game window procedure hook is installed.
+    pub wndproc_hooked: bool,
+    /// overlay_visible is true when the in-game overlay visibility flag is enabled.
+    pub overlay_visible: bool,
+}
+
+/// decode_dx11_status expands a DOLLY_DX11_* bitmask into a Dx11StatusFlags value.
+pub fn decode_dx11_status(mask: u32) -> Dx11StatusFlags {
+    Dx11StatusFlags {
+        probed: (mask & DX11_PROBED) != 0,
+        present_vtable: (mask & DX11_PRESENT_VTABLE) != 0,
+        resize_vtable: (mask & DX11_RESIZE_VTABLE) != 0,
+        present_hooked: (mask & DX11_PRESENT_HOOKED) != 0,
+        wndproc_hooked: (mask & DX11_WNDPROC_HOOKED) != 0,
+        overlay_visible: (mask & DX11_OVERLAY_VISIBLE) != 0,
+    }
+}
+
 /// NativeRuntimeInfo captures the basic runtime state exposed by the Windows DLL shim.
 @derive(Copy, Eq)
 pub struct NativeRuntimeInfo {
@@ -20,6 +67,33 @@ pub struct NativeRuntimeInfo {
     pub shm_connected: bool,
 }
 
+/// DollyNativeRuntime summarizes native DLL runtime status including DX11 probe and overlay state.
+@derive(Copy, Eq)
+pub struct DollyNativeRuntime {
+    /// abi_version is the native bridge protocol ABI reported by the C23 shim.
+    pub abi_version: u32,
+    /// is_windows is true when running against the Windows implementation.
+    pub is_windows: bool,
+    /// unlock_count is the number of cvars unlocked by the shim.
+    pub unlock_count: u32,
+    /// hook_mask is the bitmask of active hooks recorded by the shim.
+    pub hook_mask: u32,
+    /// shm_connected is true while the shared-memory heartbeat worker is mapped.
+    pub shm_connected: bool,
+    /// dx11_status is the raw DOLLY_DX11_* bitmask reported by the shim.
+    pub dx11_status: u32,
+    /// dx11_flags is the decoded Dx11StatusFlags view of dx11_status.
+    pub dx11_flags: Dx11StatusFlags,
+    /// overlay_visible mirrors dx11_flags.overlay_visible for quick access.
+    pub overlay_visible: bool,
+    /// present_count is the cumulative DX11 Present count observed by the shim.
+    pub present_count: u64,
+    /// viewport_width is the latest viewport width in pixels reported by the shim.
+    pub viewport_width: u32,
+    /// viewport_height is the latest viewport height in pixels reported by the shim.
+    pub viewport_height: u32,
+}
+
 /// probe_native_runtime reads the protocol ABI, platform flag, counter, unlock count, hook mask, and SHM state.
 pub fn probe_native_runtime() -> NativeRuntimeInfo needs { dolly_native.win.NativeWinSys } {
     NativeRuntimeInfo {
@@ -30,4 +104,36 @@ pub fn probe_native_runtime() -> NativeRuntimeInfo needs { dolly_native.win.Nati
         hook_mask: dolly_native.win.native_hook_mask(),
         shm_connected: dolly_native.win.native_shm_connected(),
     }
+}
+
+/// snapshot reads the current native runtime state including DX11 status, overlay visibility, and viewport dims.
+pub fn DollyNativeRuntime.snapshot() -> DollyNativeRuntime needs { dolly_native.win.NativeWinSys } {
+    // Capture DX11 status and viewport dimensions from the shim before assembling the record.
+    let status = dolly_native.win.native_dx11_status()
+    let flags = decode_dx11_status(status)
+    let dims = dolly_native.win.native_viewport_dims()
+    DollyNativeRuntime {
+        abi_version: dolly_native.win.native_abi_version(),
+        is_windows: dolly_native.win.native_is_windows(),
+        unlock_count: dolly_native.win.native_unlock_count(),
+        hook_mask: dolly_native.win.native_hook_mask(),
+        shm_connected: dolly_native.win.native_shm_connected(),
+        dx11_status: status,
+        dx11_flags: flags,
+        overlay_visible: flags.overlay_visible,
+        present_count: dolly_native.win.native_present_count(),
+        viewport_width: dims.0,
+        viewport_height: dims.1,
+    }
+}
+
+/// toggle_overlay flips overlay visibility in the shim, refreshes runtime fields, and returns the new visibility.
+pub fn DollyNativeRuntime.toggle_overlay(mut rt: DollyNativeRuntime) -> bool needs { dolly_native.win.NativeWinSys } {
+    // Flip the overlay bit in the shim and mirror the updated state into rt.
+    let status = dolly_native.win.native_toggle_overlay()
+    let flags = decode_dx11_status(status)
+    rt.dx11_status = status
+    rt.dx11_flags = flags
+    rt.overlay_visible = flags.overlay_visible
+    flags.overlay_visible
 }

@@ -14,6 +14,14 @@ pub extern service NativeWinSys {
     fn hook_mask() -> u32 = "dolly_native_win_hook_mask"
     /// shm_connected returns 1 while the shared-memory heartbeat worker is mapped, else 0.
     fn shm_connected() -> i32 = "dolly_native_win_shm_connected"
+    /// dx11_status returns the DOLLY_DX11_* status bitmask recorded by the native shim.
+    fn dx11_status() -> u32 = "dolly_native_win_dx11_status"
+    /// present_count returns the cumulative DX11 Present count observed by the native shim.
+    fn present_count() -> u64 = "dolly_native_win_present_count"
+    /// viewport_packed returns the viewport width in the low 32 bits and height in the high 32 bits.
+    fn viewport_packed() -> u64 = "dolly_native_win_viewport_packed"
+    /// toggle_overlay flips DOLLY_DX11_OVERLAY_VISIBLE and returns the updated status bitmask.
+    fn toggle_overlay() -> u32 = "dolly_native_win_toggle_overlay"
 }
 
 /// native_abi_version returns the native bridge protocol ABI reported by the C23 shim.
@@ -44,4 +52,25 @@ pub fn native_hook_mask() -> u32 needs { NativeWinSys } {
 /// native_shm_connected reports whether the shared-memory heartbeat worker is connected.
 pub fn native_shm_connected() -> bool needs { NativeWinSys } {
     NativeWinSys.shm_connected() != 0
+}
+
+/// native_dx11_status returns the DX11 discovery and overlay status bitmask.
+pub fn native_dx11_status() -> u32 needs { NativeWinSys } {
+    NativeWinSys.dx11_status()
+}
+
+/// native_present_count returns the cumulative DX11 Present count observed by the shim.
+pub fn native_present_count() -> u64 needs { NativeWinSys } {
+    NativeWinSys.present_count()
+}
+
+/// native_viewport_dims returns the viewport width and height reported by the shim.
+pub fn native_viewport_dims() -> (u32, u32) needs { NativeWinSys } {
+    let packed = NativeWinSys.viewport_packed()
+    ((packed & 0xFFFFFFFFu64).to_u32(), (packed >> 32).to_u32())
+}
+
+/// native_toggle_overlay flips the overlay visibility bit and returns the updated DX11 status bitmask.
+pub fn native_toggle_overlay() -> u32 needs { NativeWinSys } {
+    NativeWinSys.toggle_overlay()
 }
