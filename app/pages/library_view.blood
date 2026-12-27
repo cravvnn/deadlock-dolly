@@ -3,14 +3,20 @@ namespace dolly_app
 
 /// draw_library_page renders the Home / Library studio page.
 pub fn draw_library_page(s: DollyAppState, mut v: ui.View<DollyMsg>) {
+    // Prepare header typography and card container style.
     let page_title = s.library.mode.page_title()
-    let title_st = txt_style(mut v, c_text(), 21.0, ui.FACE_SEMIBOLD)
+    let title_st = txt_style(mut v, c_text(), 21.0, FACE_DOLLY_DISPLAY)
+    let state_st = txt_style(mut v, if s.session_running { c_ok() } else { c_dim() }, 12.0, ui.FACE_REGULAR)
     let card_st = card_style(mut v)
-    v.col("page_home", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
-        // Page header with mode-aware title and subtitle.
+    v.col("page_home", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
+        // Page header with mode-aware title, subtitle, and top-right game status readout.
         v.col("hdr", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
-            v.text("title", page_title, title_st)
-            v.describe_heading()
+            v.row("hdr_top", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+                v.text("title", page_title, title_st)
+                v.describe_heading()
+                v.space()
+                v.text("game_state", if s.session_running { "Game running" } else { "Game not launched" }, state_st)
+            }
             hint_line(mut v, "sub", s.library.mode.page_subtitle())
         }
         draw_update_notice(s, mut v)

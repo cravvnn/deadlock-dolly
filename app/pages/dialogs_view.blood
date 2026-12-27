@@ -95,10 +95,11 @@ priv fn draw_screenshot_modal(s: DollyAppState, mut v: ui.View<DollyMsg>) {
 
 /// draw_toast_strip renders queued transient notifications inside the footer area when present.
 pub fn draw_toast_strip(s: DollyAppState, mut v: ui.View<DollyMsg>) {
-    // Show the newest toast notification above the footer when the queue is non-empty.
+    // Show warning and error toasts above the footer; routine info stays in the footer status line.
     if s.shell.toasts.len() == 0 { return }
     let idx = s.shell.toasts.len() - 1
     let item = s.shell.toasts[idx].clone()
+    if item.kind == .Info { return }
     let border_col = match item.kind {
         .Info => c_accent(),
         .Warn => c_warn(),

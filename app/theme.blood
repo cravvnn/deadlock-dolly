@@ -11,7 +11,13 @@ pub const TITLEBAR_H: f32 = 34.0
 pub const LINKBAR_H: f32 = 29.0
 
 /// FOOTER_H is the height of the status and session action footer in logical points.
-pub const FOOTER_H: f32 = 46.0
+pub const FOOTER_H: f32 = 52.0
+
+/// c_sidebar_top returns the navy-tinted sidebar header wash (#121a2a).
+pub fn c_sidebar_top() -> ui.Color { ui.Color.from_rgb(0x121a2au32, 1.0) }
+
+/// c_nav_active returns the active sidebar row wash (#101626).
+pub fn c_nav_active() -> ui.Color { ui.Color.from_rgb(0x101626u32, 1.0) }
 
 /// c_bg returns the window and dialog base surface (#070809).
 pub fn c_bg() -> ui.Color { ui.Color.from_rgb(0x070809u32, 1.0) }
@@ -118,9 +124,9 @@ pub fn c_scrim() -> ui.Color { ui.Color.from_rgb(0x070809u32, 0.65) }
 /// c_close_hover returns the Windows caption close hover red (#c42b1c).
 pub fn c_close_hover() -> ui.Color { ui.Color.from_rgb(0xc42b1cu32, 1.0) }
 
-/// txt_style builds a text style with color, point size, and font face.
+/// txt_style builds a text style with color, point size, and Dolly-resolved Inter/Oracle font face.
 pub fn txt_style(mut v: ui.View<DollyMsg>, color: ui.Color, pt: f32, face: u8) -> ui.StyleId {
-    v.style(ui.Style { color: .Some(color), font: ui.Font.sized(pt, face) })
+    v.style(ui.Style { color: .Some(color), font: ui.Font.sized(pt, resolve_dolly_face(face)) })
 }
 
 /// card_style builds the standard Dolly card surface style.
@@ -129,8 +135,8 @@ pub fn card_style(mut v: ui.View<DollyMsg>) -> ui.StyleId {
         bg: .Some(c_panel()),
         border: .Some(c_card_edge()),
         border_w: 1.0,
-        radius: 6.0,
-        pad: ui.Insets.all(16.0),
+        radius: 8.0,
+        pad: ui.Insets.all(18.0),
     })
 }
 
@@ -154,7 +160,7 @@ pub fn field_spec(mut v: ui.View<DollyMsg>, width: f32) -> ui.FieldSpec {
         radius: 4.0,
         pad: ui.Insets.xy(10.0, 5.0),
         color: .Some(c_text()),
-        font: ui.Font.sized(12.0, ui.FACE_REGULAR),
+        font: ui.Font.sized(12.0, resolve_dolly_face(ui.FACE_REGULAR)),
     })
     ui.FieldSpec {
         w: ui.Sizing.Fixed { pt: if width > 0.0 { width } else { 180.0 } },
@@ -231,23 +237,35 @@ pub fn dolly_btn(mut v: ui.View<DollyMsg>, key: str, label: str, primary: bool, 
         radius: 4.0,
         pad: ui.Insets.xy(16.0, 6.0),
         color: .Some(c_text()),
-        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+        font: ui.Font.sized(12.0, resolve_dolly_face(ui.FACE_MEDIUM)),
     })
     v.button_styled(key, label, st, move msg)
 }
 
-/// dolly_btn_cta renders a prominent primary action button with generous padding to prevent DirectWrite clipping.
+/// dolly_menu_btn renders a quiet flat borderless text button for the top window titlebar.
+pub fn dolly_menu_btn(mut v: ui.View<DollyMsg>, key: str, label: str, move msg: DollyMsg) {
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(c_button()),
+        pressed_bg: .Some(c_button_active()),
+        radius: 3.0,
+        pad: ui.Insets.xy(8.0, 4.0),
+        color: .Some(c_muted()),
+        font: ui.Font.sized(11.5, resolve_dolly_face(ui.FACE_REGULAR)),
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+/// dolly_btn_cta renders a prominent primary action button matching Kara's STOP/RESTORE and START bar.
 pub fn dolly_btn_cta(mut v: ui.View<DollyMsg>, key: str, label: str, primary: bool, move msg: DollyMsg) {
     let st = v.style(ui.Style {
         bg: .Some(if primary { c_accent() } else { c_button() }),
         hover_bg: .Some(if primary { c_accent_hover() } else { c_button_hover() }),
         pressed_bg: .Some(if primary { c_accent_active() } else { c_button_active() }),
-        border: .Some(if primary { c_accent_hover() } else { c_edge() }),
-        border_w: 1.0,
-        radius: 4.0,
-        pad: ui.Insets.xy(28.0, 6.0),
+        radius: 3.0,
+        pad: ui.Insets.xy(22.0, 8.0),
         color: .Some(c_text()),
-        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
+        font: ui.Font.sized(12.0, resolve_dolly_face(ui.FACE_BOLD)),
     })
     v.button_styled(key, label, st, move msg)
 }
@@ -263,7 +281,7 @@ pub fn dolly_btn_sm(mut v: ui.View<DollyMsg>, key: str, label: str, primary: boo
         radius: 4.0,
         pad: ui.Insets.xy(12.0, 4.0),
         color: .Some(c_text()),
-        font: ui.Font.sized(11.5, ui.FACE_MEDIUM),
+        font: ui.Font.sized(11.5, resolve_dolly_face(ui.FACE_MEDIUM)),
     })
     v.button_styled(key, label, st, move msg)
 }
@@ -279,7 +297,7 @@ pub fn dolly_btn_danger(mut v: ui.View<DollyMsg>, key: str, label: str, move msg
         radius: 4.0,
         pad: ui.Insets.xy(12.0, 5.0),
         color: .Some(c_danger()),
-        font: ui.Font.sized(11.5, ui.FACE_MEDIUM),
+        font: ui.Font.sized(11.5, resolve_dolly_face(ui.FACE_MEDIUM)),
     })
     v.button_styled(key, label, st, move msg)
 }
@@ -287,15 +305,13 @@ pub fn dolly_btn_danger(mut v: ui.View<DollyMsg>, key: str, label: str, move msg
 /// dolly_tab renders a segmented tab pill that highlights the active selection.
 pub fn dolly_tab(mut v: ui.View<DollyMsg>, key: str, label: str, active: bool, move msg: DollyMsg) {
     let st = v.style(ui.Style {
-        bg: .Some(if active { c_button() } else { c_bg() }),
+        bg: .Some(if active { c_button() } else { ui.Color.clear() }),
         hover_bg: .Some(if active { c_button_hover() } else { c_field() }),
         pressed_bg: .Some(c_button_active()),
-        border: .Some(if active { c_accent() } else { c_edge() }),
-        border_w: 1.0,
         radius: 4.0,
-        pad: ui.Insets.xy(12.0, 5.0),
+        pad: ui.Insets.xy(14.0, 5.0),
         color: .Some(if active { c_text() } else { c_muted() }),
-        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+        font: ui.Font.sized(12.0, resolve_dolly_face(ui.FACE_MEDIUM)),
     })
     v.button_styled(key, label, st, move msg)
     let flags = if active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }
@@ -326,7 +342,7 @@ pub fn dolly_toggle_chip(mut v: ui.View<DollyMsg>, key: str, label: str, checked
         radius: 4.0,
         pad: ui.Insets.xy(12.0, 5.0),
         color: .Some(if checked { c_text() } else { c_muted() }),
-        font: ui.Font.sized(11.5, ui.FACE_MEDIUM),
+        font: ui.Font.sized(11.5, resolve_dolly_face(ui.FACE_MEDIUM)),
     })
     let caption = if checked { "On · $label" } else { "Off · $label" }
     v.button_styled(key, caption, st, move msg)

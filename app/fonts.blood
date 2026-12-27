@@ -1,0 +1,94 @@
+/// Custom font registration for Inter (bundled) and VALVE Oracle (optional Deadlock install face).
+namespace dolly_app
+
+/// FACE_DOLLY_REGULAR is the user font slot bound to Inter Regular.
+pub const FACE_DOLLY_REGULAR: u8 = ui.FACE_USER
+
+/// FACE_DOLLY_MEDIUM is the user font slot bound to Inter Medium.
+pub const FACE_DOLLY_MEDIUM: u8 = ui.FACE_USER + 1u8
+
+/// FACE_DOLLY_SEMIBOLD is the user font slot bound to Inter SemiBold.
+pub const FACE_DOLLY_SEMIBOLD: u8 = ui.FACE_USER + 2u8
+
+/// FACE_DOLLY_BOLD is the user font slot bound to Inter Bold.
+pub const FACE_DOLLY_BOLD: u8 = ui.FACE_USER + 3u8
+
+/// FACE_DOLLY_DISPLAY is the user font slot bound to VALVE Oracle Medium or Inter SemiBold.
+pub const FACE_DOLLY_DISPLAY: u8 = ui.FACE_USER + 4u8
+
+/// resolve_dolly_face maps standard UI face slots onto Dolly's registered Inter slots.
+pub fn resolve_dolly_face(face: u8) -> u8 {
+    // Remap regular through bold system slots to Dolly's custom Inter slots.
+    if face == ui.FACE_REGULAR { return FACE_DOLLY_REGULAR }
+    if face == ui.FACE_MEDIUM { return FACE_DOLLY_MEDIUM }
+    if face == ui.FACE_SEMIBOLD { return FACE_DOLLY_SEMIBOLD }
+    if face == ui.FACE_BOLD { return FACE_DOLLY_BOLD }
+    face
+}
+
+/// find_existing_font returns the first candidate font path that exists as a regular file.
+priv fn find_existing_font(candidates: [str]) -> Option<str> needs { std.sys.Fs } {
+    for path in candidates {
+        if path.is_empty() { continue }
+        if (try std.sys.Fs.stat(path)) is .Ok(st) && st.kind == .File {
+            return .Some(path.clone())
+        }
+    }
+    .None
+}
+
+/// find_inter_font locates one bundled Inter static TTF relative to working or parent directories.
+priv fn find_inter_font(filename: str) -> Option<str> needs { std.sys.Fs } {
+    let cands: Vec<str> = [
+        std.path.join("assets/fonts/inter", filename),
+        std.path.join("fonts/inter", filename),
+        std.path.join("../assets/fonts/inter", filename),
+        std.path.join("assets/fonts", filename),
+    ]
+    find_existing_font(cands.view_of())
+}
+
+/// register_slot_or_fallback binds face to a TTF file when found, or falls back to clean sans families.
+priv fn register_slot_or_fallback(
+    mut sh: ui.Window, face: u8, file_opt: Option<str>, weight: u8,
+) -> bool needs { ui.WindowHost } {
+    if file_opt is .Some(path) {
+        if sh.font(face, path, weight) { return true }
+    }
+    for fam in ["Inter", "Segoe UI", "Liberation Sans", "DejaVu Sans", "Arial"] {
+        if sh.font(face, fam, weight) { return true }
+    }
+    false
+}
+
+/// register_dolly_fonts registers bundled Inter faces and optional VALVE Oracle display face on sh.
+pub fn register_dolly_fonts(mut sh: ui.Window, game_dir: str) -> u32 needs { ui.WindowHost, std.sys.Fs } {
+    // Locate bundled Inter static TTF files.
+    let reg = find_inter_font("Inter-Regular.ttf")
+    let med = find_inter_font("Inter-Medium.ttf")
+    let semi = find_inter_font("Inter-SemiBold.ttf")
+    let bold = find_inter_font("Inter-Bold.ttf")
+
+    // Prefer Deadlock's VALVE Oracle Medium for display titles when present, else Inter SemiBold.
+    let oracle_cands: Vec<str> = if game_dir.is_empty() {
+        []
+    } else {
+        [
+            std.path.join(game_dir, "game/citadel/panorama/fonts/valveoracle-medium.ttf"),
+            std.path.join(game_dir, "citadel/panorama/fonts/valveoracle-medium.ttf"),
+        ]
+    }
+    let display: Option<str> = match find_existing_font(oracle_cands.view_of()) {
+        .Some(path) => .Some(path),
+        .None => semi.clone(),
+    }
+
+    // Register all five slots with DirectWrite / CoreText / FreeType.
+    let loaded: u32 = 0
+    if register_slot_or_fallback(mut sh, FACE_DOLLY_REGULAR, reg, 0u8) { loaded += 1 }
+    if register_slot_or_fallback(mut sh, FACE_DOLLY_MEDIUM, med, 1u8) { loaded += 1 }
+    if register_slot_or_fallback(mut sh, FACE_DOLLY_SEMIBOLD, semi, 2u8) { loaded += 1 }
+    if register_slot_or_fallback(mut sh, FACE_DOLLY_BOLD, bold, 3u8) { loaded += 1 }
+    if register_slot_or_fallback(mut sh, FACE_DOLLY_DISPLAY, display, 1u8) { loaded += 1 }
+    loaded
+}

@@ -481,20 +481,110 @@ priv fn exec_bridge_poll(shm_path: str, byte_len: u64) -> HostResult needs { std
     }
 }
 
-/// exec_bridge_launch checks game folder presence and active journals via LauncherHost.
-priv fn exec_bridge_launch(game_dir: str, replay_path: str, cfg: dolly_host.HostConfig) -> HostResult needs { std.sys.Fs } {
+/// exec_bridge_launch launches Deadlock detached with -novr and SteamAppId=1422450 when present.
+priv fn exec_bridge_launch(
+    game_dir: str, replay_path: str, cfg: dolly_host.HostConfig,
+) -> HostResult needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    // Verify that the configured Deadlock game directory exists.
     let host = dolly_host.bridge.new_launcher_host(cfg.app_dir, game_dir)
     let has_game = match host.handle_recovery(.Exists(game_dir.clone())) {
         .Flag(flag) => flag,
         _ => false,
     }
-    let detail = if has_game { "game dir found; replay=$replay_path" } else { "game dir missing: $game_dir" }
-    HostResult {
-        kind: .BridgeLaunch,
-        ok: has_game,
-        summary: if has_game { "Bridge launch ready." } else { "Deadlock directory not found." },
-        detail,
-        path: game_dir.clone(),
+    if !has_game {
+        return HostResult {
+            kind: .BridgeLaunch,
+            ok: false,
+            summary: "Deadlock directory not found.",
+            detail: "game dir missing: $game_dir",
+            path: game_dir.clone(),
+        }
+    }
+
+    // Locate game/bin/win64/deadlock.exe (or legacy citadel.exe) inside game_dir.
+    let exe_cands: Vec<str> = [
+        std.path.join(game_dir, "game/bin/win64/deadlock.exe"),
+        std.path.join(game_dir, "game/bin/win64/citadel.exe"),
+    ]
+    let exe_path = ""
+    for cand in exe_cands {
+        if (try std.sys.Fs.stat(cand)) is .Ok(st) && st.kind == .File {
+            exe_path = cand.clone()
+            break
+        }
+    }
+    if exe_path.is_empty() {
+        return HostResult {
+            kind: .BridgeLaunch,
+            ok: true,
+            summary: "Bridge launch ready.",
+            detail: "game dir found; replay=$replay_path",
+            path: game_dir.clone(),
+        }
+    }
+
+    // Build Deadlock arguments with -novr to avoid VR path registry failures.
+    let citadel_dir = std.path.join(game_dir, "game/citadel")
+    let cmd = std.sys.command(exe_path.clone())
+    for a in ["-dev", "-insecure", "-console", "-netconport", "29090", "-game", citadel_dir, "-dx11", "-novr"] {
+        std.sys.arg(mut cmd, a)
+    }
+    if !replay_path.is_empty() {
+        std.sys.arg(mut cmd, "+playdemo")
+        std.sys.arg(mut cmd, replay_path.clone())
+    }
+
+    // Configure Steam AppId environment and spawn Deadlock detached.
+    std.sys.in_dir(mut cmd, std.path.join(game_dir, "game"))
+    let child_env: Vec<str> = []
+    let has_app_id = false
+    let has_game_id = false
+    for (k, v) in std.sys.Env.vars() {
+        let lower = std.text.lower(k)
+        if lower == "steamappid" { has_app_id = true }
+        if lower == "steamgameid" { has_game_id = true }
+        child_env.push("$k=$v")
+    }
+    if !has_app_id { child_env.push("SteamAppId=1422450") }
+    if !has_game_id { child_env.push("SteamGameId=1422450") }
+    cmd.env = .Some(move child_env)
+
+    // Launch Deadlock detached so the studio UI stays responsive.
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .Null,
+        own_group: true,
+        reset_sigpipe: false,
+        detached: true,
+    }
+    match move (try std.sys.spawn_io(cmd, opts)) {
+        .Ok(child) => match move std.sys.IoChild.detach(move child) {
+            .Ok(pid) => HostResult {
+                kind: .BridgeLaunch,
+                ok: true,
+                summary: "Launched Deadlock (-novr, pid=$pid).",
+                detail: exe_path.clone(),
+                path: exe_path,
+            },
+            .Err(std.sys.IoDetachError { child: failed_child, error }) => {
+                std.sys.IoChild.abort(move failed_child)
+                HostResult {
+                    kind: .BridgeLaunch,
+                    ok: false,
+                    summary: "Failed to detach Deadlock process.",
+                    detail: show_err(error),
+                    path: exe_path,
+                }
+            },
+        },
+        .Err(err) => HostResult {
+            kind: .BridgeLaunch,
+            ok: false,
+            summary: "Failed to launch Deadlock.",
+            detail: show_err(err),
+            path: exe_path,
+        },
     }
 }
 

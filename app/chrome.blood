@@ -1,32 +1,37 @@
 /// Top title bar, update notice banner, session footer, and bottom link bar matching DESIGN.md.
 namespace dolly_app
 
-/// draw_titlebar renders the 34-point window chrome strip with File/Edit actions, title, and dirty marker.
+/// draw_titlebar renders the 34-point quiet window chrome strip matching Kara's Dolly Blue bar.
 pub fn draw_titlebar(s: DollyAppState, mut v: ui.View<DollyMsg>) {
+    // Configure the navy titlebar surface and quiet typography styles.
     let bar = v.style(ui.Style {
         bg: .Some(c_titlebar()),
         border: .Some(c_card_edge()),
         border_w: 1.0,
-        pad: ui.Insets.xy(10.0, 4.0),
+        pad: ui.Insets.xy(12.0, 3.0),
     })
-    let title_st = txt_style(mut v, c_text(), 12.0, ui.FACE_SEMIBOLD)
-    let dirty_st = txt_style(mut v, c_key_gold(), 12.0, ui.FACE_SEMIBOLD)
-    v.row("titlebar", ui.Box { style: bar, w: .Fill, h: .Fixed(TITLEBAR_H), align: .Center, gap: 6.0 }) { mut v =>
-        // Left file and edit quick actions.
-        dolly_btn_sm(mut v, "tb_open", "Open", false, .OpenProject)
-        dolly_btn_sm(mut v, "tb_save", "Save", false, .SaveProject)
-        dolly_btn_sm(mut v, "tb_undo", "Undo", false, .Undo)
-        dolly_btn_sm(mut v, "tb_redo", "Redo", false, .Redo)
-        v.space()
+    let sep_st = txt_style(mut v, c_dim(), 11.5, ui.FACE_REGULAR)
+    let title_st = txt_style(mut v, c_muted(), 11.5, ui.FACE_REGULAR)
+    let dirty_st = txt_style(mut v, c_key_gold(), 11.5, ui.FACE_SEMIBOLD)
+    v.row("titlebar", ui.Box { style: bar, w: .Fill, h: .Fixed(TITLEBAR_H), align: .Center, gap: 4.0 }) { mut v =>
+        // Left quiet flat File / Edit actions.
+        dolly_menu_btn(mut v, "tb_open", "Open", .OpenProject)
+        dolly_menu_btn(mut v, "tb_save", "Save", .SaveProject)
+        v.text("tb_sep1", "|", sep_st)
+        dolly_menu_btn(mut v, "tb_undo", "Undo", .Undo)
+        dolly_menu_btn(mut v, "tb_redo", "Redo", .Redo)
 
-        // Centered project title with dirty marker and right window actions.
+        // Shot title with dirty indicator and spacer before right controls.
+        v.text("tb_sep2", "|", sep_st)
         v.text("tb_title", s.shell.project_name, title_st)
         if s.shell.is_dirty { v.text("tb_dirty", "*", dirty_st) }
         v.space()
+
+        // Right-side update notice trigger (when collapsed) and quiet close button.
         if s.update_notice.phase == .Collapsed {
             dolly_btn_sm(mut v, "tb_upd", "Update", true, .ReopenUpdateNotice)
         }
-        dolly_btn_sm(mut v, "tb_close", "Close", false, .RequestClose)
+        dolly_menu_btn(mut v, "tb_close", "Close", .RequestClose)
     }
 }
 
@@ -69,28 +74,27 @@ pub fn draw_update_notice(s: DollyAppState, mut v: ui.View<DollyMsg>) {
     }
 }
 
-/// draw_footer renders the status indicator dot, sentence, and primary session controls.
+/// draw_footer renders the status dot, status sentence, and Kara STOP/RESTORE + START button pair.
 pub fn draw_footer(s: DollyAppState, mut v: ui.View<DollyMsg>) {
     // Prepare status indicator colors and text styles.
     let foot = v.style(ui.Style {
         bg: .Some(c_bg()),
-        border: .Some(c_card_edge()),
-        border_w: 1.0,
-        pad: ui.Insets.xy(18.0, 8.0),
+        pad: ui.Insets.xy(24.0, 10.0),
     })
-    let dot_color = if s.session_running { c_accent() } else if s.shell.is_dirty { c_warn() } else { c_ok() }
+    let dot_color = if s.session_running { c_ok() } else if s.shell.is_dirty { c_warn() } else { c_muted() }
     let dot_st = v.style(ui.Style { bg: .Some(dot_color), corners: .Capsule })
     let status_st = txt_style(mut v, c_muted(), 11.5, ui.FACE_REGULAR)
-    v.row("footer", ui.Box { style: foot, w: .Fill, h: .Fixed(FOOTER_H), align: .Center, gap: 10.0 }) { mut v =>
-        // Status dot, message, and right-aligned session action controls.
-        v.rect("dot", ui.Box { style: dot_st, w: .Fixed(8.0), h: .Fixed(8.0) })
+    v.row("footer", ui.Box { style: foot, w: .Fill, h: .Fixed(FOOTER_H), align: .Center, gap: 8.0 }) { mut v =>
+        // Status dot, message, and right-aligned STOP/RESTORE + START action pair.
+        v.rect("dot", ui.Box { style: dot_st, w: .Fixed(6.0), h: .Fixed(6.0) })
         v.text("status", s.shell.status_text, status_st)
         v.space()
         if s.library.startup_phase is .Starting { .. } {
             dolly_btn(mut v, "cancel", "CANCEL", false, .CancelSession)
         }
-        let start_label = if s.session_running { "STOP / RESTORE" } else { "START" }
-        dolly_btn_cta(mut v, "start", start_label, !s.session_running, .StartSession)
+        dolly_btn_cta(mut v, "stop_restore", "STOP/RESTORE", false, .BridgeRecover)
+        let start_label = if s.session_running { "RESTART" } else { "START" }
+        dolly_btn_cta(mut v, "start", start_label, true, .StartSession)
     }
 }
 
