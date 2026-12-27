@@ -139,6 +139,7 @@ pub fn ReplayStreamServer.handle_line(mut srv: ReplayStreamServer, line: [u8]) -
         .SetFilter(mask) => srv.hide_mask = mask,
         .SetFxFilter(filter) => srv.fx_filter = move filter,
         .ListFx(_) => {},
+        .LiftFxSpan { .. } => {},
         .SetExport(on) => srv.is_export = on,
     }
     status_json(srv, true, op)
