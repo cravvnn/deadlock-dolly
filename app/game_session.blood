@@ -39,23 +39,6 @@ priv fn find_dolly_native_dll() -> Option<str> needs { std.sys.Fs } {
     .None
 }
 
-/// find_cvar_unlocker_dll locates third_party/cvar_unlocker/bin/win64/server.dll.
-priv fn find_cvar_unlocker_dll() -> Option<str> needs { std.sys.Fs } {
-    let cands: Vec<str> = [
-        "third_party/cvar_unlocker/bin/win64/server.dll",
-        "third_party\\cvar_unlocker\\bin\\win64\\server.dll",
-        "../third_party/cvar_unlocker/bin/win64/server.dll",
-        "Z:\\home\\steam\\dolly-blood\\third_party\\cvar_unlocker\\bin\\win64\\server.dll",
-        "Z:\\home\\steam\\repos\\deadlock-dolly\\third_party\\cvar_unlocker\\bin\\win64\\server.dll",
-    ]
-    for path in cands {
-        if (try std.sys.Fs.stat(path)) is .Ok(st) && st.kind == .File {
-            return .Some(path.clone())
-        }
-    }
-    .None
-}
-
 /// mount_dolly_native_overlay stages DollyNative.dll and patches citadel/gameinfo.gi with a backup.
 pub fn mount_dolly_native_overlay(root_game: str, sep: str, token: str) -> str needs { std.sys.Fs } {
     // Locate DollyNative.dll before touching any game files.
@@ -94,17 +77,12 @@ pub fn mount_dolly_native_overlay(root_game: str, sep: str, token: str) -> str n
     let _ = (try std.sys.Fs.make_dir_all(bin_dir)).ok()
     let _ = (try std.sys.Fs.make_dir_all(sess_dir)).ok()
 
-    // Copy DollyNative.dll as server.dll, stage dolly_cvar_unlocker.dll, and write dolly_native.cfg.
+    // Copy DollyNative.dll as server.dll and write dolly_native.cfg.
     let dll_bytes = match (try std.sys.Fs.read(dll_src)) {
         .Ok(b) => b,
         .Err(_) => return "dll-read-failed",
     }
     let _ = (try std.sys.Fs.write_atomic("${bin_dir}${sep}server.dll", dll_bytes.view_of())).ok()
-    if find_cvar_unlocker_dll() is .Some(unlocker_src) {
-        if (try std.sys.Fs.read(unlocker_src)) is .Ok(ub) {
-            let _ = (try std.sys.Fs.write_atomic("${bin_dir}${sep}dolly_cvar_unlocker.dll", ub.view_of())).ok()
-        }
-    }
     let cfg_text = "DOLLY_NATIVE_1\n$token\n0\n"
     let _ = (try std.sys.Fs.write_atomic("${bin_dir}${sep}dolly_native.cfg", std.bytes.of_str(cfg_text))).ok()
     match (try std.sys.Fs.write_atomic(gameinfo_path, std.bytes.of_str(patched))) {
