@@ -1,0 +1,58 @@
+namespace dolly_app.project
+
+/// UnpackedProject is a shot that was unpacked from a bundle.
+@derive(Eq)
+pub struct UnpackedProject {
+    /// shot_path is the absolute path of the unpacked shot.
+    pub shot_path: str,
+    /// file_count is the number of files written.
+    pub file_count: u64,
+    /// notes names the assets that Dolly does not install by itself.
+    pub notes: Vec<str>,
+}
+
+/// pack_project writes a shot and the files that it uses to a .dlypack bundle.
+/// An earlier bundle at destination stays as it is unless the new one is complete.
+pub fn pack_project(
+    project: ShotProject, destination: str, lut_dir: str,
+) -> dolly_host.media.SavedPack needs { std.sys.Fs } fails { ProjectError } {
+    // Look up the settings that name files or a length.
+    let lut_file = if project.doc.get_view("post_fx") is .Some(effects) && effects.get_view("lut") is .Some(lut) && lut.get_view("file") is .Some(file) {
+        file.as_str() ?? ""
+    } else {
+        ""
+    }
+    let anim_end = if project.doc.get_view("anim_timeline") is .Some(timeline) && timeline.get_view("duration_s") is .Some(end) { end.as_f64() ?? 0.0 } else { 0.0 }
+
+    // Gather everything before writing anything.
+    let input = dolly_media.stage_export.shot_pack.PackInput {
+        project_name: project.name.clone(), dolly_version: dolly_core.runtime.updater.DOLLY_VERSION, shot_json: project.text(),
+        lut_dir: lut_dir.clone(), lut_file, start_tick: project.start_tick.to_i64(), tick_rate: project.path.tick_rate,
+        camera_duration_s: project.path.duration(), anim_duration_s: anim_end,
+    }
+    try {
+        let pack = dolly_media.stage_export.shot_pack.build_pack(input)?
+        dolly_host.media.save_pack(pack, destination)?
+    } catch {
+        dolly_media.stage_export.shot_pack.ShotBundleError { message } => fail refuse(message),
+    }
+}
+
+/// unpack_project verifies a bundle and writes its shot and assets to a folder that must be missing or empty.
+pub fn unpack_project(archive: str, destination: str) -> UnpackedProject needs { std.sys.Fs } fails { ProjectError } {
+    // The shot refers to its assets by absolute path.
+    let root = try { std.sys.Fs.resolve(destination)? } catch {
+        std.sys.IoError { .. } => fail refuse("Could not use the folder $destination"),
+    }
+
+    // Check all of it, including the shot, before writing anything.
+    try {
+        let unpacked = dolly_media.stage_export.shot_pack.unpack_shot(dolly_host.media.open_pack(archive)?, root)?
+        let _ = ShotProject.parse(std.bytes.of_str(unpacked.shot_json))?
+        dolly_host.media.save_folder(unpacked.files, root)?
+        UnpackedProject { shot_path: std.path.join(root, "shot.json"), file_count: unpacked.files.len(), notes: unpacked.notes.clone() }
+    } catch {
+        ProjectError { message } => fail refuse(message),
+        dolly_media.stage_export.shot_pack.ShotBundleError { message } => fail refuse(message),
+    }
+}

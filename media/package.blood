@@ -1,4 +1,5 @@
 Package {
     name: "dolly_media"
     caps: [.Fs]
+    deps: [Dep { name: "zip", source: .Blood }]
 }

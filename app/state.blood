@@ -248,7 +248,7 @@ pub enum DollyMsg {
     ExportStageUsd,
     /// ExportPackShot triggers packaging the active shot bundle.
     ExportPackShot,
-    /// ExportUnpackShot triggers reading a shot bundle file via OsBundleFs.
+    /// ExportUnpackShot unpacks the shot bundle beside the exports.
     ExportUnpackShot,
     /// BridgePoll queues a shared-memory bridge poll.
     BridgePoll,

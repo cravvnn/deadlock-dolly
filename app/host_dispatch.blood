@@ -54,9 +54,9 @@ pub enum HostCommand {
     },
     /// ExportStageUsd writes a stage `.usda` document atomically via OsStageExportFs.
     ExportStageUsd { path: str, scene_name: str, object_count: u64, map_id: str },
-    /// PackShot writes a shot bundle manifest atomically via OsBundleFs.
-    PackShot { out_path: str, shot_name: str, payload: str },
-    /// UnpackShot validates and reads a shot bundle file via OsBundleFs.
+    /// PackShot writes a shot and the files that it uses to a .dlypack bundle.
+    PackShot { out_path: str, payload: str },
+    /// UnpackShot verifies a .dlypack bundle and unpacks it to a new folder beside it.
     UnpackShot { in_path: str },
     /// StartRender inspects the shot via OsRenderFiles and probes ffmpeg via ProcessRunner.
     StartRender { output_path: str, codec: str, fps: f64, width: u32, height: u32, shot_path: str },
@@ -320,47 +320,36 @@ priv fn exec_export_stage_usd(path: str, scene_name: str, object_count: u64, map
     }
 }
 
-/// exec_pack_shot writes a shot bundle manifest via OsBundleFs.
-priv fn exec_pack_shot(out_path: str, shot_name: str, payload: str) -> HostResult needs { std.sys.Fs } {
-    // Encode a compact bundle manifest carrying shot metadata and payload.
-    let obj = std.json.object()
-    obj.push("format", std.json.Value.Str { value: "dolly-shot-pack" })
-    obj.push("shot_name", std.json.Value.Str { value: shot_name.clone() })
-    obj.push("payload", std.json.Value.Str { value: payload.clone() })
-    let body = std.json.encode_pretty(obj.finish())
-    let fs = dolly_host.media.OsBundleFs {}
-    match (try fs.bundle_exp_write_atomic(out_path, std.bytes.of_str(body))) {
-        .Ok(_) => HostResult { kind: .PackShot, ok: true, summary: "Packed shot bundle to $out_path.", path: out_path.clone() },
+/// exec_pack_shot writes a shot and the files that it uses to a .dlypack bundle.
+priv fn exec_pack_shot(out_path: str, payload: str, lut_dir: str) -> HostResult needs { std.sys.Fs } {
+    let packed: Result<dolly_host.media.SavedPack, dolly_app.project.ProjectError> = try {
+        dolly_app.project.pack_project(dolly_app.project.ShotProject.parse(std.bytes.of_str(payload))?, out_path, lut_dir)?
+    }
+    match packed {
+        .Ok(saved) => HostResult {
+            kind: .PackShot, ok: true, summary: std.text.trim("Packed shot to $out_path. ${std.text.join(saved.warnings, " ")}"), path: out_path.clone(),
+        },
         .Err(err) => HostResult { kind: .PackShot, ok: false, summary: "Shot pack failed.", detail: err.message, path: out_path.clone() },
     }
 }
 
-/// exec_unpack_shot checks and reads a shot bundle file via OsBundleFs.
+/// UNPACK_TRIES is how many folder names to try for an unpacked bundle.
+priv const UNPACK_TRIES: u64 = 99
+
+/// exec_unpack_shot unpacks a .dlypack bundle to a new folder beside it.
 priv fn exec_unpack_shot(in_path: str) -> HostResult needs { std.sys.Fs } {
-    // Verify the bundle is a regular file before querying its byte size.
-    let fs = dolly_host.media.OsBundleFs {}
-    if !fs.bundle_exp_is_plain_file(in_path) {
-        return HostResult { kind: .UnpackShot, ok: false, summary: "Shot bundle not found: $in_path.", path: in_path.clone() }
+    // Take the first folder name that is free.
+    let base = "${base_without_ext(in_path)}_unpacked"
+    let folder = base.clone()
+    for number in 2..UNPACK_TRIES {
+        if (try std.sys.Fs.exists(folder)) is .Ok(false) { break }
+        folder = "${base}_$number"
     }
 
-    // Read bundle size and bytes within a 40 MiB cap.
-    let size = match (try fs.bundle_exp_archive_size(in_path)) {
-        .Ok(n) => n,
-        .Err(err) => return HostResult {
-            kind: .UnpackShot,
-            ok: false,
-            summary: "Shot bundle unreadable.",
-            detail: err.message,
-            path: in_path.clone(),
-        },
-    }
-    match (try fs.bundle_exp_read_plain_file(in_path, 41_943_040, "shot bundle")) {
-        .Ok(bytes) => HostResult {
-            kind: .UnpackShot,
-            ok: true,
-            summary: "Loaded shot bundle ($size bytes).",
-            detail: "${bytes.len()} bytes read",
-            path: in_path.clone(),
+    // Unpacking refuses a folder that holds files.
+    match (try dolly_app.project.unpack_project(in_path, folder)) {
+        .Ok(done) => HostResult {
+            kind: .UnpackShot, ok: true, summary: std.text.trim("Unpacked shot to ${done.shot_path}. ${std.text.join(done.notes, " ")}"), path: done.shot_path.clone(),
         },
         .Err(err) => HostResult { kind: .UnpackShot, ok: false, summary: "Shot unpack failed.", detail: err.message, path: in_path.clone() },
     }
@@ -696,7 +685,7 @@ priv fn execute_host_core(
         .SaveShot { path, payload, is_new, stamp } => exec_save_shot(path, payload, is_new, stamp),
         .ExportCamera { format, path, name, fps, width, height, take } => exec_export_camera(format, path, name, fps, width, height, take),
         .ExportStageUsd { path, scene_name, object_count, map_id } => exec_export_stage_usd(path, scene_name, object_count, map_id),
-        .PackShot { out_path, shot_name, payload } => exec_pack_shot(out_path, shot_name, payload),
+        .PackShot { out_path, payload } => exec_pack_shot(out_path, payload, cfg.lut_dir),
         .UnpackShot { in_path } => exec_unpack_shot(in_path),
         .StartRender { output_path, codec, fps, width, height, shot_path } => exec_start_render(output_path, codec, fps, width, height, shot_path, cfg),
         .BridgePoll { shm_path, byte_len } => exec_bridge_poll(shm_path, byte_len),

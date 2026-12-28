@@ -15,6 +15,20 @@ pub struct HostConfig {
     pub blender_bin: str = "blender"
     /// s2v_bin is the Source2Viewer CLI executable name or path.
     pub s2v_bin: str = "Source2Viewer-CLI"
+    /// lut_dir is the folder of the user's .cube files, or empty when there is none.
+    pub lut_dir: str = ""
+}
+
+/// lut_folder returns the folder of the user's .cube files, or an empty path when the environment names none.
+pub fn lut_folder(env: [(str, str)]) -> str {
+    // An override comes before the folder in the user profile.
+    for (name, value) in env {
+        if name == "DOLLY_LUT_DIR" && !value.is_empty() { return value.clone() }
+    }
+    for (name, value) in env {
+        if name == "LOCALAPPDATA" && !value.is_empty() { return std.path.join(std.path.join(value, "DeadlockDolly"), "luts") }
+    }
+    ""
 }
 
 /// default_for builds a HostConfig from the user home directory.

@@ -318,15 +318,11 @@ priv fn apply_export_tools_msg(mut s: DollyAppState, move msg: DollyMsg) {
             s.export_last_status = "Queued Stage USD export."
         },
         .ExportPackShot => {
-            let out_path = "${base_without_ext(if s.export.output_path.is_empty() { "shot" } else { s.export.output_path.clone() })}.dlypack"
-            let payload = s.shot.project.text()
-            queue_host_cmd(mut s, .PackShot { out_path, shot_name: s.shell.project_name.clone(), payload })
-            s.export_last_status = "Packed shot bundle queued."
-            push_toast(mut s, .Info, "Shot bundle staged for packaging.")
+            queue_host_cmd(mut s, .PackShot { out_path: "${default_export_stem(s)}.dlypack", payload: s.shot.project.text() })
+            s.export_last_status = "Packing the shot."
         },
         .ExportUnpackShot => {
-            let in_path = "${base_without_ext(if s.export.output_path.is_empty() { "shot" } else { s.export.output_path.clone() })}.dlypack"
-            queue_host_cmd(mut s, .UnpackShot { in_path })
+            queue_host_cmd(mut s, .UnpackShot { in_path: "${default_export_stem(s)}.dlypack" })
         },
         .BridgePoll => {
             let base = if s.host_cfg.app_dir.is_empty() { ".dolly" } else { s.host_cfg.app_dir.clone() }

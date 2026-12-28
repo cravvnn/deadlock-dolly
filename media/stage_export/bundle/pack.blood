@@ -23,12 +23,22 @@ priv fn add_bundle_member(
     total_bytes
 }
 
-/// pack_shot bundles shot JSON and user-owned external assets into a deterministic .dlypack archive.
-pub fn pack_shot<F: BundleFs>(mut fs: F, input: PackInput) -> PackResult fails { ShotBundleError } {
-    // Check extension and strictly parse the shot JSON object.
-    if path_suffix(input.destination) != PACK_EXTENSION {
-        fail bundle_error("Shot pack destination must end with $PACK_EXTENSION")
+/// is_plain_file reports whether path names a regular file. A symbolic link is not one.
+priv fn is_plain_file(path: str) -> bool needs { std.sys.Fs } {
+    if (try std.sys.Fs.stat(path)) is .Ok(found) { found.kind == .File } else { false }
+}
+
+/// read_asset reads a whole asset file of at most max_bytes.
+priv fn read_asset(path: str, max_bytes: u64, label: str) -> Vec<u8> needs { std.sys.Fs } fails { ShotBundleError } {
+    let data = try { std.sys.Fs.read_regular_bounded_nofollow(path, max_bytes)? } catch {
+        std.sys.IoError { .. } => fail bundle_error("Could not read $label, or it exceeds ${max_bytes / 1048576} MiB: ${path_basename(path)}"),
     }
+    std.bytes.Bytes.into_vec(move data)
+}
+
+/// build_pack reads the assets that a shot references and returns every member of its bundle.
+pub fn build_pack(input: PackInput) -> BuiltPack needs { std.sys.Fs } fails { ShotBundleError } {
+    // Strictly parse the shot JSON object.
     let shot_val = parse_json_strict(str_bytes(input.shot_json), "shot.json")?
     if !(shot_val is .Object { .. }) { fail bundle_error("shot.json must be a JSON object") }
 
@@ -42,11 +52,11 @@ pub fn pack_shot<F: BundleFs>(mut fs: F, input: PackInput) -> PackResult fails {
     // Bundle custom .cube LUT when referenced.
     if !input.lut_file.is_empty() {
         let lut_path = path_join(input.lut_dir, input.lut_file)
-        if fs.bundle_exp_is_plain_file(lut_path) {
+        if !input.lut_dir.is_empty() && is_plain_file(lut_path) {
             if is_game_asset_path(lut_path) {
                 fail bundle_error("Refusing to bundle a game-directory asset as a LUT")
             }
-            let data = fs.bundle_exp_read_plain_file(lut_path, MAX_CUBE_FILE_BYTES, "Custom LUT")?
+            let data = read_asset(lut_path, MAX_CUBE_FILE_BYTES, "Custom LUT")?
             let member = unique_asset_name(mut used_names, "luts", input.lut_file)?
             let digest = sha256_hex(data)
             total_bytes = add_bundle_member(mut members, mut total_bytes, member, data)?
@@ -74,8 +84,8 @@ pub fn pack_shot<F: BundleFs>(mut fs: F, input: PackInput) -> PackResult fails {
                 if !allowed_suffix_for("audio", suffix) {
                     fail bundle_error("Unsupported audio file type for shot pack: ${path_basename(raw_audio)}")
                 }
-                if fs.bundle_exp_is_plain_file(raw_audio) {
-                    let data = fs.bundle_exp_read_plain_file(raw_audio, MAX_MEMBER_BYTES, "Anim audio")?
+                if is_plain_file(raw_audio) {
+                    let data = read_asset(raw_audio, MAX_MEMBER_BYTES, "Anim audio")?
                     let safe_name = safe_filename(raw_audio, "audio", suffix)
                     let member = unique_asset_name(mut used_names, "audio", safe_name)?
                     let digest = sha256_hex(data)
@@ -110,14 +120,16 @@ pub fn pack_shot<F: BundleFs>(mut fs: F, input: PackInput) -> PackResult fails {
                     if !allowed_suffix_for("audio", suffix) {
                         fail bundle_error("Unsupported audio clip type for shot pack: ${path_basename(raw_clip)}")
                     }
-                    if fs.bundle_exp_is_plain_file(raw_clip) {
-                        let data = fs.bundle_exp_read_plain_file(raw_clip, MAX_MEMBER_BYTES, "Anim audio clip")?
+                    if is_plain_file(raw_clip) {
+                        let data = read_asset(raw_clip, MAX_MEMBER_BYTES, "Anim audio clip")?
                         let safe_name = safe_filename(raw_clip, "clip", suffix)
                         let member = unique_asset_name(mut used_names, "audio", safe_name)?
                         let digest = sha256_hex(data)
                         total_bytes = add_bundle_member(mut members, mut total_bytes, member, data)?
                         bundled_clips.push(object_with(clip, "path", std.json.Value.Str { value: member.clone() }))
                         let entry = std.json.object()
+                        entry.push("id", object_get(clip, "id") ?? std.json.Value.Null)
+                        entry.push("bus", object_get(clip, "bus") ?? std.json.Value.Str { value: "voice" })
                         entry.push("member", std.json.Value.Str { value: member })
                         entry.push("name", std.json.Value.Str { value: path_basename(raw_clip) })
                         entry.push("sha256", std.json.Value.Str { value: digest })
@@ -157,8 +169,8 @@ pub fn pack_shot<F: BundleFs>(mut fs: F, input: PackInput) -> PackResult fails {
             if !allowed_suffix_for("sky", suffix) {
                 fail bundle_error("Unsupported skybox file type for shot pack: ${path_basename(sky_path)}")
             }
-            if fs.bundle_exp_is_plain_file(sky_path) {
-                let data = fs.bundle_exp_read_plain_file(sky_path, MAX_MEMBER_BYTES, "Custom skybox")?
+            if is_plain_file(sky_path) {
+                let data = read_asset(sky_path, MAX_MEMBER_BYTES, "Custom skybox")?
                 let safe_name = safe_filename(sky_path, "sky", suffix)
                 let member = unique_asset_name(mut used_names, "sky", safe_name)?
                 let digest = sha256_hex(data)
@@ -216,7 +228,7 @@ pub fn pack_shot<F: BundleFs>(mut fs: F, input: PackInput) -> PackResult fails {
                     if path_suffix(p) != ".json" {
                         fail bundle_error("Prefab must be a .json file: ${path_basename(p)}")
                     }
-                    let raw = fs.bundle_exp_read_plain_file(p, MAX_PREFAB_BYTES, "Prefab")?
+                    let raw = read_asset(p, MAX_PREFAB_BYTES, "Prefab")?
                     let parsed = parse_json_strict(raw, "prefab ${path_basename(p)}")?
                     (path_basename(p), canonical_json_bytes(parsed))
                 }
@@ -261,7 +273,7 @@ pub fn pack_shot<F: BundleFs>(mut fs: F, input: PackInput) -> PackResult fails {
     for w in warnings { warn_buf.push(std.json.Value.Str { value: w.clone() }) }
     let man = std.json.object()
     man.push("format", std.json.Value.Str { value: MANIFEST_FORMAT })
-    man.push("version", std.json.Value.from_i64(MANIFEST_VERSION))
+    man.push("version", std.json.Value.from_u64(MANIFEST_VERSION))
     man.push("dolly_version", std.json.Value.Str { value: input.dolly_version.clone() })
     man.push("project_name", std.json.Value.Str { value: input.project_name.clone() })
     man.push("mode", std.json.Value.Str { value: if input.stage_map.is_empty() { "replay" } else { "stage" } })
@@ -278,14 +290,12 @@ pub fn pack_shot<F: BundleFs>(mut fs: F, input: PackInput) -> PackResult fails {
     // Encode manifest.json within its byte cap.
     let manifest_bytes = canonical_json_bytes(std.json.ObjectBuilder.finish(move man))
     if manifest_bytes.len() > MAX_MANIFEST_BYTES { fail bundle_error("Manifest exceeds size limit") }
-    let manifest_json = (try std.text.from_utf8(manifest_bytes.clone())).unwrap_or("")
+    let manifest_json = (try std.text.from_utf8(manifest_bytes)).unwrap_or("")
     total_bytes = add_bundle_member(mut members, mut total_bytes, "manifest.json", manifest_bytes)?
 
-    // Compute SHA256SUMS over all members and write the deterministic archive.
+    // Compute SHA256SUMS over all members.
     let sums_bytes = format_sha256sums(members)
     total_bytes += sums_bytes.len()
     members.push(BundleMember { name: "SHA256SUMS", data: sums_bytes })
-    let member_count = members.len()
-    let archive_sha = fs.bundle_exp_write_zip(input.destination, members)?
-    PackResult { path: input.destination.clone(), manifest_json, member_count, total_bytes, sha256: archive_sha, warnings }
+    BuiltPack { members, manifest_json, total_bytes, warnings }
 }

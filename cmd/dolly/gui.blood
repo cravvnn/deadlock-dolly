@@ -19,6 +19,6 @@ pub fn parse_gui_invocation(argv: [str]) -> Option<GuiRequest> {
 
 /// build_gui_options builds AppLaunchOptions from a GuiRequest and user environment.
 pub fn build_gui_options(req: GuiRequest, env: [(str, str)]) -> dolly_app.AppLaunchOptions {
-    let host = dolly_host.HostConfig.default_for(env_home(env))
+    let host = dolly_host.HostConfig { lut_dir: dolly_host.lut_folder(env), ..dolly_host.HostConfig.default_for(env_home(env)) }
     dolly_app.AppLaunchOptions { initial_shot: req.shot_path.clone(), host }
 }

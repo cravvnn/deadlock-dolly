@@ -1,0 +1,136 @@
+namespace dolly_media.stage_export.shot_pack
+
+/// UNIX_CREATOR marks archive entries as made on Unix, so that readers honor their file mode.
+priv const UNIX_CREATOR: u16 = 0x0314
+/// PLAIN_FILE_ATTRS is the mode of a regular file with permissions 0644 in the upper half of the entry attributes.
+priv const PLAIN_FILE_ATTRS: u32 = 0x81A4_0000
+/// FILE_TYPE_SHIFT moves the Unix file type of the entry attributes to the lowest bits.
+priv const FILE_TYPE_SHIFT: u32 = 28
+/// SYMLINK_TYPE is the Unix file type of a symbolic link.
+priv const SYMLINK_TYPE: u32 = 0xA
+
+/// encode_archive returns the ZIP archive of the members in name order. Equal members give equal bytes.
+pub fn encode_archive(members: [BundleMember]) -> Vec<u8> fails { ShotBundleError } {
+    // Sort by name so that the order of discovery does not matter.
+    let names: Vec<str> = [member.name.clone() for member in members]
+    names.sort()
+    let archive = zip.Archive.new()
+    for name in names {
+        let data = find_member_bytes(members, name) ?? []
+        let entry = zip.Entry {
+            path: name.clone(), method: .Deflated, crc32: std.hash.crc32(data), uncompressed_size: data.len(),
+            raw_compressed: std.compress.deflate.deflate(data), version_made_by: UNIX_CREATOR, external_attrs: PLAIN_FILE_ATTRS,
+        }
+        if (try archive.put_entry(move entry)).is_err() { fail bundle_error("Could not add '$name' to the shot pack") }
+    }
+
+    // Dolly must be able to open what it writes.
+    let bytes = archive.to_bytes()
+    if bytes.len() > MAX_ARCHIVE_BYTES { fail bundle_error("Shot pack archive exceeds the 128 MiB limit") }
+    bytes
+}
+
+/// find_member_bytes returns the bytes of the member with a name.
+pub fn find_member_bytes(members: [BundleMember], name: str) -> Option<Vec<u8>> {
+    for member in members {
+        if member.name == name { return .Some(member.data.clone()) }
+    }
+    .None
+}
+
+/// find_checksum returns the digest that SHA256SUMS lists for a name.
+priv fn find_checksum(checksums: [(str, str)], name: str) -> Option<str> {
+    for (entry_name, digest) in checksums {
+        if entry_name == name { return .Some(digest.clone()) }
+    }
+    .None
+}
+
+/// member_limit returns the largest size that a member may have.
+priv fn member_limit(name: str) -> u64 {
+    match name {
+        "manifest.json" => MAX_MANIFEST_BYTES,
+        "shot.json" => MAX_PROJECT_BYTES,
+        "SHA256SUMS" => MAX_SHA256SUMS_BYTES,
+        _ => MAX_MEMBER_BYTES,
+    }
+}
+
+/// open_archive reads the directory of an archive and checks every entry before any data is unpacked.
+priv fn open_archive(bytes: [u8]) -> zip.Archive fails { ShotBundleError } {
+    // The archive reader applies the count and size limits.
+    let options = zip.Options {
+        max_entries: MAX_MEMBERS, max_archive_bytes: MAX_ARCHIVE_BYTES, max_entry_bytes: MAX_MEMBER_BYTES,
+        max_inflated_bytes: MAX_TOTAL_BYTES, max_inflate_bytes: MAX_MEMBER_BYTES,
+    }
+    let archive = match (try zip.Archive.from_bytes_with(bytes, options)) {
+        .Ok(opened) => opened,
+        .Err(_) => fail bundle_error("Not a valid .dlypack ZIP archive"),
+    }
+
+    // Names must be allowed and must stay apart on a file system that ignores case.
+    let seen: Vec<str> = []
+    for entry in archive.entries() {
+        let _ = validate_member_name(entry.path)?
+        if entry.external_attrs >> FILE_TYPE_SHIFT == SYMLINK_TYPE { fail bundle_error("Symlink entry not permitted in archive: '${entry.path}'") }
+        if entry.uncompressed_size > member_limit(entry.path) { fail bundle_error("Archive member exceeds size limit: '${entry.path}'") }
+        let low = std.text.lower(entry.path)
+        if seen.contains(low) { fail bundle_error("Duplicate archive member: '${entry.path}'") }
+        seen.push(low)
+    }
+    for required in ["manifest.json", "shot.json", "SHA256SUMS"] {
+        if archive.find(required).is_none() { fail bundle_error("Shot pack is missing required file: $required") }
+    }
+    archive
+}
+
+/// member_data unpacks one member. The archive reader checks its size and CRC.
+priv fn member_data(archive: zip.Archive, name: str) -> Vec<u8> fails { ShotBundleError } {
+    match (try archive.bytes(name, zip.Options { max_inflate_bytes: member_limit(name) })) {
+        .Ok(data) => data,
+        .Err(_) => fail bundle_error("Archive member is damaged: '$name'"),
+    }
+}
+
+/// verify_archive reads a bundle and fails unless every member, checksum and the manifest agree.
+pub fn verify_archive(bytes: [u8]) -> VerifiedPack fails { ShotBundleError } {
+    // SHA256SUMS must list exactly the other members.
+    let archive = open_archive(bytes)?
+    let checksums = parse_sha256sums(member_data(archive, "SHA256SUMS")?)?
+    let names: Vec<str> = [entry.path.clone() for entry in archive.entries() if entry.path != "SHA256SUMS"]
+    names.sort()
+    for name in names {
+        if find_checksum(checksums, name).is_none() { fail bundle_error("SHA256SUMS mismatch (unlisted member: $name)") }
+    }
+    for (name, _) in checksums {
+        if !names.contains(name) { fail bundle_error("SHA256SUMS mismatch (missing member: $name)") }
+    }
+
+    // Every member must match its digest.
+    let members: Vec<BundleMember> = []
+    for name in names {
+        let data = member_data(archive, name)?
+        let listed = find_checksum(checksums, name) ?? ""
+        if sha256_hex(data) != listed { fail bundle_error("SHA-256 verification failed for '$name'") }
+        members.push(BundleMember { name: name.clone(), data })
+    }
+
+    // The manifest must describe this format and this shot.
+    let raw = find_member_bytes(members, "manifest.json") ?? []
+    check_manifest(parse_json_strict(raw, "manifest.json")?, find_checksum(checksums, "shot.json") ?? "")?
+    VerifiedPack { members, manifest_json: std.text.from_utf8_lossy(raw), checksums }
+}
+
+/// check_manifest fails unless a manifest has the supported format and version and names the shot by its digest.
+priv fn check_manifest(manifest: std.json.Value, shot_digest: str) fails { ShotBundleError } {
+    // Read the three members that identify the bundle.
+    if !manifest.is_object() { fail bundle_error("manifest.json must be a JSON object") }
+    let format = if manifest.get_view("format") is .Some(value) { value.as_str() ?? "" } else { "" }
+    let version = if manifest.get_view("version") is .Some(value) { value.as_u64() ?? 0 } else { 0 }
+    let digest = if manifest.get_view("shot_sha256") is .Some(value) { value.as_str() ?? "" } else { "" }
+
+    // Compare them with this reader and with the shot.
+    if format != MANIFEST_FORMAT { fail bundle_error("Unsupported shot pack format") }
+    if version != MANIFEST_VERSION { fail bundle_error("Unsupported shot pack version: $version") }
+    if digest != shot_digest { fail bundle_error("Manifest shot_sha256 does not match shot.json") }
+}

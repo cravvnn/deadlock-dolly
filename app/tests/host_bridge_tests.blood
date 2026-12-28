@@ -133,8 +133,8 @@ test "drain_host_commands writes real shot, usda, jsx files and feeds results ba
         let stage_text: Option<str> = try std.sys.Fs.read_text(stage_path)
         assert stage_text is .Some(text) && text.contains("defaultPrim = \"Stage\"")
         let pack_path = std.path.join(tmp, "opener.dlypack")
-        let pack_text: Option<str> = try std.sys.Fs.read_text(pack_path)
-        assert pack_text is .Some(text) && text.contains("dolly-shot-pack")
+        let pack = dolly_host.media.open_pack(pack_path)?
+        assert dolly_media.stage_export.shot_pack.find_member_bytes(pack.members, "shot.json") is .Some(_)
 
         // Verify HostResult messages updated status banners, replay_info, bridge_status, and toasts.
         assert s.replay_info.contains("36 bytes")
@@ -154,10 +154,15 @@ test "execute_host_command polls real shm block and unpacks shot bundle" {
 
         let poll_msg = execute_host_command(.BridgePoll { shm_path: shm_path.clone(), byte_len: 4096 }, cfg)
         assert poll_msg is .HostResult(res) && res.ok && res.summary.contains("Bridge polled")
-        let pack_msg = execute_host_command(.PackShot { out_path: pack_path.clone(), shot_name: "Test", payload: "{}" }, cfg)
+        let pack_msg = execute_host_command(.PackShot { out_path: pack_path.clone(), payload: dolly_app.project.DEMO }, cfg)
         assert pack_msg is .HostResult(res) && res.ok
         let unpack_msg = execute_host_command(.UnpackShot { in_path: pack_path.clone() }, cfg)
-        assert unpack_msg is .HostResult(res) && res.ok && res.summary.contains("Loaded shot bundle")
+        assert unpack_msg is .HostResult(res) && res.ok && res.path.ends_with("test_unpacked/shot.json")
+        assert (try dolly_app.project.ShotProject.parse(std.sys.Fs.read(std.path.join(tmp, "test_unpacked/shot.json"))?)) is .Ok(_)
+
+        // Unpacking again takes another folder.
+        let again = execute_host_command(.UnpackShot { in_path: pack_path }, cfg)
+        assert again is .HostResult(res) && res.ok && res.path.ends_with("test_unpacked_2/shot.json")
     }
 }
 

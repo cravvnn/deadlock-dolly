@@ -168,12 +168,12 @@ priv fn export_stage_command() -> blood_cli.Command<Action> {
 
 /// pack_command describes the shot bundle pack command.
 priv fn pack_command() -> blood_cli.Command<Action> {
-    .{ name: "pack", usage: "pack a shot file into a deterministic ZIP bundle", args_usage: "SHOT.json OUT.zip", action: .Some(.Pack) }
+    .{ name: "pack", usage: "pack a shot and the files it uses into a bundle", args_usage: "SHOT.json OUT.dlypack", action: .Some(.Pack) }
 }
 
 /// unpack_command describes the shot bundle unpack command.
 priv fn unpack_command() -> blood_cli.Command<Action> {
-    .{ name: "unpack", usage: "unpack a shot bundle ZIP archive into a directory", args_usage: "ARCHIVE.zip OUT_DIR", action: .Some(.Unpack) }
+    .{ name: "unpack", usage: "unpack a shot bundle into a new or empty directory", args_usage: "PACK.dlypack OUT_DIR", action: .Some(.Unpack) }
 }
 
 /// inspect_command describes the shot inspection command.
@@ -308,8 +308,8 @@ pub fn run_with_host(args: [str], env: [(str, str)], now: str) -> blood_cli.Repo
         return report
     }
 
-    // Dispatch non-process actions via run_with_fs and handle pack/unpack with Process.
-    if !is_bundle_invocation(argv) { return run_with_fs(args, env, now) }
+    // Only the Bloodshot export starts another program.
+    if argv.is_empty() || argv[0] != "export-bloodshot" { return run_with_fs(args, env, now) }
     let out: str = ""
     let report = blood_cli.run(app, argv, env) { action, context => try perform_host(action, context, env, now, mut out) }
     if !out.is_empty() { report.stdout = out }
@@ -321,14 +321,6 @@ priv fn perform_host(
     action: Action, context: blood_cli.Context, env: [(str, str)], now: str, mut out: str,
 ) needs { std.sys.Fs, std.sys.Process } fails { blood_cli.ExitError } {
     match action {
-        .Pack => {
-            let args = take_two_args(context)?
-            out.push(format_pack(args.0, args.1)?)
-        },
-        .Unpack => {
-            let args = take_two_args(context)?
-            out.push(format_unpack(args.0, args.1)?)
-        },
         .ExportBloodshot => {
             let req = bloodshot_export_request(context)?
             let summary = try { export_bloodshot_host(req, env)? } catch { ShotError { message } => fail refused(message) }
@@ -336,11 +328,6 @@ priv fn perform_host(
         },
         _ => perform_fs(action, context, env, now, mut out)?,
     }
-}
-
-/// is_bundle_invocation reports whether argv targets a command requiring Process capability.
-priv fn is_bundle_invocation(argv: [str]) -> bool {
-    !argv.is_empty() && (argv[0] == "pack" || argv[0] == "unpack" || argv[0] == "export-bloodshot")
 }
 
 /// take_two_args requires exactly two positional arguments.
@@ -381,8 +368,14 @@ priv fn perform_fs(
             let args = take_two_args(context)?
             out.push(format_export_stage(args.0, args.1, context.bool("overwrite"))?)
         },
-        .Pack => fail blood_cli.ExitError { code: EXIT_RUNTIME, message: "Use run_with_host for pack." },
-        .Unpack => fail blood_cli.ExitError { code: EXIT_RUNTIME, message: "Use run_with_host for unpack." },
+        .Pack => {
+            let args = take_two_args(context)?
+            out.push(format_pack(args.0, args.1, dolly_host.lut_folder(env))?)
+        },
+        .Unpack => {
+            let args = take_two_args(context)?
+            out.push(format_unpack(args.0, args.1)?)
+        },
         .ReplayServe => fail blood_cli.ExitError { code: EXIT_RUNTIME, message: "Use dolly replay serve via main." },
         .Gui => fail blood_cli.ExitError { code: EXIT_RUNTIME, message: "Use dolly gui via main." },
         .Doctor => {

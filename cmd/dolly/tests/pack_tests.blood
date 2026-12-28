@@ -1,0 +1,75 @@
+namespace dolly
+
+/// PACK_SHOT is a shot with two cameras and a sound. SOUND stands for the path of the sound.
+priv const PACK_SHOT: str = r#"{"format":"deadlock-dolly","version":22,"name":"Bridge Push","standard_aspect":1.7777777777777777,"lens_interpolation":"smooth",
+"confetti_enabled":false,"confetti_spawn_height":250.0,"confetti_despawn_on_ground":false,"particles_preset":"confetti","particles_intensity":1.0,
+"start_tick":640,"tick_rate":64,"interpolation":"smooth","rotation_mode":"shortest","setup_values":{},"tracks":[],"anim_audio":{"path":"SOUND"},"keyframes":[
+{"time":0,"x":0,"y":0,"z":100,"pitch":-5,"yaw":0,"roll":0,"fov":90,"aspect_ratio":1.7777777777777777},
+{"time":1.5,"x":50,"y":20,"z":110,"pitch":0,"yaw":30,"roll":0,"fov":80,"aspect_ratio":1.7777777777777777}]}"#
+
+/// write_pack_shot writes the shot and its sound to a folder and returns the shot path.
+priv fn write_pack_shot(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let sound = std.path.join(dir, "voice.wav")
+    let shot = std.path.join(dir, "bridge.dolly.json")
+    std.sys.Fs.write(sound, std.bytes.of_str("RIFFVOICE"))?
+    std.sys.Fs.write(shot, std.bytes.of_str(PACK_SHOT.replace("SOUND", sound)))?
+    shot
+}
+
+test "pack and unpack keep the shot, its sound and every sibling" {
+    provide { std.sys.MemFs } {
+        // A folder with the name of the old scratch folder holds someone's file.
+        std.sys.Fs.make_dir_all("/work/case.dlypack.staging")?
+        std.sys.Fs.write("/work/case.dlypack.staging/fixture.txt", std.bytes.of_str("keep"))?
+        let shot = write_pack_shot("/work")?
+        let original = std.sys.Fs.read(shot)?
+        let count = std.sys.Fs.list("/work")?.len()
+
+        // Pack twice, so the second one replaces a bundle.
+        for _ in 0..2 {
+            let packed = run_with_fs(["pack", shot.clone(), "/work/case.dlypack"], [], NOW)
+            assert packed.code == 0 && packed.stdout.contains("files: 4") && !packed.stdout.contains("warning")
+        }
+        assert std.sys.Fs.read_text("/work/case.dlypack.staging/fixture.txt")? == "keep" && std.sys.Fs.read(shot)? == original
+        assert std.sys.Fs.list("/work")?.len() == count + 1
+
+        // The unpacked shot plays the unpacked sound.
+        let done = run_with_fs(["unpack", "/work/case.dlypack", "/work/out"], [], NOW)
+        assert done.code == 0 && done.stdout.contains("shot: /work/out/shot.json")
+        assert std.sys.Fs.read_text("/work/out/assets/audio/voice.wav")? == "RIFFVOICE"
+        assert std.sys.Fs.read_text("/work/out/shot.json")?.contains("/work/out/assets/audio/voice.wav")
+        assert run_with_fs(["inspect", "/work/out/shot.json"], [], NOW).stdout.contains("keyframes: 2")
+
+        // A second unpack never replaces those files.
+        std.sys.Fs.write("/work/out/shot.json", std.bytes.of_str("mine"))?
+        assert run_with_fs(["unpack", "/work/case.dlypack", "/work/out"], [], NOW).code != 0
+        assert std.sys.Fs.read_text("/work/out/shot.json")? == "mine"
+    }
+}
+
+test "pack takes a relative destination" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/work")?
+        let shot = write_pack_shot("/work")?
+        for path in ["relative.dlypack", "new/folder/relative.dlypack"] {
+            assert run_with_fs(["pack", shot.clone(), path.clone()], [], NOW).code == 0
+            assert (try dolly_host.media.open_pack(path)) is .Ok(_)
+        }
+    }
+}
+
+test "pack refuses a file that is not a shot and names a missing asset" {
+    provide { std.sys.MemFs } {
+        // Nothing is written for a file that Dolly cannot open.
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.write("/work/bad.json", b"[]")?
+        assert run_with_fs(["pack", "/work/bad.json", "/work/bad.dlypack"], [], NOW).code == EXIT_VALIDATION
+        assert !std.sys.Fs.exists("/work/bad.dlypack")?
+
+        // A shot without its sound still packs.
+        let shot = write_pack_shot("/work")?
+        std.sys.Fs.remove("/work/voice.wav")?
+        let packed = run_with_fs(["pack", shot, "/work/quiet.dlypack"], [], NOW)
+        assert packed.code == 0 && packed.stdout.contains("warning: Anim audio 'voice.wav'")
+    }
+}

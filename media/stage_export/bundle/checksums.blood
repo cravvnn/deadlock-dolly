@@ -152,7 +152,32 @@ pub fn object_without(obj: std.json.Value, key: str) -> std.json.Value {
     std.json.ObjectBuilder.finish(move out)
 }
 
-/// canonical_json_bytes encodes a JSON value with indentation and trailing newline.
+/// sorted_members returns a JSON value with the members of every object in name order.
+priv fn sorted_members(value: std.json.Value) -> std.json.Value {
+    match value {
+        .Object { keys, values } => {
+            // Names are unique, so sorting them fixes the order.
+            let names: Vec<str> = []
+            for at in 0..keys.len() { names.push(keys[at].clone()) }
+            names.sort()
+            let out = std.json.object()
+            for name in names {
+                for at in 0..keys.len() {
+                    if keys[at] == name { out.push(name, sorted_members(values[at])) }
+                }
+            }
+            out.finish()
+        }
+        .List { items } => {
+            let out: buf<std.json.Value> = std.buf.new()
+            for at in 0..items.len() { out.push(sorted_members(items[at])) }
+            .List { items: move out }
+        }
+        _ => value.clone(),
+    }
+}
+
+/// canonical_json_bytes encodes a JSON value with sorted members, indentation and a trailing newline.
 pub fn canonical_json_bytes(value: std.json.Value) -> Vec<u8> {
-    str_bytes("${std.json.encode_pretty(value)}\n")
+    str_bytes("${std.json.encode_pretty(sorted_members(value))}\n")
 }
