@@ -1,0 +1,296 @@
+namespace dolly_app.project
+
+/// MAX_OBJECTS is the most placed objects that a shot holds.
+pub const MAX_OBJECTS: u64 = 64
+/// OBJECT_IDS lists the library entries that an object may come from.
+priv const OBJECT_IDS: [str; 19] = [
+    "marker", "arrow", "sphere", "crate", "barrel", "pillar", "poster", "flat_light", "point_light", "omni_light", "spot_light", "directional_light",
+    "ortho_light", "barn_light", "stock_prop", "plume", "fog_volume", "custom_mesh", "text3d",
+]
+/// LIGHT_TYPES lists the shapes of a light.
+priv const LIGHT_TYPES: [str; 5] = ["omni", "spot", "directional", "ortho", "barn"]
+/// ANCHORS lists the body points that a light mounts to.
+priv const ANCHORS: [str; 6] = ["origin", "pelvis", "chest", "head", "hand_l", "hand_r"]
+
+/// ProjectObject is what the app shows of one placed object.
+@derive(Eq)
+pub struct ProjectObject {
+    /// uid identifies the object. An object saved without one gets the number that Dolly gives it on load.
+    pub uid: u64,
+    /// library_id is the library entry.
+    pub library_id: str,
+    /// name is the label, which may be empty.
+    pub name: str,
+    /// model is the path of a stock model, or empty.
+    pub model: str,
+    /// light_type is the shape of a light.
+    pub light_type: str,
+    /// position is the place in game units.
+    pub position: Vec<f64>,
+    /// angles are pitch, yaw and roll in degrees.
+    pub angles: Vec<f64>,
+    /// scale is the size factor.
+    pub scale: f64,
+    /// color is the color from 0 to 1 per channel.
+    pub color: Vec<f64>,
+    /// intensity is the brightness or density.
+    pub intensity: f64,
+    /// radius is the reach in game units.
+    pub radius: f64,
+    /// softness is the edge softness from 0 to 1.
+    pub softness: f64,
+    /// attach_uid is the character that a prop rides on, or 0.
+    pub attach_uid: u64,
+    /// mount_uid is the object that a light is mounted to, or 0.
+    pub mount_uid: u64,
+    /// mount_anchor is the body point that the light is mounted to.
+    pub mount_anchor: str,
+    /// text is the content of a 3D text.
+    pub text: str,
+}
+
+/// is_light reports whether the object is a light.
+pub fn ProjectObject.is_light(object: ProjectObject) -> bool { object.library_id.ends_with("_light") }
+
+/// is_mesh reports whether the object is an imported mesh or a 3D text.
+pub fn ProjectObject.is_mesh(object: ProjectObject) -> bool { object.library_id == "custom_mesh" || object.library_id == "text3d" }
+
+/// kind returns the saved kind of the object.
+priv fn ProjectObject.kind(object: ProjectObject) -> str {
+    if object.is_light() { return "light" }
+    if object.is_mesh() { return "custom_mesh" }
+    if object.library_id == "plume" || object.library_id == "fog_volume" { object.library_id.clone() } else { "prop" }
+}
+
+/// object_members lists every member that a placed object may have.
+priv fn object_members() -> Vec<str> {
+    // Every object has these and older ones have no others.
+    let out: Vec<str> = ["library_id", "model", "position", "angles", "scale", "kind", "name", "light_type", "color", "intensity", "radius"]
+
+    // The rest are optional.
+    let more = [
+        "inner_cone", "outer_cone", "cast_shadows", "include_in_players", "visible", "uid", "rig_pose", "attach_uid", "attach_bone", "softness",
+        "volumetric_fog", "soft_y", "luminaire_scale", "attach_camera", "natural_falloff", "fog_height_falloff", "mount_mode", "mount_target_uid",
+        "mount_anchor", "mount_offset", "orbit_speed_deg", "mount_lag", "lock_on_mode", "lock_target_uid", "lock_anchor", "isolation_mode",
+        "isolation_target_uid", "beam_haze", "beam_haze_intensity", "beam_haze_g", "beam_haze_falloff", "mesh_path", "mesh_shader", "mesh_unlit",
+        "mesh_emissive_color", "mesh_emissive", "mesh_roughness", "mesh_metallic", "mesh_outline", "text3d_content", "text3d_font", "text3d_size",
+        "text3d_extrude", "text3d_bevel", "light_mode",
+    ]
+    for name in more { out.push(name.clone()) }
+    out
+}
+
+/// read_objects reads the placed objects and checks the links between them.
+priv fn read_objects(doc: std.json.Value) -> Vec<ProjectObject> fails { ProjectError } {
+    // Read each object on its own.
+    let items = list_items(doc, "objects", "Placed objects")?
+    if items.len() > MAX_OBJECTS { fail refuse("A shot can hold at most $MAX_OBJECTS placed objects") }
+    let allowed = object_members()
+    let out: Vec<ProjectObject> = []
+    for raw in items { out.push(read_object(raw, allowed, "Placed object ${out.len()}")?) }
+    assign_uids(mut out)
+
+    // The game draws only so many volumes.
+    for library_id in ["plume", "fog_volume"] {
+        let count = [object.uid for object in out if object.library_id == library_id].len()
+        if count > 16 { fail refuse("Placed objects can hold at most 16 of $library_id") }
+    }
+
+    // A prop must ride on a placed object and never on itself.
+    for at in 0..out.len() {
+        let next = out[at].attach_uid
+        for _ in 0..(out.len() + 1) {
+            if next == 0 { break }
+            if next == out[at].uid { fail refuse("Placed object $at has a parenting cycle") }
+            let .Some(parent) = object_at(out, next) else { fail refuse("Placed object $at is parented to an object that is not placed") }
+            next = out[parent].attach_uid
+        }
+        let look = look_uid(items[at])
+        if look != 0 && (look == out[at].uid || object_at(out, look).is_none()) { fail refuse("Placed object $at looks at an object that is not placed") }
+    }
+    out
+}
+
+/// object_at returns the index of the object with a uid.
+priv fn object_at(objects: [ProjectObject], uid: u64) -> Option<u64> {
+    for at in 0..objects.len() {
+        if objects[at].uid == uid { return .Some(at) }
+    }
+    .None
+}
+
+/// look_uid returns the object that a character's pose looks at, or 0.
+priv fn look_uid(raw: std.json.Value) -> u64 {
+    // Only a pose with an object as its target refers to one.
+    let .Some(pose) = raw.get_view("rig_pose") else { return 0 }
+    let .Some(target) = pose.get_view("look_target") else { return 0 }
+    let mode = if target.get_view("mode") is .Some(value) { value.as_str() ?? "" } else { "" }
+    if mode != "object" { return 0 }
+    if target.get_view("uid") is .Some(value) { value.as_u64() ?? 0 } else { 0 }
+}
+
+/// assign_uids numbers the objects that were saved without a uid or with one already taken, in the order Dolly does on load.
+priv fn assign_uids(mut objects: Vec<ProjectObject>) {
+    // New numbers follow the highest one.
+    let next: u64 = 1
+    for object in objects { next = std.num.max(next, object.uid + 1) }
+    let seen: Vec<u64> = []
+    for at in 0..objects.len() {
+        let uid = objects[at].uid
+        let is_taken = uid == 0
+        for other in seen { if other == uid { is_taken = true } }
+        if is_taken {
+            uid = next
+            next += 1
+        }
+        objects[at].uid = uid
+        seen.push(uid)
+    }
+}
+
+/// limited_vector returns a list of three numbers no larger than a limit, or the fallback when the member is missing.
+priv fn limited_vector(raw: std.json.Value, name: str, fallback: [f64; 3], range: (f64, f64), label: str) -> Vec<f64> fails { ProjectError } {
+    let .Some(member) = raw.get_view(name) else { return [fallback[0], fallback[1], fallback[2]] }
+    let numbers = numbers_in(member, 3, "$label.$name")?
+    for number in numbers {
+        if number < range.0 || number > range.1 { fail refuse("$label.$name is outside the reviewed range") }
+    }
+    numbers
+}
+
+/// read_object reads one placed object and checks its settings.
+priv fn read_object(raw: std.json.Value, allowed: [str], label: str) -> ProjectObject fails { ProjectError } {
+    // Every object states where it is and what it shows.
+    check_members(raw, allowed, "placed object")?
+    for name in ["library_id", "model", "position", "angles", "scale"] {
+        if raw.get_view(name).is_none() { fail refuse("$label is missing required field: $name") }
+    }
+    let object = ProjectObject {
+        uid: whole_or(raw, "uid", 0, UID_LIMIT, label)?,
+        library_id: choice_or(raw, "library_id", "", OBJECT_IDS, label)?,
+        name: text_or(raw, "name", "", label)?,
+        model: text_or(raw, "model", "", label)?,
+        light_type: choice_or(raw, "light_type", "spot", LIGHT_TYPES, label)?,
+        position: limited_vector(raw, "position", [0.0, 0.0, 0.0], (-1000000.0, 1000000.0), label)?,
+        angles: limited_vector(raw, "angles", [0.0, 0.0, 0.0], (-100000.0, 100000.0), label)?,
+        scale: ranged(raw, "scale", 1.0, (0.05, 20.0), label)?,
+        color: limited_vector(raw, "color", [1.0, 0.85, 0.65], (0.0, 1.0), label)?,
+        intensity: ranged(raw, "intensity", 3.0, (0.0, 100.0), label)?,
+        radius: ranged(raw, "radius", 640.0, (16.0, 16384.0), label)?,
+        softness: ranged(raw, "softness", 0.0, (0.0, 1.0), label)?,
+        attach_uid: whole_or(raw, "attach_uid", 0, UID_LIMIT, label)?,
+        mount_uid: whole_or(raw, "mount_target_uid", 0, UID_LIMIT, label)?,
+        mount_anchor: choice_or(raw, "mount_anchor", "chest", ANCHORS, label)?,
+        text: text_or(raw, "text3d_content", "", label)?,
+    }
+
+    // Check the settings by group.
+    check_identity(raw, object, label)?
+    check_light(raw, object, label)?
+    check_mount(raw, object, label)?
+    check_mesh(raw, label)?
+    object
+}
+
+/// check_identity checks the kind, name, model and flags of an object.
+priv fn check_identity(raw: std.json.Value, object: ProjectObject, label: str) fails { ProjectError } {
+    // The kind follows from the library entry. Dolly still opens the retired light modes.
+    let kind = text_or(raw, "kind", "", label)?
+    let _ = choice_or(raw, "light_mode", "both", ["both", "reflections_only", "diffuse_only"], label)?
+    if kind != "" && kind != object.kind() { fail refuse("$label kind does not match its library entry") }
+    if char_count(object.name) > 64 || object.name.contains("\0") { fail refuse("$label name must be text no longer than 64 characters") }
+
+    // Only a prop names a stock model.
+    if object.model != "" {
+        let low = std.text.lower(object.model)
+        let is_stock = object.model.len() < 256 && low.starts_with("models/") && low.ends_with(".vmdl_c")
+            && !object.model.contains("\\") && !object.model.contains("//") && !object.model.contains("/./") && !object.model.contains("/../")
+        if object.kind() != "prop" { fail refuse("$label is not a prop and cannot name a stock model") }
+        if !is_stock { fail refuse("$label model path must be a stock .vmdl_c path") }
+    }
+
+    // A prop that rides on a character names the bone.
+    let bone = text_or(raw, "attach_bone", "", label)?
+    if object.attach_uid != 0 && bone == "" { fail refuse("$label needs an attach bone") }
+    if object.attach_uid == 0 && bone != "" { fail refuse("$label attach bone needs an attach uid") }
+    if raw.get_view("rig_pose") is .Some(pose) && !pose.is_object() { fail refuse("$label rig pose must be an object") }
+    for name in ["cast_shadows", "include_in_players", "visible"] { let _ = flag_or(raw, name, true, label)? }
+}
+
+/// check_light checks the cones and the settings that only a light has.
+priv fn check_light(raw: std.json.Value, object: ProjectObject, label: str) fails { ProjectError } {
+    // A fog volume keeps its proportions where a light keeps its cones.
+    let is_fog = object.library_id == "fog_volume"
+    let inner = ranged(raw, "inner_cone", 22.0, if is_fog { (0.05, 20.0) } else { (0.0, 89.0) }, label)?
+    let outer = ranged(raw, "outer_cone", 42.0, if is_fog { (0.05, 20.0) } else { (1.0, 89.5) }, label)?
+    if !is_fog && outer < inner { fail refuse("$label outer cone must be at least its inner cone") }
+    let _ = ranged(raw, "fog_height_falloff", 0.25, (0.0, 1.0), label)?
+    if is_fog && object.intensity > 4.0 { fail refuse("$label density must be between 0 and 4") }
+    if object.library_id == "plume" && (object.intensity > 4.0 || object.radius < 32.0 || object.radius > 2048.0 || outer < 5.0) {
+        fail refuse("$label plume is outside the reviewed range")
+    }
+
+    // Other objects must leave the light settings at their defaults.
+    let is_lit = false
+    for name in ["volumetric_fog", "attach_camera", "natural_falloff"] { if flag_or(raw, name, false, label)? { is_lit = true } }
+    if ranged(raw, "luminaire_scale", 1.0, (0.1, 10.0), label)? != 1.0 { is_lit = true }
+    if maybe_number(raw, "soft_y", label)? is .Some(soft) {
+        if soft < 0.0 || soft > 1.0 { fail refuse("$label.soft_y must be between 0 and 1") }
+        is_lit = true
+    }
+    if is_lit && !object.is_light() { fail refuse("$label only a light has fog, barn, camera-mount, falloff and luminaire settings") }
+}
+
+/// check_mount checks how an object is mounted, aimed and isolated.
+priv fn check_mount(raw: std.json.Value, object: ProjectObject, label: str) fails { ProjectError } {
+    // The modes have fixed names.
+    let _ = choice_or(raw, "mount_mode", "world", ["world", "camera", "mounted", "chase", "drone", "orbit"], label)?
+    let _ = choice_or(raw, "lock_on_mode", "off", ["off", "target"], label)?
+    let _ = choice_or(raw, "lock_anchor", "chest", ANCHORS, label)?
+    let _ = choice_or(raw, "isolation_mode", "off", ["off", "all_heroes", "specific_hero"], label)?
+    let _ = whole_or(raw, "isolation_target_uid", 0, UID_LIMIT, label)?
+    let lock = whole_or(raw, "lock_target_uid", 0, UID_LIMIT, label)?
+    if object.uid != 0 && (object.mount_uid == object.uid || lock == object.uid) { fail refuse("$label cannot mount or lock onto itself") }
+
+    // The numbers have reviewed ranges.
+    let _ = limited_vector(raw, "mount_offset", [0.0, 0.0, 0.0], (-8192.0, 8192.0), label)?
+    let _ = ranged(raw, "orbit_speed_deg", 0.0, (-720.0, 720.0), label)?
+    let _ = ranged(raw, "mount_lag", 0.0, (0.0, 4.0), label)?
+    let _ = flag_or(raw, "beam_haze", false, label)?
+    let _ = ranged(raw, "beam_haze_intensity", 0.65, (0.0, 2.5), label)?
+    let _ = ranged(raw, "beam_haze_g", 0.55, (0.0, 0.92), label)?
+    let _ = ranged(raw, "beam_haze_falloff", 1.2, (0.2, 4.0), label)?
+}
+
+/// check_mesh checks an imported mesh and a 3D text.
+priv fn check_mesh(raw: std.json.Value, label: str) fails { ProjectError } {
+    // The mesh is a local file, never a network path.
+    let path = text_or(raw, "mesh_path", "", label)?
+    if path != "" {
+        let plain = std.text.replace(std.text.trim(path), "\\", "/")
+        let low = std.text.lower(plain)
+        let has_parent = is_listed(std.text.split(plain, "/"), "..")
+        if path.len() >= 176 || path.contains("\0") || plain.starts_with("//") || plain.starts_with("/??") || has_parent
+            || !(low.ends_with(".glb") || low.ends_with(".obj")) {
+            fail refuse("$label mesh path must be a safe local .glb or .obj file path")
+        }
+    }
+
+    // The material has fixed ranges.
+    let _ = choice_or(raw, "mesh_shader", "lit_npr", ["lit_npr", "lit_pbr", "unlit"], label)?
+    let _ = flag_or(raw, "mesh_unlit", false, label)?
+    let _ = limited_vector(raw, "mesh_emissive_color", [1.0, 1.0, 1.0], (0.0, 1.0), label)?
+    let _ = ranged(raw, "mesh_emissive", 0.0, (0.0, 20.0), label)?
+    let _ = ranged(raw, "mesh_roughness", 0.55, (0.0, 1.0), label)?
+    let _ = ranged(raw, "mesh_metallic", 0.0, (0.0, 1.0), label)?
+    let _ = ranged(raw, "mesh_outline", 0.0, (0.0, 4.0), label)?
+
+    // The text must fit its row in the game.
+    let content = text_or(raw, "text3d_content", "", label)?
+    let font = text_or(raw, "text3d_font", "Segoe UI", label)?
+    if content.len() >= 176 || content.contains("\0") { fail refuse("$label 3D text content must be shorter than 176 bytes") }
+    if std.text.trim(font) == "" || font.len() >= 48 || font.contains("\0") { fail refuse("$label 3D text font must be shorter than 48 bytes") }
+    let _ = ranged(raw, "text3d_size", 24.0, (1.0, 512.0), label)?
+    let _ = ranged(raw, "text3d_extrude", 4.0, (0.0, 128.0), label)?
+    let _ = ranged(raw, "text3d_bevel", 0.5, (0.0, 16.0), label)?
+}

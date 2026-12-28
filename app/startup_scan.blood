@@ -131,22 +131,23 @@ pub fn discover_deadlock_replays(configured_game_dir: str) -> DiscoveredReplays 
     DiscoveredReplays { game_dir: found_game, replays_dir: found_replays, entries }
 }
 
-/// apply_discovered_replays populates LibraryPage and settings paths when real Deadlock replays are found.
-/// Returns true when real `.dem` files replaced the fallback sample rows.
+/// apply_discovered_replays shows exactly the replays that were found, which may be none, and returns whether there are any.
 pub fn apply_discovered_replays(mut s: DollyAppState, found: DiscoveredReplays) -> bool {
     // Always record a detected Deadlock game directory so StartSession uses the real path.
     if !found.game_dir.is_empty() {
         s.host_cfg.game_dir = found.game_dir.clone()
         let _ = s.settings.dispatch(.SetGamePath(found.game_dir.clone()))
     }
-    if found.entries.is_empty() { return false }
-
-    // Replace sample rows with discovered `.dem` files and select the first real path.
-    let first_path = found.entries[0].path.clone()
-    let count = found.entries.len()
     s.library.set_entries(found.entries)
-    s.library.demo_path = first_path
-    s.settings.replay_folder = found.replays_dir.clone()
+    s.library.demo_path = if found.entries.is_empty() { "" } else { found.entries[0].path.clone() }
+    if !found.replays_dir.is_empty() { s.settings.replay_folder = found.replays_dir.clone() }
+    let count = found.entries.len()
+    if count == 0 {
+        s.library.set_workspace("No replays found", [])
+        return false
+    }
+
+    // Say how many there are.
     s.library.set_workspace("$count real replay(s) found", [])
     s.shell.status_text = "Found $count Deadlock replay(s)."
     true

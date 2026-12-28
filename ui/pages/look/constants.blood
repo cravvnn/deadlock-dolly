@@ -73,10 +73,10 @@ pub const SPAWN_HEIGHT_MIN: f64 = 100.0
 pub const SPAWN_HEIGHT_MAX: f64 = 1500.0
 
 /// RANGE_DOF_TRACK_NAME is the variable name inserted by the Range DOF preset button.
-pub const RANGE_DOF_TRACK_NAME: str = "r_depth_of_field"
+pub const RANGE_DOF_TRACK_NAME: str = "r_dof_override_ranges"
 
 /// CITADEL_DOF_TRACK_NAME is the variable name inserted by the Citadel DOF preset button.
-pub const CITADEL_DOF_TRACK_NAME: str = "citadel_dof_focus_distance"
+pub const CITADEL_DOF_TRACK_NAME: str = "r_citadel_depthoffield_focus_distance"
 
 /// CURVES lists the supported animated track curve modes.
 pub const CURVES: [str; 3] = ["step", "linear", "smooth"]

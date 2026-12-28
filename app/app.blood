@@ -82,35 +82,17 @@ pub fn on_app(mut s: DollyAppState, move msg: DollyMsg, move cmds: ui.Cmds<Dolly
     // Route top-level shell, navigation, history, and modal messages.
     match msg {
         .Navigate(page) => { let _ = s.shell.dispatch(.Navigate(page)) },
-        .OpenProject => {
-            s.shell.status_text = if s.shot_path == "" { "Select a shot file to open." } else { "Loading ${s.shot_path}..." }
-            if s.shot_path != "" { queue_host_cmd(mut s, .LoadShot { path: s.shot_path.clone() }) }
-            push_toast(mut s, .Info, s.shell.status_text.clone())
+        .OpenProject => request_open(mut s),
+        .SaveProject => request_save(mut s),
+        .Undo => {
+            let command = s.shell.dispatch(.UndoShot)
+            restore_shot(mut s, command)
         },
-        .SaveProject => {
-            let payload = s.shell.history.current().payload.clone()
-            let target = default_shot_save_path(s, s.host_cfg)
-            let _ = s.shell.dispatch(.MarkSaved(payload.clone()))
-            s.shot_path = target.clone()
-            queue_host_cmd(mut s, .SaveShot { path: target.clone(), payload })
-            s.shell.status_text = "Saving $target..."
-            push_toast(mut s, .Info, "Queued save for ${s.shell.project_name}.")
+        .Redo => {
+            let command = s.shell.dispatch(.RedoShot)
+            restore_shot(mut s, command)
         },
-        .Undo => { let _ = s.shell.dispatch(.UndoShot) },
-        .Redo => { let _ = s.shell.dispatch(.RedoShot) },
-        .RequestClose => {
-            if s.shell.is_dirty {
-                s.active_dialog = .Unsaved(dolly_ui.app.dialogs.ThreeChoiceDialogState {
-                    title: "Unsaved changes",
-                    message: "Save your changes before closing Deadlock Dolly?",
-                    first_label: "Save & close",
-                    second_label: "Discard & close",
-                    third_label: "Keep editing",
-                })
-            } else {
-                cmds.quit()
-            }
-        },
+        .RequestClose => request_close(mut s),
         .StartSession => {
             s.session_running = !s.session_running
             s.library.set_startup_phase(if s.session_running { .Running } else { .Idle })
@@ -144,6 +126,9 @@ pub fn on_app(mut s: DollyAppState, move msg: DollyMsg, move cmds: ui.Cmds<Dolly
         },
         _ => apply_page_msg(mut s, move msg),
     }
+
+    // A close waits here until the shot is saved or discarded.
+    if s.shell.close_phase == .Closed { cmds.quit() }
     move cmds
 }
 
@@ -193,25 +178,13 @@ priv fn apply_page_msg(mut s: DollyAppState, move msg: DollyMsg) {
 priv fn apply_studio_msg(mut s: DollyAppState, move msg: DollyMsg) {
     match msg {
         .CameraCaptureMode(mode) => { let _ = s.camera.dispatch(.SetCaptureMode(mode)) },
-        .CameraCaptureHere => {
-            let next_id = s.camera.keyframes.len() + 1
-            let kf = dolly_ui.pages.camera.CameraKeyframe {
-                id: next_id,
-                view_label: "Key $next_id",
-                time_s: s.playback.time + 1.0,
-                aspect_ratio: 1.778,
-            }
-            let _ = s.camera.dispatch(.CaptureHere(kf))
-            sync_curve_from_cameras(mut s)
-            record_shot_edit(mut s, "capture_key")
+        .CameraCaptureHere => capture_key(mut s),
+        .CameraSelectKey(id) => select_key(mut s, id),
+        .CameraDeleteSelected => delete_key(mut s),
+        .CameraSetInterpolation(mode) => {
+            let time = s.selected_key_time()
+            let _ = commit_edit(mut s, try s.shot.project.with_interpolation(mode), time)
         },
-        .CameraSelectKey(id) => { let _ = s.camera.dispatch(.SelectKey(.Some(id))) },
-        .CameraDeleteSelected => {
-            let _ = s.camera.dispatch(.DeleteSelected)
-            sync_curve_from_cameras(mut s)
-            record_shot_edit(mut s, "delete_key")
-        },
-        .CameraSetInterpolation(mode) => { let _ = s.camera.dispatch(.SetInterpolation(mode.clone())) },
         .CameraToggleAttach => {
             let next = dolly_ui.pages.camera.AttachState { enabled: !s.camera.attach.enabled, ..s.camera.attach.clone() }
             let _ = s.camera.dispatch(.UpdateAttach(next))
@@ -228,11 +201,7 @@ priv fn apply_studio_msg(mut s: DollyAppState, move msg: DollyMsg) {
         .CameraSetDraftRoll(r) => {
             let _ = s.camera.dispatch(.SetKeyDraft { aspect_text: s.camera.draft_aspect.clone(), time_text: s.camera.draft_time.clone(), roll_text: r.clone() })
         },
-        .CameraCommitSelected => {
-            let _ = s.camera.dispatch(.CommitSelected)
-            sync_curve_from_cameras(mut s)
-            record_shot_edit(mut s, "commit_key")
-        },
+        .CameraCommitSelected => commit_key_fields(mut s),
         .CurveSelectChannel(ch) => { s.active_channel = ch },
         .CurveZoom(factor) => {
             s.curve_zoom = std.num.clamp(s.curve_zoom * factor, 0.5, 16.0)
@@ -248,23 +217,7 @@ priv fn apply_studio_msg(mut s: DollyAppState, move msg: DollyMsg) {
         },
         .CurveToggleNormalize => { s.curve_normalize = !s.curve_normalize },
         .CurveToggleReference => { s.curve_show_ref = !s.curve_show_ref },
-        .CurveNudgeSelectedKey(delta) => {
-            let shot = s.curve.shot()
-            let idx = s.curve.selected() ?? 0
-            if idx < shot.keys.len() {
-                let vals = shot.display_values(s.active_channel)
-                let next_shot = shot.with_value(idx, s.active_channel, vals[idx] + delta)
-                let rev = s.shell.history.index + 2
-                s.curve.refresh(
-                    next_shot,
-                    .Some(idx),
-                    s.playback.time,
-                    dolly_ui.curve.CurveContext { session: 1, revision: rev },
-                    curve_eval_linear,
-                )
-                record_shot_edit(mut s, "curve_nudge")
-            }
-        },
+        .CurveNudgeSelectedKey(delta) => nudge_key(mut s, delta),
         _ => apply_look_scene_msg(mut s, move msg),
     }
 }
@@ -272,10 +225,10 @@ priv fn apply_studio_msg(mut s: DollyAppState, move msg: DollyMsg) {
 /// apply_look_scene_msg routes Look, Scene, Stage, Collab, Export, Tools, Settings, and Dialog messages.
 priv fn apply_look_scene_msg(mut s: DollyAppState, move msg: DollyMsg) {
     match msg {
-        .LookAddRangeDof => { let _ = s.look.dispatch(.AddRangeDofPreset) },
-        .LookAddCitadelDof => { let _ = s.look.dispatch(.AddCitadelDofPreset) },
+        .LookAddRangeDof => add_range_dof(mut s),
+        .LookAddCitadelDof => add_citadel_dof(mut s),
         .LookSelectTrack(i) => { let _ = s.look.dispatch(.SelectTrack(.Some(i))) },
-        .LookRemoveTrack => { let _ = s.look.dispatch(.RemoveSelectedTrack) },
+        .LookRemoveTrack => remove_track(mut s),
         .LookToggleDof5Stage => { s.look_dof_5stage = !s.look_dof_5stage },
         .LookStepLensWarp(d) => { s.look_lens_warp = std.num.clamp(s.look_lens_warp + d, -1.0f32, 1.0f32) },
         .LookStepVignette(d) => { s.look_vignette = std.num.clamp(s.look_vignette + d, 0.0f32, 1.0f32) },
@@ -289,32 +242,14 @@ priv fn apply_look_scene_msg(mut s: DollyAppState, move msg: DollyMsg) {
         .SceneSearch(q) => { let _ = s.scene.dispatch(.SetCatalogSearch(q.clone())) },
         .SceneSelectCatalog(id) => { let _ = s.scene.dispatch(.SelectCatalogAsset(.Some(id))) },
         .SceneToggleFavorite(id) => { let _ = s.scene.dispatch(.ToggleFavorite(id)) },
-        .SceneAddSelected => { let _ = s.scene.dispatch(.AddSelectedAsset); record_shot_edit(mut s, "add_asset") },
+        .SceneAddSelected => place_catalog_object(mut s),
         .SceneSelectObject(i) => { let _ = s.scene.dispatch(.SelectObject(.Some(i))) },
-        .SceneDuplicateObject => { let _ = s.scene.dispatch(.DuplicateSelected); record_shot_edit(mut s, "dup_obj") },
-        .SceneDeleteObject => { let _ = s.scene.dispatch(.DeleteSelected); record_shot_edit(mut s, "del_obj") },
-        .SceneAddCustomMesh => {
-            let _ = s.scene.dispatch(.AddCustomMesh { name: "Custom Mesh", path: "custom/mesh.glb" })
-            record_shot_edit(mut s, "add_custom_mesh")
-        },
-        .SceneAddText3D => {
-            let _ = s.scene.dispatch(.AddText3D { text: "DOLLY" })
-            record_shot_edit(mut s, "add_text3d")
-        },
-        .SceneToggleLightMount => {
-            let cur_mount = match s.scene.selected_object() {
-                .Some(obj) => obj.mount_target_uid,
-                .None => 0,
-            }
-            let next_target: u64 = if cur_mount == 0 { 1 } else { 0 }
-            let next_bone = if next_target == 0 { "" } else { "head" }
-            let _ = s.scene.dispatch(.SetLightMount { target_uid: next_target, bone: next_bone })
-            record_shot_edit(mut s, "toggle_light_mount")
-        },
-        .SceneResetFacePins => {
-            let _ = s.scene.dispatch(.ResetFacePins)
-            record_shot_edit(mut s, "reset_face_pins")
-        },
+        .SceneDuplicateObject => duplicate_object(mut s),
+        .SceneDeleteObject => delete_object(mut s),
+        .SceneAddCustomMesh => place_object(mut s, dolly_app.project.NewObject { library_id: "custom_mesh", name: "Custom Mesh", mesh_path: "custom/mesh.glb" }),
+        .SceneAddText3D => place_object(mut s, dolly_app.project.NewObject { library_id: "text3d", name: "DOLLY", text: "DOLLY" }),
+        .SceneToggleLightMount => toggle_light_mount(mut s),
+        .SceneResetFacePins => { let _ = s.scene.dispatch(.ResetFacePins) },
         .StageSetMap(m) => {
             let setup = dolly_ui.scene_stage.stage.StageSetup { map_id: m.clone(), ..s.stage.setup.clone() }
             let _ = s.stage.dispatch(.UpdateSetup(setup))
@@ -368,39 +303,23 @@ priv fn apply_export_tools_msg(mut s: DollyAppState, move msg: DollyMsg) {
         .ExportToggleUsd => { let _ = s.export.dispatch(.SetUsdCamera(!s.export.usd_camera)) },
         .ExportToggleAe => { let _ = s.export.dispatch(.SetAeCamera(!s.export.ae_camera)) },
         .ExportToggleBloodshot => { let _ = s.export.dispatch(.SetBloodshotCamera(!s.export.bloodshot_camera)) },
-        .ExportCameraUsd => {
-            let cmd = build_export_camera_cmd(s, .Usd)
-            queue_host_cmd(mut s, cmd)
-            s.export_last_status = "Queued USD camera export."
-        },
-        .ExportCameraAe => {
-            let cmd = build_export_camera_cmd(s, .AfterEffects)
-            queue_host_cmd(mut s, cmd)
-            s.export_last_status = "Queued After Effects camera export."
-        },
-        .ExportCameraTrack => {
-            let cmd = build_export_camera_cmd(s, .TrackJson)
-            queue_host_cmd(mut s, cmd)
-            s.export_last_status = "Queued camera track JSON export."
-        },
-        .ExportCameraBloodshot => {
-            let cmd = build_export_camera_cmd(s, .Bloodshot)
-            queue_host_cmd(mut s, cmd)
-            s.export_last_status = "Queued Bloodshot camera export."
-        },
+        .ExportCameraUsd => queue_camera_export(mut s, .Usd),
+        .ExportCameraAe => queue_camera_export(mut s, .AfterEffects),
+        .ExportCameraTrack => queue_camera_export(mut s, .TrackJson),
+        .ExportCameraBloodshot => queue_camera_export(mut s, .Bloodshot),
         .ExportStageUsd => {
-            let path = "${base_without_ext(if s.export.output_path.is_empty() { "stage" } else { s.export.output_path.clone() })}_stage.usda"
+            let path = "${default_export_stem(s)}_stage.usda"
             queue_host_cmd(mut s, .ExportStageUsd {
                 path,
                 scene_name: s.shell.project_name.clone(),
-                object_count: s.scene.objects.len(),
+                object_count: s.shot.project.objects.len(),
                 map_id: s.stage.setup.map_id.clone(),
             })
             s.export_last_status = "Queued Stage USD export."
         },
         .ExportPackShot => {
             let out_path = "${base_without_ext(if s.export.output_path.is_empty() { "shot" } else { s.export.output_path.clone() })}.dlypack"
-            let payload = s.shell.history.current().payload.clone()
+            let payload = s.shot.project.text()
             queue_host_cmd(mut s, .PackShot { out_path, shot_name: s.shell.project_name.clone(), payload })
             s.export_last_status = "Packed shot bundle queued."
             push_toast(mut s, .Info, "Shot bundle staged for packaging.")
@@ -489,31 +408,11 @@ priv fn apply_export_tools_msg(mut s: DollyAppState, move msg: DollyMsg) {
         .OpenErrorDialog(title, message) => {
             s.active_dialog = .Error(dolly_ui.app.dialogs.ErrorDialogState.new(title, message, APP_VERSION))
         },
-        .OpenUnsavedDialog => {
-            s.active_dialog = .Unsaved(dolly_ui.app.dialogs.ThreeChoiceDialogState {
-                title: "Unsaved changes",
-                message: "Save your changes before switching mode?",
-                first_label: "Save & start fresh",
-                second_label: "Start fresh",
-                third_label: "Keep scene",
-            })
-        },
-        .DialogClose => { s.active_dialog = .None },
-        .DialogResolveUnsaved(res) => {
+        .DialogClose => {
             s.active_dialog = .None
-            match res {
-                .First => {
-                    let payload = s.shell.history.current().payload.clone()
-                    let _ = s.shell.dispatch(.MarkSaved(payload))
-                    s.shell.status_text = "Saved changes."
-                },
-                .Second => {
-                    s.shell.is_dirty = false
-                    s.shell.status_text = "Changes discarded."
-                },
-                .Third | .Cancelled => { s.shell.status_text = "Kept current scene." },
-            }
+            s.shot.next_step = .None
         },
+        .DialogResolveUnsaved(res) => resolve_unsaved(mut s, res),
         .DialogMatchFetchSetId(raw) => {
             if s.active_dialog.clone() is .MatchFetch(mf) {
                 let next = mf
@@ -569,31 +468,6 @@ priv fn toggle_export_layer(mut s: DollyAppState, name: str) {
     let _ = s.export.dispatch(.SetPasses(p))
 }
 
-/// load_startup_shot reads opts.initial_shot via std.sys.Fs when supplied.
-pub fn load_startup_shot(mut s: DollyAppState, path: str) needs { std.sys.Fs } {
-    if path == "" { return }
-    let loaded: Option<str> = try std.sys.Fs.read_text(path)
-    match move loaded {
-        .Some(text) => {
-            s.shot_path = path.clone()
-            let _ = s.shell.dispatch(.MarkSaved(text))
-            s.shell.status_text = "Loaded $path."
-        },
-        .None => {
-            s.shell.status_text = "Could not open $path."
-        },
-    }
-}
-
-/// save_shot_to_fs writes the active shot snapshot text to path atomically via std.sys.Fs.
-pub fn save_shot_to_fs(s: DollyAppState, path: str) -> Result<(), str> needs { std.sys.Fs } {
-    let bytes = std.bytes.of_str(s.shell.history.current().payload.clone())
-    match try std.sys.Fs.write_atomic(path, bytes) {
-        .Ok(_) => .Ok(()),
-        .Err(_) => .Err("Failed to write shot file: $path"),
-    }
-}
-
 /// run_desktop opens the native GPU desktop window and drains local HostCommands each frame.
 pub fn run_desktop(
     opts: AppLaunchOptions,
@@ -617,12 +491,16 @@ pub fn run_desktop(
     let text = ui.OutlineText {}
     let open = true
     while open {
-        open = {
+        let is_polled = {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 16u64)
             sh.poll_inputs_with(12u64, mut into, mut w, mut state, text, draw_app, on_app)
         }
+
+        // The window's own close button asks about unsaved changes too. Queued writes finish before the window closes.
+        if !is_polled { request_close(mut state) }
+        let _ = drain_local_host_commands(mut state, active_cfg)
+        open = sh.is_open() && state.shell.close_phase != .Closed
         if open {
-            let _ = drain_local_host_commands(mut state, active_cfg)
             let kind = w.step_host_with(state, mut sh, draw_app)
             if !(kind is ui.engine.FrameKind.Idle) {
                 let _ = sh.present(mut w, kind, w.wants_frame())
@@ -659,16 +537,20 @@ pub fn run_desktop_live(
     let frame_count: u64 = 0
     let open = true
     while open {
-        open = {
+        let is_polled = {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 16u64)
             sh.poll_inputs_with(12u64, mut into, mut w, mut state, text, draw_app, on_app)
         }
+
+        // The window's own close button asks about unsaved changes too. Queued writes finish before the window closes.
+        if !is_polled { request_close(mut state) }
+        let _ = drain_host_commands(mut state, active_cfg)
+        open = sh.is_open() && state.shell.close_phase != .Closed
         if open {
             frame_count += 1
             if frame_count % BRIDGE_POLL_INTERVAL_FRAMES == 0 {
                 let _ = poll_bridge_live_once(mut state, fallback_shm)
             }
-            let _ = drain_host_commands(mut state, active_cfg)
             let kind = w.step_host_with(state, mut sh, draw_app)
             if !(kind is ui.engine.FrameKind.Idle) {
                 let _ = sh.present(mut w, kind, w.wants_frame())
@@ -713,17 +595,21 @@ pub fn run_desktop_named_live(
     let frame_count: u64 = 0
     let open = true
     while open {
-        open = {
+        let is_polled = {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 16u64)
             sh.poll_inputs_with(12u64, mut into, mut w, mut state, text, draw_app, on_app)
         }
+
+        // The window's own close button asks about unsaved changes too. Queued writes finish before the window closes.
+        if !is_polled { request_close(mut state) }
+        let _ = drain_host_commands(mut state, active_cfg)
+        open = sh.is_open() && state.shell.close_phase != .Closed
         if open {
             frame_count += 1
             if frame_count % BRIDGE_POLL_INTERVAL_FRAMES == 0 {
                 let _ = poll_bridge_named_once(mut state, map_name, fallback_shm)
                 let _ = try_send_pending_game_cmd(mut state)
             }
-            let _ = drain_host_commands(mut state, active_cfg)
             let kind = w.step_host_with(state, mut sh, draw_app)
             if !(kind is ui.engine.FrameKind.Idle) {
                 let _ = sh.present(mut w, kind, w.wants_frame())

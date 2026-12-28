@@ -114,76 +114,10 @@ priv fn load_take_bytes(path: str, bytes: [u8], fps: f64) -> (dolly_camera.Camer
     (take, shot.name)
 }
 
-/// sample_shot_take samples a validated ShotFile through dolly_core and dolly_camera.
+/// sample_shot_take samples a validated ShotFile as the desktop exports do.
 priv fn sample_shot_take(shot: ShotFile, fps: f64) -> dolly_camera.CameraTake fails { ShotError } {
-    // Compile the shot path for playback evaluation.
-    let playback = try { shot.shot_path.compile()? } catch {
-        dolly_core.PathError { message, .. } => fail shot_err(message.clone()),
-    }
-    let cam_shot = convert_shot(shot)
-    let timing = try { dolly_camera.SampleTiming.at_speed(fps, shot.duration, 1.0)? } catch {
-        dolly_camera.CameraError { message } => fail shot_err(message.clone()),
-    }
-
-    // Sample the compiled camera path across every export frame.
-    let empty_spans: Vec<dolly_camera.CameraSpan> = []
-    let take = try {
-        dolly_camera.sample_camera(cam_shot, empty_spans, timing, { t => t }, { t => pose_to_camera(playback.pose(t)) })?
-    } catch {
-        dolly_camera.CameraError { message } => fail shot_err(message.clone()),
-    }
-    take
-}
-
-/// convert_shot converts a ShotFile into dolly_camera.Shot for export sampling.
-priv fn convert_shot(shot: ShotFile) -> dolly_camera.Shot {
-    // Convert every camera's keyframes.
-    let cameras: Vec<dolly_camera.ShotCamera> = []
-    let active_keys: Vec<dolly_camera.Keyframe> = []
-    for cam in shot.shot_path.cameras {
-        let converted: Vec<dolly_camera.Keyframe> = [convert_key(k) for k in cam.keys]
-        if cam.id == shot.shot_path.active {
-            active_keys = converted
-            cameras.push(dolly_camera.ShotCamera { id: cam.id, name: shot.camera_name_for(cam.id), keyframes: [] })
-        } else {
-            cameras.push(dolly_camera.ShotCamera { id: cam.id, name: shot.camera_name_for(cam.id), keyframes: converted })
-        }
-    }
-
-    // Convert camera cuts and rotation mode.
-    let cuts: Vec<dolly_camera.CameraCut> = []
-    for cut in shot.shot_path.cuts {
-        cuts.push(dolly_camera.CameraCut {
-            cam_id: cut.camera, start_s: cut.start, duration_s: cut.length, blend_s: cut.blend,
-        })
-    }
-    let rotation_mode: dolly_camera.RotationMode = match shot.shot_path.style.rotation {
-        .Shortest => .Shortest,
-        .Unwrapped => .Unwrapped,
-    }
-    dolly_camera.Shot {
-        keyframes: active_keys, cameras, camera_cuts: cuts, active_camera_id: shot.shot_path.active,
-        rotation_mode, tick_rate: shot.shot_path.tick_rate,
-    }
-}
-
-/// convert_key converts a dolly_core.CameraKey to a dolly_camera.Keyframe.
-priv fn convert_key(key: dolly_core.CameraKey) -> dolly_camera.Keyframe {
-    dolly_camera.Keyframe {
-        time: key.time, x: key.position.x, y: key.position.y, z: key.position.z,
-        pitch: key.pitch, yaw: key.yaw, roll: key.roll, fov: key.fov,
-        aspect_ratio: key.aspect_ratio, source_blend: key.source_blend, lens_scale: key.lens_scale,
-    }
-}
-
-/// pose_to_camera converts a sampled dolly_core.CameraPose to dolly_camera.SampledPose.
-priv fn pose_to_camera(pose: dolly_core.CameraPose) -> dolly_camera.SampledPose {
-    dolly_camera.SampledPose {
-        position: dolly_camera.Vec3 { x: pose.position.x, y: pose.position.y, z: pose.position.z },
-        angles: dolly_camera.Angles { pitch: pose.pitch, yaw: pose.yaw, roll: pose.roll },
-        aspect_ratio: pose.aspect_ratio,
-        lens_scale: pose.lens_scale,
-    }
+    let names: Vec<str> = [shot.camera_name_for(camera.id) for camera in shot.shot_path.cameras]
+    try { dolly_app.project.sample_take(shot.shot_path, names, fps)? } catch { dolly_app.project.ProjectError { message } => fail shot_err(message) }
 }
 
 /// render_export calls the selected dolly_camera exporter.

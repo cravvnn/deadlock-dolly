@@ -1,0 +1,183 @@
+/// Page views derived from the open shot. No page keeps shot data of its own.
+namespace dolly_app
+
+/// selected_key_time returns the time of the selected camera.
+pub fn DollyAppState.selected_key_time(s: DollyAppState) -> Option<f64> {
+    let .Some(at) = s.selected_key() else { return .None }
+    .Some(s.shot.project.keys()[at].time)
+}
+
+/// selected_key returns the index of the selected camera. The Camera page numbers its rows from 1 in time order.
+pub fn DollyAppState.selected_key(s: DollyAppState) -> Option<u64> {
+    let .Some(id) = s.camera.selected_id else { return .None }
+    if id >= 1 && id <= s.shot.project.keys().len() { .Some(id - 1) } else { .None }
+}
+
+/// refresh_shot_views shows the open shot on every page and selects the camera nearest to `time`.
+pub fn refresh_shot_views(mut s: DollyAppState, time: Option<f64>) {
+    // The clock and the title come first because the pages use them.
+    let project = s.shot.project.clone()
+    let keys = project.keys()
+    s.shell.project_name = if std.text.trim(project.name) == "" { dolly_app.project.UNTITLED } else { project.name.clone() }
+    s.clock = dolly_ui.shell.ShotClock {
+        duration: project.path.duration(), has_keys: !keys.is_empty(), start_tick: project.start_tick.to_i64(), tick_rate: project.path.tick_rate,
+    }
+    s.playback.show_time(std.num.min(s.playback.time, s.clock.limit_for(0.0)), s.clock)
+
+    // Every page shows the same shot.
+    let selected = nearest_key(keys, time ?? 0.0)
+    show_cameras(mut s, project, keys, selected)
+    show_curves(mut s, project, keys, selected)
+    show_objects(mut s, project)
+    show_tracks(mut s, project)
+}
+
+/// nearest_key returns the index of the key closest to a time, or none without keys.
+priv fn nearest_key(keys: [dolly_core.CameraKey], time: f64) -> Option<u64> {
+    let best: Option<u64> = .None
+    for at in 0..keys.len() {
+        let is_closer = if best is .Some(known) { (keys[at].time - time).abs() < (keys[known].time - time).abs() } else { true }
+        if is_closer { best = .Some(at) }
+    }
+    best
+}
+
+/// show_cameras fills the camera table and loads the selected camera into its fields.
+priv fn show_cameras(mut s: DollyAppState, project: dolly_app.project.ShotProject, keys: [dolly_core.CameraKey], selected: Option<u64>) {
+    // Each row is one key of the camera being edited.
+    let rows: Vec<dolly_ui.pages.camera.CameraKeyframe> = []
+    for key in keys {
+        rows.push(dolly_ui.pages.camera.CameraKeyframe {
+            id: rows.len() + 1, view_label: if key.is_attached { "Attached camera" } else { "Free camera" }, time_s: key.time,
+            aspect_ratio: key.aspect_ratio, fov_deg: key.fov, roll_deg: dolly_app.project.KeyChannel.Roll.value(key),
+        })
+    }
+    s.camera.keyframes = rows
+
+    // Selecting a row loads its fields.
+    let id: Option<u64> = if selected is .Some(at) { .Some(at + 1) } else { .None }
+    let _ = s.camera.dispatch(.SelectKey(id))
+    s.camera.interpolation = match project.path.style.interpolation {
+        .Linear => "linear",
+        .Smooth => "smooth",
+        .Spline => "spline",
+        .Track => "track",
+    }
+}
+
+/// show_curves gives the curve editor the keys of the camera being edited.
+priv fn show_curves(mut s: DollyAppState, project: dolly_app.project.ShotProject, keys: [dolly_core.CameraKey], selected: Option<u64>) {
+    // Convert the keys and the way they move.
+    let style = project.path.style
+    let interpolation: dolly_ui.curve.Interpolation = match style.interpolation {
+        .Linear => .Linear,
+        .Smooth => .Smooth,
+        .Spline => .Spline,
+        .Track => .Track,
+    }
+    let lens: dolly_ui.curve.Interpolation = match style.lens {
+        .Linear => .Linear,
+        .Smooth => .Smooth,
+        .Step => .Step,
+    }
+    let shot = dolly_ui.curve.CurveShot {
+        id: s.shot.id, camera: project.path.active, duration: s.clock.duration, keys: [curve_key(key) for key in keys], interpolation, lens,
+        turns_shortest: style.rotation == .Shortest, standard_aspect: project.standard_aspect,
+    }
+
+    // The revision tells the editor that the shot changed under an edit.
+    let context = dolly_ui.curve.CurveContext { session: s.shot.id, revision: s.shell.history.revision.to_u64() }
+    s.curve.refresh(shot, selected, s.playback.time, context, curve_eval_linear)
+}
+
+/// curve_key converts a camera key for the curve editor.
+priv fn curve_key(key: dolly_core.CameraKey) -> dolly_ui.curve.CurveKey {
+    // An authored ease keeps its shape.
+    let ease: Option<dolly_ui.curve.CurveEase> = match key.ease {
+        .None => .None,
+        .Some(.Linear) => .Some(.Linear),
+        .Some(.Smooth) => .Some(.Smooth),
+        .Some(.Step) => .Some(.Step),
+        .Some(.Custom(handles)) => .Some(.Custom { handles: handles.saved() }),
+    }
+
+    // The curve passes the edited angle and shows the captured one behind it.
+    let pitch = dolly_app.project.KeyChannel.Pitch.value(key)
+    let yaw = dolly_app.project.KeyChannel.Yaw.value(key)
+    let roll = dolly_app.project.KeyChannel.Roll.value(key)
+    dolly_ui.curve.CurveKey {
+        time: key.time, is_free: !key.is_attached, values: [key.position.x, key.position.y, key.position.z, pitch, yaw, roll, key.aspect_ratio],
+        captured: [key.pitch, key.yaw, key.roll], ease, tangents: [curve_tangent(key.tangent_x), curve_tangent(key.tangent_y), curve_tangent(key.tangent_z)],
+    }
+}
+
+/// curve_tangent converts the slope of one axis for the curve editor.
+priv fn curve_tangent(tangent: dolly_core.KeyTangent) -> dolly_ui.curve.Tangent {
+    match tangent {
+        .Auto => .Auto,
+        .Flat => .Flat,
+        .Linked { slope } => .Linked { slope },
+        .Broken { incoming, outgoing } => .Broken { incoming, outgoing },
+    }
+}
+
+/// show_objects fills the placed objects table and keeps the same object selected while it exists.
+priv fn show_objects(mut s: DollyAppState, project: dolly_app.project.ShotProject) {
+    let uid = if s.scene.selected_object() is .Some(object) { object.uid } else { 0 }
+    s.scene.objects = [scene_object(object) for object in project.objects]
+    s.scene.selected_index = if project.objects.is_empty() { .None } else { .Some(0) }
+    for at in 0..project.objects.len() {
+        if project.objects[at].uid == uid { s.scene.selected_index = .Some(at) }
+    }
+}
+
+/// scene_object converts a placed object for the Scene page.
+priv fn scene_object(object: dolly_app.project.ProjectObject) -> dolly_ui.scene_stage.scene.PlacedObject {
+    // The library entry decides the kind.
+    let is_hero = std.text.lower(object.model).starts_with("models/heroes")
+    let kind: dolly_ui.scene_stage.scene.ObjectKind = match object.library_id {
+        "plume" => .Plume,
+        "fog_volume" => .FogVolume,
+        "custom_mesh" => .CustomMesh,
+        "text3d" => .Text3D,
+        _ => if object.is_light() { .Light } else if is_hero { .Hero } else { .Prop },
+    }
+
+    // Show an unnamed object by its library entry.
+    let at = object.position.clone()
+    let turn = object.angles.clone()
+    let tint = object.color.clone()
+    dolly_ui.scene_stage.scene.PlacedObject {
+        uid: object.uid, name: if object.name == "" { object.library_id.clone() } else { object.name.clone() }, model: object.model.clone(), kind,
+        light_type: object.light_type.clone(), position: [at[0], at[1], at[2]], angles: [turn[0], turn[1], turn[2]], scale: object.scale,
+        color: [tint[0], tint[1], tint[2]], intensity: object.intensity, radius: object.radius, softness: object.softness,
+        attached_bone: if object.mount_uid == 0 { "" } else { object.mount_anchor.clone() }, mount_target_uid: object.mount_uid,
+        text3d_content: object.text.clone(),
+    }
+}
+
+/// show_tracks fills the animated variables table and keeps the same variable selected while it exists.
+priv fn show_tracks(mut s: DollyAppState, project: dolly_app.project.ShotProject) {
+    // Convert every track.
+    let name = if s.look.selected_track is .Some(at) && at < s.look.tracks.len() { s.look.tracks[at].name.clone() } else { "" }
+    let tracks: Vec<dolly_ui.pages.look.LookTrack> = []
+    for track in project.path.values {
+        let mode: str = match track.interpolation {
+            .Linear => "linear",
+            .Smooth => "smooth",
+            .Step => "step",
+        }
+        let values: Vec<dolly_ui.pages.look.TrackValue> = [
+            dolly_ui.pages.look.TrackValue { time_s: key.time, value_text: std.text.join(["$number" for number in key.numbers], " ") } for key in track.keys
+        ]
+        tracks.push(dolly_ui.pages.look.LookTrack { name: track.name.clone(), mode, values })
+    }
+    s.look.tracks = tracks
+
+    // Selecting a track loads its fields.
+    let selected: Option<u64> = if s.look.tracks.is_empty() { .None } else { .Some(0) }
+    for at in 0..s.look.tracks.len() {
+        if s.look.tracks[at].name == name { selected = .Some(at) }
+    }
+    let _ = s.look.dispatch(.SelectTrack(selected))
+}

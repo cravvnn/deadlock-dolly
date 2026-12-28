@@ -1,0 +1,57 @@
+namespace dolly_app.project
+
+/// sample_take samples the camera of a shot once for each video frame. Every camera export uses it.
+pub fn sample_take(path: dolly_core.ShotPath, camera_names: [str], fps: f64) -> dolly_camera.CameraTake fails { ProjectError } {
+    // Refuse a shot without a camera to play.
+    let has_keys = path.path_of(path.active).keys.len() > 0 || path.cuts.len() > 0
+    if !has_keys { fail refuse("Capture a camera before exporting.") }
+    let playback = try { path.compile()? } catch { dolly_core.PathError { message, .. } => fail refuse(message) }
+
+    // Sample it at normal speed.
+    let shot = camera_shot(path, camera_names)
+    let spans: Vec<dolly_camera.CameraSpan> = []
+    try {
+        let timing = dolly_camera.SampleTiming.at_speed(fps, path.duration(), 1.0)?
+        dolly_camera.sample_camera(shot, spans, timing, { time => time }, { time => sampled_pose(playback.pose(time)) })?
+    } catch {
+        dolly_camera.CameraError { message } => fail refuse(message),
+    }
+}
+
+/// camera_shot converts a path to the shot that the camera exporters take.
+priv fn camera_shot(path: dolly_core.ShotPath, camera_names: [str]) -> dolly_camera.Shot {
+    // The camera being edited keeps its keys in the shot.
+    let cameras: Vec<dolly_camera.ShotCamera> = []
+    let active: Vec<dolly_camera.Keyframe> = []
+    for at in 0..path.cameras.len() {
+        let camera = path.cameras[at].clone()
+        let name = if at < camera_names.len() { camera_names[at].clone() } else { dolly_camera.default_camera_name(camera.id) }
+        let keys: Vec<dolly_camera.Keyframe> = [camera_key(key) for key in camera.keys]
+        let is_active = camera.id == path.active
+        cameras.push(dolly_camera.ShotCamera { id: camera.id, name, keyframes: if is_active { [] } else { keys.clone() } })
+        if is_active { active = keys }
+    }
+
+    // Carry the cuts and how the angles turn.
+    let cuts: Vec<dolly_camera.CameraCut> = [
+        dolly_camera.CameraCut { cam_id: cut.camera, start_s: cut.start, duration_s: cut.length, blend_s: cut.blend } for cut in path.cuts
+    ]
+    let rotation_mode: dolly_camera.RotationMode = if path.style.rotation == .Unwrapped { .Unwrapped } else { .Shortest }
+    dolly_camera.Shot { keyframes: active, cameras, camera_cuts: cuts, active_camera_id: path.active, rotation_mode, tick_rate: path.tick_rate }
+}
+
+/// camera_key converts one camera key.
+priv fn camera_key(key: dolly_core.CameraKey) -> dolly_camera.Keyframe {
+    dolly_camera.Keyframe {
+        time: key.time, x: key.position.x, y: key.position.y, z: key.position.z, pitch: key.pitch, yaw: key.yaw, roll: key.roll, fov: key.fov,
+        aspect_ratio: key.aspect_ratio, source_blend: key.source_blend, lens_scale: key.lens_scale,
+    }
+}
+
+/// sampled_pose converts one played pose.
+priv fn sampled_pose(pose: dolly_core.CameraPose) -> dolly_camera.SampledPose {
+    dolly_camera.SampledPose {
+        position: dolly_camera.Vec3 { x: pose.position.x, y: pose.position.y, z: pose.position.z },
+        angles: dolly_camera.Angles { pitch: pose.pitch, yaw: pose.yaw, roll: pose.roll }, aspect_ratio: pose.aspect_ratio, lens_scale: pose.lens_scale,
+    }
+}

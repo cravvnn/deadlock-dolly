@@ -6,6 +6,13 @@ priv fn nav_id(page: dolly_ui.shell.Page) -> ui.Id {
     ui.key("root").child("shell").child("workspace").child("sidebar").child("nav_${page.icon()}").child("btn")
 }
 
+/// demo_state returns an app with the three camera shot open.
+priv fn demo_state() -> DollyAppState fails { dolly_app.project.ProjectError } {
+    let s = seeded_state("")
+    adopt_project(mut s, dolly_app.project.ShotProject.parse(std.bytes.of_str(dolly_app.project.DEMO))?, "/work/demo.dolly.json")
+    s
+}
+
 /// render_once steps a headless ui.Scene frame and runs ui.lint_layout.
 priv fn render_once(s: DollyAppState, mut w: ui.Scene<DollyMsg>) -> Vec<ui.LayoutFinding> {
     let sh = ui.FakeShell {}
@@ -15,16 +22,19 @@ priv fn render_once(s: DollyAppState, mut w: ui.Scene<DollyMsg>) -> Vec<ui.Layou
 }
 
 test "every studio page renders cleanly through headless ui.Scene" {
-    let s = seeded_state("")
-    let w = ui.Scene.open<DollyMsg>(256, DEFAULT_WIDTH, DEFAULT_HEIGHT)
-    for page in dolly_ui.shell.PAGES {
-        let _ = s.shell.dispatch(.Navigate(page))
-        let findings = render_once(s, mut w)
-        let first_issue = if findings.len() > 0 {
-            let f = findings[0].clone()
-            "${page.title()}: ${f.detail} (node ${f.node}, m=${f.measured}, l=${f.limit})"
-        } else { "" }
-        assert first_issue == ""
+    // An empty shot and an open one both fit every page.
+    for s in [seeded_state(""), demo_state()?] {
+        let shown = s.clone()
+        let w = ui.Scene.open<DollyMsg>(256, DEFAULT_WIDTH, DEFAULT_HEIGHT)
+        for page in dolly_ui.shell.PAGES {
+            let _ = shown.shell.dispatch(.Navigate(page))
+            let findings = render_once(shown, mut w)
+            let first_issue = if findings.len() > 0 {
+                let f = findings[0].clone()
+                "${page.title()}: ${f.detail} (node ${f.node}, m=${f.measured}, l=${f.limit})"
+            } else { "" }
+            assert first_issue == ""
+        }
     }
 }
 
@@ -41,7 +51,8 @@ test "sidebar clicks switch across all eight studio pages" {
 }
 
 test "curve canvas renders geometry and responds to zoom, pan, channel, and key nudge" {
-    let s = seeded_state("")
+    let s = demo_state()?
+    let _ = on_app(mut s, .CameraSelectKey(2), ui.Cmds.new())
     let w = ui.Scene.open<DollyMsg>(256, DEFAULT_WIDTH, DEFAULT_HEIGHT)
     let sh = ui.FakeShell {}
     let _ = s.shell.dispatch(.Navigate(.Camera))
@@ -69,7 +80,7 @@ test "curve canvas renders geometry and responds to zoom, pan, channel, and key 
     let _ = on_app(mut s, .CurveToggleNormalize, ui.Cmds.new())
     assert s.curve_normalize
     let _ = on_app(mut s, .CurveNudgeSelectedKey(10.0), ui.Cmds.new())
-    assert s.curve.shot().display_values(.Yaw)[1] == before_val + 10.0
+    assert s.curve.shot().display_values(.Yaw)[1] == before_val + 10.0 && s.selected_key() == .Some(1)
     assert s.shell.is_dirty
 }
 
@@ -82,17 +93,19 @@ test "undo, redo, dirty flag, unsaved modal, and export validation work end to e
     let _ = on_app(mut s, .CameraCaptureHere, ui.Cmds.new())
     assert s.camera.keyframes.len() == start_keys + 1 && s.shell.is_dirty
     let _ = on_app(mut s, .Undo, ui.Cmds.new())
-    assert !s.shell.is_dirty
+    assert !s.shell.is_dirty && s.camera.keyframes.len() == start_keys
     let _ = on_app(mut s, .Redo, ui.Cmds.new())
-    assert s.shell.is_dirty
+    assert s.shell.is_dirty && s.camera.keyframes.len() == start_keys + 1
 
     // Requesting close while dirty opens the ThreeChoice unsaved modal.
     let _ = on_app(mut s, .RequestClose, ui.Cmds.new())
     assert s.active_dialog is .Unsaved(_)
     let _ = on_app(mut s, .DialogResolveUnsaved(.Third), ui.Cmds.new())
     assert s.active_dialog is .None && s.shell.is_dirty
+
+    // Queuing a save does not mark the shot saved.
     let _ = on_app(mut s, .SaveProject, ui.Cmds.new())
-    assert !s.shell.is_dirty
+    assert s.shell.is_dirty && s.pending_host_cmds.len() == 1
 
     // Export validation rejects empty output path and accepts valid MP4 path.
     let _ = on_app(mut s, .ExportSetOutputPath(""), ui.Cmds.new())
@@ -158,7 +171,7 @@ test "v0.9.29 version, render queue drawer, tiled optical preset, and scene cust
 }
 
 test "bloodshot toggle and export camera command execute cleanly" {
-    let s = seeded_state("")
+    let s = demo_state()?
     assert !s.export.bloodshot_camera
     let _ = on_app(mut s, .ExportToggleBloodshot, ui.Cmds.new())
     assert s.export.bloodshot_camera
@@ -169,10 +182,10 @@ test "bloodshot toggle and export camera command execute cleanly" {
     assert s.pending_host_cmds.len() == 1
     provide { std.sys.MemFs } {
         let cmd = std.mem.take(mut s.pending_host_cmds)[0]
-        let .ExportCamera { format, path, name, fps, width, height, frames } = cmd else { assert false; return }
+        let .ExportCamera { format, path, name, fps, width, height, take } = cmd else { assert false; return }
         assert format == .Bloodshot && path.ends_with(".bloodshot.camera.json")
-        let res = exec_export_camera(format, path, name, fps, width, height, frames)
-        assert res.ok
+        let res = exec_export_camera(format, path, name, fps, width, height, take)
+        assert res.ok && res.path == "/work/demo.bloodshot.camera.json" && res.detail == "361 frames"
         let text = std.sys.Fs.read_text(path)?
         assert text.contains("bm.camera/1") && text.contains("blender-z-up-meters")
     }

@@ -1,0 +1,183 @@
+namespace dolly_app.project
+
+/// ATTACH_LIMIT is the largest attachment offset in game units or degrees.
+priv const ATTACH_LIMIT: f64 = 10000.0
+/// UID_LIMIT is the largest handle or object number.
+priv const UID_LIMIT: u64 = 0xFFFFFFFF
+
+/// key_members lists the members that a camera key may have at a format version.
+priv fn key_members(version: u64) -> Vec<str> {
+    // Every version stores a pose.
+    let out: Vec<str> = ["time", "x", "y", "z", "pitch", "yaw", "roll", "fov"]
+    let later: [(u64, str); 11] = [
+        (2, "aspect_ratio"), (4, "source"), (4, "attach"), (5, "curve_pitch"), (5, "curve_yaw"), (5, "curve_roll"), (6, "source_blend"),
+        (9, "lens_scale"), (12, "tangents"), (21, "ease"), (21, "ease_bezier"),
+    ]
+    for (since, name) in later {
+        if version >= since { out.push(name.clone()) }
+    }
+    out
+}
+
+/// read_keys reads the camera keys of one camera.
+priv fn read_keys(owner: std.json.Value, version: u64, label: str) -> Vec<dolly_core.CameraKey> fails { ProjectError } {
+    let allowed = key_members(version)
+    let out: Vec<dolly_core.CameraKey> = []
+    for raw in list_items(owner, "keyframes", label)? { out.push(read_key(raw, version, allowed, "Camera keyframe ${out.len()}")?) }
+    out
+}
+
+/// read_key reads one camera key. ShotPath.validate checks its ranges.
+priv fn read_key(raw: std.json.Value, version: u64, allowed: [str], label: str) -> dolly_core.CameraKey fails { ProjectError } {
+    // Version 1 stores a field of view and the later ones an aspect ratio.
+    check_members(raw, allowed, "camera keyframe")?
+    let needed = if version == 1 { "fov" } else { "aspect_ratio" }
+    let _ = need_number(raw, needed, label)?
+
+    // A key that follows a player carries its target.
+    let source = choice_or(raw, "source", "free", ["free", "attach"], label)?
+    let target = raw.get_view("attach")
+    let has_target = if target is .Some(value) { !value.is_null() } else { false }
+    if source == "free" && has_target { fail refuse("$label has attach data but a free source") }
+    if source == "attach" {
+        let .Some(value) = target else { fail refuse("$label needs an attach target") }
+        check_attach(value, version, label)?
+    }
+
+    // Read the pose and what shapes the move to the next key.
+    let (tangent_x, tangent_y, tangent_z) = read_tangents(raw, label)?
+    dolly_core.CameraKey {
+        time: need_number(raw, "time", label)?,
+        position: dolly_core.Vec3 { x: need_number(raw, "x", label)?, y: need_number(raw, "y", label)?, z: need_number(raw, "z", label)? },
+        pitch: need_number(raw, "pitch", label)?,
+        yaw: need_number(raw, "yaw", label)?,
+        roll: need_number(raw, "roll", label)?,
+        fov: number_or(raw, "fov", 90.0, label)?,
+        aspect_ratio: number_or(raw, "aspect_ratio", dolly_core.STANDARD_ASPECT, label)?,
+        lens_scale: maybe_number(raw, "lens_scale", label)?,
+        is_attached: source == "attach",
+        source_blend: number_or(raw, "source_blend", 0.0, label)?,
+        curve_pitch: maybe_number(raw, "curve_pitch", label)?,
+        curve_yaw: maybe_number(raw, "curve_yaw", label)?,
+        curve_roll: maybe_number(raw, "curve_roll", label)?,
+        tangent_x, tangent_y, tangent_z,
+        ease: read_ease(raw, label)?,
+    }
+}
+
+/// read_ease reads how a key moves to the next one. Handles win over a named ease.
+priv fn read_ease(raw: std.json.Value, label: str) -> Option<dolly_core.KeyEase> fails { ProjectError } {
+    // Read the name first so that a bad one never hides behind handles.
+    let named: Option<dolly_core.KeyEase> = .None
+    if raw.get_view("ease") is .Some(value) && !value.is_null() {
+        named = match choice_or(raw, "ease", "", ["linear", "smooth", "step"], label)? {
+            "linear" => .Some(.Linear),
+            "step" => .Some(.Step),
+            _ => .Some(.Smooth),
+        }
+    }
+
+    // Move the handles onto the grid that the native path stores.
+    let .Some(handles) = raw.get_view("ease_bezier") else { return named }
+    let at = numbers_in(handles, 4, "$label.ease_bezier")?
+    let placed = try { dolly_core.EaseHandles.of([at[0], at[1], at[2], at[3]])? } catch {
+        dolly_core.PathError { message, .. } => fail refuse(message),
+    }
+    .Some(.Custom(placed))
+}
+
+/// read_tangents reads the authored slopes of the three position axes.
+priv fn read_tangents(raw: std.json.Value, label: str) -> (dolly_core.KeyTangent, dolly_core.KeyTangent, dolly_core.KeyTangent) fails { ProjectError } {
+    let .Some(tangents) = raw.get_view("tangents") else { return (.Auto, .Auto, .Auto) }
+    check_members(tangents, ["x", "y", "z"], "camera tangent channel")?
+    (read_tangent(tangents, "x", label)?, read_tangent(tangents, "y", label)?, read_tangent(tangents, "z", label)?)
+}
+
+/// read_tangent reads the authored slope of one axis.
+priv fn read_tangent(owner: std.json.Value, axis: str, label: str) -> dolly_core.KeyTangent fails { ProjectError } {
+    // The mode decides whether slopes belong here.
+    let .Some(raw) = owner.get_view(axis) else { return .Auto }
+    let at = "$label.$axis tangent"
+    check_members(raw, ["mode", "incoming", "outgoing"], "camera tangent")?
+    let mode = choice_or(raw, "mode", "", ["auto", "flat", "linked", "broken"], at)?
+    let incoming = maybe_number(raw, "incoming", at)?
+    let outgoing = maybe_number(raw, "outgoing", at)?
+    if mode == "auto" || mode == "flat" {
+        if incoming.is_some() || outgoing.is_some() { fail refuse("$at $mode mode cannot contain slopes") }
+        return if mode == "flat" { .Flat } else { .Auto }
+    }
+
+    // Linked and broken tangents need both slopes.
+    let .Some(before) = incoming else { fail refuse("$at.incoming must be a finite number") }
+    let .Some(after) = outgoing else { fail refuse("$at.outgoing must be a finite number") }
+    if mode == "broken" { return .Broken { incoming: before, outgoing: after } }
+    if before != after { fail refuse("$at linked slopes must be equal") }
+    .Linked { slope: before }
+}
+
+/// check_attach checks the player that a camera key follows.
+priv fn check_attach(raw: std.json.Value, version: u64, label: str) fails { ProjectError } {
+    // Later versions added orientation and dead eyes settings.
+    let allowed: Vec<str> = ["handle", "entity_id", "model", "point", "bone", "offset", "smoothing", "hide_body", "clearance_mode"]
+    if version >= 13 { for name in ["orientation_mode", "lock_vertical_aim"] { allowed.push(name.clone()) } }
+    if version >= dolly_core.CINEMA_CRAFT_FORMAT_VERSION { for name in ["dead_eyes_mode", "dead_eyes_on_respawn"] { allowed.push(name.clone()) } }
+    check_members(raw, allowed, "attach key")?
+
+    // The target needs a handle or a model to find it by.
+    let handle = whole_or(raw, "handle", 0, UID_LIMIT, label)?
+    let _ = whole_or(raw, "entity_id", 0, UID_LIMIT, label)?
+    let model = text_or(raw, "model", "", label)?
+    if char_count(model) > 260 || has_control(model) { fail refuse("$label.model must be readable text no longer than 260 characters") }
+    if handle == 0 && std.text.trim(model) == "" { fail refuse("$label needs a handle or a model identity") }
+
+    // Six numbers place the camera in the target's frame.
+    let .Some(offset) = raw.get_view("offset") else { fail refuse("$label.offset needs six numbers (xyz and pitch/yaw/roll)") }
+    for number in numbers_in(offset, 6, "$label.offset")? {
+        if number.abs() > ATTACH_LIMIT { fail refuse("$label.offset is outside the supported range") }
+    }
+    check_attach_modes(raw, label)?
+}
+
+/// check_attach_modes checks the bone and the settings of an attachment.
+priv fn check_attach_modes(raw: std.json.Value, label: str) fails { ProjectError } {
+    // Only a bone attachment names a bone.
+    let point = choice_or(raw, "point", "eyes", ["eyes", "weapon", "bone"], label)?
+    let bone = text_or(raw, "bone", "", label)?
+    if point == "bone" && !is_bone_name(bone) { fail refuse("$label.bone must be a bone name no longer than 64 characters") }
+    if point != "bone" && bone != "" { fail refuse("$label.bone is only valid for a bone attach point") }
+
+    // The rest have fixed choices.
+    let _ = ranged(raw, "smoothing", 0.0, (0.0, 5.0), label)?
+    let _ = flag_or(raw, "hide_body", true, label)?
+    let _ = flag_or(raw, "lock_vertical_aim", false, label)?
+    let _ = choice_or(raw, "clearance_mode", "exact", ["exact", "auto"], label)?
+    let _ = choice_or(raw, "orientation_mode", "legacy", ["legacy", "rigid", "free"], label)?
+    let _ = choice_or(raw, "dead_eyes_mode", "off", ["off", "hold", "ragdoll"], label)?
+    let _ = choice_or(raw, "dead_eyes_on_respawn", "hold", ["hold", "reacquire"], label)?
+}
+
+/// is_bone_name reports whether a text names a skeleton bone or a cloth node such as $$cloth_m0p12.
+priv fn is_bone_name(name: str) -> bool {
+    // A cloth node is two numbers with fixed letters around them.
+    if name == "" || name.len() > 64 { return false }
+    if name.starts_with("$$cloth_m") {
+        let parts = std.text.split(name[8..].clone(), "p")
+        return parts.len() == 2 && is_digits(parts[0]) && is_digits(parts[1])
+    }
+
+    // Any other bone is an identifier that may hold dots.
+    if is_digits(name[..1]) || name.starts_with(".") { return false }
+    for byte in std.bytes.of_str(name) {
+        let is_letter = byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z'
+        if !is_letter && !(byte >= '0' && byte <= '9') && byte != '_' && byte != '.' { return false }
+    }
+    true
+}
+
+/// is_digits reports whether a text holds only digits and at least one.
+priv fn is_digits(text: str) -> bool {
+    for byte in std.bytes.of_str(text) {
+        if byte < '0' || byte > '9' { return false }
+    }
+    text != ""
+}

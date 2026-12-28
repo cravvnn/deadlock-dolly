@@ -1,0 +1,230 @@
+namespace dolly_app.project
+
+/// FORMAT_NAME marks a saved Dolly shot.
+pub const FORMAT_NAME: str = "deadlock-dolly"
+/// MAX_PROJECT_BYTES is the largest shot file that Dolly opens or writes.
+pub const MAX_PROJECT_BYTES: u64 = 8 * 1024 * 1024
+/// NAME_LIMIT is the longest shot name in characters.
+pub const NAME_LIMIT: u64 = 256
+/// NEW_SHOT_VERSION is the format version of a new shot, the first one with spline interpolation.
+pub const NEW_SHOT_VERSION: u64 = 10
+
+/// ShotProject is one validated shot.
+/// It keeps the whole JSON document, so members that this app does not edit are saved as they were read.
+/// An edit returns another project and never leaves an invalid one behind.
+@derive(Eq)
+pub struct ShotProject {
+    /// doc is the saved form with every member and number as it was read.
+    priv doc: std.json.Value,
+    /// encoded is the text that a save writes.
+    priv encoded: str,
+    /// version is the format version from 1 to 32.
+    pub version: u64,
+    /// name is the shot name.
+    pub name: str,
+    /// path holds the cameras, the cuts and the animated variables.
+    pub path: dolly_core.ShotPath,
+    /// camera_names holds the name of each camera in the order of path.cameras.
+    pub camera_names: Vec<str>,
+    /// objects lists the placed objects.
+    pub objects: Vec<ProjectObject>,
+    /// start_tick is the replay tick at shot time zero.
+    pub start_tick: u64,
+    /// standard_aspect is the aspect ratio of the shot.
+    pub standard_aspect: f64,
+}
+
+/// parse reads a saved shot and fails unless Dolly can open it.
+/// It checks weather, cinema, animation, audio, rigs, post effects, HUD and kill feed blocks only for their version and JSON type, and keeps them unchanged.
+pub fn ShotProject.parse(bytes: [u8]) -> ShotProject fails { ProjectError } {
+    // A byte order mark may start the file.
+    if bytes.len() > MAX_PROJECT_BYTES { fail refuse("Project exceeds the 8 MiB file limit") }
+    let has_mark = bytes.len() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF
+    let doc = try { std.json.Value.parse_bytes(if has_mark { bytes[3..] } else { bytes })? } catch {
+        std.json.Bad { .. } => fail refuse("Invalid project JSON"),
+    }
+    check_tree(doc)?
+    from_doc(doc)?
+}
+
+/// UNTITLED is the name of a new shot.
+pub const UNTITLED: str = "Untitled shot"
+
+/// blank returns a new shot without cameras. Parsing its text returns an equal project.
+pub fn ShotProject.blank() -> ShotProject {
+    // Start with the members that every version has.
+    let out = std.json.object()
+    out.push("format", text_value(FORMAT_NAME))
+    out.push("version", std.json.Value.from_u64(1))
+    out.push("name", text_value(UNTITLED))
+    out.push("interpolation", text_value("spline"))
+    out.push("rotation_mode", text_value("shortest"))
+    out.push("start_tick", std.json.Value.from_u64(0))
+    out.push("tick_rate", std.json.Value.from_f64(64.0))
+
+    // The lists start empty.
+    out.push("setup_values", std.json.object().finish())
+    out.push("keyframes", list_of([]))
+    out.push("tracks", list_of([]))
+    let doc = at_version(out.finish(), NEW_SHOT_VERSION)
+
+    // These are the values that reading the document gives.
+    ShotProject {
+        encoded: encode(doc), doc, version: NEW_SHOT_VERSION, name: UNTITLED,
+        path: dolly_core.ShotPath { cameras: [dolly_core.CameraKeys { id: 0 }], style: dolly_core.PathStyle { interpolation: .Spline } },
+        camera_names: [dolly_camera.default_camera_name(0)], objects: [], start_tick: 0, standard_aspect: dolly_core.STANDARD_ASPECT,
+    }
+}
+
+/// encode returns the text of a document as a save writes it.
+priv fn encode(doc: std.json.Value) -> str { "${std.json.encode_pretty(doc)}\n" }
+
+/// text returns the text that a save writes. Parsing it returns an equal project.
+pub fn ShotProject.text(project: ShotProject) -> str { project.encoded.clone() }
+
+/// keys returns the keys of the camera being edited.
+pub fn ShotProject.keys(project: ShotProject) -> Vec<dolly_core.CameraKey> { project.path.path_of(project.path.active).keys }
+
+/// key_near returns the index of the key at a time, if the camera being edited has one there.
+pub fn ShotProject.key_near(project: ShotProject, time: f64) -> Option<u64> {
+    let keys = project.keys()
+    for at in 0..keys.len() {
+        if (keys[at].time - time).abs() < 1e-6 { return .Some(at) }
+    }
+    .None
+}
+
+/// project_members lists the members that a project may have at a format version.
+priv fn project_members(version: u64) -> Vec<str> {
+    // Every version has these.
+    let out: Vec<str> = ["format", "version", "name", "interpolation", "rotation_mode", "start_tick", "tick_rate", "setup_values", "keyframes", "tracks"]
+    for (since, name) in REQUIRED_MEMBERS {
+        if version >= since { out.push(name.clone()) }
+    }
+
+    // Later ones are optional.
+    let later: [(u64, str); 18] = [
+        (11, "objects"), (14, "weather"), (17, "anim_timeline"), (18, "cinema"), (20, "cameras"), (20, "camera_cuts"), (20, "active_camera"),
+        (22, "anim_audio"), (23, "warmup_seconds"), (24, "post_fx"), (25, "fx_filter"), (26, "speed_keys"), (27, "camera_rigs"), (28, "replay_moment"),
+        (29, "aov_profile"), (30, "hud_presets"), (30, "optical_dof"), (31, "kill_feed"),
+    ]
+    for (since, name) in later {
+        if version >= since { out.push(name.clone()) }
+    }
+    out
+}
+
+/// REQUIRED_MEMBERS lists the members that a project must have from a format version on.
+priv const REQUIRED_MEMBERS: [(u64, str); 7] = [
+    (2, "standard_aspect"), (2, "lens_interpolation"), (7, "confetti_enabled"), (7, "confetti_spawn_height"), (7, "confetti_despawn_on_ground"),
+    (8, "particles_preset"), (8, "particles_intensity"),
+]
+
+/// required_default returns the value that an older shot implies for a required member.
+priv fn required_default(name: str) -> std.json.Value {
+    match name {
+        "standard_aspect" => std.json.Value.from_f64(dolly_core.STANDARD_ASPECT),
+        "lens_interpolation" => text_value("smooth"),
+        "confetti_spawn_height" => std.json.Value.from_f64(250.0),
+        "particles_preset" => text_value("confetti"),
+        "particles_intensity" => std.json.Value.from_f64(1.0),
+        _ => .Bool { value: false },
+    }
+}
+
+/// at_version returns a document raised to a format version, with the members that version requires. It never lowers the version.
+priv fn at_version(doc: std.json.Value, wanted: u64) -> std.json.Value {
+    // Leave a document that is new enough alone.
+    let current = if doc.get_view("version") is .Some(value) { value.as_u64() ?? 1 } else { 1 }
+    if current >= wanted { return doc.clone() }
+
+    // Version 1 did not store an aspect ratio.
+    let out = with_member(doc, "version", std.json.Value.from_u64(wanted))
+    for (since, name) in REQUIRED_MEMBERS {
+        if wanted >= since && out.get_view(name).is_none() { out = with_member(out, name, required_default(name)) }
+    }
+    if current > 1 { return out }
+    let keys: Vec<std.json.Value> = []
+    if doc.get_view("keyframes") is .Some(.List { items }) {
+        for at in 0..items.len() { keys.push(with_member(items[at], "aspect_ratio", std.json.Value.from_f64(dolly_core.STANDARD_ASPECT))) }
+    }
+    with_member(out, "keyframes", list_of(keys))
+}
+
+/// from_doc validates a document whose members are unique.
+priv fn from_doc(doc: std.json.Value) -> ShotProject fails { ProjectError } {
+    // The format and version decide which members belong.
+    if !doc.is_object() { fail refuse("Project must be an object") }
+    let format = text_or(doc, "format", FORMAT_NAME, "Project")?
+    if format == "deadlock-dolly-shot" { fail refuse("This file is an export timing sidecar, not a shot. Open the .dolly.json shot instead.") }
+    if format != FORMAT_NAME { fail refuse("This is not a Deadlock Dolly project") }
+    let version = whole_or(doc, "version", 0, 0xFFFFFFFF, "Project")?
+    if version < 1 || version > dolly_core.LATEST_FORMAT_VERSION { fail refuse("Unsupported project version: expected 1 through ${dolly_core.LATEST_FORMAT_VERSION}") }
+    check_members(doc, project_members(version), "project")?
+    for (since, name) in REQUIRED_MEMBERS {
+        if version >= since && doc.get_view(name).is_none() { fail refuse("Project version $version is missing required field: $name") }
+    }
+
+    // Read what the app shows and edits.
+    let name = text_or(doc, "name", "Untitled", "Project")?
+    if char_count(name) > NAME_LIMIT { fail refuse("Project name must be text no longer than $NAME_LIMIT characters") }
+    let (cameras, camera_names, active) = read_cameras(doc, version)?
+    let path = dolly_core.ShotPath {
+        cameras, active, style: read_style(doc, version)?, cuts: read_cuts(doc, version)?, values: read_tracks(doc, version)?,
+        tick_rate: number_or(doc, "tick_rate", 64.0, "Project")?,
+    }
+    try { path.validate()? } catch { dolly_core.PathError { message, .. } => fail refuse(message) }
+
+    // Check the rest.
+    check_setup(doc, version)?
+    check_speed_keys(doc)?
+    check_settings(doc)?
+    let objects = read_objects(doc)?
+
+    // The encoded text must fit a file that Dolly opens again.
+    let encoded = encode(doc)
+    if encoded.len() > MAX_PROJECT_BYTES { fail refuse("Project exceeds the 8 MiB file limit") }
+    ShotProject {
+        doc: doc.clone(), encoded, version, name, path, camera_names, objects,
+        start_tick: whole_or(doc, "start_tick", 0, 0x7FFFFFFFFFFFFFFF, "Project")?,
+        standard_aspect: ranged(doc, "standard_aspect", dolly_core.STANDARD_ASPECT, (dolly_core.ASPECT_MIN, dolly_core.ASPECT_MAX), "Project")?,
+    }
+}
+
+/// read_style reads the settings that all cameras share.
+priv fn read_style(doc: std.json.Value, version: u64) -> dolly_core.PathStyle fails { ProjectError } {
+    // Track interpolation came with version 15.
+    let interpolation: dolly_core.PathInterpolation = match choice_or(doc, "interpolation", "smooth", ["linear", "smooth", "spline", "track"], "Project")? {
+        "linear" => .Linear,
+        "spline" => .Spline,
+        "track" => .Track,
+        _ => .Smooth,
+    }
+    if interpolation == .Track && version < 15 { fail refuse("Track interpolation requires project version 15") }
+
+    // The lens and the angles have their own settings.
+    let lens = value_interpolation(choice_or(doc, "lens_interpolation", "smooth", VALUE_MODES, "Project")?)
+    let turning = choice_or(doc, "rotation_mode", "shortest", ["shortest", "unwrapped"], "Project")?
+    dolly_core.PathStyle { interpolation, lens, rotation: if turning == "unwrapped" { .Unwrapped } else { .Shortest } }
+}
+
+/// check_settings checks the numbers and flags of a project, and the JSON type of the blocks that this app does not edit.
+priv fn check_settings(doc: std.json.Value) fails { ProjectError } {
+    // Particles and the replay pre-roll have fixed ranges.
+    let _ = flag_or(doc, "confetti_enabled", false, "Project")?
+    let _ = flag_or(doc, "confetti_despawn_on_ground", false, "Project")?
+    let _ = ranged(doc, "confetti_spawn_height", 250.0, (100.0, 1500.0), "Project")?
+    let presets = ["confetti", "snow_flakes", "snow_long_fall", "snow_heavy", "snow_machine", "frozen_flakes", "rain", "frozen_classic"]
+    let _ = choice_or(doc, "particles_preset", "confetti", presets, "Project")?
+    let _ = ranged(doc, "particles_intensity", 1.0, (0.25, 3.0), "Project")?
+    let _ = ranged(doc, "warmup_seconds", 2.0, (0.0, 600.0), "Project")?
+
+    // Each of these blocks is an object. Some may also be null.
+    for name in ["weather", "cinema", "post_fx", "fx_filter"] {
+        if doc.get_view(name) is .Some(block) && !block.is_object() { fail refuse("Project.$name must be an object") }
+    }
+    for name in ["anim_timeline", "anim_audio", "replay_moment", "aov_profile", "hud_presets", "optical_dof", "kill_feed"] {
+        if doc.get_view(name) is .Some(block) && !block.is_object() && !block.is_null() { fail refuse("Project.$name must be an object") }
+    }
+    let _ = list_items(doc, "camera_rigs", "Camera rigs")?
+}

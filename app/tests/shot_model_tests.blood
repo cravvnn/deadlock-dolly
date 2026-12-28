@@ -1,0 +1,347 @@
+/// A model of saving, opening and closing a shot. It covers every order of these actions, and the app must follow it step by step.
+namespace dolly_app
+
+/// ModelState is what saving, opening and closing depend on. The shot has two texts, 0 and 1, and an edit swaps them.
+@derive(Eq, Hash, Copy)
+priv struct ModelState {
+    /// shot is the text on screen.
+    shot: u8 = 0,
+    /// saved is the text that the app believes to be in the file.
+    saved: u8 = 0,
+    /// disk is the text in the file.
+    disk: u8 = 0,
+    /// write is the text of the write that waits.
+    write: Option<u8> = .None,
+    /// is_loading is true while a read of the file waits. It runs after the write.
+    is_loading: bool = false,
+    /// is_fresh is true while nothing changed since the read was asked for.
+    is_fresh: bool = false,
+    /// step is what follows once the shot is saved or discarded.
+    step: NextStep = .None,
+    /// is_asking is true while the unsaved changes dialog is open.
+    is_asking: bool = false,
+    /// is_given_up is true after the user chose to discard the text on screen.
+    is_given_up: bool = false,
+    /// is_closed is true once the window may close. Only waiting work still runs.
+    is_closed: bool = false,
+    /// is_lost records that a read replaced changes that the user did not give up.
+    is_lost: bool = false,
+}
+
+/// ModelStep is one thing that the user or the disk does.
+@derive(Eq, Copy)
+priv enum ModelStep {
+    /// Edit changes the shot, or takes the change back.
+    Edit,
+    /// Save presses Save.
+    Save,
+    /// Open presses Open.
+    Open,
+    /// Close closes the window.
+    Close,
+    /// Answer picks a button of the unsaved changes dialog.
+    Answer { choice: dolly_ui.app.dialogs.ThreeChoiceResult },
+    /// Run finishes the first waiting read or write.
+    Run { is_ok: bool },
+}
+
+/// Flaw is one mistake that the model must notice.
+@derive(Eq, Copy)
+priv enum Flaw {
+    /// None is the intended behavior.
+    None,
+    /// CloseUnsaved closes on Save & close without waiting for the write.
+    CloseUnsaved,
+    /// ForgetWrite closes a shot that looks saved while an older text still waits to be written.
+    ForgetWrite,
+    /// KeepRead lets a read that waits replace the shot after a later save.
+    KeepRead,
+    /// StaleRead adopts a file although the shot changed since.
+    StaleRead,
+    /// CleanOnFailure marks the shot as saved when the write failed.
+    CleanOnFailure,
+    /// DropQuestion forgets what an open question is about.
+    DropQuestion,
+}
+
+/// ShotModel says how the app must behave, with at most one flaw.
+@derive(Copy)
+priv struct ShotModel {
+    /// flaw is the mistake that this model makes.
+    flaw: Flaw = .None,
+}
+
+/// put_write makes the text on screen the one that waits to be written, and drops a waiting read.
+priv fn put_write(m: ShotModel, mut s: ModelState) {
+    s.write = .Some(s.shot)
+    if m.flaw != .KeepRead { s.is_loading = false }
+}
+
+/// follow does what waited for the shot to be saved or discarded.
+priv fn follow(mut s: ModelState) {
+    // Whatever was asked is settled now.
+    let step = s.step
+    s.step = .None
+    s.is_asking = false
+    match step {
+        .None => {},
+        .Close => { s.is_closed = true },
+        .Reload => {
+            s.is_loading = true
+            s.is_fresh = true
+        },
+    }
+}
+
+/// leave closes the window or opens the file, once the shot is safe.
+priv fn leave(m: ShotModel, mut s: ModelState, step: NextStep) {
+    // Unsaved changes need an answer first.
+    s.step = step
+    s.is_asking = s.shot != s.saved
+    if s.is_asking { return }
+
+    // A waiting write may hold a text that was taken back since.
+    if s.write.is_some() && m.flaw != .ForgetWrite { put_write(m, mut s) } else { follow(mut s) }
+}
+
+/// finish_write is the end of the waiting write.
+priv fn finish_write(m: ShotModel, mut s: ModelState, text: u8, is_ok: bool) {
+    // A failed write leaves the file and the window as they are.
+    s.write = .None
+    if is_ok { s.disk = text }
+    if is_ok || m.flaw == .CleanOnFailure { s.saved = text } else {
+        s.step = .None
+        s.is_asking = false
+        return
+    }
+
+    // A change made since stays unsaved, and an open question about it stays open.
+    if s.shot == s.saved { follow(mut s) } else if !s.is_asking || m.flaw == .DropQuestion { s.step = .None }
+}
+
+/// finish_read is the end of the waiting read.
+priv fn finish_read(m: ShotModel, mut s: ModelState, is_ok: bool) {
+    s.is_loading = false
+    if !is_ok || !s.is_fresh && m.flaw != .StaleRead { return }
+    let is_lost = s.shot != s.saved && s.shot != s.disk && !s.is_given_up
+    s = ModelState { shot: s.disk, saved: s.disk, disk: s.disk, write: s.write, is_closed: s.is_closed, is_lost }
+}
+
+/// answer acts on a button of the unsaved changes dialog.
+priv fn answer(m: ShotModel, mut s: ModelState, choice: dolly_ui.app.dialogs.ThreeChoiceResult) {
+    s.is_asking = false
+    match choice {
+        .First => {
+            s.is_given_up = false
+            put_write(m, mut s)
+            if m.flaw == .CloseUnsaved { s.saved = s.shot; s.write = .None; follow(mut s) }
+        },
+        .Second => {
+            s.is_given_up = true
+            follow(mut s)
+        },
+        _ => { s.step = .None },
+    }
+}
+
+impl verify.Model<ModelState, ModelStep> for ShotModel {
+    /// init starts with a shot that was opened from its file.
+    fn init(_m: Self, mut out: Vec<ModelState>) { out.push(ModelState {}) }
+
+    /// actions lists what can happen next.
+    fn actions(_m: Self, s: ModelState, mut out: Vec<ModelStep>) {
+        // A closed window only finishes its work.
+        if s.write.is_some() || s.is_loading {
+            out.push(.Run { is_ok: true })
+            out.push(.Run { is_ok: false })
+        }
+        if s.is_closed { return }
+
+        // Keyboard shortcuts work while the dialog is open, so everything can happen then.
+        for step in [ModelStep.Edit, ModelStep.Save, ModelStep.Open, ModelStep.Close] { out.push(step) }
+        if s.is_asking {
+            out.push(.Answer { choice: .First })
+            out.push(.Answer { choice: .Second })
+            out.push(.Answer { choice: .Third })
+        }
+    }
+
+    /// step returns the state after an action.
+    fn step(m: Self, s: ModelState, a: ModelStep) -> Option<ModelState> {
+        // Every action changes a copy.
+        let next = s
+        match a {
+            .Edit => {
+                next.shot = 1 - s.shot
+                next.is_fresh = false
+                next.is_given_up = false
+            },
+            .Save => {
+                next.is_given_up = false
+                put_write(m, mut next)
+            },
+            .Open => leave(m, mut next, .Reload),
+            .Close => leave(m, mut next, .Close),
+            .Answer { choice } => answer(m, mut next, choice),
+            .Run { is_ok } => {
+                if s.write is .Some(text) { finish_write(m, mut next, text, is_ok) } else { finish_read(m, mut next, is_ok) }
+            },
+        }
+
+        // Only a read that waits can be fresh.
+        next.is_fresh = next.is_fresh && next.is_loading
+        .Some(next)
+    }
+
+    /// check names every promise that a state breaks.
+    fn check(_m: Self, s: ModelState, mut broken: Vec<verify.FailureId>) {
+        // Once nothing waits, the file must hold what the app says it holds.
+        let is_idle = s.write.is_none() && !s.is_loading
+        if s.is_lost { broken.push(verify.FailureId.invariant("open", .Custom("a read replaced unsaved changes"))) }
+        if is_idle && s.saved != s.disk { broken.push(verify.FailureId.invariant("save", .Custom("the file does not hold the saved shot"))) }
+        let is_forgotten = s.is_closed && !s.is_given_up && s.shot != s.disk
+        if is_idle && is_forgotten { broken.push(verify.FailureId.invariant("close", .Custom("the window closed on unsaved changes"))) }
+        if s.is_asking && s.step == .None { broken.push(verify.FailureId.invariant("ask", .Custom("an answer would do nothing"))) }
+    }
+}
+
+impl verify.Named<ModelStep> for ShotModel {
+    /// action_name names an action in a failure.
+    fn action_name(_m: Self, a: ModelStep) -> str {
+        match a {
+            .Edit => "edit",
+            .Save => "save",
+            .Open => "open",
+            .Close => "close",
+            .Answer { choice } => match choice { .First => "answer save", .Second => "answer discard", _ => "answer keep" },
+            .Run { is_ok } => if is_ok { "finish" } else { "fail" },
+        }
+    }
+}
+
+/// ShotApp is the app with a disk that holds one of the two texts.
+priv struct ShotApp {
+    /// opened is the app right after it opened text 0.
+    opened: DollyAppState,
+    /// state is the running app.
+    state: DollyAppState,
+    /// texts are the two versions of the shot.
+    texts: Vec<dolly_app.project.ShotProject>,
+    /// disk is the text in the file.
+    disk: u8 = 0,
+    /// is_given_up repeats what the user answered.
+    is_given_up: bool = false,
+}
+
+/// text_at returns which of the two texts this is.
+priv fn ShotApp.text_at(app: ShotApp, text: str) -> u8 { if text == app.texts[0].text() { 0 } else { 1 } }
+
+/// finish runs the first waiting command against the disk.
+priv fn ShotApp.finish(mut app: ShotApp, is_ok: bool) {
+    // The commands run in the order in which they wait.
+    let queue = std.mem.take(mut app.state.pending_host_cmds)
+    let rest: Vec<HostCommand> = [queue[at].clone() for at in 1..queue.len()]
+    app.state.pending_host_cmds = rest
+    let session = app.state.shot.id
+    let result = match queue[0] {
+        .SaveShot { path, payload, stamp, .. } => {
+            if is_ok { app.disk = app.text_at(payload) }
+            HostResult { kind: .SaveShot, ok: is_ok, summary: "", detail: payload.clone(), path: path.clone(), stamp }
+        },
+        .LoadShot { path, stamp } => HostResult {
+            kind: .LoadShot, ok: is_ok, summary: "", path: path.clone(), stamp, project: if is_ok { .Some(app.texts[app.disk.to_u64()].clone()) } else { .None },
+        },
+        _ => return,
+    }
+
+    // Another shot starts without an answer.
+    let _ = on_app(mut app.state, .HostResult(result), ui.Cmds.new())
+    if app.state.shot.id != session { app.is_given_up = false }
+}
+
+impl verify.Sut<ModelState, ModelStep> for ShotApp {
+    /// reset opens text 0 again.
+    fn reset(mut app: Self) {
+        app.state = app.opened.clone()
+        app.disk = 0
+        app.is_given_up = false
+    }
+
+    /// apply sends the message that the action sends in the app.
+    fn apply(mut app: Self, a: ModelStep) fails { verify.Refused } {
+        // Keep what the user agreed to, which the app itself does not store.
+        match a {
+            .Edit | .Save | .Answer { choice: .First } => { app.is_given_up = false },
+            .Answer { choice: .Second } => { app.is_given_up = true },
+            _ => {},
+        }
+        let msg: DollyMsg = match a {
+            .Edit => .CameraSetInterpolation(if app.state.camera.interpolation == "linear" { "smooth" } else { "linear" }),
+            .Save => .SaveProject,
+            .Open => .OpenProject,
+            .Close => .RequestClose,
+            .Answer { choice } => .DialogResolveUnsaved(choice),
+            .Run { is_ok } => {
+                app.finish(is_ok)
+                return
+            },
+        }
+        let _ = on_app(mut app.state, move msg, ui.Cmds.new())
+    }
+
+    /// observe reads the model's state from the app.
+    fn observe(app: Self) -> ModelState {
+        // The queue holds at most one write and one read, in this order.
+        let write: Option<u8> = .None
+        let is_loading = false
+        let is_fresh = false
+        for cmd in app.state.pending_host_cmds {
+            assert !is_loading
+            match cmd {
+                .SaveShot { payload, .. } => {
+                    assert write.is_none()
+                    write = .Some(app.text_at(payload))
+                },
+                .LoadShot { stamp, .. } => {
+                    is_loading = true
+                    is_fresh = stamp == app.state.shot_stamp()
+                },
+                _ => {},
+            }
+        }
+
+        // The history knows which text is saved.
+        ModelState {
+            shot: app.text_at(app.state.shot.project.text()), saved: if app.state.shell.history.is_dirty(app.texts[0].text()) { 1 } else { 0 }, disk: app.disk,
+            write, is_loading, is_fresh, step: app.state.shot.next_step, is_asking: app.state.active_dialog is .Unsaved(_),
+            is_given_up: app.is_given_up, is_closed: app.state.shell.close_phase == .Closed,
+        }
+    }
+}
+
+test "no order of editing, saving, opening and closing loses a shot" {
+    // The model keeps every promise in every state.
+    let spec = verify.spec<ShotModel, ModelState, ModelStep>(ShotModel {})
+    let space = spec.explore(.{ name: "shot" })
+    assert space.is_exhausted() && space.states_len() > 40
+
+    // The app takes the same step from each of those states.
+    let first = dolly_app.project.ShotProject.parse(std.bytes.of_str(dolly_app.project.DEMO))?
+    let state = seeded_state("/work/demo.dolly.json")
+    adopt_project(mut state, first, "/work/demo.dolly.json")
+    let app = ShotApp { opened: state.clone(), state, texts: [first.clone(), first.with_interpolation("linear")?] }
+    spec.conform(space, mut app, .{ name: "shot app" })
+}
+
+test "the shot model notices every flaw" {
+    let checks: Vec<verify.BreakVerdict> = []
+    for (name, flaw, op) in [
+        ("close unsaved", Flaw.CloseUnsaved, "save"), ("forget write", Flaw.ForgetWrite, "close"), ("keep read", Flaw.KeepRead, "open"),
+        ("stale read", Flaw.StaleRead, "open"), ("clean on failure", Flaw.CleanOnFailure, "save"), ("drop question", Flaw.DropQuestion, "ask"),
+    ] {
+        let spec = verify.spec<ShotModel, ModelState, ModelStep>(ShotModel { flaw })
+        let found = spec.try_explore(.{ name: name.clone() })
+        checks.push(verify.breaks(name, found.verdict, .{ op: .Some(op.clone()) }))
+    }
+    verify.assert_all_break(checks)
+}

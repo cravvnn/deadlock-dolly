@@ -1,0 +1,130 @@
+namespace dolly_app.project
+
+/// VALUE_MODES lists how a lens or a variable moves between keys.
+priv const VALUE_MODES: [str; 3] = ["linear", "smooth", "step"]
+/// RANGES_VARIABLE is the only variable that holds four numbers.
+pub const RANGES_VARIABLE: str = "r_dof_override_ranges"
+
+/// value_interpolation reads a name from VALUE_MODES.
+priv fn value_interpolation(name: str) -> dolly_core.ValueInterpolation {
+    match name {
+        "linear" => .Linear,
+        "step" => .Step,
+        _ => .Smooth,
+    }
+}
+
+/// read_value reads one or more numbers for a variable and fails unless it is a camera setting that takes as many.
+priv fn read_value(name: str, raw: std.json.Value, version: u64, label: str) -> Vec<f64> fails { ProjectError } {
+    // Only one variable takes more than one number.
+    let is_ranges = name == RANGES_VARIABLE
+    if is_ranges && version < 3 { fail refuse("Multi-component camera variables require project version 3") }
+    let numbers = if is_ranges { numbers_in(raw, 4, label)? } else { [number_in(raw, label)?] }
+
+    // The camera package knows which names are allowed.
+    try { dolly_camera.validate_cvar_name(name)? } catch { dolly_camera.CameraError { message } => fail refuse(message) }
+    numbers
+}
+
+/// read_tracks reads the animated variables. ShotPath.validate checks their times.
+priv fn read_tracks(doc: std.json.Value, version: u64) -> Vec<dolly_core.ValueTrack> fails { ProjectError } {
+    let out: Vec<dolly_core.ValueTrack> = []
+    for raw in list_items(doc, "tracks", "Cvar tracks")? {
+        // Check the variable before its keys.
+        let label = "Cvar track ${out.len()}"
+        check_members(raw, ["name", "keys", "interpolation", "restore_value"], "cvar track")?
+        let name = text_or(raw, "name", "", label)?
+        try { dolly_camera.validate_cvar_name(name)? } catch { dolly_camera.CameraError { message } => fail refuse(message) }
+        let interpolation = value_interpolation(choice_or(raw, "interpolation", "linear", VALUE_MODES, label)?)
+        if raw.get_view("restore_value") is .Some(value) && !value.is_null() { let _ = read_value(name, value, version, "$name restore value")? }
+
+        // Every key has a time and a value.
+        let keys: Vec<dolly_core.ValueKey> = []
+        for key in list_items(raw, "keys", "$label keys")? {
+            let at = "$name key ${keys.len()}"
+            check_members(key, ["time", "value"], "cvar key")?
+            let .Some(value) = key.get_view("value") else { fail refuse("$at is missing required field: value") }
+            keys.push(dolly_core.ValueKey { time: need_number(key, "time", at)?, numbers: read_value(name, value, version, "$at.value")? })
+        }
+        out.push(dolly_core.ValueTrack { name, keys, interpolation })
+    }
+    out
+}
+
+/// check_setup checks the fixed variables of a shot.
+priv fn check_setup(doc: std.json.Value, version: u64) fails { ProjectError } {
+    let .Some(setup) = doc.get_view("setup_values") else { return }
+    let .Object { keys, values } = setup else { fail refuse("Setup values must be an object") }
+    for at in 0..setup.len() { let _ = read_value(keys[at], values[at], version, "${keys[at]} setup value")? }
+}
+
+/// check_speed_keys checks the keys that change the playback speed.
+priv fn check_speed_keys(doc: std.json.Value) fails { ProjectError } {
+    // Read every key.
+    let keys: Vec<dolly_core.speed.SpeedKey> = []
+    for raw in list_items(doc, "speed_keys", "Speed keys")? {
+        let label = "Speed key ${keys.len()}"
+        check_members(raw, ["time_s", "speed", "ease"], "speed key")?
+        let ease = dolly_core.speed.SpeedEase.from_name(choice_or(raw, "ease", "", VALUE_MODES, label)?) ?? .Smooth
+        keys.push(dolly_core.speed.SpeedKey { time_s: need_number(raw, "time_s", label)?, speed: need_number(raw, "speed", label)?, ease })
+    }
+
+    // The curve checks their order and ranges.
+    let checked = try dolly_core.speed.SpeedCurve.from_keys(move keys)
+    if checked is .Err(why) { fail refuse(why.message()) }
+}
+
+/// read_cameras reads the cameras, their names and the id of the camera being edited.
+/// Cam A keeps its keys in the project, and a project without a camera list has only Cam A.
+priv fn read_cameras(doc: std.json.Value, version: u64) -> (Vec<dolly_core.CameraKeys>, Vec<str>, u64) fails { ProjectError } {
+    // Cam A comes first.
+    let first = read_keys(doc, version, "Camera keyframes")?
+    let active = whole_or(doc, "active_camera", 0, dolly_core.MAX_SHOT_CAMERAS - 1, "Project")?
+    let listed = list_items(doc, "cameras", "Cameras")?
+    if listed.len() == 0 { return ([dolly_core.CameraKeys { id: 0, keys: first }], [dolly_camera.default_camera_name(0)], active) }
+
+    // ShotPath.validate checks the order of the ids.
+    let cameras: Vec<dolly_core.CameraKeys> = []
+    let names: Vec<str> = []
+    for raw in listed {
+        let label = "Camera ${cameras.len()}"
+        check_members(raw, ["id", "name", "keyframes"], "camera")?
+        if raw.get_view("id").is_none() || raw.get_view("name").is_none() { fail refuse("$label is missing its id or name") }
+        let id = whole_or(raw, "id", 0, dolly_core.MAX_SHOT_CAMERAS - 1, label)?
+        if id == 0 && raw.get_view("keyframes").is_some() { fail refuse("Cam A keeps its keys in the shot's keyframes") }
+        let name = text_or(raw, "name", "", label)?
+        if std.text.trim(name) == "" || name.len() >= 24 || has_control(name) || name.contains("\u{7F}") {
+            fail refuse("$label needs a name shorter than 24 bytes without control characters")
+        }
+        cameras.push(dolly_core.CameraKeys { id, keys: if id == 0 { first.clone() } else { read_keys(raw, version, label)? } })
+        names.push(name)
+    }
+    (cameras, names, active)
+}
+
+/// read_cuts reads the cuts between cameras. ShotPath.validate checks their times.
+priv fn read_cuts(doc: std.json.Value, version: u64) -> Vec<dolly_core.PathCut> fails { ProjectError } {
+    // Blends came with version 26.
+    let allowed: Vec<str> = ["cam_id", "start_s", "duration_s"]
+    if version >= 26 { for name in ["blend_s", "blend_ease"] { allowed.push(name.clone()) } }
+
+    // Read every cut.
+    let out: Vec<dolly_core.PathCut> = []
+    for raw in list_items(doc, "camera_cuts", "Camera cuts")? {
+        let label = "Camera cut ${out.len()}"
+        check_members(raw, allowed, "camera cut")?
+        if raw.get_view("cam_id").is_none() { fail refuse("$label is missing required field: cam_id") }
+        let ease: dolly_core.CutEase = match choice_or(raw, "blend_ease", "smooth", ["linear", "smooth", "ease_in", "ease_out"], label)? {
+            "linear" => .Linear,
+            "ease_in" => .EaseIn,
+            "ease_out" => .EaseOut,
+            _ => .Smooth,
+        }
+        out.push(dolly_core.PathCut {
+            camera: whole_or(raw, "cam_id", 0, dolly_core.MAX_SHOT_CAMERAS - 1, label)?,
+            start: need_number(raw, "start_s", label)?, length: need_number(raw, "duration_s", label)?,
+            blend: number_or(raw, "blend_s", 0.0, label)?, ease,
+        })
+    }
+    out
+}

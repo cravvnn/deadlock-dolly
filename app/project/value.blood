@@ -1,0 +1,187 @@
+/// The validated shot project that the editor, the exporters and the pack commands share.
+namespace dolly_app.project
+
+/// ProjectError says why a shot project or an edit to it was refused.
+@derive(Eq)
+pub struct ProjectError {
+    /// message says what is wrong in words for the user.
+    pub message: str,
+}
+
+/// refuse wraps a message in a ProjectError.
+priv fn refuse(message: str) -> ProjectError { ProjectError { message: message.clone() } }
+
+/// is_listed reports whether a list holds a name.
+priv fn is_listed(names: [str], name: str) -> bool {
+    for known in names {
+        if known == name { return true }
+    }
+    false
+}
+
+/// check_members fails unless a value is an object with only allowed members.
+priv fn check_members(value: std.json.Value, allowed: [str], label: str) fails { ProjectError } {
+    let .Object { keys, .. } = value else { fail refuse("$label must be an object") }
+    for at in 0..value.len() {
+        let name: view str = std.buf.get(keys, at)
+        if !is_listed(allowed, name) { fail refuse("Unknown $label field: $name") }
+    }
+}
+
+/// check_tree fails when any object repeats a member or any number does not fit a finite float.
+priv fn check_tree(value: std.json.Value) fails { ProjectError } {
+    match value {
+        .Number { value: number } => {
+            if value.as_f64().is_none() { fail refuse("Non-finite JSON number is not permitted: ${number.text}") }
+        },
+        .List { items } => { for at in 0..value.len() { check_tree(items[at])? } },
+        .Object { keys, values } => {
+            // Sorted names put a repeated member next to its twin.
+            let names: Vec<str> = [keys[at].clone() for at in 0..value.len()]
+            names.sort()
+            for at in 1..names.len() {
+                if names[at] == names[at - 1] { fail refuse("Duplicate JSON field: ${names[at]}") }
+            }
+            for at in 0..value.len() { check_tree(values[at])? }
+        },
+        .Null | .Bool { .. } | .Str { .. } => {},
+    }
+}
+
+/// list_items returns copies of the items of a list member, which is empty when the member is missing.
+priv fn list_items(owner: std.json.Value, name: str, label: str) -> Vec<std.json.Value> fails { ProjectError } {
+    let .Some(member) = owner.get_view(name) else { return [] }
+    let .List { items } = member else { fail refuse("$label must be an array") }
+    if member.len() > dolly_core.MAX_PATH_KEYS { fail refuse("$label exceeds the 100,000 key limit") }
+    [items[at].clone() for at in 0..member.len()]
+}
+
+/// number_in returns a number and fails for any other JSON value.
+priv fn number_in(value: std.json.Value, label: str) -> f64 fails { ProjectError } {
+    let .Some(number) = value.as_f64() else { fail refuse("$label must be a finite number") }
+    number
+}
+
+/// need_number returns a member that must hold a number.
+priv fn need_number(owner: std.json.Value, name: str, label: str) -> f64 fails { ProjectError } {
+    let .Some(member) = owner.get_view(name) else { fail refuse("$label is missing required field: $name") }
+    number_in(member, "$label.$name")?
+}
+
+/// number_or returns a member's number, or the fallback when it is missing.
+priv fn number_or(owner: std.json.Value, name: str, fallback: f64, label: str) -> f64 fails { ProjectError } {
+    let .Some(member) = owner.get_view(name) else { return fallback }
+    number_in(member, "$label.$name")?
+}
+
+/// maybe_number returns a member's number, or none when it is missing or null.
+priv fn maybe_number(owner: std.json.Value, name: str, label: str) -> Option<f64> fails { ProjectError } {
+    let .Some(member) = owner.get_view(name) else { return .None }
+    if member.is_null() { return .None }
+    .Some(number_in(member, "$label.$name")?)
+}
+
+/// ranged returns a member's number, or the fallback when it is missing, and fails outside the range.
+priv fn ranged(owner: std.json.Value, name: str, fallback: f64, range: (f64, f64), label: str) -> f64 fails { ProjectError } {
+    let number = number_or(owner, name, fallback, label)?
+    if number < range.0 || number > range.1 { fail refuse("$label.$name must be between ${range.0} and ${range.1}") }
+    number
+}
+
+/// whole_or returns a member's whole number up to a limit, or the fallback when it is missing.
+priv fn whole_or(owner: std.json.Value, name: str, fallback: u64, limit: u64, label: str) -> u64 fails { ProjectError } {
+    let .Some(member) = owner.get_view(name) else { return fallback }
+    let .Some(number) = member.as_u64() else { fail refuse("$label.$name must be a whole number of 0 or more") }
+    if number > limit { fail refuse("$label.$name must be at most $limit") }
+    number
+}
+
+/// flag_or returns a member's true or false, or the fallback when it is missing.
+priv fn flag_or(owner: std.json.Value, name: str, fallback: bool, label: str) -> bool fails { ProjectError } {
+    let .Some(member) = owner.get_view(name) else { return fallback }
+    let .Some(flag) = member.as_bool() else { fail refuse("$label.$name must be true or false") }
+    flag
+}
+
+/// text_or returns a member's text, or the fallback when it is missing.
+priv fn text_or(owner: std.json.Value, name: str, fallback: str, label: str) -> str fails { ProjectError } {
+    let .Some(member) = owner.get_view(name) else { return fallback.clone() }
+    let .Some(text) = member.as_str() else { fail refuse("$label.$name must be text") }
+    text
+}
+
+/// choice_or returns a member's text and fails unless it is one of the options.
+priv fn choice_or(owner: std.json.Value, name: str, fallback: str, options: [str], label: str) -> str fails { ProjectError } {
+    let text = text_or(owner, name, fallback, label)?
+    if !is_listed(options, text) { fail refuse("$label.$name must be one of: ${std.text.join([option.clone() for option in options], ", ")}") }
+    text
+}
+
+/// numbers_in returns a list that must hold exactly this many numbers.
+priv fn numbers_in(value: std.json.Value, count: u64, label: str) -> Vec<f64> fails { ProjectError } {
+    // A list of another length is as wrong as another type.
+    let .List { items } = value else { fail refuse("$label needs $count numbers") }
+    if value.len() != count { fail refuse("$label needs $count numbers") }
+    let out: Vec<f64> = []
+    for at in 0..count { out.push(number_in(items[at], "$label[$at]")?) }
+    out
+}
+
+/// char_count returns the number of characters in a text.
+priv fn char_count(text: str) -> u64 {
+    let count: u64 = 0
+    for byte in std.bytes.of_str(text) {
+        if byte & 0xC0 != 0x80 { count += 1 }
+    }
+    count
+}
+
+/// has_control reports whether a text holds a control character below the space.
+priv fn has_control(text: str) -> bool {
+    for byte in std.bytes.of_str(text) {
+        if byte < 32 { return true }
+    }
+    false
+}
+
+/// with_member returns an object with one member replaced in place, or added at the end.
+priv fn with_member(owner: std.json.Value, name: str, value: std.json.Value) -> std.json.Value {
+    // Every other member keeps its place and its text.
+    let out = std.json.object()
+    let is_placed = false
+    if owner is .Object { keys, values } {
+        for at in 0..owner.len() {
+            if keys[at] == name { is_placed = true }
+            out.push(keys[at], if keys[at] == name { value } else { values[at] })
+        }
+    }
+    if !is_placed { out.push(name, value) }
+    out.finish()
+}
+
+/// without_member returns an object without one member.
+priv fn without_member(owner: std.json.Value, name: str) -> std.json.Value {
+    let out = std.json.object()
+    if owner is .Object { keys, values } {
+        for at in 0..owner.len() {
+            if keys[at] != name { out.push(keys[at], values[at].clone()) }
+        }
+    }
+    out.finish()
+}
+
+/// list_of wraps values in a JSON list.
+priv fn list_of(items: [std.json.Value]) -> std.json.Value {
+    let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for item in items { std.buf.push(mut out, item.clone()) }
+    .List { items: move out }
+}
+
+/// number_list wraps numbers in a JSON list.
+priv fn number_list(numbers: [f64]) -> std.json.Value {
+    let items: Vec<std.json.Value> = [std.json.Value.from_f64(number) for number in numbers]
+    list_of(items)
+}
+
+/// text_value wraps a text in a JSON string.
+priv fn text_value(text: str) -> std.json.Value { .Str { value: text.clone() } }

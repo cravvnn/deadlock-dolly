@@ -1,0 +1,170 @@
+namespace dolly_app.project
+
+/// DEMO is a three camera shot in format version 2 with two variable tracks and one fixed value.
+pub const DEMO: str = """
+{
+  "format": "deadlock-dolly",
+  "version": 2,
+  "name": "Three cameras",
+  "interpolation": "smooth",
+  "rotation_mode": "shortest",
+  "start_tick": 1200,
+  "tick_rate": 64.0,
+  "setup_values": {"r_citadel_depthoffield_enable": 1},
+  "keyframes": [
+    {"time": 0.0, "x": 0.0, "y": 0.0, "z": 200.0, "pitch": 5.0, "yaw": 0.0, "roll": 0.0, "aspect_ratio": 1.7777777777777777},
+    {"time": 2.5, "x": 200.0, "y": 150.0, "z": 240.125, "pitch": 10.0, "yaw": 45.0, "roll": 3.0, "aspect_ratio": 1.2},
+    {"time": 6.0, "x": 500.0, "y": 200.0, "z": 220.0, "pitch": 0.0, "yaw": 90.0, "roll": 0.0, "aspect_ratio": 2.1}
+  ],
+  "tracks": [
+    {"name": "r_citadel_depthoffield_focus_distance", "interpolation": "smooth", "restore_value": null,
+     "keys": [{"time": 0.0, "value": 600.0}, {"time": 6.0, "value": 300.0}]}
+  ],
+  "standard_aspect": 1.7777777777777777,
+  "lens_interpolation": "smooth"
+}
+"""
+
+/// demo returns the three camera shot with one text replaced.
+priv fn demo(old: str, next: str) -> ShotProject fails { ProjectError } {
+    ShotProject.parse(std.bytes.of_str(std.text.replace(DEMO, old, next)))?
+}
+
+/// refusal returns why the three camera shot is refused after one replacement.
+priv fn refusal(old: str, next: str) -> str {
+    match try demo(old, next) {
+        .Ok(_) => "",
+        .Err(why) => why.message,
+    }
+}
+
+test "a saved shot parses to its cameras and encodes to an equal project" {
+    // Every authored number survives.
+    let project = demo("", "")?
+    assert project.keys().len() == 3 && project.start_tick == 1200 && project.name == "Three cameras"
+    assert project.keys()[1].position.z == 240.125 && project.path.values[0].keys[1].numbers == [300.0]
+
+    // The encoded text holds the same project.
+    let again = ShotProject.parse(std.bytes.of_str(project.text()))?
+    assert again == project
+    assert project.text().starts_with("{") && project.text().ends_with("}\n")
+}
+
+test "a blank shot parses again" {
+    let blank = ShotProject.blank()
+    assert blank.keys().is_empty() && blank.path.style.interpolation == .Spline
+    assert ShotProject.parse(std.bytes.of_str(blank.text()))? == blank
+}
+
+test "a shot that Dolly cannot open is refused with the reason" {
+    assert refusal("\"x\": 500.0", "\"x\": 1e999").contains("Non-finite")
+    assert refusal("\"start_tick\": 1200", "\"start_tick\": 1200, \"start_tick\": 1").contains("Duplicate JSON field: start_tick")
+    assert refusal("\"version\": 2", "\"version\": 33").contains("Unsupported project version")
+    assert refusal("\"version\": 2", "\"version\": 7").contains("confetti_enabled")
+    assert refusal("\"time\": 2.5", "\"time\": 6.0").contains("strictly increasing")
+    assert refusal("\"start_tick\"", "\"weather\": {}, \"start_tick\"").contains("Unknown project field: weather")
+    assert refusal("r_citadel_depthoffield_enable", "sv_cheats").contains("Not an allowed camera cvar")
+    assert refusal("deadlock-dolly", "deadlock-dolly-shot").contains("sidecar")
+    assert refusal("\"lens_interpolation\": \"smooth\"", "\"lens_interpolation\": \"smooth\"} trailing").contains("Invalid project JSON")
+}
+
+test "a byte order mark before the shot is skipped" {
+    let marked: Vec<u8> = [0xEF, 0xBB, 0xBF]
+    for byte in std.bytes.of_str(DEMO) { marked.push(byte) }
+    assert ShotProject.parse(marked)?.keys().len() == 3
+}
+
+test "editing one key leaves every other member as it was" {
+    // The typed roll and time change one key.
+    let project = demo("\"value\": 600.0", "\"value\": 600.000")?
+    let edited = project.edit_key(1, KeyEdit { time: .Some(3.0), roll: .Some(7.5) })?
+    assert edited.keys()[1].time == 3.0 && edited.keys()[1].roll == 7.5
+    assert edited.keys()[1].position == project.keys()[1].position
+    assert edited.keys()[0] == project.keys()[0] && edited.keys()[2] == project.keys()[2]
+
+    // Untouched numbers keep their text and undoing the edit restores the document.
+    assert edited.text().contains("600.000") && edited.version == 2
+    assert edited.edit_key(1, KeyEdit { time: .Some(2.5), roll: .Some(3.0) })?.text() == project.text()
+}
+
+test "a key that moves past another keeps the keys in time order" {
+    let edited = demo("", "")?.edit_key(0, KeyEdit { time: .Some(4.0) })?
+    assert [key.time for key in edited.keys()] == [2.5, 4.0, 6.0]
+    assert edited.keys()[1].position.z == 200.0
+    assert (try edited.edit_key(1, KeyEdit { time: .Some(6.0) })).is_err()
+}
+
+test "an angle curve raises the version and keeps the captured angle" {
+    let edited = demo("", "")?.set_channel(1, .Yaw, 50.0)?
+    let key = edited.keys()[1].clone()
+    assert edited.version == 5 && key.yaw == 45.0 && KeyChannel.Yaw.value(key) == 50.0
+}
+
+test "keys are added in time order and removed" {
+    let project = demo("", "")?
+    let added = project.add_key(dolly_core.CameraKey { time: 4.0, position: dolly_core.Vec3 { x: 1.0, y: 2.0, z: 3.0 }, fov: 80.0 })?
+    assert added.keys().len() == 4 && added.keys()[2].fov == 80.0
+    assert added.remove_key(2)?.text() == project.text()
+    assert (try project.add_key(dolly_core.CameraKey { time: 2.5, position: dolly_core.Vec3.zero() })).is_err()
+}
+
+test "an edit of a second camera changes only that camera" {
+    // Cam B is being edited.
+    let cameras = "\"cameras\": [{\"id\": 0, \"name\": \"Cam A\"}, {\"id\": 1, \"name\": \"Cam B\", \"keyframes\": []}], \"active_camera\": 1, \"start_tick\""
+    let raised = at_version(std.json.Value.parse(DEMO)?, 20)
+    let text = std.text.replace(std.json.encode_pretty(raised), "\"start_tick\"", cameras)
+    let project = ShotProject.parse(std.bytes.of_str(text))?
+    assert project.keys().is_empty() && project.camera_names == ["Cam A", "Cam B"]
+
+    // Cam A keeps its three keys.
+    let edited = project.add_key(dolly_core.CameraKey { time: 1.0, position: dolly_core.Vec3.zero() })?
+    assert edited.keys().len() == 1 && edited.path.cameras[0].keys.len() == 3
+}
+
+test "tracks of the same variable replace each other" {
+    let name = "r_citadel_depthoffield_focus_distance"
+    let track = dolly_core.ValueTrack { name, keys: [dolly_core.ValueKey { time: 0.0, numbers: [50.0] }] }
+    let edited = demo("", "")?.with_track(track)?
+    assert edited.path.values.len() == 1 && edited.path.values[0].keys.len() == 1
+
+    // The variable with four numbers raises the version.
+    let ranges = dolly_core.ValueTrack { name: RANGES_VARIABLE, keys: [dolly_core.ValueKey { time: 0.0, numbers: [1.0, 2.0, 3.0, 4.0] }] }
+    let both = edited.with_track(ranges)?
+    assert both.path.values.len() == 2 && both.version == 3
+    assert both.remove_track(0)?.path.values[0].name == RANGES_VARIABLE
+}
+
+test "placed objects are added, copied, linked and removed" {
+    // A light and a prop get different numbers.
+    let light = NewObject { library_id: "spot_light", name: "Key light" }
+    let prop = NewObject { library_id: "stock_prop", name: "Crate", model: "models/props/crate.vmdl_c" }
+    let project = demo("", "")?.add_object(light)?.add_object(prop)?
+    assert [object.uid for object in project.objects] == [1, 2] && project.version == 16
+
+    // A prop that a light is mounted to cannot disappear.
+    let mounted = project.mount_light(0, .Some(2))?
+    assert mounted.objects[0].mount_uid == 2 && (try mounted.remove_object(1)).is_err()
+    assert mounted.mount_light(0, .None)?.remove_object(1)?.objects.len() == 1
+    assert project.duplicate_object(1)?.objects[2].name == "Crate copy"
+    assert (try project.mount_light(1, .Some(1))).is_err()
+}
+
+test "every kind of object that the app places is valid" {
+    let project = ShotProject.blank()
+    for id in ["omni_light", "directional_light", "ortho_light", "barn_light", "plume", "fog_volume", "text3d"] {
+        let placed = project.add_object(NewObject { library_id: id.clone(), name: id.clone(), text: if id == "text3d" { "DOLLY" } else { "" } })?
+        assert ShotProject.parse(std.bytes.of_str(placed.text()))? == placed
+    }
+}
+
+test "an object with an unsafe path or a missing parent is refused" {
+    let project = ShotProject.blank()
+    assert (try project.add_object(NewObject { library_id: "stock_prop", name: "x", model: "models/../x.vmdl_c" })).is_err()
+    assert (try project.add_object(NewObject { library_id: "custom_mesh", name: "x", mesh_path: "//server/x.glb" })).is_err()
+    assert (try project.add_object(NewObject { library_id: "custom_mesh", name: "x", mesh_path: "../x.glb" })).is_err()
+}
+
+test "bone names are identifiers or cloth nodes" {
+    for name in ["head", "arm_upper_L", "weapon.bone", "$$cloth_m0p12"] { assert is_bone_name(name) }
+    for name in ["", ".head", "9arm", "a b", "$$cloth_m0", "$$cloth_mp1", "$$other"] { assert !is_bone_name(name) }
+}

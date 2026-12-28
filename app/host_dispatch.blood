@@ -17,10 +17,24 @@ pub enum CameraExportFormat {
 /// HostCommand describes one asynchronous or OS-backed side effect queued by on_app.
 @derive(Eq)
 pub enum HostCommand {
-    /// LoadShot reads a shot file from disk via std.sys.Fs.
-    LoadShot { path: str },
-    /// SaveShot writes the active shot payload atomically to disk via std.sys.Fs.
-    SaveShot { path: str, payload: str },
+    /// LoadShot reads and checks a shot file.
+    LoadShot {
+        /// path is the shot file.
+        path: str,
+        /// stamp is the state of the open shot that the file replaces.
+        stamp: ShotStamp,
+    },
+    /// SaveShot writes the open shot durably and in one step.
+    SaveShot {
+        /// path is the destination file.
+        path: str,
+        /// payload is the whole shot text.
+        payload: str,
+        /// is_new says that the shot has no file yet, so the write must not replace one.
+        is_new: bool,
+        /// stamp is the state of the open shot that the text belongs to.
+        stamp: ShotStamp,
+    },
     /// ExportCamera writes a USD, After Effects, or Track JSON camera file via dolly_camera.
     ExportCamera {
         /// format selects USD, After Effects, or Track JSON output.
@@ -35,8 +49,8 @@ pub enum HostCommand {
         width: i64,
         /// height is the export frame height in pixels.
         height: i64,
-        /// frames holds sampled TakeFrame records from the active shot.
-        frames: Vec<dolly_camera.TakeFrame>,
+        /// take is the camera of the open shot, sampled once per video frame.
+        take: dolly_camera.CameraTake,
     },
     /// ExportStageUsd writes a stage `.usda` document atomically via OsStageExportFs.
     ExportStageUsd { path: str, scene_name: str, object_count: u64, map_id: str },
@@ -104,7 +118,14 @@ pub struct HostResult {
     pub detail: str = "",
     /// path names the primary file or endpoint associated with the command.
     pub path: str = "",
+    /// stamp is the state of the open shot when a load or save was queued.
+    pub stamp: ShotStamp = ShotStamp {},
+    /// project is the shot that a successful load read.
+    pub project: Option<dolly_app.project.ShotProject> = .None,
 }
+
+/// SHOT_EXTENSION ends the name of a shot file.
+pub const SHOT_EXTENSION: str = ".dolly.json"
 
 /// show_err formats any Show-implementing error into a concise string.
 priv fn show_err<E: std.Show>(err: E) -> str {
@@ -160,15 +181,21 @@ pub fn default_shot_save_path(s: DollyAppState, cfg: dolly_host.HostConfig) -> s
     if !s.shot_path.is_empty() { return s.shot_path.clone() }
     let base = if cfg.app_dir.is_empty() { ".dolly" } else { cfg.app_dir.clone() }
     let slug = std.text.lower(std.text.trim(s.shell.project_name)).replace(" ", "_")
-    let file = if slug.is_empty() { "shot.dolly.json" } else { "$slug.dolly.json" }
+    let file = if slug.is_empty() { "shot$SHOT_EXTENSION" } else { "$slug$SHOT_EXTENSION" }
     std.path.join(base, file)
+}
+
+/// default_export_stem returns the path that every companion export extends: the video path without its extension, or else the shot's.
+pub fn default_export_stem(s: DollyAppState) -> str {
+    let video = std.text.trim(s.export.output_path)
+    if !video.is_empty() { return base_without_ext(video) }
+    let shot = default_shot_save_path(s, s.host_cfg)
+    if shot.ends_with(SHOT_EXTENSION) { shot[..shot.len() - SHOT_EXTENSION.len()].clone() } else { base_without_ext(shot) }
 }
 
 /// default_camera_export_path derives a companion camera export path next to ExportPage.output_path.
 pub fn default_camera_export_path(s: DollyAppState, format: CameraExportFormat) -> str {
-    let raw = std.text.trim(s.export.output_path)
-    let stem = if raw.is_empty() { "shot_camera" } else { base_without_ext(raw) }
-    "$stem${format.ext()}"
+    "${default_export_stem(s)}${format.ext()}"
 }
 
 /// parse_export_fps parses ExportPage.fps_text into a positive frame rate defaulting to 60.0.
@@ -177,56 +204,36 @@ priv fn parse_export_fps(text: str) -> f64 {
     if parsed > 0.0 { parsed } else { 60.0 }
 }
 
-/// build_take_frames builds a sampled dolly_camera.TakeFrame list from the active shot state.
-pub fn build_take_frames(s: DollyAppState) -> Vec<dolly_camera.TakeFrame> {
-    // Emit one TakeFrame per authored camera keyframe using paired curve coordinates.
-    let frames: Vec<dolly_camera.TakeFrame> = []
-    let shot = s.curve.shot()
-    let count = s.camera.keyframes.len()
-    for i in 0..count {
-        let kf = s.camera.keyframes[i].clone()
-        let x = if i < shot.keys.len() { shot.keys[i].values[0] } else { i.to_f64() * 120.0 }
-        let y = if i < shot.keys.len() { shot.keys[i].values[1] } else { 0.0 }
-        let z = if i < shot.keys.len() { shot.keys[i].values[2] } else { 180.0 }
-        let pitch = if i < shot.keys.len() { shot.keys[i].values[3] } else { 0.0 }
-        let yaw = if i < shot.keys.len() { shot.keys[i].values[4] } else { 0.0 }
-        let roll = if i < shot.keys.len() { shot.keys[i].values[5] } else { kf.roll_deg }
-        frames.push(dolly_camera.TakeFrame {
-            frame: i,
-            time: kf.time_s,
-            position: dolly_camera.Vec3 { x, y, z },
-            angles: dolly_camera.Angles { pitch, yaw, roll },
-            fov: kf.fov_deg,
-            phase: kf.time_s,
-        })
-    }
-
-    // Guarantee at least one frame so dolly_camera exporters always receive a valid take.
-    if frames.is_empty() {
-        frames.push(dolly_camera.TakeFrame {
-            frame: 0,
-            time: 0.0,
-            position: dolly_camera.Vec3 { x: 0.0, y: 0.0, z: 180.0 },
-            angles: dolly_camera.Angles { pitch: 0.0, yaw: 0.0, roll: 0.0 },
-            fov: 90.0,
-            phase: 0.0,
-        })
-    }
-    frames
-}
-
-/// build_export_camera_cmd snapshots active camera/export state into a HostCommand.ExportCamera.
-pub fn build_export_camera_cmd(s: DollyAppState, format: CameraExportFormat) -> HostCommand {
+/// build_export_camera_cmd samples the open shot into a HostCommand.ExportCamera. It fails for a shot without cameras.
+pub fn build_export_camera_cmd(s: DollyAppState, format: CameraExportFormat) -> HostCommand fails { dolly_app.project.ProjectError } {
+    let fps = parse_export_fps(s.export.fps_text)
     HostCommand.ExportCamera {
         format,
         path: default_camera_export_path(s, format),
         name: s.shell.project_name.clone(),
-        fps: parse_export_fps(s.export.fps_text),
+        fps,
         width: s.export.width.to_i64(),
         height: s.export.height.to_i64(),
-        frames: build_take_frames(s),
+        take: dolly_app.project.sample_take(s.shot.project.path, s.shot.project.camera_names, fps)?,
     }
 }
+
+/// queue_camera_export queues a camera export, or says why the shot has none.
+priv fn queue_camera_export(mut s: DollyAppState, format: CameraExportFormat) {
+    match try build_export_camera_cmd(s, format) {
+        .Ok(cmd) => {
+            queue_host_cmd(mut s, cmd)
+            s.export_last_status = "Queued ${format.label()} camera export."
+        },
+        .Err(why) => {
+            s.export_last_status = why.message.clone()
+            push_toast(mut s, .Warn, why.message)
+        },
+    }
+}
+
+/// usd_text escapes a text for a quoted USD string.
+priv fn usd_text(text: str) -> str { text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ").replace("\r", " ") }
 
 /// build_stage_usd_text formats a minimal valid OpenUSD stage scene document.
 priv fn build_stage_usd_text(scene_name: str, map_id: str, object_count: u64) -> str {
@@ -236,8 +243,8 @@ priv fn build_stage_usd_text(scene_name: str, map_id: str, object_count: u64) ->
         "    defaultPrim = \"Stage\"",
         "    doc = \"Deadlock Dolly Stage\"",
         "    customLayerData = {",
-        "        string scene = \"$scene_name\"",
-        "        string map = \"$map_id\"",
+        "        string scene = \"${usd_text(scene_name)}\"",
+        "        string map = \"${usd_text(map_id)}\"",
         "        int objectCount = $object_count",
         "    }",
         "    metersPerUnit = 0.0254",
@@ -252,36 +259,6 @@ priv fn build_stage_usd_text(scene_name: str, map_id: str, object_count: u64) ->
     std.text.join(lines, "\n")
 }
 
-/// exec_load_shot reads a shot file from disk via std.sys.Fs.
-priv fn exec_load_shot(path: str) -> HostResult needs { std.sys.Fs } {
-    if path.is_empty() {
-        return HostResult { kind: .LoadShot, ok: false, summary: "No shot path selected.", path: path.clone() }
-    }
-    let loaded: Option<str> = try std.sys.Fs.read_text(path)
-    match move loaded {
-        .Some(text) => HostResult { kind: .LoadShot, ok: true, summary: "Loaded $path.", detail: text, path: path.clone() },
-        .None => HostResult { kind: .LoadShot, ok: false, summary: "Could not open $path.", path: path.clone() },
-    }
-}
-
-/// exec_save_shot writes the active shot payload atomically via std.sys.Fs.
-priv fn exec_save_shot(path: str, payload: str) -> HostResult needs { std.sys.Fs } {
-    // Reject empty targets before touching the filesystem.
-    if path.is_empty() {
-        return HostResult { kind: .SaveShot, ok: false, summary: "No shot save path specified.", path: path.clone() }
-    }
-
-    // Create parent folders and write the shot JSON payload atomically.
-    let bytes = std.bytes.of_str(payload)
-    let saved = try {
-        dolly_host.media.media_write_atomic(path, bytes)?
-    } catch {
-        err => return HostResult { kind: .SaveShot, ok: false, summary: "Failed to save $path.", detail: show_err(err), path: path.clone() },
-    }
-    let _ = saved
-    HostResult { kind: .SaveShot, ok: true, summary: "Saved $path.", detail: payload.clone(), path: path.clone() }
-}
-
 /// exec_export_camera renders USD, After Effects, or Track JSON via dolly_camera and writes it atomically.
 priv fn exec_export_camera(
     format: CameraExportFormat,
@@ -290,10 +267,9 @@ priv fn exec_export_camera(
     fps: f64,
     width: i64,
     height: i64,
-    frames: Vec<dolly_camera.TakeFrame>,
+    take: dolly_camera.CameraTake,
 ) -> HostResult needs { std.sys.Fs } {
-    // Build the CameraTake and ExportOptions payloads expected by dolly_camera.
-    let take = dolly_camera.CameraTake { frames: frames.clone(), video_frames: frames.len() }
+    // Describe the picture to the exporters.
     let opts = dolly_camera.ExportOptions { name: name.clone(), fps, width: .Some(width), height: .Some(height) }
     let dof = dolly_camera.DepthOfField {}
 
@@ -327,7 +303,7 @@ priv fn exec_export_camera(
             kind: .ExportCamera,
             ok: true,
             summary: "Exported ${format.label()} camera to $path.",
-            detail: "${frames.len()} frames",
+            detail: "${take.frames.len()} frames",
             path: path.clone(),
         },
         .Err(err) => HostResult { kind: .ExportCamera, ok: false, summary: "Could not write $path.", detail: show_err(err), path: path.clone() },
@@ -716,9 +692,9 @@ priv fn execute_host_core(
     cfg: dolly_host.HostConfig,
 ) -> DollyMsg needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let result = match cmd {
-        .LoadShot { path } => exec_load_shot(path),
-        .SaveShot { path, payload } => exec_save_shot(path, payload),
-        .ExportCamera { format, path, name, fps, width, height, frames } => exec_export_camera(format, path, name, fps, width, height, frames),
+        .LoadShot { path, stamp } => exec_load_shot(path, stamp),
+        .SaveShot { path, payload, is_new, stamp } => exec_save_shot(path, payload, is_new, stamp),
+        .ExportCamera { format, path, name, fps, width, height, take } => exec_export_camera(format, path, name, fps, width, height, take),
         .ExportStageUsd { path, scene_name, object_count, map_id } => exec_export_stage_usd(path, scene_name, object_count, map_id),
         .PackShot { out_path, shot_name, payload } => exec_pack_shot(out_path, shot_name, payload),
         .UnpackShot { in_path } => exec_unpack_shot(in_path),
@@ -768,18 +744,8 @@ pub fn apply_host_result(mut s: DollyAppState, res: HostResult) {
 
     // Update page-specific readouts matching the completed command kind.
     match res.kind {
-        .LoadShot => {
-            if res.ok {
-                s.shot_path = res.path.clone()
-                let _ = s.shell.dispatch(.MarkSaved(res.detail.clone()))
-            }
-        },
-        .SaveShot => {
-            if res.ok {
-                s.shot_path = res.path.clone()
-                s.shell.is_dirty = false
-            }
-        },
+        .LoadShot => apply_load(mut s, res),
+        .SaveShot => apply_save(mut s, res),
         .ExportCamera | .ExportStageUsd | .PackShot | .UnpackShot | .StartRender => {
             s.export_last_status = res.summary.clone()
             s.export.status_text = res.summary.clone()

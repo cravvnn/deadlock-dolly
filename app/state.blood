@@ -48,9 +48,9 @@ pub enum ActiveDialog {
 pub enum DollyMsg {
     /// Navigate switches the active page in the left sidebar.
     Navigate(dolly_ui.shell.Page),
-    /// OpenProject requests loading the active shot file.
+    /// OpenProject loads the file at the shot path, after asking when there are unsaved changes.
     OpenProject,
-    /// SaveProject marks the active shot saved and records the snapshot.
+    /// SaveProject queues writing the open shot. The shot counts as saved once the write succeeded.
     SaveProject,
     /// Undo steps AppShell shot history backward.
     Undo,
@@ -110,7 +110,7 @@ pub enum DollyMsg {
     LibraryOpenSeasonal,
     /// CameraCaptureMode switches between Replay timing and Timed shot.
     CameraCaptureMode(dolly_ui.pages.camera.CaptureMode),
-    /// CameraCaptureHere appends a new keyframe at the current playhead.
+    /// CameraCaptureHere adds a camera at the playhead.
     CameraCaptureHere,
     /// CameraSelectKey selects a camera keyframe by id.
     CameraSelectKey(u64),
@@ -346,8 +346,6 @@ pub enum DollyMsg {
     ProfilesSelect(str),
     /// OpenErrorDialog opens an error dialog with title and message.
     OpenErrorDialog(str, str),
-    /// OpenUnsavedDialog opens the three-choice unsaved-changes dialog.
-    OpenUnsavedDialog,
     /// DialogClose dismisses the active modal dialog.
     DialogClose,
     /// DialogResolveUnsaved answers the unsaved-changes prompt.
@@ -370,10 +368,12 @@ pub enum DollyMsg {
 pub struct DollyAppState {
     /// shell owns routing, sidebar, undo/redo history, dirty flag, toasts, and close state.
     pub shell: dolly_ui.app.AppShell,
+    /// shot owns the open shot. The pages only show it.
+    pub shot: ShotSession,
     /// playback is the single shared Shot Playback instance across Camera, Look, and Scene.
     pub playback: dolly_ui.shell.PlaybackCard = dolly_ui.shell.PlaybackCard {},
     /// clock tracks shot duration and playback formatting.
-    pub clock: dolly_ui.shell.ShotClock = dolly_ui.shell.ShotClock { duration: 12.0, has_keys: true },
+    pub clock: dolly_ui.shell.ShotClock = dolly_ui.shell.ShotClock {},
     /// curve owns the Camera Curves editor state.
     pub curve: dolly_ui.curve.CurveWorkspace = dolly_ui.curve.CurveWorkspace {},
     /// active_channel is the primary highlighted channel in the Curve Editor.
@@ -454,7 +454,7 @@ pub struct DollyAppState {
     pub face_status: str = "Ready to calibrate neutral face.",
     /// collab_room_input holds the Stage Collab room code text input.
     pub collab_room_input: str = "",
-    /// shot_path holds the active shot file path on disk.
+    /// shot_path is the file that Open reads and Save writes. shot.is_on_disk says whether the open shot is that file.
     pub shot_path: str = "",
     /// export_last_status records the latest pack/export status caption.
     pub export_last_status: str = "Ready to export.",
@@ -476,13 +476,16 @@ pub struct DollyAppState {
     pub replay_info: str = "",
 }
 
-/// seeded_state constructs DollyAppState populated with realistic studio sample data.
+/// seeded_state returns the state of a started app: an empty shot, and sample catalogs, poses and tool lists.
+/// `initial_shot` is the path that load_startup_shot reads. Nothing in the samples belongs to a shot or a replay library.
 pub fn seeded_state(initial_shot: str) -> DollyAppState {
     // Create the core shell, sound browser, and initial page instances.
-    let shell = dolly_ui.app.AppShell.new("Midtown Opener", "shot:v1:init", 1.0)
+    let project = dolly_app.project.ShotProject.blank()
+    let shell = dolly_ui.app.AppShell.new(project.name, project.text(), 1.0)
     let sound = dolly_ui.sound_browser.SoundBrowser.new(1.0)
     let state = DollyAppState {
         shell,
+        shot: ShotSession { project },
         library: dolly_ui.pages.library.LibraryPage.new(),
         camera: dolly_ui.pages.camera.CameraPage.new(),
         look: dolly_ui.pages.look.LookPage.new(),
@@ -495,104 +498,27 @@ pub fn seeded_state(initial_shot: str) -> DollyAppState {
         sound,
         shot_path: initial_shot.clone(),
     }
-    seed_library(mut state)
-    seed_camera_and_curve(mut state)
-    seed_scene_and_look(mut state)
+    refresh_shot_views(mut state, .None)
+    seed_catalogs(mut state)
     seed_tools_and_chrome(mut state)
     state
 }
 
-/// seed_library populates sample replays and workspace shots for the Home page.
-priv fn seed_library(mut state: DollyAppState) {
-    let replays: Vec<dolly_ui.pages.library.ReplayEntry> = [
-        dolly_ui.pages.library.ReplayEntry {
-            path: "/replays/midtown_finals_248912.dem",
-            name: "midtown_finals_248912.dem",
-            size_bytes: 184_320_000,
-            modified_ns: 1_766_700_000_000_000_000,
-            modified_label: "Today 14:20",
-            workspace: "2 shots · 4 bookmarks",
-            is_live: true,
-        },
-        dolly_ui.pages.library.ReplayEntry {
-            path: "/replays/hideout_abrams_reel.dem",
-            name: "hideout_abrams_reel.dem",
-            size_bytes: 92_410_000,
-            modified_ns: 1_766_600_000_000_000_000,
-            modified_label: "Yesterday 21:05",
-            workspace: "1 shot",
-        },
-        dolly_ui.pages.library.ReplayEntry {
-            path: "/replays/patrons_push_248771.dem",
-            name: "patrons_push_248771.dem",
-            size_bytes: 211_900_000,
-            modified_ns: 1_766_500_000_000_000_000,
-            modified_label: "Dec 23 18:42",
-            workspace: "",
-            needs_repair: true,
-        },
-    ]
-    state.library.set_entries(replays)
-    state.library.demo_path = "/replays/midtown_finals_248912.dem"
-    state.library.set_workspace("3 shots in workspace", ["midtown_opener.dolly.json", "abrams_hook.dolly.json"])
-}
-
-/// seed_camera_and_curve populates sample keyframes and a matching 4-key CurveShot.
-priv fn seed_camera_and_curve(mut state: DollyAppState) {
-    // Seed CameraPage keyframes for the Camera list and Selected Camera editor.
-    let keys: Vec<dolly_ui.pages.camera.CameraKeyframe> = [
-        dolly_ui.pages.camera.CameraKeyframe { id: 1, view_label: "Establish alley", time_s: 0.0, aspect_ratio: 1.778, fov_deg: 90.0, roll_deg: 0.0, speed: 1.0 },
-        dolly_ui.pages.camera.CameraKeyframe { id: 2, view_label: "Push past archway", time_s: 3.5, aspect_ratio: 2.39, fov_deg: 82.0, roll_deg: -4.0, speed: 0.75 },
-        dolly_ui.pages.camera.CameraKeyframe { id: 3, view_label: "Hero charge reveal", time_s: 7.5, aspect_ratio: 2.39, fov_deg: 72.0, roll_deg: 6.0, speed: 0.5 },
-        dolly_ui.pages.camera.CameraKeyframe { id: 4, view_label: "Hold wide exit", time_s: 12.0, aspect_ratio: 1.778, fov_deg: 88.0, roll_deg: 0.0, speed: 1.0 },
-    ]
-    state.camera.keyframes = keys
-    state.camera.selected_id = .Some(2)
-    state.camera.draft_time = "3.5"
-    state.camera.draft_aspect = "2.39"
-    state.camera.draft_roll = "-4.0"
-
-    // Seed the paired CurveWorkspace so the Curve Editor canvas draws real curves immediately.
-    let curve_keys: Vec<dolly_ui.curve.CurveKey> = [
-        dolly_ui.curve.CurveKey { time: 0.0, values: [-420.0, -180.0, 210.0, -6.0, 12.0, 0.0, 1.778], captured: [-6.0, 12.0, 0.0] },
-        dolly_ui.curve.CurveKey { time: 3.5, values: [-120.0, 95.0, 165.0, -2.0, 28.0, -4.0, 2.39], captured: [-2.0, 28.0, -4.0] },
-        dolly_ui.curve.CurveKey { time: 7.5, values: [210.0, 240.0, 130.0, 8.0, -14.0, 6.0, 2.39], captured: [8.0, -14.0, 6.0] },
-        dolly_ui.curve.CurveKey { time: 12.0, values: [480.0, 40.0, 290.0, -10.0, 4.0, 0.0, 1.778], captured: [-10.0, 4.0, 0.0] },
-    ]
-    let shot = dolly_ui.curve.CurveShot { duration: 12.0, keys: curve_keys, interpolation: .Spline }
-    state.curve.refresh(
-        shot,
-        .Some(1),
-        3.5,
-        dolly_ui.curve.CurveContext { session: 1, revision: 1 },
-        curve_eval_linear,
-    )
-    state.playback.limit = 12.0
-    state.playback.time = 3.5
-    state.playback.time_field = "3.5"
-}
-
-/// seed_scene_and_look populates sample placed objects, catalog items, and animated look tracks.
-priv fn seed_scene_and_look(mut state: DollyAppState) {
-    // Add sample catalog entries and two placed objects (a hero and a spot light).
+/// seed_catalogs fills the asset catalog and the pose library with samples.
+priv fn seed_catalogs(mut state: DollyAppState) {
+    // Add sample models to choose from.
     let catalog: Vec<dolly_ui.scene_stage.scene.CatalogEntry> = [
         dolly_ui.scene_stage.scene.CatalogEntry { id: 101, name: "Abrams Coat Rig", model: "models/heroes/abrams.vmdl", category: "Heroes", is_favorite: true },
         dolly_ui.scene_stage.scene.CatalogEntry { id: 102, name: "Midtown Streetlamp", model: "models/props/lamp.vmdl", category: "Street" },
         dolly_ui.scene_stage.scene.CatalogEntry { id: 103, name: "Cursed Crate", model: "models/props/crate.vmdl", category: "Industrial" },
     ]
     let _ = state.scene.set_catalog(catalog, 3, "3 sample assets loaded")
-    let obj_a = dolly_ui.scene_stage.scene.PlacedObject { uid: 1, name: "Abrams (Hero)", kind: .Hero, position: [120.0, -40.0, 0.0] }
-    let obj_b = dolly_ui.scene_stage.scene.PlacedObject { uid: 2, name: "Warm Rim Spot", kind: .Light, light_type: "spot", position: [40.0, 120.0, 180.0] }
-    state.scene.objects = [obj_a, obj_b]
-    state.scene.selected_index = .Some(1)
 
-    // Add an initial Stage pose and a sample animated Look track.
+    // Add sample poses to apply.
     state.stage.poses = [
         dolly_ui.scene_stage.stage.PoseEntry { id: 1, name: "Neutral Idle", hero_tag: "Abrams", mask: "full", is_builtin: true },
         dolly_ui.scene_stage.stage.PoseEntry { id: 2, name: "Shoulder Charge", hero_tag: "Abrams", mask: "upper", is_builtin: true },
     ]
-    let _ = state.look.dispatch(.AddCitadelDofPreset)
-    state.export.output_path = "/renders/midtown_opener.mp4"
 }
 
 /// seed_tools_and_chrome populates sample moments, render takes, profiles, and update notice.
@@ -627,49 +553,6 @@ priv fn seed_tools_and_chrome(mut state: DollyAppState) {
 pub fn push_toast(mut state: DollyAppState, kind: dolly_ui.app.ToastKind, message: str) {
     state.toast_clock_ms += 100
     let _ = state.shell.dispatch(.PushToast { kind, message: message.clone(), ttl_ms: 4000, now_ms: state.toast_clock_ms })
-}
-
-/// record_shot_edit pushes a new undo snapshot onto AppShell and marks the shot dirty.
-pub fn record_shot_edit(mut state: DollyAppState, label: str) {
-    state.toast_clock_ms += 100
-    let now_s = state.toast_clock_ms.to_f64() / 1000.0
-    let payload = "shot:keys=${state.camera.keyframes.len()}:sel=${state.camera.selected_id ?? 0}:label=$label"
-    let _ = state.shell.dispatch(.RecordEdit { payload, selected_time: .Some(state.playback.time), merge_key: "", now_s })
-}
-
-/// sync_curve_from_cameras refreshes CurveWorkspace whenever camera keyframes change.
-pub fn sync_curve_from_cameras(mut state: DollyAppState) {
-    // Rebuild curve keys from CameraPage keyframes and track max duration.
-    let keys: Vec<dolly_ui.curve.CurveKey> = []
-    let duration = 1.0
-    for i in 0..state.camera.keyframes.len() {
-        let kf = state.camera.keyframes[i].clone()
-        if kf.time_s > duration { duration = kf.time_s }
-        let idx_f = i.to_f64()
-        let x = -380.0 + idx_f * 260.0
-        let y = if i % 2 == 0 { -120.0 + idx_f * 45.0 } else { 140.0 - idx_f * 20.0 }
-        let z = 190.0 - idx_f * 18.0
-        let pitch = kf.roll_deg * 0.5
-        let yaw = idx_f * 14.0 - 12.0
-        keys.push(dolly_ui.curve.CurveKey {
-            time: kf.time_s,
-            values: [x, y, z, pitch, yaw, kf.roll_deg, kf.aspect_ratio],
-            captured: [pitch, yaw, kf.roll_deg],
-        })
-    }
-
-    // Update ShotClock, playback bounds, and CurveWorkspace revision.
-    let shot = dolly_ui.curve.CurveShot { duration, keys, interpolation: .Spline }
-    state.clock.duration = duration
-    state.playback.limit = duration
-    let rev = state.shell.history.index + 1
-    state.curve.refresh(
-        shot,
-        .Some(0),
-        state.playback.time,
-        dolly_ui.curve.CurveContext { session: 1, revision: rev },
-        curve_eval_linear,
-    )
 }
 
 /// curve_eval_linear evaluates a CurveShot channel via piecewise-linear interpolation between keys.

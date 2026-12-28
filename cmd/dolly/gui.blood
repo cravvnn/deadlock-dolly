@@ -22,12 +22,3 @@ pub fn build_gui_options(req: GuiRequest, env: [(str, str)]) -> dolly_app.AppLau
     let host = dolly_host.HostConfig.default_for(env_home(env))
     dolly_app.AppLaunchOptions { initial_shot: req.shot_path.clone(), host }
 }
-
-/// prepare_gui_startup_state seeds desktop state and loads any startup shot via dolly_app.load_startup_shot.
-pub fn prepare_gui_startup_state(req: GuiRequest) -> dolly_app.DollyAppState needs { std.sys.Fs } {
-    let state = dolly_app.seeded_state(req.shot_path)
-    if !req.shot_path.is_empty() {
-        dolly_app.load_startup_shot(mut state, req.shot_path)
-    }
-    state
-}

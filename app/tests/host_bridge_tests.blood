@@ -55,7 +55,8 @@ priv fn bridge_recover_id() -> ui.Id {
 }
 
 test "clicking save, export usd, export ae, inspect replay, and bridge recover queues exact host commands" {
-    let s = seeded_state("/work/opener.dolly.json")
+    let s = demo_state()?
+    s.shot_path = "/work/opener.dolly.json"
     s.export.output_path = "/work/opener.mp4"
     s.library.demo_path = "/work/match_248912.dem"
     let w = ui.Scene.open<DollyMsg>(256, DEFAULT_WIDTH, DEFAULT_HEIGHT)
@@ -189,11 +190,11 @@ test "discover_deadlock_replays finds real dem files and inspect reads them" {
         assert ran == 1
         assert s.replay_info.contains("PBDEMS2")
 
-        // Empty replays folder falls back cleanly to the 3 sample rows.
+        // An empty replays folder shows an empty library.
         let empty_s = seeded_state("")
         let empty_found = DiscoveredReplays { game_dir: tmp.clone(), replays_dir: "", entries: [] }
         assert !apply_discovered_replays(mut empty_s, empty_found)
-        assert empty_s.library.rows().len() == 3
+        assert empty_s.library.rows().is_empty() && empty_s.library.demo_path == ""
     }
 }
 

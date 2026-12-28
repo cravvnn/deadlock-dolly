@@ -78,7 +78,7 @@ pub enum ClosePhase {
 pub enum AppAction {
     /// Navigate switches the active page and synchronizes the sidebar.
     Navigate(dolly_ui.shell.Page),
-    /// RecordEdit records a shot change into history and marks the shot dirty.
+    /// RecordEdit records a shot change into history and marks the shot dirty unless it matches the saved one.
     RecordEdit {
         /// payload is the updated shot snapshot text.
         payload: str,
@@ -93,7 +93,7 @@ pub enum AppAction {
     UndoShot,
     /// RedoShot steps ShotHistory forward when editing is allowed.
     RedoShot,
-    /// MarkSaved marks the active project snapshot as saved.
+    /// MarkSaved says which payload was written. The shot stays dirty when it changed since.
     MarkSaved(str),
     /// RenameProject updates the active shot/project display name.
     RenameProject(str),
@@ -272,14 +272,14 @@ pub fn AppShell.dispatch(mut shell: AppShell, action: AppAction) -> AppCommand {
             .None
         },
         .RecordEdit { payload, selected_time, merge_key, now_s } => {
-            if shell.history.record(payload, selected_time, merge_key, now_s) { shell.is_dirty = true }
+            if shell.history.record(payload, selected_time, merge_key, now_s) { shell.is_dirty = shell.history.is_dirty(payload) }
             .None
         },
         .UndoShot => step_history(mut shell, false),
         .RedoShot => step_history(mut shell, true),
         .MarkSaved(payload) => {
             shell.history.mark_saved(payload)
-            shell.is_dirty = false
+            shell.is_dirty = shell.history.is_dirty(shell.history.current().payload)
             .None
         },
         .RenameProject(name) => {

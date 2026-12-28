@@ -1,0 +1,186 @@
+namespace dolly_app.project
+
+/// KeyEdit holds the typed changes to one camera key. A field that is none stays as it is.
+@derive(Eq, Copy)
+pub struct KeyEdit {
+    /// time is the arrival time in shot seconds.
+    pub time: Option<f64> = .None,
+    /// aspect_ratio is the width of the picture divided by its height.
+    pub aspect_ratio: Option<f64> = .None,
+    /// roll is the tilt in degrees.
+    pub roll: Option<f64> = .None,
+}
+
+/// KeyChannel is one number of a camera key that a curve edits.
+@derive(Copy, Eq)
+pub enum KeyChannel {
+    /// X is the first world axis.
+    X,
+    /// Y is the second world axis.
+    Y,
+    /// Z is the height.
+    Z,
+    /// Pitch is the angle up or down.
+    Pitch,
+    /// Yaw is the angle left or right.
+    Yaw,
+    /// Roll is the tilt.
+    Roll,
+    /// Aspect is the width of the picture divided by its height.
+    Aspect,
+}
+
+/// value returns the number that a channel's curve passes at a key.
+pub fn KeyChannel.value(channel: KeyChannel, key: dolly_core.CameraKey) -> f64 {
+    match channel {
+        .X => key.position.x,
+        .Y => key.position.y,
+        .Z => key.position.z,
+        .Pitch => key.curve_pitch ?? key.pitch,
+        .Yaw => key.curve_yaw ?? key.yaw,
+        .Roll => key.curve_roll ?? key.roll,
+        .Aspect => key.aspect_ratio,
+    }
+}
+
+/// member returns the saved name of a channel. An angle edited as a curve is saved beside the captured one.
+priv fn KeyChannel.member(channel: KeyChannel) -> str {
+    match channel {
+        .X => "x",
+        .Y => "y",
+        .Z => "z",
+        .Pitch => "curve_pitch",
+        .Yaw => "curve_yaw",
+        .Roll => "curve_roll",
+        .Aspect => "aspect_ratio",
+    }
+}
+
+/// saved_keys returns the saved keys of the camera being edited.
+priv fn ShotProject.saved_keys(project: ShotProject) -> Vec<std.json.Value> fails { ProjectError } {
+    // Cam A keeps its keys in the project.
+    if project.path.active == 0 { return list_items(project.doc, "keyframes", "Camera keyframes")? }
+    for camera in list_items(project.doc, "cameras", "Cameras")? {
+        if whole_or(camera, "id", 0, UID_LIMIT, "Camera")? == project.path.active { return list_items(camera, "keyframes", "Camera keyframes")? }
+    }
+    []
+}
+
+/// with_saved_keys returns the project with other keys for the camera being edited, raised to a format version.
+priv fn ShotProject.with_saved_keys(project: ShotProject, keys: [std.json.Value], version: u64) -> ShotProject fails { ProjectError } {
+    // Cam A keeps its keys in the project.
+    if project.path.active == 0 { return from_doc(at_version(with_member(project.doc, "keyframes", list_of(keys)), version))? }
+
+    // Another camera keeps its own.
+    let cameras: Vec<std.json.Value> = []
+    for camera in list_items(project.doc, "cameras", "Cameras")? {
+        let is_active = whole_or(camera, "id", 0, UID_LIMIT, "Camera")? == project.path.active
+        cameras.push(if is_active { with_member(camera, "keyframes", list_of(keys)) } else { camera.clone() })
+    }
+    from_doc(at_version(with_member(project.doc, "cameras", list_of(cameras)), version))?
+}
+
+/// with_format raises version 1, which stores no aspect ratio, before an edit writes one.
+priv fn ShotProject.with_format(project: ShotProject) -> ShotProject fails { ProjectError } {
+    if project.version >= 2 { project.clone() } else { from_doc(at_version(project.doc, 2))? }
+}
+
+/// place_key inserts a saved key in time order and fails when another key has the same time.
+priv fn place_key(mut keys: Vec<std.json.Value>, key: std.json.Value) fails { ProjectError } {
+    // Find the first later key.
+    let time = need_number(key, "time", "Camera key")?
+    if time < 0.0 { fail refuse("Camera times start at 0 seconds.") }
+    let out: Vec<std.json.Value> = []
+    let is_placed = false
+    for other in keys {
+        let at = need_number(other, "time", "Camera key")?
+        if (at - time).abs() < 1e-6 { fail refuse("Another camera already arrives at that time.") }
+        if at > time && !is_placed {
+            out.push(key.clone())
+            is_placed = true
+        }
+        out.push(other.clone())
+    }
+
+    // Without one the key goes last.
+    if !is_placed { out.push(key.clone()) }
+    keys = out
+}
+
+/// add_key returns the project with another free camera key at `key.time`. Only the time, the pose and the framing are saved.
+pub fn ShotProject.add_key(project: ShotProject, key: dolly_core.CameraKey) -> ShotProject fails { ProjectError } {
+    // Write the pose.
+    let ready = project.with_format()?
+    let out = std.json.object()
+    let numbers = [
+        ("time", key.time), ("x", key.position.x), ("y", key.position.y), ("z", key.position.z), ("pitch", key.pitch), ("yaw", key.yaw), ("roll", key.roll),
+        ("fov", key.fov), ("aspect_ratio", key.aspect_ratio),
+    ]
+    for (name, number) in numbers { out.push(name, std.json.Value.from_f64(number)) }
+
+    // Keep the keys in time order.
+    let keys = ready.saved_keys()?
+    place_key(mut keys, out.finish())?
+    ready.with_saved_keys(keys, 2)?
+}
+
+/// edit_key returns the project with typed changes to one key. A key that moves in time keeps everything else.
+pub fn ShotProject.edit_key(project: ShotProject, index: u64, change: KeyEdit) -> ShotProject fails { ProjectError } {
+    // Work on the saved key so that members this app does not know stay.
+    let ready = project.with_format()?
+    let keys = ready.saved_keys()?
+    if index >= keys.len() { fail refuse("Select a camera first.") }
+    let saved = keys[index].clone()
+    if change.aspect_ratio is .Some(aspect) { saved = with_member(saved, "aspect_ratio", std.json.Value.from_f64(aspect)) }
+
+    // A roll edited as a curve hides the captured one.
+    if change.roll is .Some(roll) {
+        let shown = ready.keys()[index].clone()
+        if shown.is_attached { fail refuse("This camera follows a player. Edit its attachment instead.") }
+        saved = with_member(saved, if shown.curve_roll.is_some() { "curve_roll" } else { "roll" }, std.json.Value.from_f64(roll))
+    }
+
+    // Put the key where its time belongs.
+    if change.time is .Some(time) {
+        let rest: Vec<std.json.Value> = [keys[at].clone() for at in 0..keys.len() if at != index]
+        place_key(mut rest, with_member(saved, "time", std.json.Value.from_f64(time)))?
+        return ready.with_saved_keys(rest, 2)?
+    }
+    keys[index] = saved
+    ready.with_saved_keys(keys, 2)?
+}
+
+/// set_channel returns the project with one number of a free camera key changed on its curve.
+pub fn ShotProject.set_channel(project: ShotProject, index: u64, channel: KeyChannel, value: f64) -> ShotProject fails { ProjectError } {
+    // An attached camera follows its target.
+    let ready = project.with_format()?
+    let keys = ready.saved_keys()?
+    if index >= keys.len() { fail refuse("Select a camera first.") }
+    if ready.keys()[index].is_attached { fail refuse("Curves edit free cameras. This one follows a player.") }
+
+    // Curve angles came with version 5.
+    let version: u64 = match channel {
+        .Pitch | .Yaw | .Roll => 5,
+        _ => 2,
+    }
+    keys[index] = with_member(keys[index], channel.member(), std.json.Value.from_f64(value))
+    ready.with_saved_keys(keys, version)?
+}
+
+/// remove_key returns the project without one camera key. The times of the others stay.
+pub fn ShotProject.remove_key(project: ShotProject, index: u64) -> ShotProject fails { ProjectError } {
+    let keys = project.saved_keys()?
+    if index >= keys.len() { fail refuse("Select a camera first.") }
+    project.with_saved_keys([keys[at].clone() for at in 0..keys.len() if at != index], 1)?
+}
+
+/// with_interpolation returns the project with another way to move between keys: linear, smooth, spline or track.
+pub fn ShotProject.with_interpolation(project: ShotProject, name: str) -> ShotProject fails { ProjectError } {
+    // Spline came with version 10 and track with version 15.
+    let version: u64 = match name {
+        "spline" => 10,
+        "track" => 15,
+        _ => 1,
+    }
+    from_doc(at_version(with_member(project.doc, "interpolation", text_value(name)), version))?
+}

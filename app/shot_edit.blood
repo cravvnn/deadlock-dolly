@@ -1,0 +1,236 @@
+/// Edits of the open shot. Each one makes another validated project, records it for undo and shows it.
+namespace dolly_app
+
+/// commit_edit makes the result of an edit the open shot and returns whether the shot changed.
+/// It refuses edits while the shot plays, records or belongs to a read-only room.
+priv fn commit_edit(mut s: DollyAppState, result: Result<dolly_app.project.ShotProject, dolly_app.project.ProjectError>, time: Option<f64>) -> bool {
+    // Say why nothing changed.
+    let refusal = if s.shell.is_viewer_readonly { "Read-only: Viewer. You cannot edit the shot in this Stage Collab room." } else {
+        match s.shell.can_edit_shot() {
+            .Err(reason) => reason,
+            .Ok(_) => if result is .Err(why) { why.message.clone() } else { "" },
+        }
+    }
+    if refusal != "" {
+        s.shell.status_text = refusal
+        push_toast(mut s, .Warn, s.shell.status_text.clone())
+        return false
+    }
+
+    // An edit that changes nothing adds no undo step.
+    let .Ok(project) = result else { return false }
+    let payload = project.text()
+    if payload == s.shot.project.text() { return false }
+    s.toast_clock_ms += 100
+    let _ = s.shell.dispatch(.RecordEdit { payload, selected_time: time, merge_key: "", now_s: s.toast_clock_ms.to_f64() / 1000.0 })
+    s.shot.project = project.clone()
+    refresh_shot_views(mut s, time)
+    true
+}
+
+/// restore_shot shows the shot that undo or redo moved to.
+priv fn restore_shot(mut s: DollyAppState, command: dolly_ui.app.AppCommand) {
+    let .RestoreShot(target) = command else { return }
+    match try dolly_app.project.ShotProject.parse(std.bytes.of_str(target.payload)) {
+        .Ok(project) => {
+            s.shot.project = project
+            refresh_shot_views(mut s, target.selected_time)
+        },
+        .Err(why) => push_toast(mut s, .Error, "Could not restore the shot: ${why.message}"),
+    }
+}
+
+/// select_key selects a camera row. Undo returns to the selection that each version of the shot had.
+priv fn select_key(mut s: DollyAppState, id: u64) {
+    // Rows are numbered from one.
+    let keys = s.shot.project.keys()
+    if id < 1 || id > keys.len() { return }
+    let time: Option<f64> = .Some(keys[id - 1].time)
+    refresh_shot_views(mut s, time)
+    s.shell.history.select(time)
+}
+
+/// capture_key adds a camera at the playhead, or after the last camera when the playhead is already on one.
+/// It takes the pose that the shot plays there. An empty shot starts at the world origin.
+priv fn capture_key(mut s: DollyAppState) {
+    // Find a free time.
+    let project = s.shot.project.clone()
+    let keys = project.keys()
+    let spacing = (try std.num.parse_f64(std.text.trim(s.camera.segment_seconds))).ok() ?? 2.0
+    let time = if keys.is_empty() { 0.0 } else if project.key_near(s.playback.time).is_none() { s.playback.time } else {
+        keys[keys.len() - 1].time + (if spacing > 0.0 { spacing } else { 2.0 })
+    }
+
+    // Copy the pose that plays there.
+    let key = dolly_core.CameraKey { time, position: dolly_core.Vec3.zero(), aspect_ratio: project.standard_aspect }
+    if !keys.is_empty() && (try project.path.compile()) is .Ok(playback) {
+        let pose = playback.pose(time)
+        key = dolly_core.CameraKey {
+            time, position: pose.position, pitch: pose.pitch, yaw: pose.yaw, roll: pose.roll, fov: pose.fov, aspect_ratio: pose.aspect_ratio,
+        }
+    }
+    let _ = commit_edit(mut s, try project.add_key(key), .Some(time))
+}
+
+/// delete_key removes the selected camera.
+priv fn delete_key(mut s: DollyAppState) {
+    let .Some(at) = s.selected_key() else { return }
+    let _ = commit_edit(mut s, try s.shot.project.remove_key(at), s.selected_key_time())
+}
+
+/// commit_key_fields saves the typed fields of the selected camera.
+/// The fields show rounded numbers, so a field that still shows the saved one leaves it exact.
+priv fn commit_key_fields(mut s: DollyAppState) {
+    // Compare each field with what the page shows for the saved key.
+    let .Some(at) = s.selected_key() else { return }
+    let key = s.shot.project.keys()[at].clone()
+    let shown = dolly_ui.pages.camera.CameraKeyframe {
+        id: at + 1, view_label: "", time_s: key.time, aspect_ratio: key.aspect_ratio, roll_deg: dolly_app.project.KeyChannel.Roll.value(key),
+    }
+    let page = dolly_ui.pages.camera.CameraPage.new()
+    page.keyframes = [shown]
+    let _ = page.dispatch(.SelectKey(.Some(at + 1)))
+
+    // Read only the fields that changed.
+    let change = dolly_app.project.KeyEdit {}
+    let problem = ""
+    if s.camera.draft_time != page.draft_time {
+        match dolly_ui.shell.parse_number(s.camera.draft_time, "Arrive time") { .Ok(time) => { change.time = .Some(time) }, .Err(why) => { problem = why } }
+    }
+    if s.camera.draft_aspect != page.draft_aspect {
+        match dolly_ui.pages.camera.parse_aspect(s.camera.draft_aspect) { .Ok(aspect) => { change.aspect_ratio = .Some(aspect) }, .Err(why) => { problem = why } }
+    }
+    if s.camera.draft_roll != page.draft_roll {
+        match dolly_ui.shell.parse_number(s.camera.draft_roll, "Bank angle") { .Ok(roll) => { change.roll = .Some(roll) }, .Err(why) => { problem = why } }
+    }
+
+    // A field that cannot be read keeps the typed text for another try.
+    if problem != "" {
+        s.camera.last_error = problem.clone()
+        push_toast(mut s, .Warn, problem)
+        return
+    }
+    let time = change.time ?? key.time
+    let _ = commit_edit(mut s, try s.shot.project.edit_key(at, change), .Some(time))
+}
+
+/// nudge_key moves the selected camera on the channel that the curve editor shows.
+priv fn nudge_key(mut s: DollyAppState, delta: f64) {
+    let .Some(at) = s.selected_key() else { return }
+    let channel: dolly_app.project.KeyChannel = match s.active_channel {
+        .X => .X,
+        .Y => .Y,
+        .Z => .Z,
+        .Pitch => .Pitch,
+        .Yaw => .Yaw,
+        .Roll => .Roll,
+        .AspectRatio => .Aspect,
+    }
+    let key = s.shot.project.keys()[at].clone()
+    let _ = commit_edit(mut s, try s.shot.project.set_channel(at, channel, channel.value(key) + delta), .Some(key.time))
+}
+
+/// preset_track returns a track with the same or different numbers at the start and the end of the shot, or over 5 seconds without one.
+priv fn preset_track(s: DollyAppState, name: str, first: Vec<f64>, last: Vec<f64>) -> dolly_core.ValueTrack {
+    let end = if s.clock.duration > 0.0 { s.clock.duration } else { 5.0 }
+    let keys: Vec<dolly_core.ValueKey> = [dolly_core.ValueKey { time: 0.0, numbers: first.clone() }, dolly_core.ValueKey { time: end, numbers: last.clone() }]
+    dolly_core.ValueTrack { name: name.clone(), keys, interpolation: .Smooth }
+}
+
+/// add_dof adds depth of field tracks and the fixed values that switch them on. It only selects the first track when the shot already has it.
+priv fn add_dof(mut s: DollyAppState, tracks: [dolly_core.ValueTrack], setup: [(str, f64)]) {
+    // Keep authored tracks.
+    let name = tracks[0].name.clone()
+    let has_track = s.shot.project.path.values.any({ track => track.name == name })
+    if !has_track {
+        let result = try {
+            let next = s.shot.project.with_setup(setup)?
+            for track in tracks { next = next.with_track(track)? }
+            next
+        }
+        if !commit_edit(mut s, result, s.selected_key_time()) { return }
+    }
+
+    // Show the first one.
+    for at in 0..s.look.tracks.len() {
+        if s.look.tracks[at].name == name { let _ = s.look.dispatch(.SelectTrack(.Some(at))) }
+    }
+}
+
+/// add_range_dof adds the depth of field that four distances describe.
+priv fn add_range_dof(mut s: DollyAppState) {
+    let ranges: Vec<f64> = [-100.0, 0.0, 180.0, 2000.0]
+    let track = preset_track(s, dolly_ui.pages.look.RANGE_DOF_TRACK_NAME, ranges, ranges)
+    add_dof(mut s, [track], [("r_depth_of_field", 1.0), ("r_dof_override", 1.0)])
+}
+
+/// add_citadel_dof adds the game's own depth of field with a focus and an aperture track.
+priv fn add_citadel_dof(mut s: DollyAppState) {
+    let focus = preset_track(s, dolly_ui.pages.look.CITADEL_DOF_TRACK_NAME, [200.0], [600.0])
+    let aperture = preset_track(s, "r_citadel_depthoffield_aperture_diameter", [0.1], [0.6])
+    add_dof(mut s, [focus, aperture], [("r_citadel_depthoffield_enable", 1.0), ("r_depth_of_field", 1.0)])
+}
+
+/// remove_track removes the selected variable track.
+priv fn remove_track(mut s: DollyAppState) {
+    let .Some(at) = s.look.selected_track else { return }
+    let _ = commit_edit(mut s, try s.shot.project.remove_track(at), s.selected_key_time())
+}
+
+/// place_object adds an object and selects it.
+priv fn place_object(mut s: DollyAppState, object: dolly_app.project.NewObject) {
+    if !commit_edit(mut s, try s.shot.project.add_object(object), s.selected_key_time()) { return }
+    s.scene.selected_index = .Some(s.scene.objects.len() - 1)
+}
+
+/// place_catalog_object adds the light tile or the catalog model that is selected on the Scene page.
+priv fn place_catalog_object(mut s: DollyAppState) {
+    // A light tile names its library entry.
+    if s.scene.catalog_source == .Lights {
+        let label = s.scene.selected_light_label.clone()
+        let light_type = dolly_ui.scene_stage.scene.light_type_for_label(label)
+        let library_id = if label == dolly_ui.scene_stage.scene.PLUME_LABEL { "plume" } else if label == dolly_ui.scene_stage.scene.FOG_VOLUME_LABEL {
+            "fog_volume"
+        } else { "${light_type}_light" }
+        let object = dolly_app.project.NewObject { library_id, name: if library_id.ends_with("_light") { "$label light" } else { label }, light_type }
+        place_object(mut s, object)
+        return
+    }
+
+    // A catalog model is a stock prop. The shot stores the compiled model's path.
+    let .Some(entry) = s.scene.selected_catalog() else {
+        push_toast(mut s, .Warn, "Select an asset first.")
+        return
+    }
+    let model = if entry.model.ends_with(".vmdl") { "${entry.model}_c" } else { entry.model.clone() }
+    place_object(mut s, dolly_app.project.NewObject { library_id: "stock_prop", name: entry.name, model })
+}
+
+/// duplicate_object copies the selected object and selects the copy.
+priv fn duplicate_object(mut s: DollyAppState) {
+    let .Some(at) = s.scene.selected_index else { return }
+    if !commit_edit(mut s, try s.shot.project.duplicate_object(at), s.selected_key_time()) { return }
+    s.scene.selected_index = .Some(s.scene.objects.len() - 1)
+}
+
+/// delete_object removes the selected object.
+priv fn delete_object(mut s: DollyAppState) {
+    let .Some(at) = s.scene.selected_index else { return }
+    let _ = commit_edit(mut s, try s.shot.project.remove_object(at), s.selected_key_time())
+}
+
+/// toggle_light_mount mounts the selected light to the first other object, or sets it free.
+priv fn toggle_light_mount(mut s: DollyAppState) {
+    // Find something to mount it to.
+    let .Some(at) = s.scene.selected_index else { return }
+    let objects = s.shot.project.objects.clone()
+    let target: Option<u64> = .None
+    if objects[at].mount_uid == 0 {
+        for object in objects { if target.is_none() && object.uid != objects[at].uid { target = .Some(object.uid) } }
+        if target.is_none() {
+            push_toast(mut s, .Warn, "Place another object to mount the light to.")
+            return
+        }
+    }
+    let _ = commit_edit(mut s, try s.shot.project.mount_light(at, target), s.selected_key_time())
+}

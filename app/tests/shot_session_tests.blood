@@ -1,0 +1,276 @@
+/// Tests that opening, editing, saving and closing never lose a shot.
+namespace dolly_app
+
+/// WORK is the shot file in most of these tests.
+priv const WORK: str = "/work/demo.dolly.json"
+
+/// run_shot_commands runs the queued loads and saves and returns how many ran.
+priv fn run_shot_commands(mut s: DollyAppState) -> u64 needs { std.sys.Fs } {
+    let count: u64 = 0
+    for cmd in std.mem.take(mut s.pending_host_cmds) {
+        let result = match cmd {
+            .LoadShot { path, stamp } => exec_load_shot(path, stamp),
+            .SaveShot { path, payload, is_new, stamp } => exec_save_shot(path, payload, is_new, stamp),
+            _ => continue,
+        }
+        let _ = on_app(mut s, .HostResult(result), ui.Cmds.new())
+        count += 1
+    }
+    count
+}
+
+/// send reduces messages in order.
+priv fn send(mut s: DollyAppState, messages: [DollyMsg]) {
+    for msg in messages { let _ = on_app(mut s, msg.clone(), ui.Cmds.new()) }
+}
+
+/// opened writes the three camera shot to WORK and opens it as the app does at startup.
+priv fn opened() -> DollyAppState needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/work")?
+    std.sys.Fs.write_atomic(WORK, std.bytes.of_str(dolly_app.project.DEMO))?
+    let s = seeded_state(WORK)
+    load_startup_shot(mut s, WORK)
+    s
+}
+
+/// saved reads the project in a file.
+priv fn saved(path: str) -> dolly_app.project.ShotProject needs { std.sys.Fs } fails { std.sys.IoError, dolly_app.project.ProjectError } {
+    dolly_app.project.ShotProject.parse(std.sys.Fs.read(path)?)?
+}
+
+test "opening a shot shows its own cameras and saving an edit changes only that camera" {
+    provide { std.sys.MemFs } {
+        // The pages show the file and no sample.
+        let s = opened()?
+        assert s.camera.keyframes.len() == 3 && s.shell.project_name == "Three cameras" && !s.shell.is_dirty
+        assert s.scene.objects.is_empty() && s.look.tracks.len() == 1 && s.clock.start_tick == 1200
+
+        // Edit the second camera and save.
+        send(mut s, [.CameraSelectKey(2), .CameraSetDraftRoll("7.5"), .CameraCommitSelected, .SaveProject])
+        assert s.shell.is_dirty && run_shot_commands(mut s) == 1
+        assert !s.shell.is_dirty && s.shot_path == WORK
+
+        // The file holds the edit and every other member of the original.
+        let before = dolly_app.project.ShotProject.parse(std.bytes.of_str(dolly_app.project.DEMO))?
+        let after = saved(WORK)?
+        assert after == before.edit_key(1, dolly_app.project.KeyEdit { roll: .Some(7.5) })?
+        assert after.keys()[1].roll == 7.5 && after.path.values == before.path.values && after.start_tick == 1200
+    }
+}
+
+test "undo and redo restore the cameras and the selection" {
+    provide { std.sys.MemFs } {
+        // Delete the last camera while it is selected.
+        let s = opened()?
+        send(mut s, [.CameraSelectKey(3), .CameraDeleteSelected])
+        assert s.camera.keyframes.len() == 2 && s.shell.is_dirty
+
+        // Undo brings the camera back selected and redo removes it again.
+        send(mut s, [.Undo])
+        assert s.shot.project.keys().len() == 3 && s.camera.keyframes.len() == 3 && s.selected_key() == .Some(2) && !s.shell.is_dirty
+        send(mut s, [.Redo])
+        assert s.shot.project.keys().len() == 2 && s.curve.shot().keys.len() == 2
+
+        // Saving the undone shot writes the undone shot.
+        send(mut s, [.Undo, .CurveNudgeSelectedKey(5.0), .Undo, .SaveProject])
+        let _ = run_shot_commands(mut s)
+        assert saved(WORK)?.keys().len() == 3
+    }
+}
+
+test "an edit made after a save was queued stays unsaved" {
+    provide { std.sys.MemFs } {
+        // The write that is running holds the first edit only.
+        let s = opened()?
+        send(mut s, [.CameraDeleteSelected, .SaveProject])
+        let running = std.mem.take(mut s.pending_host_cmds)
+        send(mut s, [.CameraDeleteSelected])
+        s.pending_host_cmds = running
+        let _ = run_shot_commands(mut s)
+        assert s.shell.is_dirty && saved(WORK)?.keys().len() == 2 && s.shot.project.keys().len() == 1
+
+        // Undoing the later edit returns to the saved shot.
+        send(mut s, [.Undo])
+        assert !s.shell.is_dirty
+    }
+}
+
+test "two saves in a row write once with the newest shot" {
+    provide { std.sys.MemFs } {
+        let s = opened()?
+        send(mut s, [.CameraDeleteSelected, .SaveProject, .CameraDeleteSelected, .SaveProject])
+        assert run_shot_commands(mut s) == 1 && saved(WORK)?.keys().len() == 1 && !s.shell.is_dirty
+    }
+}
+
+test "a file that Dolly cannot read is neither adopted nor replaced" {
+    provide { std.sys.MemFs } {
+        // The broken file stays out of the editor.
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.write_atomic(WORK, std.bytes.of_str("{\"version\": 2, broken"))?
+        let s = seeded_state(WORK)
+        load_startup_shot(mut s, WORK)
+        assert s.camera.keyframes.is_empty() && !s.shot.is_on_disk && s.shell.status_text.contains("Could not open")
+
+        // A new shot saves beside it.
+        send(mut s, [.CameraCaptureHere, .SaveProject])
+        let _ = run_shot_commands(mut s)
+        assert std.sys.Fs.read_text(WORK)? == "{\"version\": 2, broken"
+        assert s.shot_path == "/work/demo-2.dolly.json" && saved(s.shot_path)?.keys().len() == 1 && !s.shell.is_dirty
+
+        // From then on it saves to its own file.
+        send(mut s, [.CameraCaptureHere, .SaveProject])
+        let _ = run_shot_commands(mut s)
+        assert s.shot_path == "/work/demo-2.dolly.json" && saved(s.shot_path)?.keys().len() == 2
+    }
+}
+
+test "a failed open keeps the open shot and its unsaved edit" {
+    provide { std.sys.MemFs } {
+        // The file breaks after the shot was opened.
+        let s = opened()?
+        send(mut s, [.CameraDeleteSelected])
+        std.sys.Fs.write_atomic(WORK, std.bytes.of_str("shot:v1:init"))?
+        send(mut s, [.OpenProject])
+        assert s.active_dialog is .Unsaved(_)
+
+        // Even after choosing to discard, a file that cannot be read replaces nothing.
+        send(mut s, [.DialogResolveUnsaved(.Second)])
+        assert run_shot_commands(mut s) == 1
+        assert s.shell.is_dirty && s.shot.project.keys().len() == 2 && s.shell.history.can_undo()
+        assert std.sys.Fs.read_text(WORK)? == "shot:v1:init"
+    }
+}
+
+test "opening again replaces the shot only after the unsaved question" {
+    provide { std.sys.MemFs } {
+        // Saving first keeps the edit in the file.
+        let s = opened()?
+        send(mut s, [.CameraDeleteSelected, .OpenProject, .DialogResolveUnsaved(.First)])
+        assert run_shot_commands(mut s) == 1 && run_shot_commands(mut s) == 1
+        assert s.shot.project.keys().len() == 2 && !s.shell.history.can_undo()
+
+        // Discarding returns to the file.
+        send(mut s, [.CameraDeleteSelected, .OpenProject, .DialogResolveUnsaved(.Second)])
+        assert run_shot_commands(mut s) == 1 && s.shot.project.keys().len() == 2 && !s.shell.is_dirty
+    }
+}
+
+test "a shot that was edited while a file loaded is not replaced" {
+    provide { std.sys.MemFs } {
+        let s = opened()?
+        send(mut s, [.OpenProject, .CameraDeleteSelected])
+        let _ = run_shot_commands(mut s)
+        assert s.shot.project.keys().len() == 2 && s.shell.is_dirty && s.shell.status_text.contains("changed while")
+    }
+}
+
+test "save and close waits for the write" {
+    provide { std.sys.MemFs } {
+        // Answering the question queues the write and keeps the window open.
+        let s = opened()?
+        send(mut s, [.CameraDeleteSelected, .RequestClose, .DialogResolveUnsaved(.First)])
+        assert s.pending_host_cmds.len() == 1 && s.shell.close_phase == .Open && s.shell.is_dirty
+
+        // The finished write closes it.
+        let _ = run_shot_commands(mut s)
+        assert s.shell.close_phase == .Closed && saved(WORK)?.keys().len() == 2
+    }
+}
+
+test "a failed save keeps the window open, the edit unsaved and the file as it was" {
+    provide { std.sys.MemFs } {
+        // The shot path turns into a folder, which a file cannot replace.
+        let s = opened()?
+        send(mut s, [.CameraDeleteSelected])
+        s.shot_path = "/work"
+        send(mut s, [.RequestClose, .DialogResolveUnsaved(.First)])
+        let _ = run_shot_commands(mut s)
+        assert s.shell.close_phase == .Open && s.shell.is_dirty && s.shot.next_step == .None && s.active_dialog is .Error(_)
+        assert saved(WORK)?.keys().len() == 3
+
+        // Discarding still closes and writes nothing.
+        send(mut s, [.DialogClose, .RequestClose, .DialogResolveUnsaved(.Second)])
+        assert s.shell.close_phase == .Closed && s.pending_host_cmds.is_empty() && saved(WORK)?.keys().len() == 3
+    }
+}
+
+test "a payload that is not a shot is never written" {
+    provide { std.sys.MemFs } {
+        let s = opened()?
+        assert !exec_save_shot(WORK, "shot:v1:init", false, s.shot_stamp()).ok
+        assert std.sys.Fs.read_text(WORK)? == dolly_app.project.DEMO
+        assert !exec_save_shot("/work/new.dolly.json", "shot:v1:init", true, s.shot_stamp()).ok && !std.sys.Fs.exists("/work/new.dolly.json")?
+    }
+}
+
+test "leaving the fields of a camera alone keeps its exact numbers" {
+    provide { std.sys.MemFs } {
+        // The aspect ratio shows two decimals and the file has sixteen.
+        let s = opened()?
+        send(mut s, [.CameraSelectKey(1), .CameraCommitSelected])
+        assert !s.shell.is_dirty && s.shot.project.keys()[0].aspect_ratio == 1.7777777777777777
+
+        // A field that cannot be read changes nothing.
+        send(mut s, [.CameraSetDraftTime("soon"), .CameraCommitSelected])
+        assert !s.shell.is_dirty && s.camera.last_error != "" && s.camera.draft_time == "soon"
+    }
+}
+
+test "look tracks, objects and interpolation are saved with the shot" {
+    provide { std.sys.MemFs } {
+        // Make one edit of each kind.
+        let s = opened()?
+        send(mut s, [
+            .LookAddRangeDof, .LookAddRangeDof, .CameraSetInterpolation("track"), .SceneAddSelected, .SceneAddText3D, .SceneDuplicateObject, .SceneDeleteObject,
+        ])
+        assert s.look.tracks.len() == 2 && s.scene.objects.len() == 2 && s.camera.interpolation == "track"
+        assert s.scene.objects[0].kind == .Hero && s.scene.objects[1].kind == .Text3D
+
+        // The file holds the same shot and undo returns to the original.
+        send(mut s, [.SaveProject])
+        let _ = run_shot_commands(mut s)
+        assert saved(WORK)? == s.shot.project
+        for _ in 0..6 { send(mut s, [.Undo]) }
+        assert s.shot.project.objects.is_empty() && s.shot.project.path.values.len() == 1 && s.camera.interpolation == "smooth"
+    }
+}
+
+test "a read-only room and a running recording refuse edits" {
+    provide { std.sys.MemFs } {
+        let s = opened()?
+        s.shell.is_viewer_readonly = true
+        send(mut s, [.CameraDeleteSelected])
+        s.shell.is_viewer_readonly = false
+        s.shell.is_recording = true
+        send(mut s, [.CameraCaptureHere])
+        assert !s.shell.is_dirty && s.shot.project.keys().len() == 3
+    }
+}
+
+test "an empty shot has no camera to export" {
+    let s = seeded_state("")
+    send(mut s, [.ExportCameraUsd])
+    assert s.pending_host_cmds.is_empty() && s.export_last_status.contains("Capture a camera")
+}
+
+/// SaveCut saves over a shot on a disk that loses power at any step.
+priv layer SaveCut: std.sim.CutSweepTarget needs { std.sys.Fs } {
+    fn setup() fails { std.sys.IoError } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.write(WORK, std.bytes.of_str(dolly_app.project.DEMO))?
+    }
+    fn run() fails { std.sys.IoError } {
+        if !exec_save_shot(WORK, dolly_app.project.ShotProject.blank().text(), false, ShotStamp {}).ok { fail std.sys.io_of(std.os.EIO, WORK) }
+    }
+    fn verify() -> bool fails { std.sys.IoError } {
+        let text = std.sys.Fs.read(WORK)?
+        text == std.bytes.of_str(dolly_app.project.DEMO) || text == std.bytes.of_str(dolly_app.project.ShotProject.blank().text())
+    }
+}
+
+test "a power loss at any step of a save leaves the earlier shot or the whole new one" {
+    let sweep = provide { std.sim.SimDisk, std.sys.SimFs, SaveCut } { std.sim.sim_fs_cut_sweep()? }
+    assert sweep.baseline() && sweep.edges() >= 2
+    assert sweep.passed()
+}

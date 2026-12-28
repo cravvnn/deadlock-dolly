@@ -1,0 +1,177 @@
+namespace dolly_app.project
+
+/// NewObject is an object to place in the shot.
+@derive(Eq)
+pub struct NewObject {
+    /// library_id is the library entry.
+    pub library_id: str,
+    /// name is the label.
+    pub name: str,
+    /// model is the path of a stock model, or empty.
+    pub model: str = "",
+    /// light_type is the shape of a light.
+    pub light_type: str = "spot",
+    /// mesh_path is the local .glb or .obj file of an imported mesh.
+    pub mesh_path: str = "",
+    /// text is the content of a 3D text.
+    pub text: str = "",
+}
+
+/// with_track returns the project with a variable track that replaces any other track of the same variable.
+pub fn ShotProject.with_track(project: ShotProject, track: dolly_core.ValueTrack) -> ShotProject fails { ProjectError } {
+    // Write the keys. A variable with one number is saved without a list.
+    let keys: Vec<std.json.Value> = []
+    for key in track.keys {
+        let raw = std.json.object()
+        raw.push("time", std.json.Value.from_f64(key.time))
+        raw.push("value", if key.numbers.len() == 1 { std.json.Value.from_f64(key.numbers[0]) } else { number_list(key.numbers) })
+        keys.push(raw.finish())
+    }
+
+    // Write the track.
+    let raw = std.json.object()
+    raw.push("name", text_value(track.name))
+    let mode: str = match track.interpolation {
+        .Linear => "linear",
+        .Smooth => "smooth",
+        .Step => "step",
+    }
+    raw.push("interpolation", text_value(mode))
+    raw.push("restore_value", .Null)
+    raw.push("keys", list_of(keys))
+
+    // Replace the track in place, or add it.
+    let tracks = list_items(project.doc, "tracks", "Cvar tracks")?
+    let next: Vec<std.json.Value> = []
+    let is_placed = false
+    let made = raw.finish()
+    for at in 0..tracks.len() {
+        let is_same = project.path.values[at].name == track.name
+        if is_same { is_placed = true }
+        next.push(if is_same { made.clone() } else { tracks[at].clone() })
+    }
+    if !is_placed { next.push(made) }
+    from_doc(at_version(with_member(project.doc, "tracks", list_of(next)), if track.name == RANGES_VARIABLE { 3 } else { 1 }))?
+}
+
+/// with_setup returns the project with fixed values for some variables.
+pub fn ShotProject.with_setup(project: ShotProject, values: [(str, f64)]) -> ShotProject fails { ProjectError } {
+    let setup = if project.doc.get_view("setup_values") is .Some(value) { value.to_owned() } else { std.json.object().finish() }
+    for (name, number) in values { setup = with_member(setup, name, std.json.Value.from_f64(number)) }
+    from_doc(with_member(project.doc, "setup_values", setup))?
+}
+
+/// remove_track returns the project without one variable track.
+pub fn ShotProject.remove_track(project: ShotProject, index: u64) -> ShotProject fails { ProjectError } {
+    let tracks = list_items(project.doc, "tracks", "Cvar tracks")?
+    if index >= tracks.len() { fail refuse("Select a track first.") }
+    from_doc(with_member(project.doc, "tracks", list_of([tracks[at].clone() for at in 0..tracks.len() if at != index])))?
+}
+
+/// next_uid returns a uid that no object of the shot has.
+priv fn ShotProject.next_uid(project: ShotProject) -> u64 {
+    let next: u64 = 1
+    for object in project.objects { next = std.num.max(next, object.uid + 1) }
+    next
+}
+
+/// with_objects returns the project with another object list, at a version that holds every kind of object in it.
+priv fn ShotProject.with_objects(project: ShotProject, items: [std.json.Value], version: u64) -> ShotProject fails { ProjectError } {
+    from_doc(at_version(with_member(project.doc, "objects", list_of(items)), version))?
+}
+
+/// saved_objects returns the placed objects as saved. Each one carries its uid, so another object can refer to it.
+priv fn ShotProject.saved_objects(project: ShotProject) -> Vec<std.json.Value> fails { ProjectError } {
+    let items = list_items(project.doc, "objects", "Placed objects")?
+    [with_member(items[at], "uid", std.json.Value.from_u64(project.objects[at].uid)) for at in 0..items.len()]
+}
+
+/// add_object returns the project with an object placed at the world origin.
+pub fn ShotProject.add_object(project: ShotProject, object: NewObject) -> ShotProject fails { ProjectError } {
+    // Every object states what it shows.
+    let raw = std.json.object()
+    raw.push("library_id", text_value(object.library_id))
+    raw.push("model", text_value(object.model))
+
+    // It also states where it is and what it is called.
+    raw.push("position", number_list([0.0, 0.0, 0.0]))
+    raw.push("angles", number_list([0.0, 0.0, 0.0]))
+    raw.push("scale", std.json.Value.from_f64(1.0))
+    raw.push("name", text_value(object.name))
+    raw.push("light_type", text_value(object.light_type))
+    raw.push("uid", std.json.Value.from_u64(project.next_uid()))
+
+    // A fog volume keeps its proportions where a light keeps its cones, and a plume points up.
+    let made = raw.finish()
+    if object.library_id == "fog_volume" {
+        made = with_member(made, "light_type", text_value("omni"))
+        let shape: [(str, f64); 5] = [("radius", 256.0), ("inner_cone", 1.0), ("outer_cone", 0.5), ("intensity", 0.85), ("softness", 0.35)]
+        for (name, number) in shape {
+            made = with_member(made, name, std.json.Value.from_f64(number))
+        }
+    } else if object.library_id == "plume" {
+        made = with_member(made, "angles", number_list([-90.0, 0.0, 0.0]))
+        let shape: [(str, f64); 5] = [("radius", 320.0), ("inner_cone", 0.0), ("outer_cone", 63.3), ("intensity", 1.0), ("softness", 0.325)]
+        for (name, number) in shape {
+            made = with_member(made, name, std.json.Value.from_f64(number))
+        }
+    }
+
+    // Imported meshes and 3D text came with version 32.
+    if object.mesh_path != "" { made = with_member(made, "mesh_path", text_value(object.mesh_path)) }
+    if object.text != "" { made = with_member(made, "text3d_content", text_value(object.text)) }
+    let is_mesh = object.library_id == "custom_mesh" || object.library_id == "text3d"
+    let items = project.saved_objects()?
+    items.push(made)
+    project.with_objects(items, if is_mesh { dolly_core.CUSTOM_MESH_FORMAT_VERSION } else { 16 })?
+}
+
+/// duplicate_object returns the project with a copy of one object beside it.
+pub fn ShotProject.duplicate_object(project: ShotProject, index: u64) -> ShotProject fails { ProjectError } {
+    // The copy gets its own uid and name.
+    let items = project.saved_objects()?
+    if index >= items.len() { fail refuse("Select an object first.") }
+    let source = project.objects[index].clone()
+    let copy = with_member(items[index], "uid", std.json.Value.from_u64(project.next_uid()))
+    let label = if source.name == "" { source.library_id.clone() } else { source.name.clone() }
+    if char_count(label) <= 59 { copy = with_member(copy, "name", text_value("$label copy")) }
+
+    // A prop that rides on a character keeps its place there.
+    if source.attach_uid == 0 { copy = with_member(copy, "position", number_list([source.position[0] + 32.0, source.position[1], source.position[2]])) }
+    items.push(copy)
+    project.with_objects(items, 16)?
+}
+
+/// remove_object returns the project without one object. It fails while another object rides on it, looks at it or is mounted to it.
+pub fn ShotProject.remove_object(project: ShotProject, index: u64) -> ShotProject fails { ProjectError } {
+    // Find an object that would lose its target.
+    let items = project.saved_objects()?
+    if index >= items.len() { fail refuse("Select an object first.") }
+    let uid = project.objects[index].uid
+    for at in 0..items.len() {
+        let is_linked = project.objects[at].attach_uid == uid || project.objects[at].mount_uid == uid || look_uid(items[at]) == uid
+        if at != index && is_linked { fail refuse("Object ${at + 1} is linked to this one. Unlink it first.") }
+    }
+    project.with_objects([items[at].clone() for at in 0..items.len() if at != index], 1)?
+}
+
+/// mount_light returns the project with a light mounted to another object's head, or set free when `target` is none.
+pub fn ShotProject.mount_light(project: ShotProject, index: u64, target: Option<u64>) -> ShotProject fails { ProjectError } {
+    // Only a light has a mount.
+    let items = project.saved_objects()?
+    if index >= items.len() { fail refuse("Select an object first.") }
+    if !project.objects[index].is_light() { fail refuse("Select a light to mount it.") }
+
+    // Setting it free removes the link and keeps the offset.
+    if target is .Some(uid) {
+        if object_at(project.objects, uid).is_none() { fail refuse("That object is no longer in the shot.") }
+        let linked = with_member(items[index], "mount_mode", text_value("mounted"))
+        linked = with_member(linked, "mount_target_uid", std.json.Value.from_u64(uid))
+        items[index] = with_member(linked, "mount_anchor", text_value("head"))
+    } else {
+        let free = items[index].clone()
+        for name in ["mount_mode", "mount_target_uid", "mount_anchor"] { free = without_member(free, name) }
+        items[index] = free
+    }
+    project.with_objects(items, dolly_core.TIER1_CRAFT_FORMAT_VERSION)?
+}

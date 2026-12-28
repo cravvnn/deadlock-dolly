@@ -1,0 +1,255 @@
+/// The open shot: how it is adopted, saved, replaced and closed.
+namespace dolly_app
+
+/// NextStep is what waits until the open shot is safely saved or discarded.
+@derive(Copy, Eq, Hash)
+pub enum NextStep {
+    /// None leaves the shot open.
+    None,
+    /// Close closes the window.
+    Close,
+    /// Reload opens the file at DollyAppState.shot_path.
+    Reload,
+}
+
+/// ShotSession owns the open shot. The pages, the exports, the undo history and the saved file all follow from its project.
+@derive(Eq)
+pub struct ShotSession {
+    /// project is the validated shot.
+    pub project: dolly_app.project.ShotProject,
+    /// id changes when another shot replaces this one.
+    pub id: u64 = 1,
+    /// is_on_disk is true once this shot was read from or written to DollyAppState.shot_path.
+    /// Until then a save must not replace a file that is already there.
+    pub is_on_disk: bool = false,
+    /// next_step waits for a save or for an answer to the unsaved changes dialog.
+    pub next_step: NextStep = .None,
+}
+
+/// ShotStamp names one state of the open shot, so that a late result can tell whether the shot changed.
+@derive(Copy, Eq)
+pub struct ShotStamp {
+    /// session is ShotSession.id.
+    pub session: u64 = 0,
+    /// revision is the revision of the undo history.
+    pub revision: u32 = 0,
+}
+
+/// shot_stamp names the current state of the open shot.
+pub fn DollyAppState.shot_stamp(s: DollyAppState) -> ShotStamp { ShotStamp { session: s.shot.id, revision: s.shell.history.revision } }
+
+/// adopt_project replaces the open shot with one that was read from `path`, and clears the undo history.
+pub fn adopt_project(mut s: DollyAppState, project: dolly_app.project.ShotProject, path: str) {
+    // Everything that belongs to the previous shot goes.
+    s.shot = ShotSession { project: project.clone(), id: s.shot.id + 1, is_on_disk: true }
+    s.shot_path = path.clone()
+    s.shell.history.reset(project.text())
+    s.shell.is_dirty = false
+    close_question(mut s)
+
+    // Show the shot from its start with the first camera selected.
+    s.playback.time = 0.0
+    refresh_shot_views(mut s, .Some(0.0))
+    s.shell.history.select(s.selected_key_time())
+}
+
+/// has_waiting_save reports whether a write of the open shot still waits.
+priv fn has_waiting_save(s: DollyAppState) -> bool {
+    for cmd in s.pending_host_cmds {
+        if cmd is .SaveShot { .. } { return true }
+    }
+    false
+}
+
+/// drop_waiting_load takes back a read that has not started.
+priv fn drop_waiting_load(mut s: DollyAppState) {
+    s.pending_host_cmds = [cmd.clone() for cmd in s.pending_host_cmds if !(cmd is .LoadShot { .. })]
+}
+
+/// request_save queues one write of the open shot. A write that still waits takes the newer shot instead of a second one.
+/// Saving a shot also means keeping it, so a read that would replace it no longer happens.
+pub fn request_save(mut s: DollyAppState) {
+    // Build the write.
+    drop_waiting_load(mut s)
+    let path = default_shot_save_path(s, s.host_cfg)
+    let next = HostCommand.SaveShot { path: path.clone(), payload: s.shot.project.text(), is_new: !s.shot.is_on_disk, stamp: s.shot_stamp() }
+    s.shell.status_text = "Saving $path..."
+
+    // Replace a waiting write in its place.
+    for at in 0..s.pending_host_cmds.len() {
+        if s.pending_host_cmds[at] is .SaveShot { .. } {
+            s.pending_host_cmds[at] = next
+            return
+        }
+    }
+    queue_host_cmd(mut s, next)
+}
+
+/// request_open loads the file at the shot path, after asking when there are unsaved changes.
+pub fn request_open(mut s: DollyAppState) {
+    if s.shot_path == "" {
+        s.shell.status_text = "Select a shot file to open."
+        push_toast(mut s, .Info, s.shell.status_text.clone())
+        return
+    }
+    leave_shot(mut s, .Reload, "Save your changes before opening ${s.shot_path}?", ("Save & open", "Discard & open"))
+}
+
+/// request_close closes the window, after asking when there are unsaved changes. A second request while the question is open changes nothing.
+pub fn request_close(mut s: DollyAppState) {
+    leave_shot(mut s, .Close, "Save your changes before closing Deadlock Dolly?", ("Save & close", "Discard & close"))
+}
+
+/// close_question closes the unsaved changes dialog, whose answer no longer matters.
+priv fn close_question(mut s: DollyAppState) {
+    if s.active_dialog is .Unsaved(_) { s.active_dialog = .None }
+}
+
+/// leave_shot takes a step that leaves the open shot. Unsaved changes need an answer first.
+priv fn leave_shot(mut s: DollyAppState, step: NextStep, message: str, labels: (str, str)) {
+    // A write that waits may hold a change that was undone since, so it takes the current shot and the step follows it.
+    s.shot.next_step = step
+    if !s.shell.is_dirty {
+        close_question(mut s)
+        if has_waiting_save(s) { request_save(mut s) } else { take_next_step(mut s) }
+        return
+    }
+    s.active_dialog = .Unsaved(dolly_ui.app.dialogs.ThreeChoiceDialogState {
+        title: "Unsaved changes", message: message.clone(), first_label: labels.0.clone(), second_label: labels.1.clone(), third_label: "Keep editing",
+    })
+}
+
+/// resolve_unsaved acts on the answer to the unsaved changes dialog. Saving goes first and the waiting step follows only once the write succeeded.
+pub fn resolve_unsaved(mut s: DollyAppState, answer: dolly_ui.app.dialogs.ThreeChoiceResult) {
+    s.active_dialog = .None
+    match answer {
+        .First => request_save(mut s),
+        .Second => {
+            s.shell.status_text = "Changes discarded."
+            take_next_step(mut s)
+        },
+        .Third | .Cancelled => {
+            s.shot.next_step = .None
+            s.shell.status_text = "Kept current scene."
+        },
+    }
+}
+
+/// take_next_step runs what waited for the shot to be saved or discarded, and closes a question about it.
+priv fn take_next_step(mut s: DollyAppState) {
+    close_question(mut s)
+    let step = s.shot.next_step
+    s.shot.next_step = .None
+    match step {
+        .None => {},
+        .Close => { s.shell.close_phase = .Closed },
+        .Reload => queue_load(mut s),
+    }
+}
+
+/// queue_load queues a read of the shot path. Its result replaces the shot only if the shot is still the same.
+priv fn queue_load(mut s: DollyAppState) {
+    drop_waiting_load(mut s)
+    let stamp = s.shot_stamp()
+    s.shell.status_text = "Loading ${s.shot_path}..."
+    queue_host_cmd(mut s, .LoadShot { path: s.shot_path.clone(), stamp })
+}
+
+/// apply_load adopts a shot that was read. A failed read keeps the open shot and its unsaved changes.
+priv fn apply_load(mut s: DollyAppState, res: HostResult) {
+    let .Some(project) = res.project else { return }
+    if !res.ok { return }
+    if res.stamp != s.shot_stamp() {
+        s.shell.status_text = "The shot changed while ${res.path} was loading. Open it again."
+        push_toast(mut s, .Warn, s.shell.status_text.clone())
+        return
+    }
+    adopt_project(mut s, project, res.path)
+}
+
+/// apply_save marks exactly the written text as saved, so an edit made after the save was queued stays unsaved.
+/// A failed save keeps the changes unsaved and the window open.
+priv fn apply_save(mut s: DollyAppState, res: HostResult) {
+    // The write belongs to a shot that is no longer open.
+    if res.stamp.session != s.shot.id { return }
+    if !res.ok {
+        s.shot.next_step = .None
+        s.active_dialog = .Error(dolly_ui.app.dialogs.ErrorDialogState.new("Could not save the shot", "${res.summary} ${res.detail}", APP_VERSION))
+        return
+    }
+
+    // From now on this shot may replace its own file.
+    s.shot_path = res.path.clone()
+    s.shot.is_on_disk = true
+    let _ = s.shell.dispatch(.MarkSaved(res.detail.clone()))
+
+    // A change made since stays unsaved. An open question about it still waits for its answer.
+    if !s.shell.is_dirty { take_next_step(mut s) } else if !(s.active_dialog is .Unsaved(_)) { s.shot.next_step = .None }
+}
+
+/// load_startup_shot opens the shot that the app was started with.
+pub fn load_startup_shot(mut s: DollyAppState, path: str) needs { std.sys.Fs } {
+    if path == "" { return }
+    apply_host_result(mut s, exec_load_shot(path, s.shot_stamp()))
+}
+
+/// exec_load_shot reads and checks a shot file. It never writes.
+priv fn exec_load_shot(path: str, stamp: ShotStamp) -> HostResult needs { std.sys.Fs } {
+    // Read no more than Dolly opens.
+    let bytes = try { std.sys.Fs.read_regular_bounded(path, dolly_app.project.MAX_PROJECT_BYTES)? } catch {
+        err => return HostResult { kind: .LoadShot, ok: false, summary: "Could not open $path.", detail: show_err(err), path: path.clone(), stamp },
+    }
+
+    // Hand over only a project that passed every check.
+    match try dolly_app.project.ShotProject.parse(std.bytes.Bytes.into_vec(move bytes)) {
+        .Ok(project) => HostResult { kind: .LoadShot, ok: true, summary: "Loaded $path.", path: path.clone(), stamp, project: .Some(project) },
+        .Err(why) => HostResult { kind: .LoadShot, ok: false, summary: "Could not open $path: ${why.message}", detail: why.message, path: path.clone(), stamp },
+    }
+}
+
+/// exec_save_shot writes a shot file durably and in one step. A failed write leaves the previous file as it was.
+/// `is_new` says that the shot has no file yet. The write then takes a free name instead of replacing a file.
+priv fn exec_save_shot(path: str, payload: str, is_new: bool, stamp: ShotStamp) -> HostResult needs { std.sys.Fs } {
+    // Never write a file that Dolly cannot open again.
+    let failed = HostResult { kind: .SaveShot, ok: false, summary: "Could not save $path.", path: path.clone(), stamp }
+    if (try dolly_app.project.ShotProject.parse(std.bytes.of_str(payload))) is .Err(why) { return HostResult { detail: why.message, ..failed } }
+
+    // Take a free name, or follow a link to the file that the shot came from.
+    let target = if is_new {
+        match try claim_free_path(path) {
+            .Ok(free) => free,
+            .Err(err) => return HostResult { detail: show_err(err), ..failed },
+        }
+    } else { (try std.sys.Fs.resolve(path)).ok() ?? path.clone() }
+
+    // Put the new text in place of the old one, or give the claimed name back.
+    if (try dolly_host.media.media_write_atomic(target, std.bytes.of_str(payload))) is .Err(err) {
+        let is_left = is_new && (try std.sys.Fs.remove(target)).is_err()
+        return HostResult { detail: if is_left { "${show_err(err)} An empty file is left at $target." } else { show_err(err) }, ..failed }
+    }
+    let saved = if is_new { target } else { path.clone() }
+    HostResult { kind: .SaveShot, ok: true, summary: "Saved $saved.", detail: payload.clone(), path: saved, stamp }
+}
+
+/// claim_free_path creates an empty file at `path`, or beside it with a number when something is already there, and returns its path.
+priv fn claim_free_path(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    // The number goes before the shot extension.
+    dolly_host.media.media_ensure_parent(path)?
+    let is_shot = path.ends_with(SHOT_EXTENSION)
+    let stem = if is_shot { path[..path.len() - SHOT_EXTENSION.len()].clone() } else { path.clone() }
+    let tail = if is_shot { SHOT_EXTENSION } else { "" }
+
+    // Creating the file fails when the name is taken, so two apps never claim the same one.
+    let number: u64 = 1
+    loop {
+        let candidate = if number == 1 { path.clone() } else { "$stem-$number$tail" }
+        match try std.sys.Fs.open(candidate, .CreateNew) {
+            .Ok(file) => {
+                std.sys.Fs.close_quiet(move file)
+                return candidate
+            },
+            .Err(err) => { if err.kind != .Exists || number >= 1000 { fail err } },
+        }
+        number += 1
+    }
+}
