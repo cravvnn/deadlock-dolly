@@ -290,6 +290,7 @@ public:
         library_.reset();
         library_failed_ = false;
         id_paths_.clear();
+        all_ids_indexed_ = false;
         seamless_.clear();
         root_motion_.clear();
         forced_ = false;
@@ -554,6 +555,8 @@ private:
             const auto it = id_paths_.find(id);
             if (it != id_paths_.end())
                 return it->second;
+            if (all_ids_indexed_)
+                return std::string();
         }
         std::unordered_map<std::uint32_t, std::string> found;
         std::vector<std::string> variants;
@@ -574,8 +577,16 @@ private:
             if (!lib.exists(base))
                 found.emplace(vc::clip_id(variant), variant);
         }
-        const auto it = found.find(id);
-        return it == found.end() ? std::string() : it->second;
+        std::string resolved;
+        if (const auto it = found.find(id); it != found.end())
+            resolved = it->second;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (auto& kv : found)
+                id_paths_.emplace(kv.first, std::move(kv.second));
+            all_ids_indexed_ = true;
+        }
+        return resolved;
     }
 
     bool load_constraints(const std::shared_ptr<const Shape>& shape,
@@ -729,6 +740,7 @@ private:
     std::map<PrepareKey, PrepareSlot> prepared_;
     std::deque<PrepareKey> prepare_queue_;
     std::unordered_map<std::uint32_t, std::string> id_paths_;
+    bool all_ids_indexed_ = false;
     std::unordered_map<std::uint32_t, bool> seamless_;
     std::unordered_map<std::uint32_t, MotionMeta> root_motion_;
     std::uint64_t clock_ = 0;

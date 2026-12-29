@@ -265,7 +265,22 @@ void on_frame(double clock_time, bool active, bool seeking, bool paused_game_clo
     const auto fx = editor_stage_fx_snapshot();
     const auto fx_ext = editor_stage_fx_ext_snapshot();
     static stage_fx::Config merged;
-    merged = merge_stage_fx_configs(fx.get(), fx_ext.get());
+    static const stage_fx::Config* last_fx_ptr = nullptr;
+    static std::uint32_t last_fx_seq = ~0u;
+    static const stage_fx::ExtConfig* last_ext_ptr = nullptr;
+    static std::uint32_t last_ext_seq = ~0u;
+    static std::uint64_t merged_gen = 0;
+    const std::uint32_t fx_seq = fx ? fx->sequence : 0u;
+    const std::uint32_t ext_seq = fx_ext ? fx_ext->sequence : 0u;
+    if (merged_gen == 0 || fx.get() != last_fx_ptr || fx_seq != last_fx_seq ||
+        fx_ext.get() != last_ext_ptr || ext_seq != last_ext_seq) {
+        merged = merge_stage_fx_configs(fx.get(), fx_ext.get());
+        last_fx_ptr = fx.get();
+        last_fx_seq = fx_seq;
+        last_ext_ptr = fx_ext.get();
+        last_ext_seq = ext_seq;
+        ++merged_gen;
+    }
     if (!merged.count) {
         if (gReconciler.live_handles())
             gReconciler.stop_all(gBackend);
@@ -283,6 +298,10 @@ void on_frame(double clock_time, bool active, bool seeking, bool paused_game_clo
     Context context{scene.get(), timeline.get()};
     const stage_fx::Config* play = &merged;
     static stage_fx::Config filtered;
+    static std::uint64_t filtered_merged_gen = 0;
+    static const void* last_filter_ptr = nullptr;
+    static std::uint32_t last_filter_seq = ~0u;
+    static bool last_filtered_valid = false;
     const auto filter = editor_fx_filter_snapshot();
     const bool has_filter = filter && filter->stage() && fx_filter::filters_cues(*filter);
     const auto rec_state = video::current_state();
@@ -290,21 +309,34 @@ void on_frame(double clock_time, bool active, bool seeking, bool paused_game_clo
         rec_state == video::State::starting || rec_state == video::State::recording;
     const bool has_blink = !active && !recording && editor_fx_hover_blink_active();
     if (has_filter || has_blink) {
-        if (has_filter) {
-            fx_filter::filter_cues(merged, *filter, filtered);
-        } else {
-            filtered = merged;
-        }
-        if (has_blink) {
-            std::uint32_t out_n = 0;
-            for (std::uint32_t ci = 0; ci < filtered.count; ++ci) {
-                if (editor_fx_hover_suppressed(filtered.cues[ci].path))
-                    continue;
-                if (out_n != ci)
-                    filtered.cues[out_n] = filtered.cues[ci];
-                ++out_n;
+        const std::uint32_t filter_seq = filter ? filter->sequence : 0u;
+        const bool cache_hit = !has_blink && last_filtered_valid &&
+                               filtered_merged_gen == merged_gen &&
+                               filter.get() == last_filter_ptr &&
+                               filter_seq == last_filter_seq;
+        if (!cache_hit) {
+            if (has_filter) {
+                fx_filter::filter_cues(merged, *filter, filtered);
+            } else {
+                filtered = merged;
             }
-            filtered.count = out_n;
+            if (has_blink) {
+                std::uint32_t out_n = 0;
+                for (std::uint32_t ci = 0; ci < filtered.count; ++ci) {
+                    if (editor_fx_hover_suppressed(filtered.cues[ci].path))
+                        continue;
+                    if (out_n != ci)
+                        filtered.cues[out_n] = filtered.cues[ci];
+                    ++out_n;
+                }
+                filtered.count = out_n;
+                last_filtered_valid = false;
+            } else {
+                filtered_merged_gen = merged_gen;
+                last_filter_ptr = filter.get();
+                last_filter_seq = filter_seq;
+                last_filtered_valid = true;
+            }
         }
         play = &filtered;
     }

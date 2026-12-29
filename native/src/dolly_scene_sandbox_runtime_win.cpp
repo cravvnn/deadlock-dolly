@@ -530,6 +530,12 @@ struct RigState {
     bool cloth_from_timeline = false;
     std::uint32_t cloth_revision = 0;
     bool cloth_live = false;
+    // Cached pre-cloth solved pose so cloth-only idle ticks skip full rig solve.
+    std::vector<rig::BoneTransform> pre_cloth_model;
+    std::vector<rig::BoneTransform> cloth_scratch;
+    rig::BoneTransform pre_cloth_root{};
+    bool pre_cloth_idle = false;
+    bool pre_cloth_valid = false;
     rig::ExpressionRig expressions;
     rig::Skeleton shaped;
     // Limb IK: the four two-bone chains (mapped once at spawn) and the scratch
@@ -3264,7 +3270,16 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         if (bind_preview) {
             state.cloth_live = false;
             state.cloth_state = rig::ClothState{};
+            state.pre_cloth_valid = false;
         } else {
+            if (!clipped) {
+                state.pre_cloth_model = constrained.model;
+                state.pre_cloth_root = root;
+                state.pre_cloth_idle = idle;
+                state.pre_cloth_valid = true;
+            } else {
+                state.pre_cloth_valid = false;
+            }
             solve_cloth(state, item.uid, pose, clipped ? clip : nullptr, idle, root,
                         constrained.model);
         }
@@ -3496,6 +3511,60 @@ bool apply_rig_pose(Owned& owned, const Item& item, bool force = true) noexcept 
         !leg_ownership_changed && gFreezeUid.load(std::memory_order_acquire) != item.uid) {
         publish_clip_status(clip.status);
         return false;
+    }
+    const bool drag_active_for_uid =
+        (gBoneDragLive.active && gBoneDragLive.uid == item.uid) ||
+        (gIkDragLive.active && gIkDragLive.uid == item.uid) ||
+        (gFaceDragLive.active && gFaceDragLive.uid == item.uid);
+    const bool cloth_only_tick =
+        !force && !bind_preview && !clip.active && !restore && !leg_ownership_changed &&
+        !drag_active_for_uid && gFreezeUid.load(std::memory_order_acquire) != item.uid &&
+        !look_moved(state, pose, item.uid) && state.pre_cloth_valid &&
+        state.pre_cloth_model.size() == state.matrices.size();
+    if (cloth_only_tick) {
+        scene_sandbox::Transform transform{};
+        if (scene_sandbox::build_transform(item, transform)) {
+            rig::BoneTransform root{};
+            for (int axis = 0; axis < 3; ++axis)
+                root.position[axis] = transform.position[axis];
+            root.scale = transform.scale;
+            root.rotation = {transform.quat[0], transform.quat[1], transform.quat[2],
+                             transform.quat[3]};
+            root = rig::posed_root(root, pose);
+            const auto& prev = state.pre_cloth_root;
+            const bool same_root =
+                root.position[0] == prev.position[0] && root.position[1] == prev.position[1] &&
+                root.position[2] == prev.position[2] && root.scale == prev.scale &&
+                root.rotation.x == prev.rotation.x && root.rotation.y == prev.rotation.y &&
+                root.rotation.z == prev.rotation.z && root.rotation.w == prev.rotation.w;
+            if (same_root) {
+                const bool was_cloth_live = state.cloth_live;
+                state.cloth_scratch = state.pre_cloth_model;
+                solve_cloth(state, item.uid, pose, nullptr, state.pre_cloth_idle, root,
+                            state.cloth_scratch);
+                rig::BoneTransform world_root = root;
+                world_root.rotation = rig::quat_normalize(world_root.rotation);
+                state.world_frames.resize(state.cloth_scratch.size());
+                for (std::size_t bone = 0; bone < state.cloth_scratch.size(); ++bone) {
+                    rig::BoneTransform frame = rig::concat(world_root, state.cloth_scratch[bone]);
+                    state.matrices[bone] = rig::to_matrix(frame);
+                    frame.rotation = rig::quat_normalize(frame.rotation);
+                    state.world_frames[bone] = frame;
+                }
+                unsigned char* data = nullptr;
+                if (!palette(owned.object, state.matrices.size(), data) ||
+                    !write_palette(data, state.matrices.data(), state.matrices.size())) {
+                    set_error(Error::CreateFailed,
+                              "A character's bone palette no longer matches its skeleton.");
+                    return false;
+                }
+                state.solved_tick = gTicks.load(std::memory_order_relaxed);
+                refresh_posed_bounds(owned.object, state, item);
+                if (was_cloth_live == state.cloth_live)
+                    return true;
+                // Cloth live flag transitioned: fall through once so RigInfo reflects it.
+            }
+        }
     }
     // A playing clip or a moving drape republishes the drawer's bone view at
     // ~15 Hz; any other still pose or active cinema target publishes every solve.
@@ -5841,7 +5910,11 @@ bool same_array(const std::array<T, N>& a, std::uint32_t count_a, const std::arr
     return true;
 }
 
-void publish_plumes(const Config* config) noexcept {
+bool gPlumesPublished = false;
+
+void publish_plumes(const Config* config, bool force = true) noexcept {
+    if (!force && gPlumesPublished)
+        return;
     std::array<env::DirectionalEmitter, env::kMaxFluidEmitters> next{};
     const std::uint32_t count = config ? scene_sandbox::collect_plume_emitters(
                                              *config, next.data(), std::uint32_t(next.size()))
@@ -5897,9 +5970,11 @@ void publish_plumes(const Config* config) noexcept {
         custom_mesh_dx11::submit_scene(*config);
     else
         custom_mesh_dx11::clear_scene();
+    gPlumesPublished = (config != nullptr);
 }
 
 void clear_plumes() noexcept {
+    gPlumesPublished = false;
     gPlumeCount = 0;
     gFogVolumeCount = 0;
     gFogScatterLightCount = 0;
@@ -6095,7 +6170,7 @@ void tick_on_game_thread() noexcept {
         set_look_config(desired, &current);
         animate_clips(current);
         sync_appearance(current);
-        publish_plumes(&current);
+        publish_plumes(&current, false);
         flush_shadow_refreshes(current, world, drag,
                                stage_step.shot_live || gAnimClockMoving || gAnimScrubbingLive);
         return;

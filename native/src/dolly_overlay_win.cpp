@@ -31,6 +31,7 @@
 #include <d3d11_1.h>
 #include "dolly_camera_pip_dx11.hpp"
 #include <dxgi.h>
+#include <intrin.h>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -221,7 +222,7 @@ void release_target() noexcept {
 // queues frames ahead of GPU completion. A lightweight D3D11_QUERY_EVENT fence
 // bounds in-flight GPU queue depth without modifying game CVars or map assets.
 struct FrameLatencyFence {
-    static constexpr unsigned kSlots = 1;
+    static constexpr unsigned kSlots = 2;
     std::array<ID3D11Query*, kSlots> queries{};
     std::array<bool, kSlots> issued{};
     unsigned cursor = 0;
@@ -266,15 +267,23 @@ void wait_frame_fence(ID3D11DeviceContext* ctx, ID3D11Query* query) noexcept {
         return;
     BOOL done = FALSE;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+    UINT flags = 0;
+    unsigned spins = 0;
     for (;;) {
-        const HRESULT hr = ctx->GetData(query, &done, sizeof(done), 0);
+        const HRESULT hr = ctx->GetData(query, &done, sizeof(done), flags);
         if (hr == S_OK && done)
             return;
         if (hr != S_FALSE)
             return;
+        flags = D3D11_ASYNC_GETDATA_DONOTFLUSH;
         if (std::chrono::steady_clock::now() >= deadline)
             return;
-        SwitchToThread();
+        if (spins < 16u) {
+            ++spins;
+            _mm_pause();
+        } else {
+            SwitchToThread();
+        }
     }
 }
 void clear_pending_input() {
@@ -639,32 +648,6 @@ ImTextureID lookup_hero_portrait(const char* model_path) noexcept {
     }
 }
 
-float half_to_float(std::uint16_t h) noexcept {
-    const std::uint32_t sign = std::uint32_t(h & 0x8000u) << 16;
-    std::uint32_t exponent = (h >> 10) & 0x1Fu, mantissa = h & 0x3FFu;
-    std::uint32_t bits;
-    if (exponent == 0) {
-        if (mantissa == 0) {
-            bits = sign;
-        } else {
-            exponent = 127 - 15 + 1;
-            while (!(mantissa & 0x400u)) {
-                mantissa <<= 1;
-                --exponent;
-            }
-            mantissa &= 0x3FFu;
-            bits = sign | (exponent << 23) | (mantissa << 13);
-        }
-    } else if (exponent == 31) {
-        bits = sign | 0x7F800000u | (mantissa << 13);
-    } else {
-        bits = sign | ((exponent + 127 - 15) << 23) | (mantissa << 13);
-    }
-    float out;
-    std::memcpy(&out, &bits, sizeof(out));
-    return out;
-}
-
 void capture_cut_thumbnail(IDXGISwapChain* chain) noexcept {
     std::uint64_t key = 0;
     if (!chain || !device || !immediate || !cut_thumbs::due(key))
@@ -674,174 +657,18 @@ void capture_cut_thumbnail(IDXGISwapChain* chain) noexcept {
         return;
     D3D11_TEXTURE2D_DESC desc{};
     buffer->GetDesc(&desc);
-    enum class Layout { Rgba8, Bgra8, Rgb10a2, Rgba16f, None };
-    Layout layout = Layout::None;
-    bool srgb = false;
-    switch (desc.Format) {
-    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
-        srgb = true;
-        [[fallthrough]];
-    case DXGI_FORMAT_R8G8B8A8_UNORM:
-    case DXGI_FORMAT_R8G8B8A8_TYPELESS:
-        layout = Layout::Rgba8;
-        break;
-    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
-    case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
-        srgb = true;
-        [[fallthrough]];
-    case DXGI_FORMAT_B8G8R8A8_UNORM:
-    case DXGI_FORMAT_B8G8R8X8_UNORM:
-    case DXGI_FORMAT_B8G8R8A8_TYPELESS:
-    case DXGI_FORMAT_B8G8R8X8_TYPELESS:
-        layout = Layout::Bgra8;
-        break;
-    case DXGI_FORMAT_R10G10B10A2_UNORM:
-    case DXGI_FORMAT_R10G10B10A2_TYPELESS:
-        layout = Layout::Rgb10a2;
-        break;
-    case DXGI_FORMAT_R16G16B16A16_FLOAT:
-        layout = Layout::Rgba16f;
-        break;
-    default:
-        break;
-    }
-    if (layout == Layout::None || desc.Width < cut_thumbs::kWidth ||
-        desc.Height < cut_thumbs::kHeight) {
+    const bool srgb = desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
+                      desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ||
+                      desc.Format == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB;
+    if (desc.Width < cut_thumbs::kWidth || desc.Height < cut_thumbs::kHeight) {
         buffer->Release();
         return;
     }
-    ID3D11Texture2D* source = buffer;
-    ID3D11Texture2D* resolved = nullptr;
-    if (desc.SampleDesc.Count > 1) {
-        DXGI_FORMAT resolve_format = desc.Format;
-        switch (desc.Format) {
-        case DXGI_FORMAT_R8G8B8A8_TYPELESS:
-            resolve_format = DXGI_FORMAT_R8G8B8A8_UNORM;
-            break;
-        case DXGI_FORMAT_B8G8R8A8_TYPELESS:
-            resolve_format = DXGI_FORMAT_B8G8R8A8_UNORM;
-            break;
-        case DXGI_FORMAT_B8G8R8X8_TYPELESS:
-            resolve_format = DXGI_FORMAT_B8G8R8X8_UNORM;
-            break;
-        case DXGI_FORMAT_R10G10B10A2_TYPELESS:
-            resolve_format = DXGI_FORMAT_R10G10B10A2_UNORM;
-            break;
-        default:
-            break;
-        }
-        D3D11_TEXTURE2D_DESC single = desc;
-        single.Format = resolve_format;
-        single.SampleDesc.Count = 1;
-        single.SampleDesc.Quality = 0;
-        single.Usage = D3D11_USAGE_DEFAULT;
-        single.BindFlags = 0;
-        single.CPUAccessFlags = 0;
-        single.MiscFlags = 0;
-        if (FAILED(device->CreateTexture2D(&single, nullptr, &resolved))) {
-            buffer->Release();
-            return;
-        }
-        immediate->ResolveSubresource(resolved, 0, buffer, 0, resolve_format);
-        source = resolved;
-        desc.Format = resolve_format;
-    }
-    D3D11_TEXTURE2D_DESC staging_desc = desc;
-    staging_desc.SampleDesc.Count = 1;
-    staging_desc.SampleDesc.Quality = 0;
-    staging_desc.MipLevels = staging_desc.ArraySize = 1;
-    staging_desc.Usage = D3D11_USAGE_STAGING;
-    staging_desc.BindFlags = 0;
-    staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    staging_desc.MiscFlags = 0;
-    ID3D11Texture2D* staging = nullptr;
-    // Present runs under the render mutex: one scratch image is enough.
-    static std::uint8_t pixels[cut_thumbs::kWidth * cut_thumbs::kHeight * 4];
-    bool ok = SUCCEEDED(device->CreateTexture2D(&staging_desc, nullptr, &staging));
-    if (ok) {
-        immediate->CopyResource(staging, source);
-        D3D11_MAPPED_SUBRESOURCE mapped{};
-        ok = SUCCEEDED(immediate->Map(staging, 0, D3D11_MAP_READ, 0, &mapped));
-        if (ok) {
-            const auto* base = static_cast<const std::uint8_t*>(mapped.pData);
-            auto read = [&](unsigned x, unsigned y, float rgb[3]) {
-                const std::uint8_t* row = base + std::size_t(y) * mapped.RowPitch;
-                switch (layout) {
-                case Layout::Rgba8: {
-                    const std::uint8_t* p = row + std::size_t(x) * 4;
-                    rgb[0] = p[0], rgb[1] = p[1], rgb[2] = p[2];
-                    break;
-                }
-                case Layout::Bgra8: {
-                    const std::uint8_t* p = row + std::size_t(x) * 4;
-                    rgb[0] = p[2], rgb[1] = p[1], rgb[2] = p[0];
-                    break;
-                }
-                case Layout::Rgb10a2: {
-                    std::uint32_t v;
-                    std::memcpy(&v, row + std::size_t(x) * 4, 4);
-                    rgb[0] = float(v & 1023u) * (255.0f / 1023.0f);
-                    rgb[1] = float((v >> 10) & 1023u) * (255.0f / 1023.0f);
-                    rgb[2] = float((v >> 20) & 1023u) * (255.0f / 1023.0f);
-                    break;
-                }
-                default: {
-                    std::uint16_t h[4];
-                    std::memcpy(h, row + std::size_t(x) * 8, 8);
-                    for (int c = 0; c < 3; ++c) {
-                        const float linear = std::clamp(half_to_float(h[c]), 0.0f, 1.0f);
-                        rgb[c] = 255.0f * std::pow(linear, 1.0f / 2.2f);
-                    }
-                    break;
-                }
-                }
-            };
-            constexpr unsigned kTaps = 4;
-            for (unsigned ty = 0; ty < cut_thumbs::kHeight; ++ty)
-                for (unsigned tx = 0; tx < cut_thumbs::kWidth; ++tx) {
-                    float sum[3]{};
-                    for (unsigned sy = 0; sy < kTaps; ++sy)
-                        for (unsigned sx = 0; sx < kTaps; ++sx) {
-                            const unsigned x = unsigned(
-                                (double(tx) + (sx + .5) / kTaps) * desc.Width / cut_thumbs::kWidth);
-                            const unsigned y = unsigned(
-                                (double(ty) + (sy + .5) / kTaps) * desc.Height / cut_thumbs::kHeight);
-                            float rgb[3];
-                            read(std::min(x, desc.Width - 1), std::min(y, desc.Height - 1), rgb);
-                            for (int c = 0; c < 3; ++c)
-                                sum[c] += rgb[c];
-                        }
-                    std::uint8_t* out = pixels + (std::size_t(ty) * cut_thumbs::kWidth + tx) * 4;
-                    for (int c = 0; c < 3; ++c)
-                        out[c] = std::uint8_t(std::clamp(sum[c] / float(kTaps * kTaps), 0.0f, 255.0f));
-                    out[3] = 255;
-                }
-            immediate->Unmap(staging, 0);
-        }
-    }
-    release(staging);
-    release(resolved);
-    buffer->Release();
-    if (!ok)
-        return;
-    D3D11_TEXTURE2D_DESC image{};
-    image.Width = cut_thumbs::kWidth;
-    image.Height = cut_thumbs::kHeight;
-    image.MipLevels = image.ArraySize = 1;
-    image.Format = srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
-    image.SampleDesc.Count = 1;
-    image.Usage = D3D11_USAGE_IMMUTABLE;
-    image.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    D3D11_SUBRESOURCE_DATA data{};
-    data.pSysMem = pixels;
-    data.SysMemPitch = cut_thumbs::kWidth * 4;
-    ID3D11Texture2D* texture = nullptr;
     ID3D11ShaderResourceView* view = nullptr;
-    if (FAILED(device->CreateTexture2D(&image, &data, &texture)))
-        return;
-    const HRESULT made = device->CreateShaderResourceView(texture, nullptr, &view);
-    texture->Release();
-    if (FAILED(made) || !view)
+    const bool ok = pip_resources.capture_thumbnail(
+        device, immediate, buffer, cut_thumbs::kWidth, cut_thumbs::kHeight, srgb, &view);
+    buffer->Release();
+    if (!ok || !view)
         return;
     if (void* evicted = cut_thumbs::store(key, view))
         static_cast<ID3D11ShaderResourceView*>(evicted)->Release();
@@ -1161,7 +988,7 @@ void render_overlay(IDXGISwapChain* chain) {
         }
     } hero_matte_frame_guard{hero_matte_latched};
     {
-        const auto editor = editor_snapshot();
+        const auto& editor = state;
         const auto snapshot = video::status();
         const bool hdr_recording = video::wants_hdr_tap();
         const bool hdr_probing = hdr_tap::probe_armed();
@@ -1270,6 +1097,7 @@ void render_overlay(IDXGISwapChain* chain) {
         }
     }
     struct CleanUser {
+        const EditorSnapshot* state = nullptr;
         const depth::SceneFrame* sample = nullptr;
         hdr_tap::CapturedFrame* hdr = nullptr;
         const hdr_tap::GpuTapView* hdr_gpu = nullptr;
@@ -1296,7 +1124,9 @@ void render_overlay(IDXGISwapChain* chain) {
         }
         if (clean && clean->skip_video)
             return;
-        const auto editor = editor_snapshot();
+        if (!clean || !clean->state)
+            return;
+        const auto& editor = *clean->state;
         const auto snapshot = video::status();
         if (!media_session_active() ||
             !video::present_should_capture(snapshot.state, editor.focused))
@@ -1402,7 +1232,7 @@ void render_overlay(IDXGISwapChain* chain) {
     if (!pip_skip_effects && !suppress_pre_tm_for_ui && !opt_present.suppress_post_fx &&
         (post_fx_runtime::wants_pre_tonemap() || dof_hdr_srv != nullptr) && hdr_gpu.valid() &&
         !video::shutter_linear_active()) {
-        const auto ed = editor_snapshot();
+        const auto& ed = state;
         const bool layered_export =
             recording_now &&
             (ed.video_layer_world || ed.video_layer_players || ed.video_layer_npcs ||
@@ -1444,7 +1274,7 @@ void render_overlay(IDXGISwapChain* chain) {
         }
     }
     if (!pip_skip_effects && weather_runtime::wants_scene_depth()) {
-        const auto ed = editor_snapshot();
+        const auto& ed = state;
         if (ed.citadel_dof_available && ed.citadel_dof_enabled && ed.citadel_dof_focus > 10.0) {
             const float strength =
                 (std::clamp)(static_cast<float>(ed.citadel_dof_sensor) * 0.75f, 0.25f, 1.6f);
@@ -1463,7 +1293,7 @@ void render_overlay(IDXGISwapChain* chain) {
     }
     if (!pip_skip_effects && !opt_present.suppress_post_fx && !game_overlay_ui &&
         post_fx_runtime::wants_render()) {
-        const auto ed = editor_snapshot();
+        const auto& ed = state;
         const auto recording = video::current_state();
         const bool layered_export =
             (recording == video::State::starting || recording == video::State::recording) &&
@@ -1527,6 +1357,7 @@ void render_overlay(IDXGISwapChain* chain) {
         killfeed_baked = true;
     }
     CleanUser clean_user{};
+    clean_user.state = &state;
     clean_user.sample = scene_sample;
     clean_user.hdr = hdr_sample;
     clean_user.hdr_gpu = hdr_gpu.valid() ? &hdr_gpu : nullptr;

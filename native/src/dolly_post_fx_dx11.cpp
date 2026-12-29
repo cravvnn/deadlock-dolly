@@ -895,7 +895,8 @@ ID3D11ShaderResourceView* Renderer::ensure_lut_srv(ID3D11Device* device,
 bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
                       ID3D11Texture2D* back_buffer, const Settings& settings,
                       const FrameInputs& frame, const std::shared_ptr<const LutTexels>& lut,
-                      const OpticsSettings& optics) {
+                      const OpticsSettings& optics,
+                      ID3D11RenderTargetView* existing_rtv) {
     error_ = "";
     const bool hdr_in = frame.linear_hdr_srv != nullptr;
     if (!hdr_in && !settings.any_active() && !optics.any_active())
@@ -938,11 +939,21 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
         return false;
 
     Ptr<ID3D11RenderTargetView> back_target;
-    D3D11_RENDER_TARGET_VIEW_DESC target{};
-    target.Format = format;
-    target.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
-    if (FAILED(device->CreateRenderTargetView(back_buffer, &target, &back_target)))
-        return fail("post-fx: back-buffer view");
+    if (existing_rtv) {
+        D3D11_RENDER_TARGET_VIEW_DESC existing_desc{};
+        existing_rtv->GetDesc(&existing_desc);
+        if (existing_desc.Format == format &&
+            existing_desc.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2D) {
+            back_target = existing_rtv;
+        }
+    }
+    if (!back_target) {
+        D3D11_RENDER_TARGET_VIEW_DESC target{};
+        target.Format = format;
+        target.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+        if (FAILED(device->CreateRenderTargetView(back_buffer, &target, &back_target)))
+            return fail("post-fx: back-buffer view");
+    }
 
     StateScope scope(context);
     ID3D11ShaderResourceView* src_srv = hdr_in ? frame.linear_hdr_srv : scene_view_.Get();
@@ -1147,7 +1158,8 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
 bool Renderer::render_god_rays(ID3D11Device* device, ID3D11DeviceContext* context,
                                ID3D11Texture2D* back_buffer,
                                ID3D11ShaderResourceView* depth_srv,
-                               const wave2::PostFxExt& ext, const DepthParams& depth) {
+                               const wave2::PostFxExt& ext, const DepthParams& depth,
+                               ID3D11RenderTargetView* existing_rtv) {
     error_ = "";
     if (!ext.god_rays())
         return false;
@@ -1161,12 +1173,22 @@ bool Renderer::render_god_rays(ID3D11Device* device, ID3D11DeviceContext* contex
         return fail("god-rays: unsupported back buffer");
     if (!ensure_shaders(device) || !ensure_scene(device, desc))
         return false;
-    D3D11_RENDER_TARGET_VIEW_DESC rt{};
-    rt.Format = format;
-    rt.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
     Ptr<ID3D11RenderTargetView> back_target;
-    if (FAILED(device->CreateRenderTargetView(back_buffer, &rt, &back_target)))
-        return fail("god-rays: back buffer RTV");
+    if (existing_rtv) {
+        D3D11_RENDER_TARGET_VIEW_DESC existing_desc{};
+        existing_rtv->GetDesc(&existing_desc);
+        if (existing_desc.Format == format &&
+            existing_desc.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2D) {
+            back_target = existing_rtv;
+        }
+    }
+    if (!back_target) {
+        D3D11_RENDER_TARGET_VIEW_DESC rt{};
+        rt.Format = format;
+        rt.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+        if (FAILED(device->CreateRenderTargetView(back_buffer, &rt, &back_target)))
+            return fail("god-rays: back buffer RTV");
+    }
 
     StateScope saved(context);
     context->CopyResource(scene_.Get(), back_buffer);
@@ -1229,7 +1251,8 @@ bool Renderer::render_god_rays(ID3D11Device* device, ID3D11DeviceContext* contex
 bool Renderer::render_viewfinder(ID3D11Device* device, ID3D11DeviceContext* context,
                                  ID3D11Texture2D* back_buffer,
                                  ID3D11ShaderResourceView* depth_srv,
-                                 const wave2::PostFxExt& ext, const DepthParams& depth) {
+                                 const wave2::PostFxExt& ext, const DepthParams& depth,
+                                 ID3D11RenderTargetView* existing_rtv) {
     error_ = "";
     if (!ext.viewfinder_active())
         return false;
@@ -1243,12 +1266,22 @@ bool Renderer::render_viewfinder(ID3D11Device* device, ID3D11DeviceContext* cont
         return fail("viewfinder: unsupported back buffer");
     if (!ensure_shaders(device) || !ensure_scene(device, desc))
         return false;
-    D3D11_RENDER_TARGET_VIEW_DESC rt{};
-    rt.Format = format;
-    rt.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
     Ptr<ID3D11RenderTargetView> back_target;
-    if (FAILED(device->CreateRenderTargetView(back_buffer, &rt, &back_target)))
-        return fail("viewfinder: back buffer RTV");
+    if (existing_rtv) {
+        D3D11_RENDER_TARGET_VIEW_DESC existing_desc{};
+        existing_rtv->GetDesc(&existing_desc);
+        if (existing_desc.Format == format &&
+            existing_desc.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2D) {
+            back_target = existing_rtv;
+        }
+    }
+    if (!back_target) {
+        D3D11_RENDER_TARGET_VIEW_DESC rt{};
+        rt.Format = format;
+        rt.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+        if (FAILED(device->CreateRenderTargetView(back_buffer, &rt, &back_target)))
+            return fail("viewfinder: back buffer RTV");
+    }
 
     StateScope saved(context);
     context->CopyResource(scene_.Get(), back_buffer);

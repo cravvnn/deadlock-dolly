@@ -37,6 +37,9 @@ public:
                  ID3D11RenderTargetView* back_buffer_target);
     bool capture(ID3D11Device* device, ID3D11DeviceContext* context,
                  ID3D11Texture2D* back_buffer, unsigned out_width, unsigned out_height);
+    bool capture_thumbnail(ID3D11Device* device, ID3D11DeviceContext* context,
+                           ID3D11Texture2D* back_buffer, unsigned out_width, unsigned out_height,
+                           bool srgb, ID3D11ShaderResourceView** out_srv);
 
     ID3D11ShaderResourceView* output() const noexcept { return out_srv_.Get(); }
     bool has_frame() const noexcept { return has_frame_; }

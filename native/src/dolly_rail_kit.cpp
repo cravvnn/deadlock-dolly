@@ -2214,26 +2214,76 @@ void OverrideItems(const char* id, const char* const* items, int count, const ch
 }
 
 std::string FitText(std::string_view text, float maxWidthDesign, Role r, const char* ellipsis) {
-    std::string fitted(text);
-    if (fitted.size() > 512)
-        fitted.resize(512);
-    if (TextWidth(fitted.c_str(), r) <= maxWidthDesign)
+    if (text.size() > 512)
+        text = text.substr(0, 512);
+    const char* begin = text.data();
+    const char* end = begin + text.size();
+    const char* render_end = ImGui::FindRenderedTextEnd(begin, end);
+    ImFont* font = fonts::Get(r);
+    if (!font || font->FontSize <= 0.0f) {
+        std::string fitted(text);
         return fitted;
-    const std::string suffix = ellipsis ? std::string(ellipsis) : std::string();
-    while (!fitted.empty()) {
-        fitted.pop_back();
-        while (!fitted.empty() && (static_cast<unsigned char>(fitted.back()) & 0xC0) == 0x80)
-            fitted.pop_back();
-        if (suffix.empty()) {
-            if (TextWidth(fitted.c_str(), r) <= maxWidthDesign)
-                return fitted;
-        } else if (!fitted.empty()) {
-            std::string candidate = fitted + suffix;
-            if (TextWidth(candidate.c_str(), r) <= maxWidthDesign)
-                return candidate;
+    }
+    const float adv_scale = fonts::PixelSize(r) / font->FontSize;
+    const std::string_view suffix = ellipsis ? std::string_view(ellipsis) : std::string_view();
+    float suffix_w = 0.0f;
+    if (!suffix.empty()) {
+        const char* sp = suffix.data();
+        const char* send = sp + suffix.size();
+        while (sp < send) {
+            unsigned int cp = static_cast<unsigned char>(*sp);
+            if (cp < 0x80)
+                ++sp;
+            else
+                sp += ImTextCharFromUtf8(&cp, sp, send);
+            if (cp == 0)
+                break;
+            if (cp == '\r')
+                continue;
+            suffix_w += font->GetCharAdvance(static_cast<ImWchar>(cp)) * adv_scale;
         }
     }
-    return {};
+    const float budget = maxWidthDesign - suffix_w;
+    float width = 0.0f;
+    std::size_t best_prefix = 0;
+    const char* p = begin;
+    while (p < render_end) {
+        const char* prev = p;
+        unsigned int cp = static_cast<unsigned char>(*p);
+        if (cp < 0x80)
+            ++p;
+        else
+            p += ImTextCharFromUtf8(&cp, p, render_end);
+        if (cp == 0)
+            break;
+        if (cp == '\r')
+            continue;
+        width += font->GetCharAdvance(static_cast<ImWchar>(cp)) * adv_scale;
+        if (width <= budget)
+            best_prefix = static_cast<std::size_t>(p - begin);
+        (void)prev;
+    }
+    if (width <= maxWidthDesign)
+        return std::string(text);
+    if (best_prefix == 0)
+        return {};
+    std::string out;
+    out.reserve(best_prefix + suffix.size());
+    out.append(begin, best_prefix);
+    out.append(suffix.data(), suffix.size());
+    // Guard against minor float summation differences vs ImFont::CalcTextSizeA.
+    while (!out.empty() && TextWidth(out.c_str(), r) > maxWidthDesign) {
+        if (best_prefix == 0)
+            return {};
+        --best_prefix;
+        while (best_prefix > 0 && (static_cast<unsigned char>(begin[best_prefix]) & 0xC0) == 0x80)
+            --best_prefix;
+        if (best_prefix == 0)
+            return {};
+        out.assign(begin, best_prefix);
+        out.append(suffix.data(), suffix.size());
+    }
+    return out;
 }
 
 void Placeholder(const char* name, float height) {

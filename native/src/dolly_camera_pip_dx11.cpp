@@ -393,6 +393,66 @@ bool Resources::capture(ID3D11Device* device, ID3D11DeviceContext* context,
     return true;
 }
 
+bool Resources::capture_thumbnail(ID3D11Device* device, ID3D11DeviceContext* context,
+                                  ID3D11Texture2D* back_buffer, unsigned out_width,
+                                  unsigned out_height, bool srgb,
+                                  ID3D11ShaderResourceView** out_srv) {
+    error_ = "";
+    if (out_srv)
+        *out_srv = nullptr;
+    if (!out_srv || !context || !back_buffer || !bind_device(device))
+        return fail("cut thumb: no back buffer");
+    if (!out_width || !out_height || out_width > 4096 || out_height > 4096)
+        return fail("cut thumb: bad output size");
+    D3D11_TEXTURE2D_DESC bb{};
+    back_buffer->GetDesc(&bb);
+    if (!bb.Width || !bb.Height || bb.ArraySize != 1 ||
+        typeless_format(bb.Format) == DXGI_FORMAT_UNKNOWN)
+        return fail("cut thumb: unsupported back buffer");
+    if (!ensure_shaders() || !ensure_source(bb))
+        return false;
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = out_width;
+    td.Height = out_height;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_TYPELESS;
+    td.SampleDesc = {1, 0};
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    Ptr<ID3D11Texture2D> tex;
+    Ptr<ID3D11RenderTargetView> rtv;
+    Ptr<ID3D11ShaderResourceView> srv;
+    D3D11_RENDER_TARGET_VIEW_DESC rtv_desc{};
+    rtv_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    rtv_desc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+    D3D11_SHADER_RESOURCE_VIEW_DESC srv_desc{};
+    srv_desc.Format = srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
+    srv_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    srv_desc.Texture2D.MipLevels = 1;
+    if (FAILED(device_->CreateTexture2D(&td, nullptr, &tex)) ||
+        FAILED(device_->CreateRenderTargetView(tex.Get(), &rtv_desc, &rtv)) ||
+        FAILED(device_->CreateShaderResourceView(tex.Get(), &srv_desc, &srv)))
+        return fail("cut thumb: output allocation failed");
+    if (bb.SampleDesc.Count > 1)
+        context->ResolveSubresource(source_.Get(), 0, back_buffer, 0, typed_format(bb.Format));
+    else
+        context->CopyResource(source_.Get(), back_buffer);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context->Map(params_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+        return fail("cut thumb: constant upload failed");
+    float* g = static_cast<float*>(mapped.pData);
+    g[0] = .25f / float(out_width);
+    g[1] = .25f / float(out_height);
+    g[2] = is_float_hdr(bb.Format) ? 1.0f : 0.0f;
+    g[3] = 0.0f;
+    context->Unmap(params_.Get(), 0);
+    draw(context, downsample_ps_.Get(), source_srv_.Get(), rtv.Get(), float(out_width),
+         float(out_height));
+    *out_srv = srv.Detach();
+    return true;
+}
+
 void Resources::release_transient() noexcept {
     frozen_srv_.Reset();
     frozen_.Reset();

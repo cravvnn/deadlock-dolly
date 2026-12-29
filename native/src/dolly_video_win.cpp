@@ -160,6 +160,7 @@ struct Session {
     bool aov_proven_hdr = false;
     bool aov_dir_ready = false;
     bool crypto_dir_ready = false;
+    std::vector<std::uint16_t> norm_xyz_scratch;
     unsigned hdr_warmup_skipped = 0;
     bool aov_needs_hdr_tap() const noexcept {
         return (aov_mask &
@@ -258,6 +259,8 @@ struct RenderResources {
     shutter_dx11::Accumulator accumulator;
     linear_accum_dx11::Accumulator linear_accumulator;
     SubFrame sub;
+    std::uint64_t last_shutter_movie_take = 0;
+    std::uint64_t last_shutter_movie_frame = 0;
     void clear() noexcept {
         for (auto& slot : slots) {
             slot.staging.reset();
@@ -271,6 +274,8 @@ struct RenderResources {
         accumulator.release();
         linear_accumulator.release();
         sub = {};
+        last_shutter_movie_take = 0;
+        last_shutter_movie_frame = 0;
         if (owner)
             owner->gpu_pending.store(0, std::memory_order_release);
         owner.reset();
@@ -875,7 +880,8 @@ bool write_aov_exr_frame(Session& s, const CpuFrame& frame) noexcept {
             // Decode [0,1] normal buffer to signed [-1,1] world-space normals and
             // mask sky pixels to (0,0,0) when paired linearized depth is available.
             const std::size_t npix = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
-            std::vector<std::uint16_t> norm_xyz(npix * 3u);
+            s.norm_xyz_scratch.resize(npix * 3u);
+            auto& norm_xyz = s.norm_xyz_scratch;
             const float* lin_depth = (s.depth_enabled && s.depth_output.linear_count() == npix)
                                          ? s.depth_output.linear_data()
                                          : nullptr;
@@ -2830,8 +2836,18 @@ void capture_sub_frame(Session& s, ID3D11Device* device, ID3D11DeviceContext* co
         slot.hdr = {};
         slot.crypto = {};
         sub.has_audio_first = movie_audio_sample(sub.audio_first);
+        if (sub.has_audio_first) {
+            gpu.last_shutter_movie_take = sub.audio_first.take;
+            gpu.last_shutter_movie_frame = sub.audio_first.movie_frame;
+        }
         std::uint64_t zero = 0;
         s.first_qpc.compare_exchange_strong(zero, now_qpc(), std::memory_order_release);
+    } else if (sub.has_audio_first) {
+        MovieAudioSample cur_audio{};
+        if (movie_audio_sample(cur_audio) && cur_audio.take == sub.audio_first.take) {
+            gpu.last_shutter_movie_take = cur_audio.take;
+            gpu.last_shutter_movie_frame = cur_audio.movie_frame;
+        }
     }
     const float w_k =
         step.blend ? shutter::weight(s.shutter.profile, step.sample_index, s.shutter.samples)
@@ -3218,8 +3234,29 @@ void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContex
     if (s.depth_enabled || s.shot_only || path_take) {
         const auto previous = s.shot_last_replay.load(std::memory_order_relaxed);
         const bool completed = gPathCompleted.load(std::memory_order_relaxed);
-        if (completed ||
-            !capture_video_phase(previous, replay_time, s.fixed_step, native_clock, completed)) {
+        bool phase_ok =
+            !completed &&
+            capture_video_phase(previous, replay_time, s.fixed_step, native_clock, completed);
+        // At high motion-blur shutter rates (e.g. 960 Hz), float curtime can repeat
+        // across two adjacent sub-frames even though CMovieRecorder stepped cleanly.
+        // Do not drop that sub-frame if movie_frame advanced to the exact next step,
+        // otherwise close_sub_frame sees last.movie_frame != first + steps - 1 and
+        // marks the take audio_partial = "missing movie PCM sample".
+        if (!phase_ok && !completed && s.fixed_step && s.shutter.active() && native_clock &&
+            std::isfinite(replay_time) && replay_time >= 0 && replay_time == previous) {
+            MovieAudioSample cur_audio{};
+            if (movie_audio_sample(cur_audio) && cur_audio.take != 0) {
+                if (gpu.sub.index > 0 && gpu.sub.has_audio_first) {
+                    phase_ok =
+                        cur_audio.take == gpu.sub.audio_first.take &&
+                        cur_audio.movie_frame == gpu.sub.audio_first.movie_frame + gpu.sub.index;
+                } else if (gpu.last_shutter_movie_take == cur_audio.take &&
+                           cur_audio.movie_frame == gpu.last_shutter_movie_frame + 1) {
+                    phase_ok = true;
+                }
+            }
+        }
+        if (!phase_ok) {
             if (completed && s.shutter.active() && gpu.sub.index > 0)
                 finish_open_sub_frame(s, device, context);
             if (timing)

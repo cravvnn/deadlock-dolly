@@ -351,23 +351,36 @@ inline bool scan_identity_players(std::uintptr_t entity_system, std::vector<Play
         base + dolly::reviewed::FollowTarget::FAMILIAR_CLONE_PAWN_VTABLE;
     constexpr unsigned chunk_count = 0x40;
     constexpr unsigned chunk_slots = 512;
+    constexpr std::size_t stride = dolly::reviewed::FollowTarget::IDENTITY_STRIDE;
+    constexpr std::size_t handle_off = dolly::reviewed::FollowTarget::IDENTITY_HANDLE;
+    std::vector<unsigned char> chunk_buf;
+    try {
+        chunk_buf.resize(chunk_slots * stride);
+    } catch (...) {
+        return false;
+    }
     for (unsigned chunk_index = 0; chunk_index < chunk_count; ++chunk_index) {
         std::uintptr_t chunk = 0;
         if (!read_value(entity_system + 8 * chunk_index, chunk) || !chunk)
             continue;
+        if (!read_memory(chunk, chunk_buf.data(), chunk_buf.size()))
+            continue;
         for (unsigned slot = 0; slot < chunk_slots; ++slot) {
-            const std::uintptr_t identity =
-                chunk + dolly::reviewed::FollowTarget::IDENTITY_STRIDE * slot;
-            std::uintptr_t instance = 0, backlink = 0, vtable = 0;
-            if (!read_value(identity, instance) || !instance ||
-                !read_value(instance + dolly::reviewed::FollowTarget::ENTITY_IDENTITY, backlink) ||
+            const unsigned char* entry = chunk_buf.data() + stride * slot;
+            std::uintptr_t instance = 0;
+            std::memcpy(&instance, entry, sizeof(instance));
+            if (!instance)
+                continue;
+            const std::uintptr_t identity = chunk + stride * slot;
+            std::uintptr_t backlink = 0, vtable = 0;
+            if (!read_value(instance + dolly::reviewed::FollowTarget::ENTITY_IDENTITY, backlink) ||
                 backlink != identity || !read_value(instance, vtable) ||
                 (vtable != player_vtable && vtable != clone_vtable))
                 continue;
             PlayerEntity player;
             player.instance = instance;
             player.identity = identity;
-            read_value(identity + dolly::reviewed::FollowTarget::IDENTITY_HANDLE, player.handle);
+            std::memcpy(&player.handle, entry + handle_off, sizeof(player.handle));
             // The worker must not terminate the game on an allocation failure.
             try {
                 out.push_back(player);
@@ -438,22 +451,39 @@ inline bool walk_players(std::uintptr_t entity_system, std::vector<PlayerEntity>
     return !out.empty();
 }
 
+inline std::atomic<std::uint32_t> cached_model_name_offset{0};
+
+inline bool discover_model_name_at(std::uintptr_t node, std::uintptr_t candidate,
+                                   std::uint32_t& offset, std::uintptr_t& pointer,
+                                   std::uint64_t& token) noexcept {
+    std::uintptr_t value = 0;
+    if (!read_value(node + candidate, value) || value < 0x10000)
+        return false;
+    char text[128]{};
+    if (!read_memory(value, text, sizeof(text) - 1))
+        return false;
+    text[sizeof(text) - 1] = 0;
+    if (!text_looks_like_model(text))
+        return false;
+    offset = std::uint32_t(candidate);
+    pointer = value;
+    token = model_token(text);
+    return true;
+}
+
 inline bool discover_model_name(std::uintptr_t node, std::uint32_t& offset, std::uintptr_t& pointer,
                                 std::uint64_t& token) noexcept {
-    for (std::uintptr_t candidate = 0x100; candidate + 8 <= 0x400; candidate += 8) {
-        std::uintptr_t value = 0;
-        if (!read_value(node + candidate, value) || value < 0x10000)
-            continue;
-        char text[128]{};
-        if (!read_memory(value, text, sizeof(text) - 1))
-            continue;
-        text[sizeof(text) - 1] = 0;
-        if (!text_looks_like_model(text))
-            continue;
-        offset = std::uint32_t(candidate);
-        pointer = value;
-        token = model_token(text);
+    const std::uint32_t cached = cached_model_name_offset.load(std::memory_order_relaxed);
+    if (cached >= 0x100 && cached + 8 <= 0x400 &&
+        discover_model_name_at(node, cached, offset, pointer, token))
         return true;
+    for (std::uintptr_t candidate = 0x100; candidate + 8 <= 0x400; candidate += 8) {
+        if (candidate == cached)
+            continue;
+        if (discover_model_name_at(node, candidate, offset, pointer, token)) {
+            cached_model_name_offset.store(offset, std::memory_order_relaxed);
+            return true;
+        }
     }
     return false;
 }
@@ -994,6 +1024,47 @@ inline bool is_excluded_scene_model_path(const char* path) noexcept {
     return false;
 }
 
+struct DesignerNameMemo {
+    struct Slot {
+        std::uintptr_t ptr = 0;
+        std::uint8_t flags = 0; // bit0=valid_name, bit1=excluded_scene, bit2=ragdoll, bit3=projectile
+        char name[64]{};
+    };
+    static constexpr std::size_t kSize = 256;
+    std::array<Slot, kSize> slots{};
+
+    static bool is_excluded(const char* n) noexcept { return is_excluded_scene_designer_name(n); }
+    static bool is_ragdoll(const char* n) noexcept { return is_ragdoll_designer_name(n); }
+    static bool is_projectile(const char* n) noexcept;
+
+    const Slot& lookup(std::uintptr_t name_ptr) noexcept {
+        static const Slot kEmpty{};
+        if (!name_ptr)
+            return kEmpty;
+        const std::size_t idx = ((name_ptr >> 4) ^ (name_ptr >> 13)) & (kSize - 1);
+        Slot& slot = slots[idx];
+        if (slot.ptr == name_ptr)
+            return slot;
+        slot.ptr = name_ptr;
+        slot.flags = 0;
+        slot.name[0] = 0;
+        unsigned char raw[64]{};
+        if (read_memory(name_ptr, raw, sizeof(raw) - 1)) {
+            std::memcpy(slot.name, raw, sizeof(slot.name) - 1);
+            slot.name[sizeof(slot.name) - 1] = 0;
+            std::uint8_t f = 1u;
+            if (is_excluded(slot.name))
+                f |= 2u;
+            if (is_ragdoll(slot.name))
+                f |= 4u;
+            if (is_projectile(slot.name))
+                f |= 8u;
+            slot.flags = f;
+        }
+        return slot;
+    }
+};
+
 inline bool walk_scene_entities(std::uintptr_t entity_system, const Offsets& offsets,
                                 std::vector<SceneEntity>& out,
                                 std::size_t max_candidates = 4096) noexcept {
@@ -1006,23 +1077,38 @@ inline bool walk_scene_entities(std::uintptr_t entity_system, const Offsets& off
         base + dolly::reviewed::FollowTarget::FAMILIAR_CLONE_PAWN_VTABLE;
     constexpr unsigned chunk_count = 0x40;
     constexpr unsigned chunk_slots = 512;
+    constexpr std::size_t stride = dolly::reviewed::FollowTarget::IDENTITY_STRIDE;
+    constexpr std::size_t handle_off = dolly::reviewed::FollowTarget::IDENTITY_HANDLE;
+    std::vector<unsigned char> chunk_buf;
+    try {
+        chunk_buf.resize(chunk_slots * stride);
+    } catch (...) {
+        return false;
+    }
+    DesignerNameMemo memo{};
     for (unsigned chunk_index = 0; chunk_index < chunk_count; ++chunk_index) {
         std::uintptr_t chunk = 0;
         if (!read_value(entity_system + 8 * chunk_index, chunk) || !chunk)
             continue;
+        if (!read_memory(chunk, chunk_buf.data(), chunk_buf.size()))
+            continue;
         for (unsigned slot = 0; slot < chunk_slots; ++slot) {
-            const std::uintptr_t identity =
-                chunk + dolly::reviewed::FollowTarget::IDENTITY_STRIDE * slot;
-            std::uintptr_t instance = 0, backlink = 0, vtable = 0;
-            if (!read_value(identity, instance) || !instance ||
-                !read_value(instance + dolly::reviewed::FollowTarget::ENTITY_IDENTITY, backlink) ||
+            const unsigned char* entry = chunk_buf.data() + stride * slot;
+            std::uintptr_t instance = 0;
+            std::memcpy(&instance, entry, sizeof(instance));
+            if (!instance)
+                continue;
+            std::uintptr_t name_ptr = 0;
+            std::memcpy(&name_ptr, entry + 0x20, sizeof(name_ptr));
+            const auto& cached = memo.lookup(name_ptr);
+            if ((cached.flags & 2u) != 0)
+                continue;
+            const std::uintptr_t identity = chunk + stride * slot;
+            std::uintptr_t backlink = 0, vtable = 0;
+            if (!read_value(instance + dolly::reviewed::FollowTarget::ENTITY_IDENTITY, backlink) ||
                 backlink != identity || !read_value(instance, vtable))
                 continue;
             if (vtable == player_vtable || vtable == clone_vtable)
-                continue;
-            char dname[64]{};
-            read_class_name(identity, dname, sizeof(dname));
-            if (is_excluded_scene_designer_name(dname))
                 continue;
             std::uintptr_t node = 0, owner = 0;
             if (!read_value(instance + offsets.scene_node, node) || !node ||
@@ -1050,9 +1136,9 @@ inline bool walk_scene_entities(std::uintptr_t entity_system, const Offsets& off
             ent.instance = instance;
             ent.identity = identity;
             ent.node = node;
-            read_value(identity + dolly::reviewed::FollowTarget::IDENTITY_HANDLE, ent.handle);
+            std::memcpy(&ent.handle, entry + handle_off, sizeof(ent.handle));
             ent.entity_index = ent.handle & 0x7fffu;
-            std::memcpy(ent.designer_name, dname, sizeof(ent.designer_name));
+            std::memcpy(ent.designer_name, cached.name, sizeof(ent.designer_name));
             for (int i = 0; i < 3; ++i) {
                 ent.origin[i] = origin[i];
                 ent.angles[i] = angles[i];
@@ -1081,21 +1167,36 @@ inline bool walk_ragdoll_entities(std::uintptr_t entity_system, const Offsets& o
         return false;
     constexpr unsigned chunk_count = 0x40;
     constexpr unsigned chunk_slots = 512;
+    constexpr std::size_t stride = dolly::reviewed::FollowTarget::IDENTITY_STRIDE;
+    constexpr std::size_t handle_off = dolly::reviewed::FollowTarget::IDENTITY_HANDLE;
+    std::vector<unsigned char> chunk_buf;
+    try {
+        chunk_buf.resize(chunk_slots * stride);
+    } catch (...) {
+        return false;
+    }
+    DesignerNameMemo memo{};
     for (unsigned chunk_index = 0; chunk_index < chunk_count; ++chunk_index) {
         std::uintptr_t chunk = 0;
         if (!read_value(entity_system + 8 * chunk_index, chunk) || !chunk)
             continue;
+        if (!read_memory(chunk, chunk_buf.data(), chunk_buf.size()))
+            continue;
         for (unsigned slot = 0; slot < chunk_slots; ++slot) {
-            const std::uintptr_t identity =
-                chunk + dolly::reviewed::FollowTarget::IDENTITY_STRIDE * slot;
-            std::uintptr_t instance = 0, backlink = 0;
-            if (!read_value(identity, instance) || !instance ||
-                !read_value(instance + dolly::reviewed::FollowTarget::ENTITY_IDENTITY, backlink) ||
-                backlink != identity)
+            const unsigned char* entry = chunk_buf.data() + stride * slot;
+            std::uintptr_t instance = 0;
+            std::memcpy(&instance, entry, sizeof(instance));
+            if (!instance)
                 continue;
-            char dname[64]{};
-            if (!read_class_name(identity, dname, sizeof(dname)) ||
-                !is_ragdoll_designer_name(dname))
+            std::uintptr_t name_ptr = 0;
+            std::memcpy(&name_ptr, entry + 0x20, sizeof(name_ptr));
+            const auto& cached = memo.lookup(name_ptr);
+            if ((cached.flags & 4u) == 0)
+                continue;
+            const std::uintptr_t identity = chunk + stride * slot;
+            std::uintptr_t backlink = 0;
+            if (!read_value(instance + dolly::reviewed::FollowTarget::ENTITY_IDENTITY, backlink) ||
+                backlink != identity)
                 continue;
             std::uintptr_t node = 0, owner = 0;
             if (!read_value(instance + offsets.scene_node, node) || !node ||
@@ -1123,9 +1224,9 @@ inline bool walk_ragdoll_entities(std::uintptr_t entity_system, const Offsets& o
             ent.instance = instance;
             ent.identity = identity;
             ent.node = node;
-            read_value(identity + dolly::reviewed::FollowTarget::IDENTITY_HANDLE, ent.handle);
+            std::memcpy(&ent.handle, entry + handle_off, sizeof(ent.handle));
             ent.entity_index = ent.handle & 0x7fffu;
-            std::memcpy(ent.designer_name, dname, sizeof(ent.designer_name));
+            std::memcpy(ent.designer_name, cached.name, sizeof(ent.designer_name));
             for (int i = 0; i < 3; ++i) {
                 ent.origin[i] = origin[i];
                 ent.angles[i] = angles[i];
@@ -1240,6 +1341,10 @@ inline bool is_projectile_designer_name(const char* name) noexcept {
     return false;
 }
 
+inline bool DesignerNameMemo::is_projectile(const char* n) noexcept {
+    return is_projectile_designer_name(n);
+}
+
 // Walks live Deadlock projectile entities without requiring a CModel (many
 // Deadlock ability projectiles are particle-only / model-less scene nodes).
 inline bool walk_projectile_entities(std::uintptr_t entity_system, const Offsets& offsets,
@@ -1254,23 +1359,38 @@ inline bool walk_projectile_entities(std::uintptr_t entity_system, const Offsets
         base + dolly::reviewed::FollowTarget::FAMILIAR_CLONE_PAWN_VTABLE;
     constexpr unsigned chunk_count = 0x40;
     constexpr unsigned chunk_slots = 512;
+    constexpr std::size_t stride = dolly::reviewed::FollowTarget::IDENTITY_STRIDE;
+    constexpr std::size_t handle_off = dolly::reviewed::FollowTarget::IDENTITY_HANDLE;
+    std::vector<unsigned char> chunk_buf;
+    try {
+        chunk_buf.resize(chunk_slots * stride);
+    } catch (...) {
+        return false;
+    }
+    DesignerNameMemo memo{};
     for (unsigned chunk_index = 0; chunk_index < chunk_count; ++chunk_index) {
         std::uintptr_t chunk = 0;
         if (!read_value(entity_system + 8 * chunk_index, chunk) || !chunk)
             continue;
+        if (!read_memory(chunk, chunk_buf.data(), chunk_buf.size()))
+            continue;
         for (unsigned slot = 0; slot < chunk_slots; ++slot) {
-            const std::uintptr_t identity =
-                chunk + dolly::reviewed::FollowTarget::IDENTITY_STRIDE * slot;
-            std::uintptr_t instance = 0, backlink = 0, vtable = 0;
-            if (!read_value(identity, instance) || !instance ||
-                !read_value(instance + dolly::reviewed::FollowTarget::ENTITY_IDENTITY, backlink) ||
+            const unsigned char* entry = chunk_buf.data() + stride * slot;
+            std::uintptr_t instance = 0;
+            std::memcpy(&instance, entry, sizeof(instance));
+            if (!instance)
+                continue;
+            std::uintptr_t name_ptr = 0;
+            std::memcpy(&name_ptr, entry + 0x20, sizeof(name_ptr));
+            const auto& cached = memo.lookup(name_ptr);
+            if ((cached.flags & 8u) == 0)
+                continue;
+            const std::uintptr_t identity = chunk + stride * slot;
+            std::uintptr_t backlink = 0, vtable = 0;
+            if (!read_value(instance + dolly::reviewed::FollowTarget::ENTITY_IDENTITY, backlink) ||
                 backlink != identity || !read_value(instance, vtable))
                 continue;
             if (vtable == player_vtable || vtable == clone_vtable)
-                continue;
-            char dname[64]{};
-            if (!read_class_name(identity, dname, sizeof(dname)) ||
-                !is_projectile_designer_name(dname))
                 continue;
             std::uintptr_t node = 0, owner = 0;
             if (!read_value(instance + offsets.scene_node, node) || !node ||
@@ -1292,9 +1412,9 @@ inline bool walk_projectile_entities(std::uintptr_t entity_system, const Offsets
             ent.instance = instance;
             ent.identity = identity;
             ent.node = node;
-            read_value(identity + dolly::reviewed::FollowTarget::IDENTITY_HANDLE, ent.handle);
+            std::memcpy(&ent.handle, entry + handle_off, sizeof(ent.handle));
             ent.entity_index = ent.handle & 0x7fffu;
-            std::memcpy(ent.designer_name, dname, sizeof(ent.designer_name));
+            std::memcpy(ent.designer_name, cached.name, sizeof(ent.designer_name));
             if (discover_model_name(node, ent.name_offset, ent.name_pointer, ent.model))
                 read_c_string(ent.name_pointer, ent.model_path, sizeof(ent.model_path));
             for (int i = 0; i < 3; ++i) {

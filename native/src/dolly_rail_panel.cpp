@@ -2246,21 +2246,30 @@ void OverlayPanel::draw_kara_floating_sections(const EditorSnapshot& state, floa
         f.x = std::clamp(f.x, 12.f * s, std::max(12.f * s, io.DisplaySize.x - card_w - 12.f * s));
         f.y = std::clamp(f.y, min_y, std::max(min_y, io.DisplaySize.y - 96.f * s));
 
-        // Measure body height off-screen first so floating card hugs content cleanly.
-        char mid[48];
-        std::snprintf(mid, sizeof(mid), "##kara-float-measure-%d", idx);
-        ImGui::SetNextWindowPos(ImVec2(-40000, -40000));
-        ImGui::SetNextWindowSize(ImVec2(card_w, 3000.f * s));
-        ImGui::Begin(mid, nullptr,
-                     wflags | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoFocusOnAppearing |
-                         ImGuiWindowFlags_NoBringToFrontOnFocus);
-        ImGui::SetWindowFontScale(font_scale);
-        ImGui::BeginDisabled();
-        k::BeginRegion(ImGui::GetWindowPos(), content_w);
-        draw_kara_section_card(state, idx, true, true);
-        const float used_h = k::EndRegion();
-        ImGui::EndDisabled();
-        ImGui::End();
+        // Measure body height off-screen on first float / scale or collapse change;
+        // subsequent frames reuse the real on-screen drawn_h from the previous frame.
+        const bool is_collapsed = sec.collapsed[idx];
+        float used_h = f.measured_h;
+        if (used_h < 0.f || std::abs(f.measured_scale - s) > 1e-4f ||
+            f.measured_collapsed != is_collapsed) {
+            char mid[48];
+            std::snprintf(mid, sizeof(mid), "##kara-float-measure-%d", idx);
+            ImGui::SetNextWindowPos(ImVec2(-40000, -40000));
+            ImGui::SetNextWindowSize(ImVec2(card_w, 3000.f * s));
+            ImGui::Begin(mid, nullptr,
+                         wflags | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoFocusOnAppearing |
+                             ImGuiWindowFlags_NoBringToFrontOnFocus);
+            ImGui::SetWindowFontScale(font_scale);
+            ImGui::BeginDisabled();
+            k::BeginRegion(ImGui::GetWindowPos(), content_w);
+            draw_kara_section_card(state, idx, true, true);
+            used_h = k::EndRegion();
+            ImGui::EndDisabled();
+            ImGui::End();
+            f.measured_h = used_h;
+            f.measured_scale = s;
+            f.measured_collapsed = is_collapsed;
+        }
 
         const float max_h = std::max(120.f * s, io.DisplaySize.y - f.y - 16.f * s);
         const float wanted_h = (used_h + 2.f * pad) * s;
@@ -2302,6 +2311,9 @@ void OverlayPanel::draw_kara_floating_sections(const EditorSnapshot& state, floa
             k::BeginRegion(ImGui::GetCursorScreenPos(), content_w);
             draw_kara_section_card(state, idx, true, false);
             const float drawn_h = k::EndRegion();
+            f.measured_h = drawn_h;
+            f.measured_scale = s;
+            f.measured_collapsed = sec.collapsed[idx];
             if (scroll) {
                 ImGui::SetCursorPosY(drawn_h * s);
                 ImGui::Dummy(ImVec2(1, 1));

@@ -62,11 +62,24 @@ void set_error(std::string* out, ErrorCapture& cap, const char* fallback, exr_re
 
 struct ZipWorkerState {
     libdeflate_compressor* compressor = nullptr;
+    int level = -1;
     std::vector<std::uint8_t> scratch;
     std::vector<std::uint8_t> compressed;
 
-    explicit ZipWorkerState(int level)
-        : compressor(libdeflate_alloc_compressor(level)) {}
+    explicit ZipWorkerState(int lvl = -1) {
+        if (lvl >= 0) {
+            ensure_level(lvl);
+        }
+    }
+    void ensure_level(int lvl) noexcept {
+        if (compressor && level == lvl) return;
+        if (compressor) {
+            libdeflate_free_compressor(compressor);
+            compressor = nullptr;
+        }
+        level = lvl;
+        compressor = libdeflate_alloc_compressor(lvl);
+    }
     ~ZipWorkerState() {
         if (compressor) {
             libdeflate_free_compressor(compressor);
@@ -393,6 +406,179 @@ struct ExrDecodeGuard {
     }
 };
 
+struct ExrReadySlot {
+    std::vector<std::uint8_t> data;
+    std::size_t chunk_idx = 0;
+    int start_y = 0;
+    bool ready = false;
+};
+
+// Persistent worker pool reused across EXR frames so 4K/AOV exports avoid
+// per-frame std::thread spawn/join and libdeflate compressor allocation.
+// Intentionally heap-allocated without a destructor so DllMain/process exit
+// never attempts to join worker threads under the Windows loader lock.
+struct ExrWorkerPool {
+    using BindFn = bool (*)(void* ctx, exr_encode_pipeline_t& pipe, std::uint32_t y,
+                            std::string* local_err);
+
+    struct ActiveJob {
+        exr_context_t ctx = nullptr;
+        int part_index = 0;
+        const std::vector<exr_chunk_info_t>* cinfos = nullptr;
+        std::size_t chunk_count = 0;
+        bool use_fast_zip = false;
+        int zip_level = 4;
+        BindFn bind_fn = nullptr;
+        void* bind_ctx = nullptr;
+        std::size_t ring_size = 0;
+        std::size_t next_to_write = 0;
+        std::atomic<std::size_t> next_chunk{0};
+        std::atomic<bool> failed{false};
+        exr_result_t first_rc = EXR_ERR_SUCCESS;
+        const char* first_stage = nullptr;
+        std::string first_msg;
+    };
+
+    std::mutex job_mu;
+    std::mutex mu;
+    std::condition_variable cv_work;
+    std::condition_variable cv_done;
+    std::condition_variable cv_slot_free;
+    std::condition_variable cv_slot_ready;
+    std::vector<std::thread> threads;
+    std::vector<ExrReadySlot> ring;
+    ActiveJob* job = nullptr;
+    std::uint64_t generation = 0;
+    std::size_t active_workers = 0;
+    std::size_t finished_workers = 0;
+
+    static ExrWorkerPool& instance() {
+        static ExrWorkerPool* pool = new ExrWorkerPool();
+        return *pool;
+    }
+
+    void ensure_threads(std::size_t desired) {
+        while (threads.size() < desired) {
+            const std::size_t worker_id = threads.size();
+            threads.emplace_back([this, worker_id]() { worker_loop(worker_id); });
+        }
+    }
+
+    void record_failure(ActiveJob& j, exr_result_t err_rc, const char* stage,
+                        const std::string& msg) {
+        std::lock_guard<std::mutex> lock(mu);
+        if (!j.failed.exchange(true, std::memory_order_acq_rel)) {
+            j.first_rc = err_rc;
+            j.first_stage = stage;
+            j.first_msg = msg;
+        }
+        cv_slot_free.notify_all();
+        cv_slot_ready.notify_all();
+    }
+
+    void worker_loop(std::size_t worker_id) {
+        ZipWorkerState zip_state;
+        std::uint64_t seen_gen = 0;
+        for (;;) {
+            ActiveJob* cur = nullptr;
+            {
+                std::unique_lock<std::mutex> lock(mu);
+                cv_work.wait(lock, [&]() {
+                    return generation != seen_gen && worker_id < active_workers && job != nullptr;
+                });
+                seen_gen = generation;
+                cur = job;
+            }
+
+            try {
+                ExrEncodeGuard enc;
+                enc.ctx = cur->ctx;
+                if (cur->use_fast_zip) {
+                    zip_state.ensure_level(cur->zip_level);
+                }
+                bool chose_routines = false;
+                while (!cur->failed.load(std::memory_order_acquire)) {
+                    const std::size_t ci = cur->next_chunk.fetch_add(1u, std::memory_order_relaxed);
+                    if (ci >= cur->chunk_count) break;
+                    const auto& cinfo = (*cur->cinfos)[ci];
+                    exr_result_t lrc = EXR_ERR_SUCCESS;
+                    if (!enc.initialized) {
+                        lrc = exr_encoding_initialize(cur->ctx, cur->part_index, &cinfo, &enc.pipe);
+                        if (lrc != EXR_ERR_SUCCESS) {
+                            record_failure(*cur, lrc, "exr_encoding_initialize", {});
+                            break;
+                        }
+                        enc.initialized = true;
+                    } else {
+                        lrc = exr_encoding_update(cur->ctx, cur->part_index, &cinfo, &enc.pipe);
+                        if (lrc != EXR_ERR_SUCCESS) {
+                            record_failure(*cur, lrc, "exr_encoding_update", {});
+                            break;
+                        }
+                    }
+                    std::string bind_err;
+                    if (!cur->bind_fn(cur->bind_ctx, enc.pipe,
+                                      static_cast<std::uint32_t>(cinfo.start_y), &bind_err)) {
+                        record_failure(*cur, EXR_ERR_INVALID_ARGUMENT, nullptr, bind_err);
+                        break;
+                    }
+                    if (!chose_routines) {
+                        lrc = exr_encoding_choose_default_routines(cur->ctx, cur->part_index,
+                                                                   &enc.pipe);
+                        if (lrc != EXR_ERR_SUCCESS) {
+                            record_failure(*cur, lrc, "exr_encoding_choose_default_routines", {});
+                            break;
+                        }
+                        enc.pipe.yield_until_ready_fn = nullptr;
+                        enc.pipe.write_fn = nullptr;
+                        if (cur->use_fast_zip && zip_state.compressor) {
+                            enc.pipe.encoding_user_data = &zip_state;
+                            enc.pipe.compress_fn = &fast_zip_compress_fn;
+                        }
+                        chose_routines = true;
+                    }
+                    lrc = exr_encoding_run(cur->ctx, cur->part_index, &enc.pipe);
+                    if (lrc != EXR_ERR_SUCCESS) {
+                        record_failure(*cur, lrc, "exr_encoding_run", {});
+                        break;
+                    }
+
+                    std::unique_lock<std::mutex> lock(mu);
+                    cv_slot_free.wait(lock, [&]() {
+                        return cur->failed.load(std::memory_order_acquire) ||
+                               (ci - cur->next_to_write) < cur->ring_size;
+                    });
+                    if (cur->failed.load(std::memory_order_acquire)) break;
+
+                    auto& slot = ring[ci % cur->ring_size];
+                    const std::size_t nbytes = static_cast<std::size_t>(enc.pipe.compressed_bytes);
+                    slot.data.resize(nbytes);
+                    if (nbytes > 0) {
+                        std::memcpy(slot.data.data(), enc.pipe.compressed_buffer, nbytes);
+                    }
+                    slot.chunk_idx = ci;
+                    slot.start_y = cinfo.start_y;
+                    slot.ready = true;
+                    if (ci == cur->next_to_write) {
+                        cv_slot_ready.notify_one();
+                    }
+                }
+            } catch (...) {
+                record_failure(*cur, EXR_ERR_OUT_OF_MEMORY, "worker_exception",
+                               "EXR worker allocation failed");
+            }
+
+            {
+                std::lock_guard<std::mutex> lock(mu);
+                ++finished_workers;
+                if (finished_workers == active_workers) {
+                    cv_done.notify_one();
+                }
+            }
+        }
+    }
+};
+
 }  // namespace
 
 const ReadChannel* ReadPart::find_channel(const std::string& channel_name) const noexcept {
@@ -638,124 +824,50 @@ bool write_exr_file(const std::string& utf8_path,
                 chunk_count, static_cast<std::size_t>(std::clamp<unsigned>(hw_threads, 2u, 8u)));
             const std::size_t ring_size = num_workers * 2u;
 
-            struct ReadySlot {
-                std::vector<std::uint8_t> data;
-                std::size_t chunk_idx = 0;
-                int start_y = 0;
-                bool ready = false;
+            auto& pool = ExrWorkerPool::instance();
+            std::lock_guard<std::mutex> job_lock(pool.job_mu);
+
+            ExrWorkerPool::ActiveJob active{};
+            active.ctx = guard.ctx;
+            active.part_index = part_index;
+            active.cinfos = &cinfos;
+            active.chunk_count = chunk_count;
+            active.use_fast_zip = use_fast_zip;
+            active.zip_level = zip_level;
+            active.bind_ctx = &bind_channels;
+            active.bind_fn = [](void* fn_ctx, exr_encode_pipeline_t& pipe, std::uint32_t y,
+                                std::string* local_err) -> bool {
+                return (*static_cast<decltype(bind_channels)*>(fn_ctx))(pipe, y, local_err);
             };
-            std::vector<ReadySlot> ring(ring_size);
+            active.ring_size = ring_size;
 
-            std::mutex ring_mu;
-            std::condition_variable cv_slot_free;
-            std::condition_variable cv_slot_ready;
-            std::size_t next_to_write = 0;
-            std::atomic<std::size_t> next_chunk{0};
-            std::atomic<bool> failed{false};
-            exr_result_t first_rc = EXR_ERR_SUCCESS;
-            const char* first_stage = nullptr;
-            std::string first_msg;
-
-            auto record_failure = [&](exr_result_t err_rc, const char* stage, const std::string& msg) {
-                std::lock_guard<std::mutex> lock(ring_mu);
-                if (!failed.exchange(true, std::memory_order_acq_rel)) {
-                    first_rc = err_rc;
-                    first_stage = stage;
-                    first_msg = msg;
+            {
+                std::lock_guard<std::mutex> lock(pool.mu);
+                pool.ensure_threads(num_workers);
+                if (pool.ring.size() < ring_size) {
+                    pool.ring.resize(ring_size);
                 }
-                cv_slot_free.notify_all();
-                cv_slot_ready.notify_all();
-            };
-
-            std::vector<std::thread> workers;
-            workers.reserve(num_workers);
-            for (std::size_t w = 0; w < num_workers; ++w) {
-                workers.emplace_back([&]() {
-                    ExrEncodeGuard enc;
-                    enc.ctx = guard.ctx;
-                    std::unique_ptr<ZipWorkerState> zip_state;
-                    if (use_fast_zip) {
-                        zip_state = std::make_unique<ZipWorkerState>(zip_level);
-                    }
-                    bool chose_routines = false;
-                    while (!failed.load(std::memory_order_acquire)) {
-                        const std::size_t ci = next_chunk.fetch_add(1u, std::memory_order_relaxed);
-                        if (ci >= chunk_count) break;
-                        const auto& cinfo = cinfos[ci];
-                        exr_result_t lrc = EXR_ERR_SUCCESS;
-                        if (!enc.initialized) {
-                            lrc = exr_encoding_initialize(guard.ctx, part_index, &cinfo, &enc.pipe);
-                            if (lrc != EXR_ERR_SUCCESS) {
-                                record_failure(lrc, "exr_encoding_initialize", {});
-                                return;
-                            }
-                            enc.initialized = true;
-                        } else {
-                            lrc = exr_encoding_update(guard.ctx, part_index, &cinfo, &enc.pipe);
-                            if (lrc != EXR_ERR_SUCCESS) {
-                                record_failure(lrc, "exr_encoding_update", {});
-                                return;
-                            }
-                        }
-                        std::string bind_err;
-                        if (!bind_channels(enc.pipe, static_cast<std::uint32_t>(cinfo.start_y), &bind_err)) {
-                            record_failure(EXR_ERR_INVALID_ARGUMENT, nullptr, bind_err);
-                            return;
-                        }
-                        if (!chose_routines) {
-                            lrc = exr_encoding_choose_default_routines(guard.ctx, part_index, &enc.pipe);
-                            if (lrc != EXR_ERR_SUCCESS) {
-                                record_failure(lrc, "exr_encoding_choose_default_routines", {});
-                                return;
-                            }
-                            enc.pipe.yield_until_ready_fn = nullptr;
-                            enc.pipe.write_fn = nullptr;
-                            if (zip_state && zip_state->compressor) {
-                                enc.pipe.encoding_user_data = zip_state.get();
-                                enc.pipe.compress_fn = &fast_zip_compress_fn;
-                            }
-                            chose_routines = true;
-                        }
-                        lrc = exr_encoding_run(guard.ctx, part_index, &enc.pipe);
-                        if (lrc != EXR_ERR_SUCCESS) {
-                            record_failure(lrc, "exr_encoding_run", {});
-                            return;
-                        }
-
-                        std::unique_lock<std::mutex> lock(ring_mu);
-                        cv_slot_free.wait(lock, [&]() {
-                            return failed.load(std::memory_order_acquire) ||
-                                   (ci - next_to_write) < ring_size;
-                        });
-                        if (failed.load(std::memory_order_acquire)) return;
-
-                        auto& slot = ring[ci % ring_size];
-                        const std::size_t nbytes = static_cast<std::size_t>(enc.pipe.compressed_bytes);
-                        slot.data.resize(nbytes);
-                        if (nbytes > 0) {
-                            std::memcpy(slot.data.data(), enc.pipe.compressed_buffer, nbytes);
-                        }
-                        slot.chunk_idx = ci;
-                        slot.start_y = cinfo.start_y;
-                        slot.ready = true;
-                        if (ci == next_to_write) {
-                            cv_slot_ready.notify_one();
-                        }
-                    }
-                });
+                for (std::size_t s = 0; s < ring_size; ++s) {
+                    pool.ring[s].ready = false;
+                }
+                pool.job = &active;
+                pool.active_workers = num_workers;
+                pool.finished_workers = 0;
+                ++pool.generation;
             }
+            pool.cv_work.notify_all();
 
             // Stream encoded chunks to disk in exact EXR_LINEORDER_INCREASING_Y order.
             for (std::size_t wi = 0; wi < chunk_count; ++wi) {
-                std::unique_lock<std::mutex> lock(ring_mu);
-                cv_slot_ready.wait(lock, [&]() {
-                    const auto& slot = ring[wi % ring_size];
-                    return failed.load(std::memory_order_acquire) ||
+                std::unique_lock<std::mutex> lock(pool.mu);
+                pool.cv_slot_ready.wait(lock, [&]() {
+                    const auto& slot = pool.ring[wi % ring_size];
+                    return active.failed.load(std::memory_order_acquire) ||
                            (slot.ready && slot.chunk_idx == wi);
                 });
-                if (failed.load(std::memory_order_acquire)) break;
+                if (active.failed.load(std::memory_order_acquire)) break;
 
-                auto& slot = ring[wi % ring_size];
+                auto& slot = pool.ring[wi % ring_size];
                 const int start_y = slot.start_y;
                 const void* ptr = slot.data.data();
                 const std::uint64_t nbytes = static_cast<std::uint64_t>(slot.data.size());
@@ -764,24 +876,31 @@ bool write_exr_file(const std::string& utf8_path,
                 const exr_result_t wrc =
                     exr_write_scanline_chunk(guard.ctx, part_index, start_y, ptr, nbytes);
                 if (wrc != EXR_ERR_SUCCESS) {
-                    record_failure(wrc, "exr_write_scanline_chunk", {});
+                    pool.record_failure(active, wrc, "exr_write_scanline_chunk", {});
                     break;
                 }
 
                 lock.lock();
                 slot.ready = false;
-                next_to_write = wi + 1u;
-                cv_slot_free.notify_all();
+                active.next_to_write = wi + 1u;
+                pool.cv_slot_free.notify_all();
             }
 
-            for (auto& t : workers) {
-                t.join();
+            {
+                std::unique_lock<std::mutex> lock(pool.mu);
+                pool.cv_done.wait(lock, [&]() {
+                    return pool.finished_workers == pool.active_workers;
+                });
+                pool.job = nullptr;
+                pool.active_workers = 0;
             }
-            if (failed.load(std::memory_order_acquire)) {
-                if (!first_msg.empty()) {
-                    if (error_out) *error_out = first_msg;
+            if (active.failed.load(std::memory_order_acquire)) {
+                if (!active.first_msg.empty()) {
+                    if (error_out) *error_out = active.first_msg;
                 } else {
-                    set_error(error_out, cap, first_stage ? first_stage : "write_exr_file", first_rc);
+                    set_error(error_out, cap,
+                              active.first_stage ? active.first_stage : "write_exr_file",
+                              active.first_rc);
                 }
                 return false;
             }

@@ -79,13 +79,16 @@ public:
     bool render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* back_buffer,
                 const Settings& settings, const FrameInputs& frame,
                 const std::shared_ptr<const LutTexels>& lut,
-                const OpticsSettings& optics = {});
+                const OpticsSettings& optics = {},
+                ID3D11RenderTargetView* existing_rtv = nullptr);
     bool render_god_rays(ID3D11Device* device, ID3D11DeviceContext* context,
                          ID3D11Texture2D* back_buffer, ID3D11ShaderResourceView* depth_srv,
-                         const wave2::PostFxExt& ext, const DepthParams& depth = {});
+                         const wave2::PostFxExt& ext, const DepthParams& depth = {},
+                         ID3D11RenderTargetView* existing_rtv = nullptr);
     bool render_viewfinder(ID3D11Device* device, ID3D11DeviceContext* context,
                            ID3D11Texture2D* back_buffer, ID3D11ShaderResourceView* depth_srv,
-                           const wave2::PostFxExt& ext, const DepthParams& depth = {});
+                           const wave2::PostFxExt& ext, const DepthParams& depth = {},
+                           ID3D11RenderTargetView* existing_rtv = nullptr);
     ID3D11ShaderResourceView* ensure_lut_srv(ID3D11Device* device,
                                              const std::shared_ptr<const LutTexels>& lut,
                                              std::uint32_t& out_size, float out_min[3],

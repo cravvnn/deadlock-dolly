@@ -582,7 +582,8 @@ bool render_pre_tonemap(ID3D11Device* device, ID3D11DeviceContext* context,
             if (state && state->key == lut_key(settings))
                 lut = state->texels;
         }
-        return gRenderer.render(device, context, back_buffer.Get(), settings, frame, lut, optics);
+        return gRenderer.render(device, context, back_buffer.Get(), settings, frame, lut, optics,
+                                target);
     } catch (...) {
         return false;
     }
@@ -612,7 +613,8 @@ void render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11RenderTarg
             ID3D11ShaderResourceView* depth_srv = prepare_depth(device, context, scene_sample, vp);
             pfx::DepthParams dp{};
             dp.reversed_z = true;
-            gRenderer.render_god_rays(device, context, back_buffer.Get(), depth_srv, *w2, dp);
+            gRenderer.render_god_rays(device, context, back_buffer.Get(), depth_srv, *w2, dp,
+                                      target);
         }
         if (!pfx_on)
             return;
@@ -641,7 +643,7 @@ void render(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11RenderTarg
             if (state && state->key == lut_key(settings))
                 lut = state->texels;
         }
-        gRenderer.render(device, context, back_buffer.Get(), settings, frame, lut, optics);
+        gRenderer.render(device, context, back_buffer.Get(), settings, frame, lut, optics, target);
     } catch (...) {
     }
 }
@@ -678,7 +680,7 @@ void render_viewfinder(ID3D11Device* device, ID3D11DeviceContext* context,
                 }
             }
         }
-        gRenderer.render_viewfinder(device, context, back_buffer.Get(), depth_srv, *w2, dp);
+        gRenderer.render_viewfinder(device, context, back_buffer.Get(), depth_srv, *w2, dp, target);
     } catch (...) {
     }
 }

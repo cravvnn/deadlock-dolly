@@ -404,9 +404,10 @@ struct ControlRejection {
 };
 static bool read_control(ControlHeader& h, std::vector<unsigned char>& payload,
                          std::uint32_t accepted, const ControlRejection& rejected = {}) {
-    auto sequence = reinterpret_cast<volatile LONG*>(gMemory + 12);
-    LONG before = InterlockedCompareExchange(sequence, 0, 0);
-    if (before & 1)
+    auto sequence = reinterpret_cast<volatile const LONG*>(gMemory + 12);
+    LONG before = *sequence;
+    _ReadBarrier();
+    if (before == 0 || (before & 1))
         return false;
     std::memcpy(&h, gMemory, sizeof(h));
     // Each publication advances the sequence. A refused snapshot is not copied
@@ -416,11 +417,15 @@ static bool read_control(ControlHeader& h, std::vector<unsigned char>& payload,
         return false;
     if (h.payload_bytes > kMaxPayloadBytes)
         return false;
+    // Skip copying up to 2 MiB of already-accepted payload at 200 Hz.
+    // The zero-payload flag-change fast path below still runs when payload_bytes == 0.
+    if (h.command == accepted && h.payload_bytes != 0)
+        return false;
     payload.resize(h.payload_bytes);
     if (h.payload_bytes)
         std::memcpy(payload.data(), gMemory + kPayloadOffset, h.payload_bytes);
     MemoryBarrier();
-    LONG after = InterlockedCompareExchange(sequence, 0, 0);
+    LONG after = *sequence;
     if (before != after || (after & 1) || std::memcmp(h.magic, kControlMagic, 8) != 0 ||
         h.abi != kBridgeAbi)
         return false;
@@ -480,8 +485,44 @@ static std::uint32_t module_image_size(HMODULE module) {
     return nt.OptionalHeader.SizeOfImage;
 }
 static bool module_matches(HMODULE module, const char* expected, std::uint32_t image_size) {
-    return module && hash_file(module_path(module)) == expected &&
-           module_image_size(module) == image_size;
+    if (!module || !expected)
+        return false;
+    const std::uint32_t actual_size = module_image_size(module);
+    if (actual_size != image_size)
+        return false;
+    struct CacheEntry {
+        HMODULE module = nullptr;
+        std::uint32_t image_size = 0;
+        std::string hash;
+    };
+    static std::mutex cache_mutex;
+    static std::vector<CacheEntry> cache;
+    std::string cached_hash;
+    {
+        std::lock_guard<std::mutex> lock(cache_mutex);
+        for (const auto& entry : cache) {
+            if (entry.module == module && entry.image_size == actual_size) {
+                cached_hash = entry.hash;
+                break;
+            }
+        }
+    }
+    if (cached_hash.empty()) {
+        cached_hash = hash_file(module_path(module));
+        if (!cached_hash.empty()) {
+            std::lock_guard<std::mutex> lock(cache_mutex);
+            bool present = false;
+            for (const auto& entry : cache) {
+                if (entry.module == module && entry.image_size == actual_size) {
+                    present = true;
+                    break;
+                }
+            }
+            if (!present)
+                cache.push_back({module, actual_size, cached_hash});
+        }
+    }
+    return cached_hash == expected;
 }
 // Exact lookup is only for the active generated tables (one per image size). Previously
 // reviewed sound builds use the existing unique-signature path, which derives
@@ -1874,6 +1915,27 @@ static void publish_weather_clock(const DemoState& demo, const confetti::Camera&
     scene_sandbox_runtime::set_shot_clock(shot_phase);
 }
 
+static bool read_cstr_seh(const char* src, char* dst, std::size_t cap) noexcept {
+    if (!src || !dst || cap < 2)
+        return false;
+    const auto addr = reinterpret_cast<std::uintptr_t>(src);
+    if (addr < 0x10000 || addr > 0x00007fffffffffffULL - cap)
+        return false;
+    __try {
+        for (std::size_t i = 0; i < cap - 1; ++i) {
+            const char c = src[i];
+            dst[i] = c;
+            if (c == '\0')
+                return true;
+        }
+        dst[cap - 1] = '\0';
+        return false;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        dst[0] = '\0';
+        return false;
+    }
+}
+
 // stream_view: while the live replay stream is attached, report the replay's clock, pause
 // state and name instead of the stub demo the engine's player is reading.
 static bool read_demo(DemoState& result, bool stream_view = true) noexcept {
@@ -1903,27 +1965,7 @@ static bool read_demo(DemoState& result, bool stream_view = true) noexcept {
         reinterpret_cast<void*>(demo));
     auto name = reinterpret_cast<const char*(__fastcall*)(void*)>(gEngine + gEngineLayout.filename)(
         reinterpret_cast<void*>(engine_client));
-    if (!name)
-        return false;
-    // Read bounded chunks up to the current memory-region boundary; console
-    // filenames are not assumed to have 512 readable bytes after the terminator.
-    std::size_t used = 0;
-    while (used < sizeof(result.name) - 1) {
-        MEMORY_BASIC_INFORMATION region{};
-        auto p = reinterpret_cast<std::uintptr_t>(name) + used;
-        if (!VirtualQuery(reinterpret_cast<void*>(p), &region, sizeof(region)) ||
-            region.State != MEM_COMMIT)
-            return false;
-        auto available =
-            reinterpret_cast<std::uintptr_t>(region.BaseAddress) + region.RegionSize - p;
-        auto amount = std::min<std::size_t>({available, sizeof(result.name) - 1 - used, 64});
-        if (!amount || !read_memory(p, result.name + used, amount))
-            return false;
-        if (std::memchr(result.name + used, 0, amount))
-            break;
-        used += amount;
-    }
-    if (!std::memchr(result.name, 0, sizeof(result.name) - 1))
+    if (!read_cstr_seh(name, result.name, sizeof(result.name)))
         return false;
     if (!read_value(gClient + gCompat.globals, globals))
         return false;
@@ -2147,11 +2189,10 @@ static void apply_wave2_collision_guard(double xyz_d[3], const wave2::CameraExt&
     const std::uint32_t live_n = weather_runtime::live_hero_origins(live_h, 12u);
     for (std::uint32_t hi = 0; hi < live_n; ++hi)
         push_hero_capsules(double(live_h[hi][0]), double(live_h[hi][1]), double(live_h[hi][2]), 1.0);
-    SceneSandboxConfig sb{};
-    if (editor_scene_sandbox(sb)) {
-        const std::uint32_t sn = (std::min)(sb.count, std::uint32_t(scene_sandbox::kMaxItems));
+    if (const auto sb = editor_scene_sandbox_snapshot()) {
+        const std::uint32_t sn = (std::min)(sb->count, std::uint32_t(scene_sandbox::kMaxItems));
         for (std::uint32_t si = 0; si < sn; ++si) {
-            const auto& it = sb.items[si];
+            const auto& it = sb->items[si];
             if (!it.visible() || (it.flags & scene_sandbox::kRowLight) || it.fog_volume() || it.plume())
                 continue;
             const double sc = std::clamp(double(it.scale > 0.0f ? it.scale : 1.0f), 0.2, 8.0);
@@ -4310,7 +4351,7 @@ static DWORD WINAPI worker(void*) {
             // effects) or the engine's buffer queue is already near capacity.
             // Stage sessions never seek a replay, so skip relief there.
             seek_relief_tick(
-                !editor_snapshot().stage &&
+                !editor_stage_mode() &&
                 gReliefAllowed.load(std::memory_order_relaxed) &&
                 (gDemoSeeking.load(std::memory_order_relaxed) || overlay_renderer_pressure()));
             ControlHeader control{};

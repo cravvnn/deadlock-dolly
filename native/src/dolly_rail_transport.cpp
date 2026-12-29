@@ -889,25 +889,38 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 double end_tick;
                 int count;
             };
-            std::vector<FightCluster> fights;
+            static std::vector<FightCluster> cached_fights;
+            static std::uint32_t cached_fights_seq = ~0u;
+            static std::uint32_t cached_fights_count = ~0u;
+            static double cached_fights_rate = -1.0;
+            static bool cached_fights_ready = false;
+            static const std::vector<FightCluster> kNoFights;
             if (!stage && kills_ready && events.count >= 4) {
-                const double gap_ticks = 12.0 * rate;
-                std::vector<double> kticks;
-                kticks.reserve(events.count);
-                for (unsigned i = 0; i < events.count; ++i)
-                    kticks.push_back(double(events.kills[i].tick));
-                std::sort(kticks.begin(), kticks.end());
-                std::size_t run0 = 0;
-                for (std::size_t i = 1; i <= kticks.size(); ++i) {
-                    if (i == kticks.size() || kticks[i] - kticks[i - 1] > gap_ticks) {
-                        const int cnt = int(i - run0);
-                        if (cnt >= 4)
-                            fights.push_back(
-                                {kticks[run0] - 2.0 * rate, kticks[i - 1] + 2.0 * rate, cnt});
-                        run0 = i;
+                if (!cached_fights_ready || cached_fights_seq != events.sequence ||
+                    cached_fights_count != events.count || cached_fights_rate != rate) {
+                    cached_fights.clear();
+                    const double gap_ticks = 12.0 * rate;
+                    std::size_t run0 = 0;
+                    for (std::size_t i = 1; i <= events.count; ++i) {
+                        if (i == events.count ||
+                            double(events.kills[i].tick) - double(events.kills[i - 1].tick) >
+                                gap_ticks) {
+                            const int cnt = int(i - run0);
+                            if (cnt >= 4)
+                                cached_fights.push_back(
+                                    {double(events.kills[run0].tick) - 2.0 * rate,
+                                     double(events.kills[i - 1].tick) + 2.0 * rate, cnt});
+                            run0 = i;
+                        }
                     }
+                    cached_fights_seq = events.sequence;
+                    cached_fights_count = events.count;
+                    cached_fights_rate = rate;
+                    cached_fights_ready = true;
                 }
             }
+            const std::vector<FightCluster>& fights =
+                (!stage && kills_ready && events.count >= 4) ? cached_fights : kNoFights;
 
             const bool ws_available = loop_ws_ && loop_ws_->available();
             bool has_in = ws_available && loop_ws_->has_in();

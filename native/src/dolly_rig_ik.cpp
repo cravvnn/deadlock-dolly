@@ -166,19 +166,34 @@ bool lifted_solve(const Skeleton& shown, const std::vector<Attachment>& attach, 
     at[1] += float(local.y);
     at[2] += float(local.z);
     const std::size_t count = shown.size();
-    std::vector<signed char> under(count, -1);
+    constexpr std::size_t kStackBones = 512;
+    signed char under_stack[kStackBones];
+    int chain_stack[kStackBones];
+    std::vector<signed char> under_heap;
+    std::vector<int> chain_heap;
+    signed char* under = under_stack;
+    int* chain = chain_stack;
+    if (count > kStackBones) {
+        under_heap.resize(count);
+        chain_heap.resize(count);
+        under = under_heap.data();
+        chain = chain_heap.data();
+    }
+    std::fill_n(under, count, static_cast<signed char>(-1));
     under[std::size_t(pelvis)] = 1;
     for (std::size_t i = 0; i < count; ++i) {
-        std::vector<int> chain;
+        if (under[i] >= 0)
+            continue;
+        std::size_t depth = 0;
         int bone = int(i);
-        for (std::size_t guard = 0; bone >= 0 && under[std::size_t(bone)] < 0 && guard <= count;
+        for (std::size_t guard = 0; bone >= 0 && under[std::size_t(bone)] < 0 && guard < count;
              ++guard) {
-            chain.push_back(bone);
+            chain[depth++] = bone;
             bone = solve.parents[std::size_t(bone)];
         }
         const signed char verdict = bone >= 0 && under[std::size_t(bone)] > 0 ? 1 : 0;
-        for (int b : chain)
-            under[std::size_t(b)] = verdict;
+        for (std::size_t k = 0; k < depth; ++k)
+            under[std::size_t(chain[k])] = verdict;
     }
     for (std::size_t i = 0; i < count; ++i)
         if (under[i] > 0)

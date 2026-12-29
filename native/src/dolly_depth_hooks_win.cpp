@@ -159,7 +159,8 @@ void observe_draw(ID3D11DeviceContext* context) noexcept {
     // gWhiteTarget latching on frame 1 never starves HDR capture.
     if (hdr_tap::is_armed())
         hdr_tap::observe_scene_draw(context);
-    if (!gWhiteTarget.load(std::memory_order_relaxed)) {
+    if (gWhiteClear.load(std::memory_order_relaxed) &&
+        !gWhiteTarget.load(std::memory_order_relaxed)) {
         note_scene_color_target(context);
         select_white_target();
     }

@@ -556,9 +556,19 @@ ExpressionRig build_expression_rig(const Skeleton& bind, const std::vector<BoneC
                 kept.push_back(lid);
             }
             face.bones.swap(kept);
+            std::vector<BoneTransform> cached_bind_pose;
+            bool cached_bind_tried = false;
+            bool cached_bind_ok = false;
+            auto ensure_bind_pose = [&]() -> bool {
+                if (!cached_bind_tried) {
+                    cached_bind_tried = true;
+                    cached_bind_ok = solve_model(bind, {}, cached_bind_pose);
+                }
+                return cached_bind_ok;
+            };
             if (!mouth_prop_bones.empty()) {
-                std::vector<BoneTransform> bind_pose;
-                const bool solved = solve_model(bind, {}, bind_pose);
+                const bool solved = ensure_bind_pose();
+                const auto& bind_pose = cached_bind_pose;
                 float upper_z = 0.0f, lower_z = 0.0f;
                 int upper_n = 0, lower_n = 0;
                 if (solved) {
@@ -697,35 +707,37 @@ ExpressionRig build_expression_rig(const Skeleton& bind, const std::vector<BoneC
                     rig.wings.bones[s][rig.wings.count[s]++] = j.second;
                 }
             }
-            std::vector<BoneTransform> model;
-            const bool solved = solve_model(bind, {}, model);
-            for (int s = 0; s < 2 && solved; ++s) {
-                WingRig& w = rig.wings;
-                const int n = w.count[s];
-                if (n == 0)
-                    continue;
-                w.tip[s] = first_child(bind, w.bones[s][n - 1]);
-                for (int j = 0; j + 1 < n; ++j) {
-                    const int next = w.bones[s][j + 1];
-                    V3 span;
-                    const int next_tip = j + 2 < n ? w.bones[s][j + 2] : w.tip[s];
-                    if (next_tip < 0 ||
-                        !unit(position(model, next_tip) - position(model, next), span, 1e-3f))
+            if (rig.wings.count[0] || rig.wings.count[1]) {
+                std::vector<BoneTransform> model;
+                const bool solved = solve_model(bind, {}, model);
+                for (int s = 0; s < 2 && solved; ++s) {
+                    WingRig& w = rig.wings;
+                    const int n = w.count[s];
+                    if (n == 0)
                         continue;
-                    for (std::size_t i = 0; i < count; ++i) {
-                        const int bone = int(i);
-                        if (bind.parents[i] != w.bones[s][j] || bone == next || classes[i].helper ||
-                            w.rib_count[s] == int(kMaxWingRibs))
+                    w.tip[s] = first_child(bind, w.bones[s][n - 1]);
+                    for (int j = 0; j + 1 < n; ++j) {
+                        const int next = w.bones[s][j + 1];
+                        V3 span;
+                        const int next_tip = j + 2 < n ? w.bones[s][j + 2] : w.tip[s];
+                        if (next_tip < 0 ||
+                            !unit(position(model, next_tip) - position(model, next), span, 1e-3f))
                             continue;
-                        const int child = first_child(bind, bone);
-                        V3 rib;
-                        if (child < 0 ||
-                            !unit(position(model, child) - position(model, bone), rib, 1e-3f))
-                            continue;
-                        const int r = w.rib_count[s]++;
-                        w.ribs[s][r] = bone;
-                        w.rib_joint[s][r] = j + 1;
-                        w.rib_share[s][r] = std::clamp(dot(rib, span), 0.2f, 1.0f);
+                        for (std::size_t i = 0; i < count; ++i) {
+                            const int bone = int(i);
+                            if (bind.parents[i] != w.bones[s][j] || bone == next || classes[i].helper ||
+                                w.rib_count[s] == int(kMaxWingRibs))
+                                continue;
+                            const int child = first_child(bind, bone);
+                            V3 rib;
+                            if (child < 0 ||
+                                !unit(position(model, child) - position(model, bone), rib, 1e-3f))
+                                continue;
+                            const int r = w.rib_count[s]++;
+                            w.ribs[s][r] = bone;
+                            w.rib_joint[s][r] = j + 1;
+                            w.rib_share[s][r] = std::clamp(dot(rib, span), 0.2f, 1.0f);
+                        }
                     }
                 }
             }

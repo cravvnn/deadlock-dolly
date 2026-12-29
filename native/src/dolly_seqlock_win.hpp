@@ -1,6 +1,7 @@
 #pragma once
 
 #include <windows.h>
+#include <intrin.h>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -26,15 +27,18 @@ template <class T, class Valid>
 bool accept_seqlocked(const unsigned char* source, std::shared_ptr<const T>& slot, Valid&& valid,
                       T& value) noexcept {
     static_assert(offsetof(T, sequence) == 8, "Seqlocked block layout");
-    auto* sequence = reinterpret_cast<volatile LONG*>(const_cast<unsigned char*>(source) + 8);
-    const LONG first = InterlockedCompareExchange(sequence, 0, 0);
+    auto* sequence = reinterpret_cast<volatile const LONG*>(source + 8);
+    const LONG first = *sequence;
+    _ReadBarrier();
+    if (first == 0 || (first & 1))
+        return false;
     const auto previous = std::atomic_load(&slot);
-    if ((first & 1) || (previous && previous->sequence == std::uint32_t(first)))
+    if (previous && previous->sequence == std::uint32_t(first))
         return false;
     std::memcpy(&value, source, sizeof(T));
     MemoryBarrier();
     value.sequence = std::uint32_t(first);
-    if (first != InterlockedCompareExchange(sequence, 0, 0) || !valid(static_cast<const T&>(value)))
+    if (first != *sequence || !valid(static_cast<const T&>(value)))
         return false;
     try {
         std::atomic_store(&slot, std::make_shared<const T>(value));

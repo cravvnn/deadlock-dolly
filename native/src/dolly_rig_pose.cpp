@@ -994,16 +994,16 @@ std::vector<Quat> quick_deltas(const Skeleton& skeleton, const RigMap& map, cons
     std::vector<Quat> deltas(skeleton.size());
     if (!valid_skeleton(skeleton))
         return deltas;
-    std::vector<BoneTransform> bind;
-    solve_model(skeleton, {}, bind);
-    const auto value = [&pose](Control control) {
-        return clamp_control(control, pose.controls[std::size_t(control)]);
-    };
     bool edited = false;
     for (float v : pose.controls)
         edited |= v != 0.0f;
     if (!edited)
         return deltas;
+    std::vector<BoneTransform> bind;
+    solve_model(skeleton, {}, bind);
+    const auto value = [&pose](Control control) {
+        return clamp_control(control, pose.controls[std::size_t(control)]);
+    };
     const std::vector<Quat> carry = posed_carry(skeleton, reference);
     const auto axis_of = [&carry](int bone, const float axis[3], float out[3]) {
         if (bone < 0 || std::size_t(bone) >= carry.size()) {

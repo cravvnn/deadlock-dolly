@@ -1004,6 +1004,9 @@ struct RailDesignState {
             float x = 140.f;
             float y = 110.f;
             int z = 0;
+            float measured_h = -1.f;
+            float measured_scale = 0.f;
+            bool measured_collapsed = false;
         };
         struct Drag {
             bool pending = false;

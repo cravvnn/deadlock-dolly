@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <sstream>
 #include "dolly_player_capture.hpp"
@@ -38,7 +39,37 @@ struct Event {
     std::uint64_t w[136]{};
 };
 static_assert(sizeof(Event) == 1088);
-std::array<Event, Capacity> events;
+struct LazyEventBuffer {
+    std::unique_ptr<Event[]> storage;
+    std::atomic<Event*> ptr{nullptr};
+    std::mutex alloc_mutex;
+    Event* ensure() noexcept {
+        Event* cur = ptr.load(std::memory_order_acquire);
+        if (!cur) {
+            std::lock_guard<std::mutex> lock(alloc_mutex);
+            cur = ptr.load(std::memory_order_relaxed);
+            if (!cur) {
+                try {
+                    auto fresh = std::make_unique<Event[]>(Capacity);
+                    cur = fresh.get();
+                    storage = std::move(fresh);
+                    ptr.store(cur, std::memory_order_release);
+                } catch (...) {
+                    return nullptr;
+                }
+            }
+        }
+        return cur;
+    }
+    Event* data() noexcept { return ptr.load(std::memory_order_acquire); }
+    const Event* data() const noexcept { return ptr.load(std::memory_order_acquire); }
+    Event* get() noexcept { return ptr.load(std::memory_order_acquire); }
+    const Event* get() const noexcept { return ptr.load(std::memory_order_acquire); }
+    explicit operator bool() const noexcept { return ptr.load(std::memory_order_acquire) != nullptr; }
+    Event& operator[](std::size_t i) noexcept { return ptr.load(std::memory_order_acquire)[i]; }
+    const Event& operator[](std::size_t i) const noexcept { return ptr.load(std::memory_order_acquire)[i]; }
+};
+LazyEventBuffer events;
 CaptureEventSlots<Capacity> eventSlots;
 std::array<std::atomic<bool>, Capacity> completed{};
 std::atomic<unsigned> used{0}, dropped{0};
@@ -644,14 +675,97 @@ std::uintptr_t module_base_of(std::uintptr_t address) noexcept {
         return 0;
     return reinterpret_cast<std::uintptr_t>(info.AllocationBase);
 }
+bool read_rtti_name(std::uintptr_t descriptor, char (&name)[160]) noexcept {
+    name[0] = '\0';
+    const std::uintptr_t addr = descriptor + 0x10;
+    if (addr < 0x10000 || addr > 0x00007fffffffffffULL - sizeof(name))
+        return false;
+    __try {
+        const auto* src = reinterpret_cast<const char*>(addr);
+        for (unsigned i = 0; i < sizeof(name) - 1; ++i) {
+            const char c = src[i];
+            name[i] = c;
+            if (!c)
+                return i > 0;
+        }
+        name[sizeof(name) - 1] = '\0';
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        name[0] = '\0';
+        return false;
+    }
+}
 bool class_name_from(std::uintptr_t descriptor, const char* needle) noexcept {
     char name[160]{};
-    for (unsigned i = 0; i < sizeof(name) - 1; ++i) {
-        name[i] = value<char>(descriptor + 0x10 + i);
-        if (!name[i])
-            break;
+    return read_rtti_name(descriptor, name) && std::strstr(name, needle) != nullptr;
+}
+constexpr std::uint8_t kVtableClassPlayer = 1u;
+constexpr std::uint8_t kVtableClassNpc = 2u;
+std::uint8_t classify_vtable_rtti(std::uintptr_t vtable) noexcept {
+    if (!vtable || vtable < 0x10000)
+        return 0u;
+    const auto base = module_base_of(vtable);
+    if (!base)
+        return 0u;
+    const auto absolute = value<std::uintptr_t>(vtable - 8);
+    std::int32_t relative = 0;
+    if (!read(vtable - 8, relative))
+        return 0u;
+    const std::uintptr_t locators[3] = {absolute, base + static_cast<std::intptr_t>(relative),
+                                        vtable - 8 + static_cast<std::intptr_t>(relative)};
+    for (auto locator : locators) {
+        if (!locator || locator < 0x10000)
+            continue;
+        std::uint32_t signature = 0;
+        if (!read(locator, signature) || signature != 1)
+            continue;
+        std::int32_t type_relative = 0;
+        if (!read(locator + 0xc, type_relative))
+            continue;
+        const std::uintptr_t descriptors[2] = {base + static_cast<std::intptr_t>(type_relative),
+                                               locator + 0xc +
+                                                   static_cast<std::intptr_t>(type_relative)};
+        for (auto descriptor : descriptors) {
+            char name[160]{};
+            if (!read_rtti_name(descriptor, name))
+                continue;
+            if (std::strstr(name, "CitadelPlayerPawn") != nullptr)
+                return kVtableClassPlayer;
+            if (std::strstr(name, "NPC_") != nullptr ||
+                std::strstr(name, "CitadelNPC") != nullptr ||
+                std::strstr(name, "BaseNPC") != nullptr ||
+                std::strstr(name, "Trooper") != nullptr ||
+                std::strstr(name, "Boss") != nullptr ||
+                std::strstr(name, "Sentry") != nullptr ||
+                std::strstr(name, "Turret") != nullptr)
+                return kVtableClassNpc;
+            continue;
+        }
     }
-    return std::strstr(name, needle) != nullptr;
+    return 0u;
+}
+struct VtableClassEntry {
+    std::uintptr_t vtable = 0;
+    std::uint8_t bits = 0;
+};
+constexpr std::size_t kVtableCacheSize = 256;
+std::array<VtableClassEntry, kVtableCacheSize> gVtableClassCache{};
+std::mutex gVtableClassMutex;
+std::uint8_t lookup_vtable_class_bits(std::uintptr_t vtable) noexcept {
+    if (!vtable || vtable < 0x10000)
+        return 0u;
+    const std::size_t slot = ((vtable >> 4) ^ (vtable >> 13)) & (kVtableCacheSize - 1);
+    {
+        std::lock_guard<std::mutex> lock(gVtableClassMutex);
+        if (gVtableClassCache[slot].vtable == vtable)
+            return gVtableClassCache[slot].bits;
+    }
+    const std::uint8_t bits = classify_vtable_rtti(vtable);
+    {
+        std::lock_guard<std::mutex> lock(gVtableClassMutex);
+        gVtableClassCache[slot] = {vtable, bits};
+    }
+    return bits;
 }
 // MSVC x64 RTTI stores image-relative offsets in the vtable's -1 slot and in
 // the complete object locator. Resolve against the module base, and also
@@ -701,17 +815,13 @@ unsigned discoveredLinkOffset = 0, discoveredLinkDelta = 0;
 std::atomic<unsigned> discoveredLinkOffsetAtomic{0};
 std::uintptr_t stageHiddenPawnEntity = 0;
 bool entity_matches_capture_class(std::uintptr_t entity) noexcept {
-    if (!npcsOnly)
-        return class_name_contains(entity, "CitadelPlayerPawn");
-    if (class_name_contains(entity, "CitadelPlayerPawn"))
+    if (!entity)
         return false;
-    return class_name_contains(entity, "NPC_") ||
-           class_name_contains(entity, "CitadelNPC") ||
-           class_name_contains(entity, "BaseNPC") ||
-           class_name_contains(entity, "Trooper") ||
-           class_name_contains(entity, "Boss") ||
-           class_name_contains(entity, "Sentry") ||
-           class_name_contains(entity, "Turret");
+    const auto vtable = value<std::uintptr_t>(entity);
+    const std::uint8_t bits = lookup_vtable_class_bits(vtable);
+    if (!npcsOnly)
+        return (bits & kVtableClassPlayer) != 0;
+    return (bits & kVtableClassNpc) != 0;
 }
 bool node_resolves_to_player(std::uintptr_t node, bool allow_parent,
                              std::uintptr_t* out_pawn = nullptr) noexcept {
@@ -1415,7 +1525,7 @@ struct Write {
     Event* event = nullptr;
     bool admitted = false;
     explicit Write(unsigned kind, bool completion_seal = false) noexcept {
-        if (!armed.load(std::memory_order_acquire))
+        if (!armed.load(std::memory_order_acquire) || !events.ensure())
             return;
         if (!captureOwnership.enter_event(kind, completion_seal))
             return;
@@ -1448,12 +1558,12 @@ struct Write {
         event->w[4] = frame();
     }
     ~Write() {
-        if (event) {
+        if (event && events) {
             event->w[5] = frame();
             event->w[3] = stamp();
-            completed[event - events.data()].store(true, std::memory_order_release);
+            completed[event - events.get()].store(true, std::memory_order_release);
             if (sequenceV3)
-                eventSlots.release(static_cast<unsigned>(event - events.data()));
+                eventSlots.release(static_cast<unsigned>(event - events.get()));
         }
         if (admitted)
             captureOwnership.leave_event();
@@ -1613,7 +1723,7 @@ int hook_common(std::uintptr_t a, void* object, void* mesh, void* opaque, void* 
     if (recordOk)
         producer_store(engineFrame, static_cast<std::uint64_t>(static_cast<std::uint32_t>(result)),
                        recordsBuffer, ownerHandle, record,
-                       e ? static_cast<std::uint64_t>(e - events.data()) + 1 : 0);
+                       (e && events) ? static_cast<std::uint64_t>(e - events.get()) + 1 : 0);
     return result;
 }
 int __fastcall hook(std::uintptr_t a, void* object, void* mesh, void* opaque, void* params,
@@ -1707,17 +1817,20 @@ bool dump(const wchar_t* path) noexcept {
     if (!captureOwnership.closed())
         return false;
     try {
+        const std::uint64_t dumpCount =
+            events ? capture_event_dump_count(used.load(), Capacity, sequenceV2) : 0ULL;
         const std::uint64_t header[8] = {0x31564f52504c4c44ULL,
                                          sequenceV3 ? 14ULL : 13ULL,
                                          sizeof(Event),
-                                         capture_event_dump_count(used.load(), Capacity, sequenceV2),
+                                         dumpCount,
                                          dropped.load(),
                                          startFrame,
                                          frame(),
                                          sceneBase};
         std::ofstream f(path, std::ios::binary | std::ios::trunc);
         f.write(reinterpret_cast<const char*>(header), sizeof(header));
-        f.write(reinterpret_cast<const char*>(events.data()), header[3] * sizeof(Event));
+        if (events && dumpCount > 0)
+            f.write(reinterpret_cast<const char*>(events.get()), dumpCount * sizeof(Event));
         f.flush();
         auto saveMatte = [](std::ofstream& m, const MatteSlot& slot) {
             const auto& matte = slot.capture;
@@ -1924,6 +2037,11 @@ void stall_report() noexcept {
     f.flush();
 }
 void arm_capture() noexcept {
+    if (!events.ensure()) {
+        status("rejected event ring allocation");
+        captured = true;
+        return;
+    }
     if (captureGeneration.fetch_add(1, std::memory_order_acq_rel) + 1 == 0)
         captureGeneration.fetch_add(1, std::memory_order_acq_rel);
     startFrame = frame();
@@ -1969,7 +2087,8 @@ void reset_capture() noexcept {
         slot = ColorFrame{};
     }
     for (unsigned i = 0; i < std::min(used.load(), Capacity); ++i) {
-        events[i] = Event{};
+        if (events)
+            events[i] = Event{};
         completed[i].store(false, std::memory_order_relaxed);
     }
     used.store(0);
@@ -2853,7 +2972,7 @@ void gpu_poll(ID3D11DeviceContext* c, bool force = true) noexcept {
                 for (unsigned i = 0; i < 8; ++i)
                     e->w[14 + i] = slot.snapshot.record[i];
             }
-            if (result == 1 && slot.startEvent &&
+            if (result == 1 && events && slot.startEvent &&
                 slot.startEvent <= used.load(std::memory_order_acquire)) {
                 const auto& request = events[slot.startEvent - 1];
                 std::uint32_t expected[8]{};
@@ -3100,12 +3219,12 @@ void gpu_select(ID3D11DeviceContext* c, Event* e, bool scratch) noexcept {
                 ++dbg[11];
                 draw_probe("noevent", e);
             }
-            if (start.event) {
+            if (start.event && events) {
                 auto* out = start.event;
                 target->used = true;
                 target->owner = producer->owner;
-                target->startEvent = std::uint64_t(out - events.data()) + 1;
-                target->drawEvent = std::uint64_t(e - events.data()) + 1;
+                target->startEvent = std::uint64_t(out - events.get()) + 1;
+                target->drawEvent = std::uint64_t(e - events.get()) + 1;
                 if (sequenceV3) {
                     eventSlots.retain(static_cast<unsigned>(target->startEvent - 1));
                     eventSlots.retain(static_cast<unsigned>(target->drawEvent - 1));
@@ -3412,7 +3531,7 @@ void redirect_indexed(ID3D11DeviceContext* c, unsigned n, unsigned instances, un
     slot.attempted = true;
     {
         const auto& gpuStart = gpuSlots[pendingMatteSlot];
-        if (captureLogCount < 48 && gpuStart.startEvent &&
+        if (captureLogCount < 48 && events && gpuStart.startEvent &&
             gpuStart.startEvent <= used.load(std::memory_order_acquire)) {
             const auto& draw = events[selected - 1];
             const auto& startEvent = events[gpuStart.startEvent - 1];
@@ -3433,13 +3552,13 @@ void redirect_indexed(ID3D11DeviceContext* c, unsigned n, unsigned instances, un
     }
     Write transaction(10);
     auto* out = transaction.event;
-    if (!out) {
+    if (!out || !events) {
         originalDraw(c, n, instances, start, base, first);
         return;
     }
     const auto& drawEvent = events[selected - 1];
     slot.draw = selected;
-    slot.event = std::uint64_t(out - events.data()) + 1;
+    slot.event = std::uint64_t(out - events.get()) + 1;
     out->w[6] = selected;
     bool called = false, captured = false;
     try {
@@ -3550,6 +3669,8 @@ void redirect_indexed(ID3D11DeviceContext* c, unsigned n, unsigned instances, un
                     param.SystemValueType == D3D_NAME_POSITION && param.Mask == 15)
                     position = param.Register;
             }
+            if (!events)
+                throw 2;
             const auto& gpu = gpuSlots[pendingMatteSlot];
             const auto& request = events[gpu.startEvent - 1];
             std::array<std::uint32_t, 8> expected{};

@@ -131,8 +131,15 @@ Snapshot gSnap;
 bool write_snapshot(ID3D11Device* device, ID3D11DeviceContext* ctx, ID3D11Texture2D* back_buffer,
                     const std::filesystem::path& path);
 
+bool weather_debug_files_enabled() noexcept {
+    static const bool enabled = GetEnvironmentVariableW(L"DOLLY_WEATHER_DEBUG", nullptr, 0) > 0;
+    return enabled;
+}
+
 void maybe_snapshot(ID3D11Device* device, ID3D11DeviceContext* ctx, ID3D11Texture2D* back_buffer,
                     uint32_t block) noexcept {
+    if (!weather_debug_files_enabled())
+        return;
     try {
         const ULONGLONG now = GetTickCount64();
         if (now - gSnap.polled >= 250) {
@@ -307,6 +314,10 @@ private:
         bool pending = false;
     };
     void refresh_enabled() noexcept {
+        if (!weather_debug_files_enabled()) {
+            enabled_ = false;
+            return;
+        }
         const ULONGLONG now = GetTickCount64();
         if (now - checked_ < 2000)
             return;
