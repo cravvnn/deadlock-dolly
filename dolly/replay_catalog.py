@@ -804,7 +804,7 @@ class ReplayCatalog:
                 error="cancelled",
             )
 
-        sha256 = compute_sha256(resolved)
+        sha256 = cached_file_sha256(resolved)
 
         with self._lock:
             conn = self._require_conn()
@@ -1209,19 +1209,61 @@ class ReplayCatalog:
             params.extend((clean_hero, clean_hero))
         where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
         sql = (
-            "SELECT d.sha256 FROM demos d"
+            "SELECT d.* FROM demos d"
             + where_sql
             + " ORDER BY d.indexed_utc DESC, d.demo_name ASC LIMIT ?"
         )
         params.append(bounded_limit)
         with self._lock:
-            shas = [str(row["sha256"]) for row in self._require_conn().execute(sql, params).fetchall()]
-        records: list[DemoRecord] = []
-        for sha in shas:
-            rec = self.get_demo(sha)
-            if rec is not None:
-                records.append(rec)
-        return records
+            conn = self._require_conn()
+            demo_rows = conn.execute(sql, params).fetchall()
+            if not demo_rows:
+                return []
+            shas = [str(row["sha256"]) for row in demo_rows]
+            rosters_by_sha: dict[str, list[RosterEntry]] = defaultdict(list)
+            moment_counts: dict[str, int] = {}
+            chunk_size = 500
+            for start in range(0, len(shas), chunk_size):
+                chunk = shas[start:start + chunk_size]
+                placeholders = ",".join("?" for _ in chunk)
+                for r in conn.execute(
+                    f"SELECT demo_sha256, player_id, player_name, hero, team "
+                    f"FROM roster WHERE demo_sha256 IN ({placeholders}) ORDER BY id ASC",
+                    chunk,
+                ).fetchall():
+                    rosters_by_sha[str(r["demo_sha256"])].append(
+                        RosterEntry(
+                            player_id=int(r["player_id"]),
+                            player_name=str(r["player_name"]),
+                            hero=str(r["hero"]),
+                            team=str(r["team"]),
+                        )
+                    )
+                for m in conn.execute(
+                    f"SELECT demo_sha256, COUNT(*) AS cnt "
+                    f"FROM moments WHERE demo_sha256 IN ({placeholders}) GROUP BY demo_sha256",
+                    chunk,
+                ).fetchall():
+                    moment_counts[str(m["demo_sha256"])] = int(m["cnt"])
+        return [
+            DemoRecord(
+                sha256=str(row["sha256"]),
+                demo_path=str(row["demo_path"]),
+                demo_name=str(row["demo_name"]),
+                size_bytes=int(row["size_bytes"]),
+                mtime_ns=int(row["mtime_ns"]),
+                match_id=str(row["match_id"]),
+                map_name=str(row["map_name"]),
+                duration_s=float(row["duration_s"]),
+                tick_rate=float(row["tick_rate"]),
+                total_ticks=int(row["total_ticks"]),
+                event_source=str(row["event_source"]),
+                indexed_utc=str(row["indexed_utc"]),
+                roster=tuple(rosters_by_sha.get(str(row["sha256"]), ())),
+                moment_count=moment_counts.get(str(row["sha256"]), 0),
+            )
+            for row in demo_rows
+        ]
 
     def remove_demo(self, sha256: str) -> bool:
         key = str(sha256).strip().lower()

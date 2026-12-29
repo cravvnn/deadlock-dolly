@@ -84,20 +84,57 @@ def _ensure_fcurves(id_block, id_type: str, action_name: str):
     return action.fcurves
 
 
-def _write_fcurve(fcurves, data_path: str, index: int, frames: list[int], values: list[float],
+_FCURVE_INTERP_ENUM: dict[str, int] | None = None
+
+
+def _get_fcurve_interp_enum(fc) -> dict[str, int] | None:
+    global _FCURVE_INTERP_ENUM
+    if _FCURVE_INTERP_ENUM is not None:
+        return _FCURVE_INTERP_ENUM
+    try:
+        prop = fc.keyframe_points[0].bl_rna.properties["interpolation"]
+        mapping = {item.identifier: int(item.value) for item in prop.enum_items}
+        if "CONSTANT" in mapping and "LINEAR" in mapping:
+            _FCURVE_INTERP_ENUM = mapping
+            return mapping
+    except Exception:
+        pass
+    return None
+
+
+def _write_fcurve(fcurves, data_path: str, index: int, frames, values,
                   *, hold_frames: set[int] | frozenset[int] = ()) -> None:
-    if not frames:
-        return
-    fc = fcurves.new(data_path=data_path, index=index)
     count = len(frames)
+    if not count:
+        return
+    import numpy as np
+
+    fc = fcurves.new(data_path=data_path, index=index)
     fc.keyframe_points.add(count)
-    flat = [0.0] * (count * 2)
-    for i in range(count):
-        flat[i * 2] = float(frames[i])
-        flat[i * 2 + 1] = float(values[i])
+    flat = np.empty(count * 2, dtype=np.float64)
+    flat[0::2] = frames
+    flat[1::2] = values
     fc.keyframe_points.foreach_set("co", flat)
-    for i, kp in enumerate(fc.keyframe_points):
-        kp.interpolation = "CONSTANT" if frames[i] in hold_frames else "LINEAR"
+    enum_map = _get_fcurve_interp_enum(fc)
+    if enum_map is not None:
+        lin_v = enum_map["LINEAR"]
+        con_v = enum_map["CONSTANT"]
+        if hold_frames:
+            interp_arr = np.fromiter(
+                (con_v if int(f) in hold_frames else lin_v for f in frames),
+                dtype=np.int32,
+                count=count,
+            )
+        else:
+            interp_arr = np.full(count, lin_v, dtype=np.int32)
+        try:
+            fc.keyframe_points.foreach_set("interpolation", interp_arr)
+        except Exception:
+            for i, kp in enumerate(fc.keyframe_points):
+                kp.interpolation = "CONSTANT" if frames[i] in hold_frames else "LINEAR"
+    else:
+        for i, kp in enumerate(fc.keyframe_points):
+            kp.interpolation = "CONSTANT" if frames[i] in hold_frames else "LINEAR"
     fc.update()
 
 
@@ -2977,6 +3014,51 @@ def _create_local_light_probe_group(ctrl_group):
     return group
 
 
+def _get_or_load_dc_pix(dc_img=None, *, lightmap_dc_exr: str = "", dc_pix_cache: dict | None = None):
+    """Return cached (dc_pix_rgb[H,W,3], w, h) for the SH2 DC lightmap, reading via foreach_get at most once."""
+    import bpy
+    import numpy as np
+
+    if dc_pix_cache is not None and "dc_pix" in dc_pix_cache:
+        return dc_pix_cache["dc_pix"]
+
+    loaded_temp = False
+    img = dc_img
+    if img is None:
+        img = next(
+            (im for im in bpy.data.images if "sh2_dc" in im.name.casefold() and im.size[0] > 0),
+            None,
+        )
+    if img is None and lightmap_dc_exr and Path(lightmap_dc_exr).is_file():
+        try:
+            img = bpy.data.images.load(str(lightmap_dc_exr), check_existing=False)
+            loaded_temp = True
+        except Exception:
+            img = None
+    if img is None or int(img.size[0]) <= 0 or int(img.size[1]) <= 0:
+        return None
+    try:
+        w, h = int(img.size[0]), int(img.size[1])
+        buf = np.empty(w * h * 4, dtype=np.float32)
+        img.pixels.foreach_get(buf)
+        rgb = np.ascontiguousarray(buf.reshape(h, w, 4)[:, :, :3])
+        del buf
+        if loaded_temp:
+            bpy.data.images.remove(img)
+            img = None
+        entry = (rgb, w, h)
+        if dc_pix_cache is not None:
+            dc_pix_cache["dc_pix"] = entry
+        return entry
+    except Exception:
+        if loaded_temp and img is not None:
+            try:
+                bpy.data.images.remove(img)
+            except Exception:
+                pass
+        return None
+
+
 def _apply_local_sh2_probes_to_unlightmapped(
     scene,
     map_col,
@@ -2985,17 +3067,16 @@ def _apply_local_sh2_probes_to_unlightmapped(
     snow_group,
     *,
     default_snow: float = 0.0,
+    dc_pix_cache: dict | None = None,
 ) -> int:
     import bpy
     from mathutils import Vector
     import numpy as np
 
-    w, h = int(dc_img.size[0]), int(dc_img.size[1])
-    if w <= 0 or h <= 0:
+    loaded_dc = _get_or_load_dc_pix(dc_img, dc_pix_cache=dc_pix_cache)
+    if loaded_dc is None:
         return 0
-    dc_pix = np.empty(w * h * 4, dtype=np.float32)
-    dc_img.pixels.foreach_get(dc_pix)
-    dc_pix = dc_pix.reshape(h, w, 4)[:, :, :3]
+    dc_pix, w, h = loaded_dc
 
     probe_group = _create_local_light_probe_group(ctrl_group)
     skip_probe = ("glass", "parallax", "sky", "cosmic_veil", "water", "neon")
@@ -3183,7 +3264,8 @@ def _apply_local_sh2_probes_to_unlightmapped(
             if wired_any:
                 probed_count += 1
     finally:
-        del dc_pix
+        if dc_pix_cache is None:
+            del dc_pix
         for o, was_h in zip(unlm_objs, prev_hidden):
             o.hide_viewport = was_h
         bpy.context.view_layer.update()
@@ -3201,6 +3283,7 @@ def _apply_source2_baked_lightmaps(
     default_snow: float = 0.0,
     cam_spec: dict | None = None,
     world_dir: Path | None = None,
+    dc_pix_cache: dict | None = None,
 ) -> tuple[int, list[int]]:
     """Wire Source 2 directional SH2 irradiance (DC + LUM) and sky-occluded winter snow onto map meshes."""
     import bpy
@@ -3391,6 +3474,7 @@ def _apply_source2_baked_lightmaps(
         ctrl_group,
         snow_group,
         default_snow=default_snow,
+        dc_pix_cache=dc_pix_cache,
     )
 
     return applied_meshes, [lm_res[0], lm_res[1]]
@@ -4096,31 +4180,15 @@ def _shader_vmath(nodes, links, place_fn, op, a, b=None, *, scalar_out: bool = T
     return n.outputs["Value" if (scalar_out and op in {"DOT_PRODUCT", "LENGTH"}) else "Vector"]
 
 
-def _sample_sh2_dc_median(scene, probe_rays, *, lightmap_dc_exr: str = ""):
+def _sample_sh2_dc_median(scene, probe_rays, *, lightmap_dc_exr: str = "", dc_pix_cache: dict | None = None):
     import bpy
     import numpy as np
 
-    dc_img = next(
-        (img for img in bpy.data.images if "sh2_dc" in img.name.casefold() and img.size[0] > 0),
-        None,
-    )
-    loaded_temp = False
-    if dc_img is None and lightmap_dc_exr and Path(lightmap_dc_exr).is_file():
-        try:
-            dc_img = bpy.data.images.load(str(lightmap_dc_exr), check_existing=False)
-            loaded_temp = True
-        except Exception:
-            dc_img = None
-    if dc_img is None or dc_img.size[0] <= 0:
+    loaded_dc = _get_or_load_dc_pix(None, lightmap_dc_exr=lightmap_dc_exr, dc_pix_cache=dc_pix_cache)
+    if loaded_dc is None:
         return None
+    pix, w, h = loaded_dc
     try:
-        w, h = int(dc_img.size[0]), int(dc_img.size[1])
-        pix = np.empty(w * h * 4, dtype=np.float32)
-        dc_img.pixels.foreach_get(pix)
-        pix = pix.reshape(h, w, 4)[:, :, :3]
-        if loaded_temp:
-            bpy.data.images.remove(dc_img)
-            dc_img = None
         dg = bpy.context.evaluated_depsgraph_get()
         samples = []
         for pt, direction, dist in probe_rays:
@@ -4138,15 +4206,17 @@ def _sample_sh2_dc_median(scene, probe_rays, *, lightmap_dc_exr: str = ""):
                     samples.append(rgb)
         return np.median(np.stack(samples, axis=0), axis=0) if samples else None
     except Exception:
-        if loaded_temp and dc_img is not None:
-            try:
-                bpy.data.images.remove(dc_img)
-            except Exception:
-                pass
         return None
 
 
-def _sample_hero_sh2_env_tint(scene, map_col, pos_native, *, lightmap_dc_exr: str = "") -> tuple[float, float, float]:
+def _sample_hero_sh2_env_tint(
+    scene,
+    map_col,
+    pos_native,
+    *,
+    lightmap_dc_exr: str = "",
+    dc_pix_cache: dict | None = None,
+) -> tuple[float, float, float]:
     from mathutils import Vector
 
     default_tint = (1.05, 0.96, 1.00)
@@ -4160,7 +4230,7 @@ def _sample_hero_sh2_env_tint(scene, map_col, pos_native, *, lightmap_dc_exr: st
     chest = origin + Vector((0.0, 0.0, 1.25))
     for dx, dy in ((1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)):
         probe_rays.append((chest, Vector((dx, dy, 0.0)), 6.0))
-    med = _sample_sh2_dc_median(scene, probe_rays, lightmap_dc_exr=lightmap_dc_exr)
+    med = _sample_sh2_dc_median(scene, probe_rays, lightmap_dc_exr=lightmap_dc_exr, dc_pix_cache=dc_pix_cache)
     if med is None:
         return default_tint
     lum = max(0.01, float(0.2126 * med[0] + 0.7152 * med[1] + 0.0722 * med[2]))
@@ -4586,20 +4656,23 @@ def _apply_actor_bake_to_hero(
     """Apply DLYBAK01 baked bone F-curves, .vmorf_c shape-key F-curves, and PHYS cloth colliders."""
     import bpy
     from mathutils import Matrix, Quaternion, Vector
+    import numpy as np
 
     stats = {"baked_bones": 0, "baked_morphs": 0, "cloth_colliders": 0}
     if actor_bake is None:
         return stats
 
-    n_frames = len(getattr(actor_bake, "joint_samples", ()) or ())
+    raw_js = getattr(actor_bake, "joint_samples", None)
+    n_frames = len(raw_js) if raw_js is not None else 0
     if n_frames == 0:
         return stats
 
     ratio = float(fps) / max(1e-3, float(bake_fps))
-    frame_nums = [int(round(fi * ratio)) for fi in range(n_frames)]
+    frame_nums = np.rint(np.arange(n_frames, dtype=np.float64) * ratio).astype(np.int64)
 
-    # 1. Batched bone F-curves on deform pose bones (foreach_set via _write_fcurve)
+    # 1. Batched bone F-curves on deform pose bones (vectorized quaternion delta + foreach_set)
     if armature_obj is not None and armature_obj.pose is not None:
+        js_arr = np.asarray(raw_js, dtype=np.float64)
         pb_lookup = {}
         for pb in armature_obj.pose.bones:
             pb_lookup[pb.name.casefold()] = pb
@@ -4615,7 +4688,7 @@ def _apply_actor_bake_to_hero(
             pb.rotation_mode = "QUATERNION"
             rm = rest_mats[ji] if ji < len(rest_mats) else None
             if rm is not None and len(rm) == 16:
-                rest_pos = Vector((float(rm[12]), float(rm[13]), float(rm[14])))
+                rest_pos_arr = np.array((float(rm[12]), float(rm[13]), float(rm[14])), dtype=np.float64)
                 rest_rot = Matrix((
                     (float(rm[0]), float(rm[4]), float(rm[8])),
                     (float(rm[1]), float(rm[5]), float(rm[9])),
@@ -4624,60 +4697,79 @@ def _apply_actor_bake_to_hero(
                 rest_rot.normalize()
                 inv_rest_rot = rest_rot.conjugated()
             else:
-                rest_pos = Vector((0.0, 0.0, 0.0))
+                rest_pos_arr = np.zeros(3, dtype=np.float64)
                 inv_rest_rot = Quaternion((1.0, 0.0, 0.0, 0.0))
 
-            qw_l: list[float] = []
-            qx_l: list[float] = []
-            qy_l: list[float] = []
-            qz_l: list[float] = []
-            lx_l: list[float] = []
-            ly_l: list[float] = []
-            lz_l: list[float] = []
-            prev_q = None
-            has_pos_delta = False
-            for fi in range(n_frames):
-                tx, ty, tz, qx, qy, qz, qw = actor_bake.joint_samples[fi][ji]
-                q_baked = Quaternion((float(qw), float(qx), float(qy), float(qz)))
-                if q_baked.magnitude > 1e-6:
-                    q_baked.normalize()
-                else:
-                    q_baked = Quaternion((1.0, 0.0, 0.0, 0.0))
-                q_delta = inv_rest_rot @ q_baked
-                q_delta.normalize()
-                if prev_q is not None:
-                    q_delta.make_compatible(prev_q)
-                prev_q = q_delta.copy()
-                qw_l.append(float(q_delta.w))
-                qx_l.append(float(q_delta.x))
-                qy_l.append(float(q_delta.y))
-                qz_l.append(float(q_delta.z))
+            inv_rot_mat3 = np.array(inv_rest_rot.to_matrix(), dtype=np.float64)
+            rw, rx, ry, rz = float(inv_rest_rot.w), float(inv_rest_rot.x), float(inv_rest_rot.y), float(inv_rest_rot.z)
 
-                dp = (inv_rest_rot @ Vector((float(tx) - rest_pos.x, float(ty) - rest_pos.y, float(tz) - rest_pos.z))) * SOURCE_METRES
-                if dp.length > 1e-5:
-                    has_pos_delta = True
-                lx_l.append(float(dp.x))
-                ly_l.append(float(dp.y))
-                lz_l.append(float(dp.z))
+            # Vectorized quaternion normalization, inv_rest_rot @ q_baked, and sign-flip continuity
+            j_slice = js_arr[:, ji, :]
+            pos_s = j_slice[:, :3]
+            qx_b = j_slice[:, 3]
+            qy_b = j_slice[:, 4]
+            qz_b = j_slice[:, 5]
+            qw_b = j_slice[:, 6]
+            q_mag = np.sqrt(qw_b * qw_b + qx_b * qx_b + qy_b * qy_b + qz_b * qz_b)
+            valid_q = q_mag > 1e-6
+            inv_mag = np.where(valid_q, 1.0 / np.where(valid_q, q_mag, 1.0), 0.0)
+            bw = np.where(valid_q, qw_b * inv_mag, 1.0)
+            bx = np.where(valid_q, qx_b * inv_mag, 0.0)
+            by = np.where(valid_q, qy_b * inv_mag, 0.0)
+            bz = np.where(valid_q, qz_b * inv_mag, 0.0)
 
-            if arm_fcurves is None:
-                arm_fcurves = _ensure_fcurves(armature_obj, "OBJECT", f"DollyBakeRig_{hero_name}")
-            escaped = pb.name.replace("\\", "\\\\").replace('"', '\\"')
-            pb.rotation_quaternion = (qw_l[0], qx_l[0], qy_l[0], qz_l[0])
-            rpath = f'pose.bones["{escaped}"].rotation_quaternion'
-            for idx_c, vals in enumerate((qw_l, qx_l, qy_l, qz_l)):
-                _write_fcurve(arm_fcurves, rpath, idx_c, frame_nums, vals)
+            dw = rw * bw - rx * bx - ry * by - rz * bz
+            dx = rw * bx + rx * bw + ry * bz - rz * by
+            dy = rw * by - rx * bz + ry * bw + rz * bx
+            dz = rw * bz + rx * by - ry * bx + rz * bw
+            d_mag = np.sqrt(dw * dw + dx * dx + dy * dy + dz * dz)
+            d_inv = 1.0 / np.where(d_mag > 1e-12, d_mag, 1.0)
+            q_delta = np.empty((n_frames, 4), dtype=np.float64)
+            q_delta[:, 0] = dw * d_inv
+            q_delta[:, 1] = dx * d_inv
+            q_delta[:, 2] = dy * d_inv
+            q_delta[:, 3] = dz * d_inv
+
+            if n_frames > 1:
+                dots = np.sum(q_delta[:-1] * q_delta[1:], axis=1)
+                flips = np.cumsum(dots < 0.0) & 1
+                if np.any(flips):
+                    q_delta[1:, :] *= np.where(flips, -1.0, 1.0)[:, None]
+
+            dp = ((pos_s - rest_pos_arr) @ inv_rot_mat3.T) * SOURCE_METRES
+            has_pos_delta = bool(np.any((dp[:, 0] * dp[:, 0] + dp[:, 1] * dp[:, 1] + dp[:, 2] * dp[:, 2]) > 1e-10))
+
+            rot_static = (n_frames <= 1) or bool(np.max(np.abs(q_delta - q_delta[0])) < 1e-6)
+            pos_static = (not has_pos_delta) or (n_frames <= 1) or bool(np.max(np.abs(dp - dp[0])) < 1e-6)
+
+            pb.rotation_quaternion = (
+                float(q_delta[0, 0]),
+                float(q_delta[0, 1]),
+                float(q_delta[0, 2]),
+                float(q_delta[0, 3]),
+            )
             if has_pos_delta:
-                pb.location = Vector((lx_l[0], ly_l[0], lz_l[0]))
-                lpath = f'pose.bones["{escaped}"].location'
-                for idx_c, vals in enumerate((lx_l, ly_l, lz_l)):
-                    _write_fcurve(arm_fcurves, lpath, idx_c, frame_nums, vals)
+                pb.location = Vector((float(dp[0, 0]), float(dp[0, 1]), float(dp[0, 2])))
+
+            if not rot_static or not pos_static:
+                if arm_fcurves is None:
+                    arm_fcurves = _ensure_fcurves(armature_obj, "OBJECT", f"DollyBakeRig_{hero_name}")
+                escaped = pb.name.replace("\\", "\\\\").replace('"', '\\"')
+                if not rot_static:
+                    rpath = f'pose.bones["{escaped}"].rotation_quaternion'
+                    for idx_c in range(4):
+                        _write_fcurve(arm_fcurves, rpath, idx_c, frame_nums, q_delta[:, idx_c])
+                if not pos_static:
+                    lpath = f'pose.bones["{escaped}"].location'
+                    for idx_c in range(3):
+                        _write_fcurve(arm_fcurves, lpath, idx_c, frame_nums, dp[:, idx_c])
             stats["baked_bones"] += 1
 
     # 2. Drive .vmorf_c / glTF shape_keys.key_blocks directly via F-curves (zero Python drivers!)
     morph_names = list(getattr(actor_bake, "morph_names", ()) or ())
-    morph_weights = list(getattr(actor_bake, "morph_weights", ()) or ())
-    if morph_names and len(morph_weights) == n_frames:
+    raw_mw = getattr(actor_bake, "morph_weights", None)
+    if morph_names and raw_mw is not None and len(raw_mw) == n_frames:
+        mw_arr = np.asarray(raw_mw, dtype=np.float64)
         morph_idx_by_low = {m.casefold(): i for i, m in enumerate(morph_names)}
         for mobj in mesh_objs:
             if mobj.type != "MESH" or not mobj.data:
@@ -4690,12 +4782,13 @@ def _apply_actor_bake_to_hero(
                 mi = morph_idx_by_low.get(kb.name.casefold())
                 if mi is None:
                     continue
-                vals = [float(morph_weights[fi][mi]) for fi in range(n_frames)]
-                kb.value = vals[0]
-                if sk_fcurves is None:
-                    sk_fcurves = _ensure_fcurves(sk, "KEY", f"DollyBakeMorphs_{hero_name}_{mobj.name}")
-                esc_kb = kb.name.replace("\\", "\\\\").replace('"', '\\"')
-                _write_fcurve(sk_fcurves, f'key_blocks["{esc_kb}"].value', 0, frame_nums, vals)
+                vals = mw_arr[:, mi]
+                kb.value = float(vals[0])
+                if n_frames > 1 and float(np.max(np.abs(vals - vals[0]))) >= 1e-6:
+                    if sk_fcurves is None:
+                        sk_fcurves = _ensure_fcurves(sk, "KEY", f"DollyBakeMorphs_{hero_name}_{mobj.name}")
+                    esc_kb = kb.name.replace("\\", "\\\\").replace('"', '\\"')
+                    _write_fcurve(sk_fcurves, f'key_blocks["{esc_kb}"].value', 0, frame_nums, vals)
                 stats["baked_morphs"] += 1
 
     # 3. Build hidden COLLISION proxy capsules in DollyClothColliders parented to deform bones
@@ -4754,6 +4847,7 @@ def _build_heroes(
     lightmap_dc_exr: str = "",
     scene_bake=None,
     fps: float = 60.0,
+    dc_pix_cache: dict | None = None,
 ) -> tuple[int, dict]:
     import bpy
     from mathutils import Quaternion, Vector
@@ -4857,7 +4951,9 @@ def _build_heroes(
             root.scale = scl
             hero_pos_native = loc
 
-        env_tint = _sample_hero_sh2_env_tint(scene, map_col, hero_pos_native, lightmap_dc_exr=lightmap_dc_exr)
+        env_tint = _sample_hero_sh2_env_tint(
+            scene, map_col, hero_pos_native, lightmap_dc_exr=lightmap_dc_exr, dc_pix_cache=dc_pix_cache
+        )
 
         armature_obj = None
         hero_meshes: list = []
@@ -5089,6 +5185,7 @@ def _sample_actors_floor_sh2_dc(
     actor_bases_native: list,
     *,
     lightmap_dc_exr: str = "",
+    dc_pix_cache: dict | None = None,
 ) -> tuple[float, float, float] | None:
     from mathutils import Vector
 
@@ -5100,7 +5197,7 @@ def _sample_actors_floor_sh2_dc(
         for base in actor_bases_native[:12]
         for dx, dy in offsets
     ]
-    med = _sample_sh2_dc_median(scene, probe_rays, lightmap_dc_exr=lightmap_dc_exr)
+    med = _sample_sh2_dc_median(scene, probe_rays, lightmap_dc_exr=lightmap_dc_exr, dc_pix_cache=dc_pix_cache)
     return None if med is None else (float(med[0]), float(med[1]), float(med[2]))
 
 
@@ -5164,6 +5261,7 @@ def _setup_actor_shadow_casting(
     map_lights_col,
     is_indoor_shot: bool = False,
     lightmap_dc_exr: str = "",
+    dc_pix_cache: dict | None = None,
 ) -> dict:
     """Enable live dynamic shadows from ``DollyHeroes`` and ``DollyProps`` onto baked map floors.
 
@@ -5245,7 +5343,9 @@ def _setup_actor_shadow_casting(
 
     baked_gain = float(scene.get("dolly_baked_light_gain", 1.0))
     baked_mix = float(scene.get("dolly_baked_light_mix", 0.88))
-    floor_dc = _sample_actors_floor_sh2_dc(scene, map_col, actor_bases, lightmap_dc_exr=lightmap_dc_exr)
+    floor_dc = _sample_actors_floor_sh2_dc(
+        scene, map_col, actor_bases, lightmap_dc_exr=lightmap_dc_exr, dc_pix_cache=dc_pix_cache
+    )
     if floor_dc is not None:
         baked_em_f = [c * 0.2820948 * 1.50 * baked_gain * baked_mix for c in floor_dc]
         target_rgb = [c * 8.4 for c in baked_em_f]
@@ -6040,6 +6140,7 @@ def assemble_scene(manifest_path: Path) -> dict:
             or "winter" in str(env_cfg.get("skybox_exr") or "").casefold()
         )
     )
+    dc_pix_cache: dict = {}
     lightmapped_meshes, lightmap_res = _apply_source2_baked_lightmaps(
         scene,
         map_col,
@@ -6049,6 +6150,7 @@ def assemble_scene(manifest_path: Path) -> dict:
         default_snow=1.0 if is_winter_map else 0.0,
         cam_spec=cam_spec,
         world_dir=world_dir_path,
+        dc_pix_cache=dc_pix_cache,
     )
 
     atmo_stats = _setup_volumetric_atmosphere(scene, env_cfg, scene.camera, map_col) if ring1_meshes > 0 else {}
@@ -6070,6 +6172,7 @@ def assemble_scene(manifest_path: Path) -> dict:
         lightmap_dc_exr=str(env_cfg.get("lightmap_dc_exr") or ""),
         scene_bake=loaded_bake,
         fps=fps,
+        dc_pix_cache=dc_pix_cache,
     )
     props_built = _build_stage_props(
         manifest.get("props") or [], props_col, scene_bake=loaded_bake, fps=fps
@@ -6086,7 +6189,9 @@ def assemble_scene(manifest_path: Path) -> dict:
         map_lights_col=map_lights_col,
         is_indoor_shot=is_indoor_shot,
         lightmap_dc_exr=str(env_cfg.get("lightmap_dc_exr") or ""),
+        dc_pix_cache=dc_pix_cache,
     )
+    dc_pix_cache.clear()
 
     scene.frame_set(scene.frame_start)
     bpy.ops.wm.save_as_mainfile(filepath=str(output_blend), compress=True, relative_remap=False)

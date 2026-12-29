@@ -1782,23 +1782,79 @@ def _build_baked_skel_block(
     scales_literal = "[" + ", ".join("(1, 1, 1)" for _ in range(jcount)) + "]"
     anim_path = f"</Dolly/Actors/{actor_prim_name}/Rig/Anim>"
 
-    trans_frames: list[str] = []
-    rot_frames: list[str] = []
-    prev_quats: list[tuple[float, float, float, float] | None] = [None] * jcount
-    for bi in bake_indices:
-        row = actor_bake.joint_samples[bi]
-        t_parts: list[str] = []
-        r_parts: list[str] = []
-        for j in range(jcount):
-            tx, ty, tz, qx, qy, qz, qw = row[j]
+    # Detect static joints & hold frames once so static joints are formatted only once
+    # and repeated/held frames reuse their cached row strings.
+    js = actor_bake.joint_samples
+    first_bi = bake_indices[0]
+    first_row = js[first_bi]
+    t_buf = [""] * jcount
+    r_buf = [""] * jcount
+    prev_t: list[tuple[float, float, float]] = [(0.0, 0.0, 0.0)] * jcount
+    prev_quats: list[tuple[float, float, float, float]] = [(1.0, 0.0, 0.0, 0.0)] * jcount
+    for j in range(jcount):
+        tx, ty, tz, qx, qy, qz, qw = first_row[j]
+        ftx, fty, ftz = float(tx), float(ty), float(tz)
+        fqw, fqx, fqy, fqz = float(qw), float(qx), float(qy), float(qz)
+        prev_t[j] = (ftx, fty, ftz)
+        prev_quats[j] = (fqw, fqx, fqy, fqz)
+        t_buf[j] = _fmt3(ftx, fty, ftz)
+        r_buf[j] = _fmt4(fqw, fqx, fqy, fqz)
+
+    anim_t_joints: list[int] = list(range(jcount))
+    anim_r_joints: list[int] = list(range(jcount))
+    try:
+        import numpy as np
+        arr = np.asarray(js, dtype=np.float64)
+        if arr.ndim == 3 and arr.shape[1] == jcount and arr.shape[2] == 7 and len(bake_indices) > 1:
+            sub = arr[bake_indices]
+            t_diff = np.any(sub[:, :, :3] != sub[0:1, :, :3], axis=(0, 2))
+            r_diff = np.any(sub[:, :, 3:7] != sub[0:1, :, 3:7], axis=(0, 2))
+            anim_t_joints = [int(j) for j in np.flatnonzero(t_diff)]
+            anim_r_joints = [int(j) for j in np.flatnonzero(r_diff)]
+    except Exception:
+        pass
+
+    last_t_str = "[" + ", ".join(t_buf) + "]"
+    last_r_str = "[" + ", ".join(r_buf) + "]"
+    trans_frames: list[str] = [last_t_str]
+    rot_frames: list[str] = [last_r_str]
+    prev_bi = first_bi
+
+    for bi in bake_indices[1:]:
+        if bi == prev_bi:
+            trans_frames.append(last_t_str)
+            rot_frames.append(last_r_str)
+            continue
+        row = js[bi]
+        t_changed = False
+        for j in anim_t_joints:
+            s = row[j]
+            cur_t = (float(s[0]), float(s[1]), float(s[2]))
+            if cur_t != prev_t[j]:
+                prev_t[j] = cur_t
+                t_buf[j] = _fmt3(cur_t[0], cur_t[1], cur_t[2])
+                t_changed = True
+        if t_changed:
+            last_t_str = "[" + ", ".join(t_buf) + "]"
+
+        r_changed = False
+        for j in anim_r_joints:
+            s = row[j]
+            fqx, fqy, fqz, fqw = float(s[3]), float(s[4]), float(s[5]), float(s[6])
             pq = prev_quats[j]
-            if pq is not None and (pq[0] * qw + pq[1] * qx + pq[2] * qy + pq[3] * qz) < 0.0:
-                qw, qx, qy, qz = -qw, -qx, -qy, -qz
-            prev_quats[j] = (qw, qx, qy, qz)
-            t_parts.append(_fmt3(tx, ty, tz))
-            r_parts.append(_fmt4(qw, qx, qy, qz))
-        trans_frames.append("[" + ", ".join(t_parts) + "]")
-        rot_frames.append("[" + ", ".join(r_parts) + "]")
+            if (pq[0] * fqw + pq[1] * fqx + pq[2] * fqy + pq[3] * fqz) < 0.0:
+                fqw, fqx, fqy, fqz = -fqw, -fqx, -fqy, -fqz
+            cur_q = (fqw, fqx, fqy, fqz)
+            if cur_q != pq:
+                prev_quats[j] = cur_q
+                r_buf[j] = _fmt4(fqw, fqx, fqy, fqz)
+                r_changed = True
+        if r_changed:
+            last_r_str = "[" + ", ".join(r_buf) + "]"
+
+        trans_frames.append(last_t_str)
+        rot_frames.append(last_r_str)
+        prev_bi = bi
 
     anim_lines = [
         f"                    uniform token[] joints = {_usd_token_array(joint_paths)}",
@@ -1809,11 +1865,18 @@ def _build_baked_skel_block(
         f"                    half3[] scales = {scales_literal}",
     ]
     morph_names = list(getattr(actor_bake, "morph_names", ()) or ())
-    if morph_names and getattr(actor_bake, "morph_weights", None):
-        weight_frames = [
-            "[" + ", ".join(_fmt_num(float(w)) for w in actor_bake.morph_weights[bi]) + "]"
-            for bi in bake_indices
-        ]
+    raw_mw = getattr(actor_bake, "morph_weights", None)
+    if morph_names and raw_mw is not None and len(raw_mw) > 0:
+        weight_frames: list[str] = []
+        mw_prev_bi = -1
+        mw_last_str = ""
+        for bi in bake_indices:
+            if bi == mw_prev_bi:
+                weight_frames.append(mw_last_str)
+                continue
+            mw_last_str = "[" + ", ".join(_fmt_num(float(w)) for w in raw_mw[bi]) + "]"
+            weight_frames.append(mw_last_str)
+            mw_prev_bi = bi
         anim_lines.append(f"                    uniform token[] blendShapes = {_usd_token_array(morph_names)}")
         anim_lines.append(
             f"                    float[] blendShapeWeights.timeSamples = "
@@ -2337,6 +2400,9 @@ def Xform "Dolly"
     return stage, warnings
 
 
+_USD_STREAM_CHUNK_CHARS = 4 * 1024 * 1024
+
+
 def _atomic_write_stage(path: str | Path, text: str, *, overwrite: bool) -> None:
     destination = Path(path)
     temporary: str | None = None
@@ -2345,10 +2411,45 @@ def _atomic_write_stage(path: str | Path, text: str, *, overwrite: bool) -> None
             dir=destination.parent,
             prefix=f".{destination.name}.",
             suffix=".tmp",
+            buffering=1024 * 1024,
             delete=False,
         ) as handle:
             temporary = handle.name
-            handle.write(text.encode("utf-8"))
+            n = len(text)
+            for off in range(0, n, _USD_STREAM_CHUNK_CHARS):
+                handle.write(text[off:off + _USD_STREAM_CHUNK_CHARS].encode("utf-8"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        if overwrite:
+            replace_retrying(temporary, destination)
+        else:
+            publish_new(temporary, destination)
+    finally:
+        if temporary is not None:
+            try:
+                Path(temporary).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _atomic_write_stage_chunks(path: str | Path, chunks, *, overwrite: bool) -> None:
+    destination = Path(path)
+    temporary: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=destination.parent,
+            prefix=f".{destination.name}.",
+            suffix=".tmp",
+            buffering=1024 * 1024,
+            delete=False,
+        ) as handle:
+            temporary = handle.name
+            for chunk in chunks:
+                if not chunk:
+                    continue
+                n = len(chunk)
+                for off in range(0, n, _USD_STREAM_CHUNK_CHARS):
+                    handle.write(chunk[off:off + _USD_STREAM_CHUNK_CHARS].encode("utf-8"))
             handle.flush()
             os.fsync(handle.fileno())
         if overwrite:

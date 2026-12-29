@@ -160,6 +160,8 @@ def trailing_payload(payload) -> bytes:
 _NATIVE = None
 _NATIVE_LOADED = False
 _NATIVE_GUARD = threading.Lock()
+_KV3_TLS = threading.local()
+_KV3_SCRATCH_BYTES = 1024 * 1024
 
 
 def _native_decoder():
@@ -179,7 +181,7 @@ def _native_decoder():
                 return None
             library = loader(str(dll.resolve()), use_last_error=True, winmode=0x1100)
             function = library.dolly_resource_kv3_json
-            function.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t,
+            function.argtypes = [ctypes.c_void_p, ctypes.c_size_t,
                                  ctypes.c_char_p, ctypes.c_uint32, ctypes.c_char_p,
                                  ctypes.c_size_t]
             function.restype = ctypes.c_longlong
@@ -194,20 +196,29 @@ def native_kv3(payload, block="DATA", index=0):
     if native is None:
         return None
     _library, function = native
-    data = bytes(payload)
-    if not data or len(data) > MAX_RESOURCE_BYTES:
+    data = payload if isinstance(payload, bytes) else bytes(payload)
+    n_data = len(data)
+    if not n_data or n_data > MAX_RESOURCE_BYTES:
         return None
-    buffer = (ctypes.c_uint8 * len(data)).from_buffer_copy(data)
     tag = block.encode("ascii")
-    needed = function(buffer, len(data), tag, int(index), None, 0)
+    out = getattr(_KV3_TLS, "buf", None)
+    if out is None:
+        out = ctypes.create_string_buffer(_KV3_SCRATCH_BYTES)
+        _KV3_TLS.buf = out
+    cap = len(out)
+    needed = function(data, n_data, tag, int(index), out, cap)
     if needed < 0 or needed > MAX_JSON_BYTES:
         return None
-    out = ctypes.create_string_buffer(int(needed) + 1)
-    written = function(buffer, len(data), tag, int(index), out, len(out))
-    if written != needed:
-        return None
+    if needed < cap:
+        raw_json = out.raw[:needed]
+    else:
+        big = ctypes.create_string_buffer(int(needed) + 1)
+        written = function(data, n_data, tag, int(index), big, len(big))
+        if written != needed:
+            return None
+        raw_json = big.raw[:needed]
     try:
-        return json.loads(out.raw[:needed].decode("utf-8", "replace"))
+        return json.loads(raw_json.decode("utf-8", "replace"))
     except (ValueError, RecursionError):
         return None
 

@@ -16,12 +16,16 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from dataclasses import dataclass, field
+import atexit
+import mmap
 import os
 from pathlib import Path
 import secrets
 import struct
 import sys
+import threading
 from typing import BinaryIO
 import zlib
 
@@ -81,6 +85,33 @@ _STREAM_BUFFER_BYTES = 4 * 1024 * 1024
 _IS_LITTLE_ENDIAN = sys.byteorder == "little"
 _PACK_SINGLE_CHUNK_HDR = struct.Struct("<ii").pack
 _PACK_MULTI_CHUNK_HDR = struct.Struct("<iii").pack
+
+_CODEC_POOL_LOCK = threading.Lock()
+_CODEC_POOL: ThreadPoolExecutor | None = None
+
+
+def _shutdown_codec_pool() -> None:
+    global _CODEC_POOL
+    with _CODEC_POOL_LOCK:
+        pool = _CODEC_POOL
+        _CODEC_POOL = None
+    if pool is not None:
+        pool.shutdown(wait=False)
+
+
+def _get_codec_pool() -> ThreadPoolExecutor:
+    """Return a persistent bounded thread pool shared across EXR chunk codecs."""
+    global _CODEC_POOL
+    pool = _CODEC_POOL
+    if pool is not None:
+        return pool
+    with _CODEC_POOL_LOCK:
+        if _CODEC_POOL is None:
+            cpus = os.cpu_count() or 1
+            max_w = min(_MAX_CODEC_WORKERS, max(2, (cpus * 3) // 4))
+            _CODEC_POOL = ThreadPoolExecutor(max_workers=max_w, thread_name_prefix="dolly-exr")
+            atexit.register(_shutdown_codec_pool)
+        return _CODEC_POOL
 
 
 class ExrError(ValueError):
@@ -420,15 +451,15 @@ def _encode_part_chunks(
             batch_out.append((y0, payload))
         return batch_out
 
-    # Use a scoped bounded thread pool on large frames since zlib and NumPy release the GIL.
+    # Use the persistent bounded codec pool on large frames since zlib and NumPy release the GIL.
     workers = _codec_worker_count(len(chunk_ys), height * bytes_per_line)
     if workers == 1:
         return _encode_batch(chunk_ys)
     num_batches = min(len(chunk_ys), workers * 2)
     batch_size = (len(chunk_ys) + num_batches - 1) // num_batches
     batches = [chunk_ys[i:i + batch_size] for i in range(0, len(chunk_ys), batch_size)]
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        return [chunk for batch_result in pool.map(_encode_batch, batches) for chunk in batch_result]
+    pool = _get_codec_pool()
+    return [chunk for batch_result in pool.map(_encode_batch, batches) for chunk in batch_result]
 
 
 def _atomic_write_stream(
@@ -792,7 +823,7 @@ def _parse_exr_container(data: bytes) -> tuple[bool, int, list[dict], list[np.nd
             raise ExrError(f"EXR chunkCount {count} != expected {expected_chunks}")
         if offset + 8 * count > len(data):
             raise ExrError("Truncated EXR offset table")
-        table = np.frombuffer(data, dtype="<u8", count=count, offset=offset)
+        table = np.frombuffer(data, dtype="<u8", count=count, offset=offset).copy()
         offset += 8 * count
         offset_tables.append(table)
 
@@ -898,8 +929,8 @@ def _decode_part_chunks(
             num_batches = min(len(chunk_jobs), workers * 2)
             batch_size = (len(chunk_jobs) + num_batches - 1) // num_batches
             batches = [chunk_jobs[i:i + batch_size] for i in range(0, len(chunk_jobs), batch_size)]
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                list(pool.map(_decode_batch, batches))
+            pool = _get_codec_pool()
+            list(pool.map(_decode_batch, batches))
     finally:
         mv.release()
 
@@ -1037,10 +1068,25 @@ def _try_build_raw_part(
     )
 
 
+def _read_file_buffer(path: Path, stack: ExitStack | None = None):
+    """Open *path* as a read-only mmap when *stack* is provided, else read bytes."""
+    if stack is not None:
+        fh = stack.enter_context(path.open("rb"))
+        size = os.fstat(fh.fileno()).st_size
+        if size > 0:
+            try:
+                return stack.enter_context(mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ))
+            except (OSError, ValueError):
+                pass
+        return fh.read()
+    return path.read_bytes()
+
+
 def load_exr_parts_for_assembly(
     path: str | Path,
     *,
     target_compression: str = "zip",
+    mmap_stack: ExitStack | None = None,
 ) -> list[RawExrPart | ExrPart]:
     """Load parts from an EXR file for multi-part assembly, preferring zero-copy chunk passthrough.
 
@@ -1048,11 +1094,13 @@ def load_exr_parts_for_assembly(
     ``target_compression`` are returned as validated ``RawExrPart`` objects
     without decompressing chunk payloads. Incompatible parts cleanly fall back
     to decoded ``ExrPart`` objects configured with ``target_compression``.
+    When ``mmap_stack`` is supplied, source files are memory-mapped and closed
+    when the caller exits ``mmap_stack``.
     """
     target_comp_code = _parse_compression_code(target_compression)
     target_comp_name = COMPRESSION_CODE_TO_NAME[target_comp_code]
     try:
-        data = Path(path).read_bytes()
+        data = _read_file_buffer(Path(path), mmap_stack)
     except OSError as exc:
         raise ExrError(f"Could not read EXR file: {exc}") from exc
 
@@ -1075,6 +1123,7 @@ def try_load_depth_part_raw(
     path: str | Path,
     *,
     target_compression: str = "zip",
+    mmap_stack: ExitStack | None = None,
 ) -> RawExrPart | None:
     """Return a zero-copy RawExrPart for a standard single-channel FLOAT Z depth EXR, or None.
 
@@ -1085,7 +1134,7 @@ def try_load_depth_part_raw(
     """
     target_comp_code = _parse_compression_code(target_compression)
     try:
-        data = Path(path).read_bytes()
+        data = _read_file_buffer(Path(path), mmap_stack)
     except OSError:
         return None
     if len(data) < 12 or struct.unpack_from("<i", data, 0)[0] != EXR_MAGIC:
@@ -1117,7 +1166,7 @@ def try_load_depth_part_raw(
     if table_end > len(data):
         return None
 
-    table = np.frombuffer(data, dtype="<u8", count=chunk_count, offset=offset)
+    table = np.frombuffer(data, dtype="<u8", count=chunk_count, offset=offset).copy()
     try:
         chunk_spans = _validate_raw_chunk_spans(
             data,
@@ -1164,11 +1213,15 @@ def read_exr_parts(path: str | Path) -> list[ExrPart]:
 
 
 def read_exr(path: str | Path, *, part_index: int = 0) -> ExrPart:
-    """Read a single part from an OpenEXR file."""
-    parts = read_exr_parts(path)
-    if not 0 <= part_index < len(parts):
-        raise ExrError(f"Part index {part_index} out of range (file has {len(parts)} parts)")
-    return parts[part_index]
+    """Read a single part from an OpenEXR file without decoding other parts."""
+    try:
+        data = Path(path).read_bytes()
+    except OSError as exc:
+        raise ExrError(f"Could not read EXR file: {exc}") from exc
+    multipart, _version_word, headers, offset_tables, _tables_end = _parse_exr_container(data)
+    if not 0 <= part_index < len(headers):
+        raise ExrError(f"Part index {part_index} out of range (file has {len(headers)} parts)")
+    return _decode_part_chunks(data, multipart, part_index, headers[part_index], offset_tables[part_index])
 
 
 def read_exr_rgb(path: str | Path, *, part_index: int = 0) -> np.ndarray:

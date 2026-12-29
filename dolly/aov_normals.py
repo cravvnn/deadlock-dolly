@@ -241,6 +241,7 @@ def reconstruct_depth_normal_sequence(
     cancelled=lambda: False,
 ) -> dict:
     """Zero-pass geometric normal sequence from existing depth EXR frames and ``camera.json``."""
+    from concurrent.futures import ThreadPoolExecutor
     import json
     import os
     from . import camera_bundle, depth_exr
@@ -250,10 +251,9 @@ def reconstruct_depth_normal_sequence(
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     record_by_frame = {rec.frame: rec for rec in bundle.records}
+    depth_files = sorted(src_dir.glob("*.exr"))
 
-    written = 0
-    width = height = 0
-    for idx, depth_file in enumerate(sorted(src_dir.glob("*.exr")), start=1):
+    def _process_depth_frame(idx: int, depth_file: Path) -> tuple[int, int]:
         if cancelled():
             raise InterruptedError("Depth normal reconstruction cancelled.")
         try:
@@ -266,7 +266,7 @@ def reconstruct_depth_normal_sequence(
         if rec is None or rec.view is None:
             raise ValueError(f"Missing camera view metadata for depth frame {depth_file.name}")
         z = depth_exr.read_distances(depth_file)
-        height, width = int(z.shape[0]), int(z.shape[1])
+        h, w = int(z.shape[0]), int(z.shape[1])
         fwd = tuple(float(v) for v in rec.view.forward)
         up = tuple(float(v) for v in rec.view.up)
         right = tuple(float(v) for v in np.cross(fwd, up))
@@ -292,7 +292,34 @@ def reconstruct_depth_normal_sequence(
             source_kind="depth_geometric",
             compression=compression,
         )
-        written += 1
+        return w, h
+
+    written = 0
+    width = height = 0
+    workers = min(4, len(depth_files), max(1, (os.cpu_count() or 2) // 2))
+    if workers <= 1:
+        for idx, depth_file in enumerate(depth_files, start=1):
+            width, height = _process_depth_frame(idx, depth_file)
+            written += 1
+    else:
+        max_inflight = workers * 2
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="dolly-nrm") as pool:
+            inflight: list = []
+            try:
+                for idx, depth_file in enumerate(depth_files, start=1):
+                    if cancelled():
+                        raise InterruptedError("Depth normal reconstruction cancelled.")
+                    inflight.append(pool.submit(_process_depth_frame, idx, depth_file))
+                    if len(inflight) >= max_inflight:
+                        width, height = inflight.pop(0).result()
+                        written += 1
+                for fut in inflight:
+                    width, height = fut.result()
+                    written += 1
+            except BaseException:
+                for fut in inflight:
+                    fut.cancel()
+                raise
 
     manifest = {
         "format": "deadlock-dolly-aov",

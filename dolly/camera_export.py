@@ -441,6 +441,13 @@ def depth_of_field(project: Project, frames: list[Frame]):
         return None, []
 
     project.validate()
+    authored = set(project.setup_values)
+    for track in project.tracks:
+        if track.keys:
+            authored.add(track.name)
+    if CITADEL_APERTURE not in authored or not all(name in authored for name in CITADEL_SWITCHES):
+        return None, []
+
     rack = _rack_focus(project, frames)
     lenses, notes = [], set()
     for index, frame in enumerate(frames):

@@ -1204,9 +1204,10 @@ def _remap_gltf_material_assets(
                                 if cand not in seen_paths:
                                     seen_paths.add(cand)
                                     to_resize.append(cand)
+        resized_map: dict[Path, Path] = {}
         if to_resize:
             with ThreadPoolExecutor(max_workers=6) as pool:
-                list(pool.map(
+                results = list(pool.map(
                     lambda p: _downscale_cached_png(
                         p, world_dir, map_texture_max_size,
                         preserve_alpha_coverage=(p in alpha_test_paths),
@@ -1214,6 +1215,9 @@ def _remap_gltf_material_assets(
                     ),
                     to_resize,
                 ))
+            resized_map = dict(zip(to_resize, results))
+    else:
+        resized_map = {}
 
     out_parent = out_path.parent.resolve()
     new_images = []
@@ -1223,11 +1227,7 @@ def _remap_gltf_material_assets(
         if uri and not uri.startswith("data:"):
             target = (world_dir / uri).resolve()
             if map_texture_max_size > 0:
-                target = _downscale_cached_png(
-                    target, world_dir, map_texture_max_size,
-                    preserve_alpha_coverage=(target in alpha_test_paths),
-                    alpha_ref=alpha_test_paths.get(target, 0.5),
-                )
+                target = resized_map.get(target, target)
             im["uri"] = _rel_uri(target, out_parent)
         new_images.append(im)
     new_samplers = [dict(samplers_src[old]) for old in sorted(used_samplers)]
@@ -1394,6 +1394,81 @@ def _aabb_intersects_frustum(
     if py > eff_depth * half_v + r_up / cos_v:
         return False
     return True
+
+
+def _aabbs_intersect_frustums_mask(
+    los: np.ndarray,
+    his: np.ndarray,
+    frustums: Sequence[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float]],
+    aspect: float,
+    margin_m: float,
+    far_m: float = 160.0,
+) -> np.ndarray:
+    """Vectorized (N, 3) AABB-vs-frustum test matching ``_aabb_intersects_frustum``."""
+    n = int(los.shape[0])
+    keep = np.zeros(n, dtype=bool)
+    if n == 0 or not frustums:
+        return keep
+    centers = 0.5 * (los + his)
+    halfs = 0.5 * (his - los)
+    inv_aspect = 1.0 / max(0.25, aspect)
+
+    for cpos, cfwd, cright, cup, hfov in frustums:
+        rem = np.flatnonzero(~keep)
+        if rem.size == 0:
+            break
+        rel = centers[rem] - cpos
+        h_rem = halfs[rem]
+        depth = rel @ cfwd
+        r_fwd = h_rem @ np.abs(cfwd) + margin_m
+        m = (depth + r_fwd >= 0.05) & (depth - r_fwd <= far_m)
+        if not np.any(m):
+            continue
+        rem = rem[m]
+        rel = rel[m]
+        depth = depth[m]
+        r_fwd = r_fwd[m]
+        h_rem = h_rem[m]
+
+        eff_depth = np.maximum(0.0, depth + r_fwd * 0.25)
+        half_h = math.tan(math.radians(max(10.0, min(170.0, hfov)) * 0.5))
+        half_v = half_h * inv_aspect
+        inv_cos_h = math.sqrt(1.0 + half_h * half_h)
+        inv_cos_v = math.sqrt(1.0 + half_v * half_v)
+
+        px = np.abs(rel @ cright)
+        r_right = h_rem @ np.abs(cright) + margin_m
+        m2 = px <= eff_depth * half_h + r_right * inv_cos_h
+        if not np.any(m2):
+            continue
+        py = np.abs(rel[m2] @ cup)
+        r_up = h_rem[m2] @ np.abs(cup) + margin_m
+        m3 = py <= eff_depth[m2] * half_v + r_up * inv_cos_v
+        if np.any(m3):
+            keep[rem[m2][m3]] = True
+    return keep
+
+
+def _aabbs_within_points_mask(
+    los: np.ndarray,
+    his: np.ndarray,
+    points: Sequence[np.ndarray],
+    pad_m: float,
+) -> np.ndarray:
+    """Vectorized (N, 3) AABB-to-point distance <= pad_m mask."""
+    n = int(los.shape[0])
+    hit = np.zeros(n, dtype=bool)
+    if n == 0 or not points:
+        return hit
+    pad_sq = float(pad_m) * float(pad_m)
+    for pt in points:
+        rem = np.flatnonzero(~hit)
+        if rem.size == 0:
+            break
+        d = np.maximum(np.maximum(los[rem] - pt, 0.0), pt - his[rem])
+        dist_sq = np.einsum("ij,ij->i", d, d)
+        hit[rem[dist_sq <= pad_sq]] = True
+    return hit
 
 
 def _aabb_point_dist(lo: np.ndarray, hi: np.ndarray, pt: np.ndarray) -> float:
@@ -1568,30 +1643,47 @@ def _decode_png_rgba_no_pil(raw: bytes) -> tuple[np.ndarray, bool] | None:
 
 
 def _box_downscale_rgba(rgba: np.ndarray, nw: int, nh: int) -> np.ndarray:
-    """Separable Lanczos3 NumPy downscale for uint8 (H, W, 4) RGBA arrays (zero PIL)."""
+    """Separable Lanczos3 downscale for uint8 (H, W, 4) RGBA arrays (PIL fast-path + sparse NumPy fallback)."""
     h, w = int(rgba.shape[0]), int(rgba.shape[1])
+    if h == nh and w == nw:
+        return np.ascontiguousarray(rgba, dtype=np.uint8)
+    try:
+        from PIL import Image
 
-    def _weights(src_n: int, dst_n: int) -> np.ndarray:
+        resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS")
+        img = Image.fromarray(np.ascontiguousarray(rgba, dtype=np.uint8), mode="RGBA")
+        return np.asarray(img.resize((int(nw), int(nh)), resample), dtype=np.uint8)
+    except Exception:
+        pass
+
+    def _sparse_weights(src_n: int, dst_n: int) -> tuple[np.ndarray, np.ndarray]:
         scale = float(src_n) / float(dst_n)
-        support = 3.0 * max(1.0, scale)
+        inv_s = 1.0 / max(1.0, scale)
+        rad = max(3, int(math.ceil(3.0 * max(1.0, scale))))
         centers = (np.arange(dst_n, dtype=np.float32) + 0.5) * scale - 0.5
-        xs = np.arange(src_n, dtype=np.float32)[None, :] - centers[:, None]
-        u = xs / max(1.0, scale)
-        au = np.abs(u)
+        base = np.floor(centers).astype(np.int64)
+        offs = np.arange(-rad, rad + 1, dtype=np.int64)
+        idx = base[:, None] + offs[None, :]
+        u = (idx.astype(np.float32) - centers[:, None]) * inv_s
+        mask = np.abs(u) < 3.0
         wmat = np.zeros_like(u)
-        mask = au < 3.0
         um = u[mask]
-        # Lanczos3: sinc(u) * sinc(u / 3)
         wmat[mask] = np.sinc(um) * np.sinc(um / 3.0)
         row_sum = wmat.sum(axis=1, keepdims=True)
         row_sum[row_sum == 0.0] = 1.0
-        return wmat / row_sum
+        wmat /= row_sum
+        np.clip(idx, 0, src_n - 1, out=idx)
+        return idx, wmat
 
     arr = rgba.astype(np.float32)
-    wy = _weights(h, nh)
-    wx = _weights(w, nw)
-    tmp = np.einsum("ij,jkl->ikl", wy, arr, optimize=True)
-    out = np.einsum("ik,jkl->jil", wx, tmp, optimize=True)
+    iy, wy = _sparse_weights(h, nh)
+    tmp = np.zeros((nh, w, 4), dtype=np.float32)
+    for k in range(iy.shape[1]):
+        tmp += arr[iy[:, k], :, :] * wy[:, k, None, None]
+    ix, wx = _sparse_weights(w, nw)
+    out = np.zeros((nh, nw, 4), dtype=np.float32)
+    for k in range(ix.shape[1]):
+        out += tmp[:, ix[:, k], :] * wx[None, :, k, None]
     return np.clip(np.rint(out), 0.0, 255.0).astype(np.uint8)
 
 
@@ -2113,13 +2205,21 @@ def _write_rebatched_gltf(
                 if flip_winding:
                     idx = idx.reshape(-1, 3)[:, ::-1].ravel()
 
-                used, remapped_idx = np.unique(idx, return_inverse=True)
                 pos_raw = _read_gltf_accessor(doc, mmaps, pos_idx)
-                if pos_raw.shape[0] == 0 or used[-1] >= pos_raw.shape[0]:
+                n_pos = int(pos_raw.shape[0])
+                if n_pos == 0:
                     continue
+                max_i = int(idx.max())
+                if max_i >= n_pos:
+                    continue
+                used_mask = np.zeros(max_i + 1, dtype=bool)
+                used_mask[idx] = True
+                used = np.flatnonzero(used_mask)
+                remap = np.empty(max_i + 1, dtype=np.uint32)
+                remap[used] = np.arange(used.size, dtype=np.uint32)
                 pos = pos_raw[used].astype(np.float32, copy=False)
                 wpos = (pos @ lin.T + trans).astype(np.float32)
-                idx = remapped_idx.astype(np.uint32, copy=False)
+                idx = remap[idx]
 
                 if cull_frustums:
                     kept_tris = _cull_triangles_to_frustums(
@@ -2135,10 +2235,16 @@ def _write_rebatched_gltf(
                     )
                     if kept_tris.shape[0] == 0:
                         continue
-                    sub_used, sub_inv = np.unique(kept_tris.ravel(), return_inverse=True)
+                    flat_kept = kept_tris.ravel()
+                    n_cur = int(wpos.shape[0])
+                    sub_mask = np.zeros(n_cur, dtype=bool)
+                    sub_mask[flat_kept] = True
+                    sub_used = np.flatnonzero(sub_mask)
+                    sub_remap = np.empty(n_cur, dtype=np.uint32)
+                    sub_remap[sub_used] = np.arange(sub_used.size, dtype=np.uint32)
                     used = used[sub_used]
                     wpos = wpos[sub_used]
-                    idx = sub_inv.astype(np.uint32, copy=False)
+                    idx = sub_remap[flat_kept]
 
                 n_verts = wpos.shape[0]
 
@@ -2817,22 +2923,21 @@ def slice_world_gltf(
     remaining: list[tuple[int, np.ndarray, np.ndarray]] = []
 
     far_limit_m = 240.0 if map_mode == "strict_frustum" else 280.0
-    for nid, lo, hi in mesh_nodes:
-        in_r1 = False
-        for cpos, cfwd, cright, cup, hfov in frustums:
-            if _aabb_intersects_frustum(lo, hi, cpos, cfwd, cright, cup, hfov, aspect, vis_m, far_m=far_limit_m):
-                in_r1 = True
-                break
-        if not in_r1 and actors_m:
+    if mesh_nodes:
+        all_los = np.asarray([x[1] for x in mesh_nodes], dtype=np.float64)
+        all_his = np.asarray([x[2] for x in mesh_nodes], dtype=np.float64)
+        in_r1_mask = _aabbs_intersect_frustums_mask(all_los, all_his, frustums, aspect, vis_m, far_m=far_limit_m)
+        if actors_m and not bool(in_r1_mask.all()):
             actor_pad = min(vis_m, 6.0) if map_mode == "strict_frustum" else vis_m
-            for pt in actors_m:
-                if _aabb_point_dist(lo, hi, pt) <= actor_pad:
-                    in_r1 = True
-                    break
-        if in_r1:
-            ring1.append((nid, lo, hi))
-        else:
-            remaining.append((nid, lo, hi))
+            rem_idx = np.flatnonzero(~in_r1_mask)
+            actor_hits = _aabbs_within_points_mask(all_los[rem_idx], all_his[rem_idx], actors_m, actor_pad)
+            if np.any(actor_hits):
+                in_r1_mask[rem_idx[actor_hits]] = True
+        for i, item in enumerate(mesh_nodes):
+            if in_r1_mask[i]:
+                ring1.append(item)
+            else:
+                remaining.append(item)
 
     if ring1:
         r1_lo = np.min([x[1] for x in ring1], axis=0)
@@ -2846,20 +2951,23 @@ def slice_world_gltf(
     sun = _source_vec_to_gltf_yup(exported.environment.sun_direction_source)
     include_shell = (map_mode == "full_with_shell") and shd_m > 0.0
     ring2_ids: set[int] = set()
-    if include_shell:
-        for nid, lo, hi in remaining:
-            near_cam = any(_aabb_point_dist(lo, hi, cp) <= shd_m for cp in cam_positions)
-            center = 0.5 * (lo + hi)
-            obj_rad = 0.5 * float(np.linalg.norm(hi - lo))
-            rel = center - r1_center
-            along = float(np.dot(rel, sun))
-            casts_shadow = False
-            if -r1_radius * 0.4 <= along <= (shd_m * 2.5 + r1_radius):
-                perp = float(np.linalg.norm(rel - sun * along))
-                if perp <= (r1_radius + shd_m * 0.3 + obj_rad):
-                    casts_shadow = True
-            if near_cam or casts_shadow:
-                ring2_ids.add(nid)
+    if include_shell and remaining:
+        rem_los = np.asarray([x[1] for x in remaining], dtype=np.float64)
+        rem_his = np.asarray([x[2] for x in remaining], dtype=np.float64)
+        r2_mask = _aabbs_within_points_mask(rem_los, rem_his, cam_positions, shd_m)
+        centers = 0.5 * (rem_los + rem_his)
+        obj_rads = 0.5 * np.linalg.norm(rem_his - rem_los, axis=1)
+        rel = centers - r1_center
+        along = rel @ sun
+        in_along = (along >= -r1_radius * 0.4) & (along <= (shd_m * 2.5 + r1_radius))
+        check_sh = (~r2_mask) & in_along
+        if np.any(check_sh):
+            sh_idx = np.flatnonzero(check_sh)
+            perp_vec = rel[sh_idx] - along[sh_idx, None] * sun[None, :]
+            perp = np.linalg.norm(perp_vec, axis=1)
+            r2_mask[sh_idx[perp <= (r1_radius + shd_m * 0.3 + obj_rads[sh_idx])]] = True
+        for i in np.flatnonzero(r2_mask):
+            ring2_ids.add(remaining[int(i)][0])
 
     ring1_ids = {x[0] for x in ring1}
     omitted = max(0, len(mesh_nodes) - len(ring1_ids) - len(ring2_ids))
@@ -3129,11 +3237,17 @@ def _strip_s2v_glb_artifacts(glb_path: Path, hidden_mesh_indices: set[int] | Non
 
 def _glb_needs_rig_reexport(glb_path: Path) -> bool:
     try:
-        data = glb_path.read_bytes()
-        if len(data) < 20 or data[:4] != b"glTF":
+        with glb_path.open("rb") as fh:
+            header = fh.read(20)
+            if len(header) < 20 or header[:4] != b"glTF":
+                return False
+            jlen = struct.unpack_from("<I", header, 12)[0]
+            if jlen <= 0 or jlen > 32 * 1024 * 1024:
+                return False
+            jbytes = fh.read(jlen)
+        if len(jbytes) < jlen:
             return False
-        jlen = struct.unpack_from("<I", data, 12)[0]
-        doc = json.loads(data[20:20 + jlen].decode("utf-8"))
+        doc = json.loads(jbytes.decode("utf-8"))
         return not bool((doc.get("extras") or {}).get("dolly_rig_glb_v1"))
     except Exception:
         return False
@@ -3161,7 +3275,8 @@ def extract_hero_and_prop_glbs(
 
     resolved: dict[str, Path] = {}
     unique = list(dict.fromkeys(m for m in models if m))
-    for idx, orig in enumerate(unique, 1):
+    missing_by_compiled: dict[str, tuple[list[str], str, Path]] = {}
+    for orig in unique:
         norm = orig.replace("\\", "/").lstrip("/")
         if norm.casefold().startswith("models/dolly_stock/"):
             norm = "models/" + norm[len("models/dolly_stock/"):]
@@ -3170,8 +3285,18 @@ def extract_hero_and_prop_glbs(
         if target.is_file() and target.stat().st_size > 0 and not _glb_needs_rig_reexport(target):
             resolved[orig] = target
             continue
-        if progress:
-            progress(f"Extracting hero/prop model ({idx}/{len(unique)}): {Path(compiled).stem}...")
+        ck = compiled.casefold()
+        if ck in missing_by_compiled:
+            missing_by_compiled[ck][0].append(orig)
+        else:
+            missing_by_compiled[ck] = ([orig], compiled, target)
+
+    missing_jobs = list(missing_by_compiled.values())
+    if not missing_jobs:
+        return resolved
+
+    def _extract_one(job: tuple[list[str], str, Path]) -> tuple[list[str], Path | None]:
+        origs, compiled, target = job
         target.parent.mkdir(parents=True, exist_ok=True)
         res = _run_s2v(
             [
@@ -3192,5 +3317,25 @@ def extract_hero_and_prop_glbs(
         if res.returncode == 0 and target.is_file() and target.stat().st_size > 0:
             hidden = _extract_hidden_bodygroup_mesh_indices(exe, pak01, compiled)
             _strip_s2v_glb_artifacts(target, hidden_mesh_indices=hidden)
-            resolved[orig] = target
+            return origs, target
+        return origs, None
+
+    total = len(unique)
+    workers = min(4, len(missing_jobs), max(1, (os.cpu_count() or 2) // 2))
+    if workers <= 1:
+        for idx, job in enumerate(missing_jobs, 1):
+            if progress:
+                progress(f"Extracting hero/prop model ({idx}/{total}): {Path(job[1]).stem}...")
+            origs, target = _extract_one(job)
+            if target is not None:
+                for orig in origs:
+                    resolved[orig] = target
+    else:
+        if progress:
+            progress(f"Extracting {len(missing_jobs)} hero/prop models in parallel ({workers} workers)...")
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for origs, target in pool.map(_extract_one, missing_jobs):
+                if target is not None:
+                    for orig in origs:
+                        resolved[orig] = target
     return resolved

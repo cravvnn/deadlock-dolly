@@ -694,7 +694,11 @@ class ParticleThumbnailQueue:
         self.cache_dir = cache_dir
         self.vpk_path = vpk_path
         self.build_key = build_key
-        ensure_particle_thumbnail_build(cache_dir, vpk_path=vpk_path, build_key=build_key)
+        verified_key, _removed = ensure_particle_thumbnail_build(
+            cache_dir, vpk_path=vpk_path, build_key=build_key
+        )
+        self._verified_build_key = verified_key
+        self._verified_vpk_path = vpk_path
         self._queue: queue.Queue = queue.Queue(maxsize=max(1, int(max_pending)))
         self._pending: set[str] = set()
         self._guard = threading.Lock()
@@ -716,8 +720,11 @@ class ParticleThumbnailQueue:
             canonical = canonical_particle_path(vpcf_path)
         except ValueError:
             return False
-        ensure_particle_thumbnail_build(self.cache_dir, vpk_path=self.vpk_path,
-                                        build_key=self.build_key)
+        if self.vpk_path != self._verified_vpk_path:
+            self._verified_build_key, _ = ensure_particle_thumbnail_build(
+                self.cache_dir, vpk_path=self.vpk_path, build_key=self.build_key
+            )
+            self._verified_vpk_path = self.vpk_path
         path = thumbnail_path(canonical, self.cache_dir)
         try:
             if path.stat().st_size > 8:

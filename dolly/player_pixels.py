@@ -6,6 +6,202 @@ CHUNK_PIXELS = 65536
 _F16_SRGB_LUT = None
 
 
+def _count_opaque_neighbors_at(mask, ys, xs, h: int, w: int, np):
+    """Count opaque 4-neighbors at sparse 1D coordinate arrays (ys, xs)."""
+    cnt = np.zeros(ys.size, dtype=np.uint8)
+    m = ys > 0
+    if np.any(m):
+        cnt[m] += mask[ys[m] - 1, xs[m]]
+    m = ys + 1 < h
+    if np.any(m):
+        cnt[m] += mask[ys[m] + 1, xs[m]]
+    m = xs > 0
+    if np.any(m):
+        cnt[m] += mask[ys[m], xs[m] - 1]
+    m = xs + 1 < w
+    if np.any(m):
+        cnt[m] += mask[ys[m], xs[m] + 1]
+    return cnt
+
+
+def _sparse_neighbors4_unique(ys, xs, h: int, w: int, np):
+    """Return unique in-bounds 4-neighbor (ny, nx) coordinates for sparse (ys, xs)."""
+    parts_y = []
+    parts_x = []
+    m = ys > 0
+    if np.any(m):
+        parts_y.append(ys[m] - 1); parts_x.append(xs[m])
+    m = ys + 1 < h
+    if np.any(m):
+        parts_y.append(ys[m] + 1); parts_x.append(xs[m])
+    m = xs > 0
+    if np.any(m):
+        parts_y.append(ys[m]); parts_x.append(xs[m] - 1)
+    m = xs + 1 < w
+    if np.any(m):
+        parts_y.append(ys[m]); parts_x.append(xs[m] + 1)
+    if not parts_y:
+        empty = np.empty(0, dtype=np.intp)
+        return empty, empty
+    cy = np.concatenate(parts_y)
+    cx = np.concatenate(parts_x)
+    flat = np.unique(cy * w + cx)
+    return flat // w, flat % w
+
+
+def _has_neighbor_in_flat(ys, xs, flat_sorted, h: int, w: int, np):
+    """Return bool mask over (ys, xs) where any in-bounds 4-neighbor is in sorted *flat_sorted*."""
+    n = ys.size
+    if n == 0 or flat_sorted.size == 0:
+        return np.zeros(n, dtype=bool)
+    hit = np.zeros(n, dtype=bool)
+    for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+        ny = ys + dy
+        nx = xs + dx
+        inb = (~hit) & (ny >= 0) & (ny < h) & (nx >= 0) & (nx < w)
+        if not np.any(inb):
+            continue
+        idx = np.flatnonzero(inb)
+        cand = ny[idx] * w + nx[idx]
+        pos = np.searchsorted(flat_sorted, cand)
+        ok = (pos < flat_sorted.size)
+        if np.any(ok):
+            idx_ok = idx[ok]
+            pos_ok = pos[ok]
+            cand_ok = cand[ok]
+            hit[idx_ok[flat_sorted[pos_ok] == cand_ok]] = True
+    return hit
+
+
+def _sparse_edge_coords(mask, trans_lo, opaque_hi, np):
+    """Find sparse L-corner and 1-step slope-run coordinates without full-frame dilation arrays."""
+    h, w = mask.shape
+    # (up ^ dn) & (lt ^ rt) == ((~up) ^ (~dn)) & ((~lt) ^ (~rt)), shared by outer and inner L-corners.
+    l_shape = np.zeros_like(mask)
+    l_shape[1:, :] = mask[:-1, :]
+    l_shape[:-1, :] ^= mask[1:, :]
+    h_xor = np.zeros_like(mask)
+    h_xor[:, 1:] = mask[:, :-1]
+    h_xor[:, :-1] ^= mask[:, 1:]
+    l_shape &= h_xor
+    del h_xor
+
+    ly, lx = np.nonzero(l_shape)
+    del l_shape
+    if ly.size == 0:
+        return None
+
+    is_outer = trans_lo[ly, lx]
+    is_inner = opaque_hi[ly, lx]
+    if not (np.any(is_outer) or np.any(is_inner)):
+        return None
+
+    ol_y, ol_x = ly[is_outer], lx[is_outer]
+    il_y, il_x = ly[is_inner], lx[is_inner]
+
+    # Outer 1-step slope-run continuation adjacent to outer L-corners (n_opaque == 1).
+    if ol_y.size:
+        ny, nx = _sparse_neighbors4_unique(ol_y, ol_x, h, w, np)
+        keep = trans_lo[ny, nx]
+        ny, nx = ny[keep], nx[keep]
+        if ny.size:
+            keep = _count_opaque_neighbors_at(mask, ny, nx, h, w, np) == 1
+            or_y, or_x = ny[keep], nx[keep]
+        else:
+            or_y = or_x = np.empty(0, dtype=np.intp)
+        or_flat = np.sort(or_y * w + or_x) if or_y.size else np.empty(0, dtype=np.intp)
+        ol_shallow = _has_neighbor_in_flat(ol_y, ol_x, or_flat, h, w, np)
+    else:
+        or_y = or_x = np.empty(0, dtype=np.intp)
+        ol_shallow = np.empty(0, dtype=bool)
+
+    # Inner 1-step slope-run continuation adjacent to inner L-corners (n_trans == 1 <=> n_opaque == 3).
+    if il_y.size:
+        ny, nx = _sparse_neighbors4_unique(il_y, il_x, h, w, np)
+        keep = opaque_hi[ny, nx]
+        ny, nx = ny[keep], nx[keep]
+        if ny.size:
+            keep = _count_opaque_neighbors_at(mask, ny, nx, h, w, np) == 3
+            ir_y, ir_x = ny[keep], nx[keep]
+        else:
+            ir_y = ir_x = np.empty(0, dtype=np.intp)
+        ir_flat = np.sort(ir_y * w + ir_x) if ir_y.size else np.empty(0, dtype=np.intp)
+        il_shallow = _has_neighbor_in_flat(il_y, il_x, ir_flat, h, w, np)
+    else:
+        ir_y = ir_x = np.empty(0, dtype=np.intp)
+        il_shallow = np.empty(0, dtype=bool)
+
+    return ol_y, ol_x, ol_shallow, or_y, or_x, il_y, il_x, il_shallow, ir_y, ir_x
+
+
+def _sparse_apply_edge_aa(src_arr, out_arr, mask, coords, *, to_f16: bool, np) -> None:
+    """Update only silhouette coordinates in ``out_arr`` using sparse coordinate indexing."""
+    ol_y, ol_x, ol_shallow, or_y, or_x, il_y, il_x, il_shallow, ir_y, ir_x = coords
+    h, w = mask.shape
+
+    if ol_y.size or or_y.size:
+        oy = np.concatenate((ol_y, or_y)) if or_y.size else ol_y
+        ox = np.concatenate((ol_x, or_x)) if or_y.size else ol_x
+        out_a = np.empty(oy.size, dtype=np.float32)
+        n_ol = ol_y.size
+        if n_ol:
+            out_a[:n_ol] = np.where(ol_shallow, np.float32(0.40), np.float32(0.35))
+        if or_y.size:
+            out_a[n_ol:] = np.float32(0.16)
+
+        sum_rgb = np.zeros((oy.size, 3), dtype=np.float32)
+        cnt = np.zeros(oy.size, dtype=np.float32)
+        for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            ny = oy + dy
+            nx = ox + dx
+            inb = (ny >= 0) & (ny < h) & (nx >= 0) & (nx < w)
+            if not np.any(inb):
+                continue
+            idx = np.flatnonzero(inb)
+            ny_i = ny[idx]
+            nx_i = nx[idx]
+            m_hit = mask[ny_i, nx_i]
+            if not np.any(m_hit):
+                continue
+            idx = idx[m_hit]
+            pix = src_arr[ny_i[m_hit], nx_i[m_hit]].astype(np.float32, copy=False)
+            rgb = np.where(np.isfinite(pix[:, :3]), np.maximum(pix[:, :3], np.float32(0.0)), np.float32(0.0))
+            a_n = np.clip(np.where(np.isfinite(pix[:, 3]), pix[:, 3], np.float32(0.0)), np.float32(0.0), np.float32(1.0))
+            sum_rgb[idx] += rgb / np.maximum(a_n[:, None], np.float32(1e-5))
+            cnt[idx] += np.float32(1.0)
+
+        n_rgb = sum_rgb / np.maximum(cnt[:, None], np.float32(1.0))
+        res_rgb = n_rgb * out_a[:, None]
+        if to_f16:
+            out_arr[oy, ox, :3] = res_rgb.astype("<f2")
+            out_arr[oy, ox, 3] = out_a.astype("<f2")
+        else:
+            out_arr[oy, ox, :3] = res_rgb
+            out_arr[oy, ox, 3] = out_a
+
+    if il_y.size or ir_y.size:
+        iy = np.concatenate((il_y, ir_y)) if ir_y.size else il_y
+        ix = np.concatenate((il_x, ir_x)) if ir_y.size else il_x
+        out_a = np.empty(iy.size, dtype=np.float32)
+        n_il = il_y.size
+        if n_il:
+            out_a[:n_il] = np.where(il_shallow, np.float32(0.64), np.float32(0.68))
+        if ir_y.size:
+            out_a[n_il:] = np.float32(0.85)
+
+        pix = src_arr[iy, ix].astype(np.float32, copy=False)
+        rgb = np.where(np.isfinite(pix[:, :3]), np.maximum(pix[:, :3], np.float32(0.0)), np.float32(0.0))
+        a_i = np.clip(np.where(np.isfinite(pix[:, 3]), pix[:, 3], np.float32(0.0)), np.float32(0.0), np.float32(1.0))
+        straight = rgb / np.maximum(a_i[:, None], np.float32(1e-5))
+        res_rgb = straight * out_a[:, None]
+        if to_f16:
+            out_arr[iy, ix, :3] = res_rgb.astype("<f2")
+            out_arr[iy, ix, 3] = out_a.astype("<f2")
+        else:
+            out_arr[iy, ix, :3] = res_rgb
+            out_arr[iy, ix, 3] = out_a
+
+
 def edge_aa_rgba16f(rgba_f32):
     """Zero-extra-pass morphological edge anti-aliasing on linear premultiplied RGBA.
 
@@ -25,97 +221,63 @@ def edge_aa_rgba16f(rgba_f32):
     if h < 3 or w < 3:
         return arr.copy()
 
-    alpha = np.clip(np.where(np.isfinite(arr[:, :, 3]), arr[:, :, 3], 0.0), 0.0, 1.0)
-    mask = alpha > 0.5
+    raw_a = arr[:, :, 3]
+    alpha = np.clip(np.where(np.isfinite(raw_a), raw_a, np.float32(0.0)), np.float32(0.0), np.float32(1.0))
+    mask = alpha > np.float32(0.5)
     if not np.any(mask) or np.all(mask):
         return arr.copy()
 
-    # 4-connected mask neighbors (false-padded outside frame borders).
-    up = np.zeros_like(mask); up[1:, :] = mask[:-1, :]
-    dn = np.zeros_like(mask); dn[:-1, :] = mask[1:, :]
-    lt = np.zeros_like(mask); lt[:, 1:] = mask[:, :-1]
-    rt = np.zeros_like(mask); rt[:, :-1] = mask[:, 1:]
-
-    # Strict L-corners: exactly 1 vertical + 1 horizontal opposite-side neighbor.
-    # Excludes 1-px slits ((lt & rt) or (up & dn)) and 1-px pinholes/strands.
-    outer_l = (~mask) & (alpha < 0.02) & (up ^ dn) & (lt ^ rt)
-    inner_l = mask & (alpha > 0.98) & ((~up) ^ (~dn)) & ((~lt) ^ (~rt))
-
-    # 1-step slope-run continuation adjacent to an L-corner along shallow edges.
-    def _dilate4(b):
-        d = np.zeros_like(b)
-        d[1:, :] |= b[:-1, :]
-        d[:-1, :] |= b[1:, :]
-        d[:, 1:] |= b[:, :-1]
-        d[:, :-1] |= b[:, 1:]
-        return d
-
-    n_opaque = up.astype(np.uint8) + dn.astype(np.uint8) + lt.astype(np.uint8) + rt.astype(np.uint8)
-    n_trans = 4 - n_opaque
-    outer_run = (~mask) & (alpha < 0.02) & (n_opaque == 1) & _dilate4(outer_l)
-    inner_run = mask & (alpha > 0.98) & (n_trans == 1) & _dilate4(inner_l)
-
-    if not (np.any(outer_l) or np.any(inner_l)):
+    coords = _sparse_edge_coords(
+        mask,
+        (~mask) & (alpha < np.float32(0.02)),
+        mask & (alpha > np.float32(0.98)),
+        np,
+    )
+    if coords is None:
         return arr.copy()
 
-    # Straight linear HDR color for opaque pixels (sanitized).
-    rgb = np.where(np.isfinite(arr[:, :, :3]), np.maximum(arr[:, :, :3], 0.0), 0.0)
-    straight = np.zeros_like(rgb)
-    straight[mask] = rgb[mask] / np.maximum(alpha[mask, None], np.float32(1e-5))
-
-    # Weighted straight linear HDR RGB of opaque 4-neighbors for outer edge extension.
-    n_rgb = np.zeros_like(rgb)
-    n_rgb[1:, :] += np.where(mask[:-1, :, None], straight[:-1, :], 0.0)
-    n_rgb[:-1, :] += np.where(mask[1:, :, None], straight[1:, :], 0.0)
-    n_rgb[:, 1:] += np.where(mask[:, :-1, None], straight[:, :-1], 0.0)
-    n_rgb[:, :-1] += np.where(mask[:, 1:, None], straight[:, 1:], 0.0)
-    n_rgb /= np.maximum(n_opaque[:, :, None].astype(np.float32), np.float32(1.0))
-
     out = arr.copy()
-    # Apply smooth sub-pixel coverage (diagonal: 0.35/0.68; shallow slope: 0.16 -> 0.40 -> 0.64 -> 0.85).
-    out_a = alpha.copy()
-    # Outer L-corner adjacent to an outer run gets slightly higher coverage (shallow step midpoint).
-    outer_l_shallow = outer_l & _dilate4(outer_run)
-    outer_l_diag = outer_l & (~outer_l_shallow)
-    out_a[outer_l_diag] = 0.35
-    out_a[outer_l_shallow] = 0.40
-    out_a[outer_run] = 0.16
-
-    inner_l_shallow = inner_l & _dilate4(inner_run)
-    inner_l_diag = inner_l & (~inner_l_shallow)
-    out_a[inner_l_diag] = 0.68
-    out_a[inner_l_shallow] = 0.64
-    out_a[inner_run] = 0.85
-
-    outer_any = outer_l | outer_run
-    inner_any = inner_l | inner_run
-    if np.any(outer_any):
-        out[outer_any, :3] = n_rgb[outer_any] * out_a[outer_any, None]
-        out[outer_any, 3] = out_a[outer_any]
-    if np.any(inner_any):
-        out[inner_any, :3] = straight[inner_any] * out_a[inner_any, None]
-        out[inner_any, 3] = out_a[inner_any]
+    _sparse_apply_edge_aa(arr, out, mask, coords, to_f16=False, np=np)
     return out
 
 
 def apply_edge_aa_bytes(width: int, height: int, pixels) -> bytes:
-    """Apply morphological edge AA to raw little-endian RGBA16F bytes."""
+    """Apply morphological edge AA to raw little-endian RGBA16F bytes (sparse f16-native pass)."""
     import numpy as np
 
-    expected = int(width) * int(height) * 8
+    w, h = int(width), int(height)
+    expected = w * h * 8
     if len(pixels) != expected:
         raise ValueError("Truncated Players pixels.")
-    arr16 = np.frombuffer(pixels, dtype="<f2").reshape(int(height), int(width), 4)
+    if w <= 0 or h <= 0:
+        return b""
+    raw_u16 = np.frombuffer(pixels, dtype="<u2").reshape(h, w, 4)
+    alpha_u16 = raw_u16[:, :, 3]
     # Validate alpha/color finiteness before filtering so invalid frames still fail cleanly.
-    raw_u16 = np.frombuffer(pixels, dtype="<u2").reshape(-1, 4)
-    alpha_u16 = raw_u16[:, 3]
     if np.any((alpha_u16 > 0x3C00) & (alpha_u16 != 0x8000)):
         raise ValueError("Invalid Players alpha.")
-    vis = (alpha_u16 > 0) & (alpha_u16 <= 0x3C00)
-    if np.any(vis) and np.any((raw_u16[vis, :3] & 0x7C00) == 0x7C00):
-        raise ValueError("Invalid Players color.")
-    smoothed = edge_aa_rgba16f(arr16.astype(np.float32))
-    return smoothed.astype("<f2").tobytes()
+    if raw_u16.size and int((raw_u16[:, :, :3] & np.uint16(0x7FFF)).max()) >= 0x7C00:
+        vis = (alpha_u16 > 0) & (alpha_u16 <= 0x3C00)
+        if np.any(vis) and np.any((raw_u16[vis, :3] & 0x7C00) == 0x7C00):
+            raise ValueError("Invalid Players color.")
+    if h < 3 or w < 3:
+        return bytes(pixels)
+
+    # IEEE-754 binary16 exact thresholds in [0, 1]: 0.5 == 0x3800, <0.02 == <0x251F, >0.98 == >0x3BD7.
+    mask = (alpha_u16 > 0x3800) & (alpha_u16 <= 0x3C00)
+    if not np.any(mask) or np.all(mask):
+        return bytes(pixels)
+
+    trans_lo = (alpha_u16 < 0x251F) | (alpha_u16 == 0x8000)
+    opaque_hi = (alpha_u16 > 0x3BD7) & (alpha_u16 <= 0x3C00)
+    coords = _sparse_edge_coords(mask, trans_lo, opaque_hi, np)
+    if coords is None:
+        return bytes(pixels)
+
+    arr16 = raw_u16.view("<f2")
+    out16 = arr16.copy()
+    _sparse_apply_edge_aa(arr16, out16, mask, coords, to_f16=True, np=np)
+    return out16.tobytes()
 
 
 def _opaque_lut(np):

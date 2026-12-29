@@ -19,6 +19,8 @@ ConVars and scene classes:
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from dataclasses import dataclass
 import json
 import math
@@ -222,11 +224,8 @@ def generate_shadow_exr_sequence(
 
     scope = "dynamic_cast_shadows_plus_ao" if include_ao else "dynamic_cast_shadows_only"
     pass_name = "shadows_dynamic_ao" if include_ao else "shadows_dynamic"
-    written = 0
-    width = height = 0
-    used_emission = False
 
-    for bf in beauty_files:
+    def _process_shadow_frame(bf: Path) -> tuple[int, int, bool]:
         if cancelled():
             raise InterruptedError("Shadow AOV computation cancelled.")
         uf = u_dir / bf.name
@@ -239,15 +238,16 @@ def generate_shadow_exr_sequence(
                 f"Shadow ratio dimension mismatch on {bf.name}: "
                 f"beauty {lit_part.width}x{lit_part.height} vs unshadowed {unsh_part.width}x{unsh_part.height}"
             )
-        width, height = lit_part.width, lit_part.height
+        w, h = lit_part.width, lit_part.height
         em_rgb = None
+        used_em = False
         if e_dir is not None:
             ef = e_dir / bf.name
             if ef.is_file():
                 em_part = exr_io.read_exr(ef)
-                if (em_part.width, em_part.height) == (width, height):
+                if (em_part.width, em_part.height) == (w, h):
                     em_rgb = _part_rgb32(em_part)
-                    used_emission = True
+                    used_em = True
 
         shadow = compute_shadow_multiply(
             _part_rgb32(lit_part),
@@ -273,7 +273,41 @@ def generate_shadow_exr_sequence(
             float_attrs={"dollyShadowFloorRamp": float(floor_ramp)},
             write_rec709=False,
         )
-        written += 1
+        return w, h, used_em
+
+    written = 0
+    width = height = 0
+    used_emission = False
+    workers = min(4, len(beauty_files), max(1, (os.cpu_count() or 2) // 2))
+    if workers <= 1:
+        for bf in beauty_files:
+            w, h, u_em = _process_shadow_frame(bf)
+            width, height = w, h
+            used_emission = used_emission or u_em
+            written += 1
+    else:
+        max_inflight = workers * 2
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="dolly-shadow") as pool:
+            inflight: list = []
+            try:
+                for bf in beauty_files:
+                    if cancelled():
+                        raise InterruptedError("Shadow AOV computation cancelled.")
+                    inflight.append(pool.submit(_process_shadow_frame, bf))
+                    if len(inflight) >= max_inflight:
+                        w, h, u_em = inflight.pop(0).result()
+                        width, height = w, h
+                        used_emission = used_emission or u_em
+                        written += 1
+                for fut in inflight:
+                    w, h, u_em = fut.result()
+                    width, height = w, h
+                    used_emission = used_emission or u_em
+                    written += 1
+            except BaseException:
+                for fut in inflight:
+                    fut.cancel()
+                raise
 
     manifest = {
         "format": "deadlock-dolly-aov",
@@ -321,60 +355,105 @@ def assemble_multipart_exr_sequence(
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    written = 0
-    part_names_final: list[str] = []
-    width = height = 0
-
-    for zero_idx, anchor_file in enumerate(anchor_files):
+    def _assemble_one_frame(zero_idx: int, anchor_file: Path) -> tuple[int, int, list[str]]:
         if cancelled():
             raise InterruptedError("Multi-part EXR assembly cancelled.")
         match = re.fullmatch(r"frame_(\d+)", anchor_file.stem)
         frame_index = int(match.group(1)) if match else (zero_idx + 1)
         depth_index = max(0, frame_index - 1)
-        parts: list[exr_io.ExrPart | exr_io.RawExrPart] = []
-        for pname, pdir in ordered_passes:
-            fpath = pdir / anchor_file.name
-            if not fpath.is_file():
-                raise RuntimeError(
-                    f"Missing aligned AOV frame {anchor_file.name} in pass {pname!r} ({pdir})"
-                )
-            file_parts = exr_io.load_exr_parts_for_assembly(fpath, target_compression=compression)
-            for part in file_parts:
-                if len(file_parts) == 1:
-                    part.name = pname
-                parts.append(part)
-                if width == 0:
-                    width, height = part.width, part.height
-
-        if d_dir is not None:
-            df = d_dir / f"{depth_index:08d}.exr"
-            if not df.is_file():
-                raise RuntimeError(
-                    f"Missing aligned depth EXR {df.name} for {anchor_file.name} in {d_dir}"
-                )
-            raw_depth = exr_io.try_load_depth_part_raw(df, target_compression=compression)
-            if raw_depth is not None:
-                parts.append(raw_depth)
-            else:
-                z = depth_exr.read_distances(df)
-                parts.append(
-                    exr_io.ExrPart(
-                        name="depth",
-                        width=int(z.shape[1]),
-                        height=int(z.shape[0]),
-                        channels={"Z": z},
-                        compression=compression,
-                        string_attrs={"dollyAovPass": "depth", "dollyColorSpace": "data_linear"},
-                        write_rec709=False,
+        frame_w = frame_h = 0
+        with ExitStack() as mmap_stack:
+            parts: list[exr_io.ExrPart | exr_io.RawExrPart] = []
+            for pname, pdir in ordered_passes:
+                fpath = pdir / anchor_file.name
+                if not fpath.is_file():
+                    raise RuntimeError(
+                        f"Missing aligned AOV frame {anchor_file.name} in pass {pname!r} ({pdir})"
                     )
+                file_parts = exr_io.load_exr_parts_for_assembly(
+                    fpath, target_compression=compression, mmap_stack=mmap_stack
                 )
+                for part in file_parts:
+                    if len(file_parts) == 1:
+                        part.name = pname
+                    parts.append(part)
+                    if frame_w == 0:
+                        frame_w, frame_h = part.width, part.height
 
-        if not parts:
-            continue
-        if not part_names_final:
-            part_names_final = [p.name for p in parts]
-        exr_io.write_multipart_exr(out_dir / anchor_file.name, parts, fsync=False)
-        written += 1
+            if d_dir is not None:
+                df = d_dir / f"{depth_index:08d}.exr"
+                if not df.is_file():
+                    raise RuntimeError(
+                        f"Missing aligned depth EXR {df.name} for {anchor_file.name} in {d_dir}"
+                    )
+                raw_depth = exr_io.try_load_depth_part_raw(
+                    df, target_compression=compression, mmap_stack=mmap_stack
+                )
+                if raw_depth is not None:
+                    parts.append(raw_depth)
+                else:
+                    z = depth_exr.read_distances(df)
+                    parts.append(
+                        exr_io.ExrPart(
+                            name="depth",
+                            width=int(z.shape[1]),
+                            height=int(z.shape[0]),
+                            channels={"Z": z},
+                            compression=compression,
+                            string_attrs={"dollyAovPass": "depth", "dollyColorSpace": "data_linear"},
+                            write_rec709=False,
+                        )
+                    )
+
+            if not parts:
+                return 0, 0, []
+            pnames = [p.name for p in parts]
+            exr_io.write_multipart_exr(out_dir / anchor_file.name, parts, fsync=False)
+            parts.clear()
+        return frame_w, frame_h, pnames
+
+    written = 0
+    part_names_final: list[str] = []
+    width = height = 0
+    workers = min(4, len(anchor_files), max(1, (os.cpu_count() or 2) // 2))
+    if workers <= 1:
+        for zero_idx, anchor_file in enumerate(anchor_files):
+            fw, fh, pnames = _assemble_one_frame(zero_idx, anchor_file)
+            if pnames:
+                if not part_names_final:
+                    part_names_final = pnames
+                if width == 0:
+                    width, height = fw, fh
+                written += 1
+    else:
+        max_inflight = workers * 2
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="dolly-mpexr") as pool:
+            inflight: list = []
+            try:
+                for zero_idx, anchor_file in enumerate(anchor_files):
+                    if cancelled():
+                        raise InterruptedError("Multi-part EXR assembly cancelled.")
+                    inflight.append(pool.submit(_assemble_one_frame, zero_idx, anchor_file))
+                    if len(inflight) >= max_inflight:
+                        fw, fh, pnames = inflight.pop(0).result()
+                        if pnames:
+                            if not part_names_final:
+                                part_names_final = pnames
+                            if width == 0:
+                                width, height = fw, fh
+                            written += 1
+                for fut in inflight:
+                    fw, fh, pnames = fut.result()
+                    if pnames:
+                        if not part_names_final:
+                            part_names_final = pnames
+                        if width == 0:
+                            width, height = fw, fh
+                        written += 1
+            except BaseException:
+                for fut in inflight:
+                    fut.cancel()
+                raise
 
     manifest = {
         "format": "deadlock-dolly-aov",

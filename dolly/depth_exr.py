@@ -100,26 +100,57 @@ def read_distances(path) -> np.ndarray:
         if table_end > len(data):
             raise DepthExrError("truncated scanline table")
         offsets = np.frombuffer(data, dtype="<u8", count=chunk_count, offset=offset)
-        rows = np.empty((height, width), dtype=np.float32)
+        chunk_jobs: list[tuple[int, int, int, int, int]] = []
+        data_len = len(data)
+        row_bytes = width * 4
         for index in range(chunk_count):
             chunk_offset = int(offsets[index])
-            if chunk_offset < table_end or chunk_offset + 8 > len(data):
+            if chunk_offset < table_end or chunk_offset + 8 > data_len:
                 raise DepthExrError("scanline offset out of range")
             y, packed_size = struct.unpack_from("<2i", data, chunk_offset)
-            expected_y = y_min + index * lines_per_chunk
-            lines_here = min(lines_per_chunk, height - index * lines_per_chunk)
-            if y != expected_y or packed_size < 0 or chunk_offset + 8 + packed_size > len(data):
+            local_y = index * lines_per_chunk
+            expected_y = y_min + local_y
+            lines_here = min(lines_per_chunk, height - local_y)
+            if y != expected_y or packed_size < 0 or chunk_offset + 8 + packed_size > data_len:
                 raise DepthExrError("unexpected scanline shape")
-            expected_bytes = lines_here * width * 4
-            try:
-                raw_block = exr_io._zip_decompress_block(
-                    data[chunk_offset + 8:chunk_offset + 8 + packed_size],
-                    expected_bytes,
-                )
-            except exr_io.ExrError as exc:
-                raise DepthExrError(str(exc)) from exc
-            block = np.frombuffer(raw_block, dtype="<f4").reshape(lines_here, width)
-            rows[index * lines_per_chunk:index * lines_per_chunk + lines_here] = block
+            chunk_jobs.append((local_y, lines_here, chunk_offset + 8, packed_size, lines_here * row_bytes))
+
+        rows = np.empty((height, width), dtype=np.float32)
+        rows_u8 = rows.view(np.uint8).reshape(height, row_bytes)
+        mv = memoryview(data)
+        try:
+            def _decode_batch(batch) -> None:
+                max_sz = lines_per_chunk * row_bytes
+                reordered_buf = np.empty(max_sz, dtype=np.uint8)
+                out_buf = np.empty(max_sz, dtype=np.uint8)
+                for local_y, lines_here, pos, packed_size, expected_bytes in batch:
+                    try:
+                        raw_u8 = exr_io._zip_decompress_to_array(
+                            mv[pos:pos + packed_size],
+                            expected_bytes,
+                            reordered_buf,
+                            out_buf,
+                        )
+                    except exr_io.ExrError as exc:
+                        raise DepthExrError(str(exc)) from exc
+                    if exr_io._IS_LITTLE_ENDIAN:
+                        rows_u8[local_y:local_y + lines_here] = raw_u8.reshape(lines_here, row_bytes)
+                    else:
+                        rows[local_y:local_y + lines_here] = np.frombuffer(
+                            raw_u8, dtype="<f4"
+                        ).reshape(lines_here, width)
+
+            workers = exr_io._codec_worker_count(chunk_count, height * row_bytes)
+            if workers == 1:
+                _decode_batch(chunk_jobs)
+            else:
+                num_batches = min(chunk_count, workers * 2)
+                batch_size = (chunk_count + num_batches - 1) // num_batches
+                batches = [chunk_jobs[i:i + batch_size] for i in range(0, chunk_count, batch_size)]
+                pool = exr_io._get_codec_pool()
+                list(pool.map(_decode_batch, batches))
+        finally:
+            mv.release()
         return rows
     table_end = offset + 8 * height
     if table_end > len(data):

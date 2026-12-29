@@ -40,7 +40,9 @@ order, so ids stay stable for the whole session.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections import OrderedDict
+from dataclasses import dataclass, field
+import atexit
 import binascii
 import hashlib
 import json
@@ -50,6 +52,7 @@ import re
 import struct
 import tempfile
 import threading
+import time
 
 from . import panorama_assets
 
@@ -272,6 +275,7 @@ class Catalog:
     size: int
     mtime_ns: int
     rows: tuple[ModelRow, ...]
+    _search_cache: dict | None = field(default=None, init=False, repr=False, compare=False)
 
     @property
     def fingerprint(self) -> tuple[int, int]:
@@ -285,6 +289,47 @@ class Catalog:
 
     def favorites(self) -> tuple[ModelRow, ...]:
         return tuple(row for row in self.rows if row.favorite)
+
+    def _get_search_index(self) -> dict:
+        cache = self._search_cache
+        if cache is not None:
+            return cache
+        all_items: list[tuple[ModelRow, str]] = []
+        fav_items: list[tuple[ModelRow, str]] = []
+        by_cat: dict[str, list[tuple[ModelRow, str]]] = {}
+        by_cat_fav: dict[str, list[tuple[ModelRow, str]]] = {}
+        char_buckets: dict[str, list[tuple[ModelRow, str]]] = {
+            "All": [],
+            "Favorites": [],
+            "Modded": [],
+        }
+        for row in self.rows:
+            hay = _search_haystack(row)
+            pair = (row, hay)
+            all_items.append(pair)
+            by_cat.setdefault(row.category, []).append(pair)
+            if row.favorite:
+                fav_items.append(pair)
+                by_cat_fav.setdefault(row.category, []).append(pair)
+            if row.category == "Characters":
+                char_hay = (hay + " " + row.mod_pack.casefold() + " mod") if row.mod_pack else hay
+                cpair = (row, char_hay)
+                char_buckets["All"].append(cpair)
+                if row.favorite:
+                    char_buckets["Favorites"].append(cpair)
+                if row.mod_pack:
+                    char_buckets["Modded"].append(cpair)
+                sub = classify_character(row.model)
+                char_buckets.setdefault(sub, []).append(cpair)
+        built = {
+            "all": tuple(all_items),
+            "fav": tuple(fav_items),
+            "by_cat": {k: tuple(v) for k, v in by_cat.items()},
+            "by_cat_fav": {k: tuple(v) for k, v in by_cat_fav.items()},
+            "char": {k: tuple(v) for k, v in char_buckets.items()},
+        }
+        object.__setattr__(self, "_search_cache", built)
+        return built
 
 
 def default_cache_dir() -> Path:
@@ -768,6 +813,77 @@ def clip_paths(vpk_path) -> dict[int, str]:
     return paths
 
 
+_ARCHIVE_FH_LOCK = threading.Lock()
+_ARCHIVE_FH_LRU: OrderedDict[str, tuple[threading.Lock, object, int, int]] = OrderedDict()
+_ARCHIVE_FH_MAX = 8
+_ARCHIVE_FH_MIN_BYTES = 1024 * 1024
+
+
+def close_archive_handles() -> None:
+    """Close all cached read-only VPK archive handles cleanly."""
+    with _ARCHIVE_FH_LOCK:
+        entries = list(_ARCHIVE_FH_LRU.values())
+        _ARCHIVE_FH_LRU.clear()
+    for fh_lock, fh, _sz, _mt in entries:
+        with fh_lock:
+            try:
+                fh.close()
+            except OSError:
+                pass
+
+
+atexit.register(close_archive_handles)
+
+
+def _read_archive_span(source: Path, start: int, length: int) -> bytes:
+    """Read *length* bytes from *source* at *start*, reusing handles for settled >=1 MiB VPK packs."""
+    if length <= 0:
+        return b""
+    st = source.stat()
+    # Only cache handles for large, settled stock archives so temp test files delete cleanly on Windows.
+    if st.st_size < _ARCHIVE_FH_MIN_BYTES or (time.time_ns() - st.st_mtime_ns) < 2_000_000_000:
+        with source.open("rb") as stream:
+            stream.seek(start)
+            return stream.read(length)
+    key = str(source).casefold()
+    evicted = None
+    with _ARCHIVE_FH_LOCK:
+        entry = _ARCHIVE_FH_LRU.get(key)
+        if entry is not None and entry[2] == st.st_size and entry[3] == st.st_mtime_ns:
+            _ARCHIVE_FH_LRU.move_to_end(key)
+            fh_lock, fh = entry[0], entry[1]
+        else:
+            if entry is not None:
+                evicted = entry
+                del _ARCHIVE_FH_LRU[key]
+            fh_lock = threading.Lock()
+            fh = source.open("rb")
+            _ARCHIVE_FH_LRU[key] = (fh_lock, fh, st.st_size, st.st_mtime_ns)
+            if len(_ARCHIVE_FH_LRU) > _ARCHIVE_FH_MAX:
+                _ek, ev2 = _ARCHIVE_FH_LRU.popitem(last=False)
+                if evicted is None:
+                    evicted = ev2
+                else:
+                    with ev2[0]:
+                        try:
+                            ev2[1].close()
+                        except OSError:
+                            pass
+    if evicted is not None:
+        with evicted[0]:
+            try:
+                evicted[1].close()
+            except OSError:
+                pass
+    with fh_lock:
+        if getattr(fh, "closed", False):
+            with source.open("rb") as stream:
+                stream.seek(start)
+                return stream.read(length)
+        fh.seek(start)
+        return fh.read(length)
+
+
 def read_vpk_entry(vpk_path, model: str, *,
                    max_payload_bytes: int = MAX_MODEL_BYTES,
                    stock_only: bool = False) -> bytes:
@@ -804,9 +920,7 @@ def read_vpk_entry(vpk_path, model: str, *,
               else src_vpk.with_name(src_vpk.name[:-8] + "_" + f"{archive:03d}.vpk"))
     start = (offset + hdr_size + tree_size
              if archive == 0x7FFF else offset)
-    with source.open("rb") as stream:
-        stream.seek(start)
-        payload = preload + stream.read(length)
+    payload = preload + _read_archive_span(source, start, length)
     if len(payload) != total:
         raise ValueError("Truncated VPK resource payload")
     if binascii.crc32(payload) & 0xFFFFFFFF != crc:
@@ -855,9 +969,7 @@ def read_vpk_asset_prefix(vpk_path, resource_path: str, *,
     start = (offset + hdr_size + tree_size
              if archive == 0x7FFF else offset)
     try:
-        with source.open("rb") as stream:
-            stream.seek(start)
-            tail = stream.read(want_tail)
+        tail = _read_archive_span(source, start, want_tail)
     except OSError:
         return None
     return preload + tail
@@ -1232,26 +1344,27 @@ def search_characters(catalog: Catalog, query: str = "", subcategory: str = "Her
         raise ValueError("Expected a stock model catalog")
     if subcategory not in CHARACTER_SUBCATEGORIES:
         raise ValueError("Unknown character subcategory")
+    idx = catalog._get_search_index()
+    bucket = idx["char"].get(subcategory, ())
     tokens = str(query or "").casefold().split()
-    rows = []
-    for row in catalog.rows:
-        if row.category != "Characters":
-            continue
-        if subcategory == "Favorites" and not row.favorite:
-            continue
-        if subcategory == "Modded" and not row.mod_pack:
-            continue
-        if subcategory not in ("All", "Favorites", "Modded") and classify_character(row.model) != subcategory:
-            continue
-        if tokens:
-            haystack = _search_haystack(row)
-            if row.mod_pack:
-                haystack += " " + row.mod_pack.casefold() + " mod"
-            if not all(token in haystack for token in tokens):
-                continue
-        rows.append(row)
-        if limit is not None and len(rows) >= limit:
-            break
+    if not tokens:
+        if limit is not None:
+            return [row for row, _hay in bucket[:limit]]
+        return [row for row, _hay in bucket]
+    rows: list[ModelRow] = []
+    if len(tokens) == 1:
+        tok = tokens[0]
+        for row, haystack in bucket:
+            if tok in haystack:
+                rows.append(row)
+                if limit is not None and len(rows) >= limit:
+                    break
+    else:
+        for row, haystack in bucket:
+            if all(token in haystack for token in tokens):
+                rows.append(row)
+                if limit is not None and len(rows) >= limit:
+                    break
     return rows
 
 
@@ -1426,21 +1539,31 @@ def search(catalog: Catalog, query: str = "", category: str | None = None,
         raise ValueError("Expected a stock model catalog")
     if category is not None and category not in CATEGORY_FILTERS:
         raise ValueError("Unknown model category")
-    tokens = str(query or "").casefold().split()
+    idx = catalog._get_search_index()
     favorite = category == "Favorites" or favorites_only
-    rows = []
-    for row in catalog.rows:
-        if favorite and not row.favorite:
-            continue
-        if category not in (None, "All", "Favorites") and row.category != category:
-            continue
-        if tokens:
-            haystack = _search_haystack(row)
-            if not all(token in haystack for token in tokens):
-                continue
-        rows.append(row)
-        if limit is not None and len(rows) >= limit:
-            break
+    if category in (None, "All", "Favorites"):
+        bucket = idx["fav"] if favorite else idx["all"]
+    else:
+        bucket = (idx["by_cat_fav"] if favorite else idx["by_cat"]).get(category, ())
+    tokens = str(query or "").casefold().split()
+    if not tokens:
+        if limit is not None:
+            return [row for row, _hay in bucket[:limit]]
+        return [row for row, _hay in bucket]
+    rows: list[ModelRow] = []
+    if len(tokens) == 1:
+        tok = tokens[0]
+        for row, haystack in bucket:
+            if tok in haystack:
+                rows.append(row)
+                if limit is not None and len(rows) >= limit:
+                    break
+    else:
+        for row, haystack in bucket:
+            if all(token in haystack for token in tokens):
+                rows.append(row)
+                if limit is not None and len(rows) >= limit:
+                    break
     return rows
 
 

@@ -196,6 +196,12 @@ class FlatFloorSurface:
     def __init__(self, z: float = 0.0) -> None:
         self.z = _finite_float(z, 0.0)
 
+    def resolve_sphere_xyz(self, x: float, y: float, z: float, radius: float):
+        floor_top = self.z + radius
+        if z < floor_top:
+            return (x, y, floor_top, 0.0, 0.0, 1.0)
+        return None
+
     def resolve_sphere(self, x: float, y: float, z: float, radius: float) -> ContactResolution:
         floor_top = self.z + radius
         if z < floor_top:
@@ -227,17 +233,19 @@ class SlopedRampSurface:
             self.normal[0] * (x - self.origin[0]) + self.normal[1] * (y - self.origin[1])
         ) / self.normal[2]
 
-    def resolve_sphere(self, x: float, y: float, z: float, radius: float) -> ContactResolution:
-        rel = (x - self.origin[0], y - self.origin[1], z - self.origin[2])
-        signed_dist = _v_dot(rel, self.normal)
+    def resolve_sphere_xyz(self, x: float, y: float, z: float, radius: float):
+        ox, oy, oz = self.origin
+        nx, ny, nz = self.normal
+        signed_dist = (x - ox) * nx + (y - oy) * ny + (z - oz) * nz
         if signed_dist < radius:
             push = radius - signed_dist
-            pos = (
-                x + self.normal[0] * push,
-                y + self.normal[1] * push,
-                z + self.normal[2] * push,
-            )
-            return ContactResolution(pos, True, self.normal)
+            return (x + nx * push, y + ny * push, z + nz * push, nx, ny, nz)
+        return None
+
+    def resolve_sphere(self, x: float, y: float, z: float, radius: float) -> ContactResolution:
+        hit = self.resolve_sphere_xyz(x, y, z, radius)
+        if hit is not None:
+            return ContactResolution((hit[0], hit[1], hit[2]), True, (hit[3], hit[4], hit[5]))
         return ContactResolution((x, y, z), False, self.normal)
 
 
@@ -297,20 +305,21 @@ class StairSurface:
                 boxes.append(StepBox(x0, x1, -1e5, 1e5, z_top, bz - 1000.0))
         return cls(boxes, base_floor_z=bz)
 
-    def resolve_sphere(self, x: float, y: float, z: float, radius: float) -> ContactResolution:
+    def resolve_sphere_xyz(self, x: float, y: float, z: float, radius: float):
         px, py, pz = x, y, z
         collided = False
-        normal: Vec3 = (0.0, 0.0, 1.0)
+        nx, ny, nz = 0.0, 0.0, 1.0
+        r_sq = radius * radius
 
         for box in self.steps:
-            cx = _clamp(px, box.min_x, box.max_x)
-            cy = _clamp(py, box.min_y, box.max_y)
-            cz = _clamp(pz, box.min_z, box.top_z)
+            cx = box.min_x if px < box.min_x else (box.max_x if px > box.max_x else px)
+            cy = box.min_y if py < box.min_y else (box.max_y if py > box.max_y else py)
+            cz = box.min_z if pz < box.min_z else (box.top_z if pz > box.top_z else pz)
             dx = px - cx
             dy = py - cy
             dz = pz - cz
             dist_sq = dx * dx + dy * dy + dz * dz
-            if dist_sq >= radius * radius:
+            if dist_sq >= r_sq:
                 continue
             collided = True
             if dist_sq > 1e-10:
@@ -321,7 +330,6 @@ class StairSurface:
                 px += nx * push
                 py += ny * push
                 pz += nz * push
-                normal = (nx, ny, nz)
             else:
                 pen_top = (box.top_z - pz) + radius
                 pen_min_x = (px - box.min_x) + radius
@@ -331,27 +339,35 @@ class StairSurface:
                 best = min(pen_top, pen_min_x, pen_max_x, pen_min_y, pen_max_y)
                 if best == pen_top:
                     pz = box.top_z + radius
-                    normal = (0.0, 0.0, 1.0)
+                    nx, ny, nz = 0.0, 0.0, 1.0
                 elif best == pen_max_x:
                     px = box.max_x + radius
-                    normal = (1.0, 0.0, 0.0)
+                    nx, ny, nz = 1.0, 0.0, 0.0
                 elif best == pen_min_x:
                     px = box.min_x - radius
-                    normal = (-1.0, 0.0, 0.0)
+                    nx, ny, nz = -1.0, 0.0, 0.0
                 elif best == pen_max_y:
                     py = box.max_y + radius
-                    normal = (0.0, 1.0, 0.0)
+                    nx, ny, nz = 0.0, 1.0, 0.0
                 else:
                     py = box.min_y - radius
-                    normal = (0.0, -1.0, 0.0)
+                    nx, ny, nz = 0.0, -1.0, 0.0
 
         floor_top = self.base_floor_z + radius
         if pz < floor_top:
             pz = floor_top
             collided = True
-            normal = (0.0, 0.0, 1.0)
+            nx, ny, nz = 0.0, 0.0, 1.0
 
-        return ContactResolution((px, py, pz), collided, normal)
+        if collided:
+            return (px, py, pz, nx, ny, nz)
+        return None
+
+    def resolve_sphere(self, x: float, y: float, z: float, radius: float) -> ContactResolution:
+        hit = self.resolve_sphere_xyz(x, y, z, radius)
+        if hit is not None:
+            return ContactResolution((hit[0], hit[1], hit[2]), True, (hit[3], hit[4], hit[5]))
+        return ContactResolution((x, y, z), False, (0.0, 0.0, 1.0))
 
 
 class WallPlaneSurface:
@@ -360,16 +376,19 @@ class WallPlaneSurface:
         self.origin = _finite_vec3(origin)
         self.normal = _v_norm(_finite_vec3(normal, (1.0, 0.0, 0.0)), (1.0, 0.0, 0.0))
 
-    def resolve_sphere(self, x: float, y: float, z: float, radius: float) -> ContactResolution:
-        rel = (x - self.origin[0], y - self.origin[1], z - self.origin[2])
-        signed_dist = _v_dot(rel, self.normal)
+    def resolve_sphere_xyz(self, x: float, y: float, z: float, radius: float):
+        ox, oy, oz = self.origin
+        nx, ny, nz = self.normal
+        signed_dist = (x - ox) * nx + (y - oy) * ny + (z - oz) * nz
         if signed_dist < radius:
             push = radius - signed_dist
-            return ContactResolution(
-                (x + self.normal[0] * push, y + self.normal[1] * push, z + self.normal[2] * push),
-                True,
-                self.normal,
-            )
+            return (x + nx * push, y + ny * push, z + nz * push, nx, ny, nz)
+        return None
+
+    def resolve_sphere(self, x: float, y: float, z: float, radius: float) -> ContactResolution:
+        hit = self.resolve_sphere_xyz(x, y, z, radius)
+        if hit is not None:
+            return ContactResolution((hit[0], hit[1], hit[2]), True, (hit[3], hit[4], hit[5]))
         return ContactResolution((x, y, z), False, self.normal)
 
 
@@ -377,18 +396,33 @@ class CompositeSurface:
 
     def __init__(self, surfaces: Sequence[SurfaceSampler]) -> None:
         self.surfaces = tuple(surfaces)
+        self._fast = tuple(getattr(s, "resolve_sphere_xyz", None) for s in self.surfaces)
 
-    def resolve_sphere(self, x: float, y: float, z: float, radius: float) -> ContactResolution:
+    def resolve_sphere_xyz(self, x: float, y: float, z: float, radius: float):
         px, py, pz = x, y, z
         collided = False
-        normal: Vec3 = (0.0, 0.0, 1.0)
-        for surface in self.surfaces:
-            res = surface.resolve_sphere(px, py, pz, radius)
-            if res.collided:
-                px, py, pz = res.position
-                collided = True
-                normal = res.normal
-        return ContactResolution((px, py, pz), collided, normal)
+        nx, ny, nz = 0.0, 0.0, 1.0
+        for surface, fast_fn in zip(self.surfaces, self._fast):
+            if fast_fn is not None:
+                hit = fast_fn(px, py, pz, radius)
+                if hit is not None:
+                    px, py, pz, nx, ny, nz = hit
+                    collided = True
+            else:
+                res = surface.resolve_sphere(px, py, pz, radius)
+                if res.collided:
+                    px, py, pz = res.position
+                    nx, ny, nz = res.normal
+                    collided = True
+        if collided:
+            return (px, py, pz, nx, ny, nz)
+        return None
+
+    def resolve_sphere(self, x: float, y: float, z: float, radius: float) -> ContactResolution:
+        hit = self.resolve_sphere_xyz(x, y, z, radius)
+        if hit is not None:
+            return ContactResolution((hit[0], hit[1], hit[2]), True, (hit[3], hit[4], hit[5]))
+        return ContactResolution((x, y, z), False, (0.0, 0.0, 1.0))
 
 
 class CallableHeightSurface:
@@ -433,9 +467,12 @@ class MapGridSurface:
             raise ValueError(f"MapGridSurface floor_z length {len(floor_z)} != {n}")
         self.width = int(width)
         self.height = int(height)
+        self._w_max = self.width - 1
+        self._h_max = self.height - 1
         self.origin_x = _finite_float(origin_x, 0.0)
         self.origin_y = _finite_float(origin_y, 0.0)
         self.cell_units = _finite_float(cell_units, 32.0)
+        self._inv_cell = 1.0 / self.cell_units
         self.floor_z = floor_z
         self.street_z = street_z if street_z is not None and len(street_z) == n else None
         self.air_map = air_map if air_map is not None and len(air_map) == n else None
@@ -459,11 +496,11 @@ class MapGridSurface:
         )
 
     def _cell_coords(self, x: float, y: float) -> tuple[int, int]:
-        gx = int(math.floor((x - self.origin_x) / self.cell_units))
-        gy = int(math.floor((y - self.origin_y) / self.cell_units))
+        gx = int(math.floor((x - self.origin_x) * self._inv_cell))
+        gy = int(math.floor((y - self.origin_y) * self._inv_cell))
         return (
-            max(0, min(self.width - 1, gx)),
-            max(0, min(self.height - 1, gy)),
+            0 if gx < 0 else (self._w_max if gx > self._w_max else gx),
+            0 if gy < 0 else (self._h_max if gy > self._h_max else gy),
         )
 
     def _is_wall(self, gx: int, gy: int) -> bool:
@@ -471,65 +508,133 @@ class MapGridSurface:
             return False
         return int(self.air_map[gy * self.width + gx]) > 127
 
-    def floor_height_at(self, x: float, y: float, z: float) -> float:
-        gx, gy = self._cell_coords(x, y)
-        idx = gy * self.width + gx
-        layers = self.floor_z[idx]
-        valid = [float(h) for h in layers if math.isfinite(h) and h > MAP_GRID_NO_FLOOR_Z]
-        if valid:
-            below = [h for h in valid if h <= z + self.step_up_margin]
-            if below:
-                return max(below)
-            return min(valid)
+    def _floor_height_idx(self, idx: int, z: float) -> float:
+        limit = z + self.step_up_margin
+        best_below = -1.0e300
+        has_below = False
+        min_valid = 1.0e300
+        has_valid = False
+        isfinite = math.isfinite
+        for h in self.floor_z[idx]:
+            fh = float(h)
+            if isfinite(fh) and fh > MAP_GRID_NO_FLOOR_Z:
+                has_valid = True
+                if fh < min_valid:
+                    min_valid = fh
+                if fh <= limit and fh > best_below:
+                    best_below = fh
+                    has_below = True
+        if has_below:
+            return best_below
+        if has_valid:
+            return min_valid
         if self.street_z is not None:
             sz = float(self.street_z[idx])
-            if math.isfinite(sz) and sz > MAP_GRID_NO_FLOOR_Z:
+            if isfinite(sz) and sz > MAP_GRID_NO_FLOOR_Z:
                 return sz
         return self.fallback_z
 
-    def resolve_sphere(self, x: float, y: float, z: float, radius: float) -> ContactResolution:
+    def floor_height_at(self, x: float, y: float, z: float) -> float:
+        gx = int(math.floor((x - self.origin_x) * self._inv_cell))
+        gy = int(math.floor((y - self.origin_y) * self._inv_cell))
+        if gx < 0:
+            gx = 0
+        elif gx > self._w_max:
+            gx = self._w_max
+        if gy < 0:
+            gy = 0
+        elif gy > self._h_max:
+            gy = self._h_max
+        return self._floor_height_idx(gy * self.width + gx, z)
+
+    def resolve_sphere_xyz(self, x: float, y: float, z: float, radius: float):
         px, py, pz = x, y, z
         collided = False
-        normal: Vec3 = (0.0, 0.0, 1.0)
+        nx, ny, nz = 0.0, 0.0, 1.0
 
-        gx, gy = self._cell_coords(px, py)
-        if self._is_wall(gx, gy):
+        inv_c = self._inv_cell
+        ox = self.origin_x
+        oy = self.origin_y
+        w = self.width
+        w_max = self._w_max
+        h_max = self._h_max
+        gx = int(math.floor((px - ox) * inv_c))
+        gy = int(math.floor((py - oy) * inv_c))
+        if gx < 0:
+            gx = 0
+        elif gx > w_max:
+            gx = w_max
+        if gy < 0:
+            gy = 0
+        elif gy > h_max:
+            gy = h_max
+
+        air_map = self.air_map
+        if air_map is not None and int(air_map[gy * w + gx]) > 127:
             best_dist = float("inf")
-            best_pos = (px, py)
-            best_n = (1.0, 0.0, 0.0)
-            cell_min_x = self.origin_x + gx * self.cell_units
-            cell_max_x = cell_min_x + self.cell_units
-            cell_min_y = self.origin_y + gy * self.cell_units
-            cell_max_y = cell_min_y + self.cell_units
-            candidates = (
-                (gx + 1, gy, cell_max_x + radius, py, (1.0, 0.0, 0.0)),
-                (gx - 1, gy, cell_min_x - radius, py, (-1.0, 0.0, 0.0)),
-                (gx, gy + 1, px, cell_max_y + radius, (0.0, 1.0, 0.0)),
-                (gx, gy - 1, px, cell_min_y - radius, (0.0, -1.0, 0.0)),
-            )
-            for nx_i, ny_i, tx, ty, nvec in candidates:
-                if 0 <= nx_i < self.width and 0 <= ny_i < self.height and not self._is_wall(nx_i, ny_i):
-                    d = math.hypot(tx - px, ty - py)
-                    if d < best_dist:
-                        best_dist = d
-                        best_pos = (tx, ty)
-                        best_n = nvec
+            best_px, best_py = px, py
+            best_nx, best_ny = 1.0, 0.0
+            cu = self.cell_units
+            cell_min_x = ox + gx * cu
+            cell_max_x = cell_min_x + cu
+            cell_min_y = oy + gy * cu
+            cell_max_y = cell_min_y + cu
+            if gx + 1 < w and int(air_map[gy * w + gx + 1]) <= 127:
+                tx = cell_max_x + radius
+                d = abs(tx - px)
+                if d < best_dist:
+                    best_dist = d
+                    best_px, best_py, best_nx, best_ny = tx, py, 1.0, 0.0
+            if gx - 1 >= 0 and int(air_map[gy * w + gx - 1]) <= 127:
+                tx = cell_min_x - radius
+                d = abs(tx - px)
+                if d < best_dist:
+                    best_dist = d
+                    best_px, best_py, best_nx, best_ny = tx, py, -1.0, 0.0
+            if gy + 1 < self.height and int(air_map[(gy + 1) * w + gx]) <= 127:
+                ty = cell_max_y + radius
+                d = abs(ty - py)
+                if d < best_dist:
+                    best_dist = d
+                    best_px, best_py, best_nx, best_ny = px, ty, 0.0, 1.0
+            if gy - 1 >= 0 and int(air_map[(gy - 1) * w + gx]) <= 127:
+                ty = cell_min_y - radius
+                d = abs(ty - py)
+                if d < best_dist:
+                    best_dist = d
+                    best_px, best_py, best_nx, best_ny = px, ty, 0.0, -1.0
             if math.isfinite(best_dist):
-                px, py = best_pos
+                px, py = best_px, best_py
                 collided = True
-                normal = best_n
+                nx, ny, nz = best_nx, best_ny, 0.0
+                gx = int(math.floor((px - ox) * inv_c))
+                gy = int(math.floor((py - oy) * inv_c))
+                gx = 0 if gx < 0 else (w_max if gx > w_max else gx)
+                gy = 0 if gy < 0 else (h_max if gy > h_max else gy)
 
-        floor_h = self.floor_height_at(px, py, pz)
+        floor_h = self._floor_height_idx(gy * w + gx, pz)
         if pz < floor_h + radius:
-            step = self.cell_units
-            hx = self.floor_height_at(px + step, py, pz)
-            hy = self.floor_height_at(px, py + step, pz)
-            slope_n = _v_norm((-(hx - floor_h) / step, -(hy - floor_h) / step, 1.0), (0.0, 0.0, 1.0))
+            gx_p = gx + 1 if gx < w_max else w_max
+            gy_p = gy + 1 if gy < h_max else h_max
+            hx = self._floor_height_idx(gy * w + gx_p, pz)
+            hy = self._floor_height_idx(gy_p * w + gx, pz)
+            sx = -(hx - floor_h) * inv_c
+            sy = -(hy - floor_h) * inv_c
+            slen = math.sqrt(sx * sx + sy * sy + 1.0)
+            inv_s = 1.0 / slen
+            nx, ny, nz = sx * inv_s, sy * inv_s, inv_s
             pz = floor_h + radius
             collided = True
-            normal = slope_n
 
-        return ContactResolution((px, py, pz), collided, normal)
+        if collided:
+            return (px, py, pz, nx, ny, nz)
+        return None
+
+    def resolve_sphere(self, x: float, y: float, z: float, radius: float) -> ContactResolution:
+        hit = self.resolve_sphere_xyz(x, y, z, radius)
+        if hit is not None:
+            return ContactResolution((hit[0], hit[1], hit[2]), True, (hit[3], hit[4], hit[5]))
+        return ContactResolution((x, y, z), False, (0.0, 0.0, 1.0))
 
 
 @dataclass(frozen=True)
@@ -932,7 +1037,234 @@ def settle_ragdoll(
         prev_positions.append(_v_sub(pos, _v_scale(v0, dt)))
 
     damp_factor = math.exp(-damping * dt)
-    grav_disp = (0.0, 0.0, -gravity * dt * dt)
+    grav_dz = -gravity * dt * dt
+    restitution_clamped = _clamp(_finite_float(cfg.restitution, DEFAULT_RESTITUTION), 0.0, 0.5)
+    inv_dt = 1.0 / dt
+    damp_inv_dt = damp_factor * inv_dt
+    max_speed_sq = MAX_SPEED * MAX_SPEED
+    static_thresh = 10.0 * dt
+    static_thresh_sq = static_thresh * static_thresh
+    vn_thresh = 4.0 * dt
+    one_minus_friction = 1.0 - friction
+
+    # Flat mutable coordinate arrays eliminate per-step Vec3 tuple allocations.
+    px = [p[0] for p in positions]
+    py = [p[1] for p in positions]
+    pz = [p[2] for p in positions]
+    ox = [p[0] for p in prev_positions]
+    oy = [p[1] for p in prev_positions]
+    oz = [p[2] for p in prev_positions]
+    gnx = [0.0] * n
+    gny = [0.0] * n
+    gnz = [1.0] * n
+    grounded = [False] * n
+
+    # Precompute weighted distance constraints (bone + structural braces) and mid-capsule radii.
+    bone_dist = tuple(
+        (p, c, r_len, inv_masses[p] / (inv_masses[p] + inv_masses[c]), inv_masses[c] / (inv_masses[p] + inv_masses[c]))
+        for p, c, r_len in bone_constraints
+        if (inv_masses[p] + inv_masses[c]) > 0.0
+    )
+    all_dist = bone_dist + tuple(
+        (ia, ib, r_len, inv_masses[ia] / (inv_masses[ia] + inv_masses[ib]), inv_masses[ib] / (inv_masses[ia] + inv_masses[ib]))
+        for ia, ib, r_len in brace_constraints
+        if (inv_masses[ia] + inv_masses[ib]) > 0.0
+    )
+    bone_mids = tuple((p, c, 0.5 * (radii[p] + radii[c])) for p, c, _ in bone_constraints)
+
+    # Hoist all joint indices, rest lengths, and cone/hinge trig constants outside the loop.
+    i_pelvis = JOINT_INDEX["pelvis"]
+    i_spine = JOINT_INDEX["spine"]
+    i_chest = JOINT_INDEX["chest"]
+    i_neck = JOINT_INDEX["neck"]
+    i_head = JOINT_INDEX["head"]
+    i_ual = JOINT_INDEX["upper_arm_l"]
+    i_fal = JOINT_INDEX["forearm_l"]
+    i_hl = JOINT_INDEX["hand_l"]
+    i_uar = JOINT_INDEX["upper_arm_r"]
+    i_far = JOINT_INDEX["forearm_r"]
+    i_hr = JOINT_INDEX["hand_r"]
+    i_tl = JOINT_INDEX["thigh_l"]
+    i_kl = JOINT_INDEX["calf_l"]
+    i_ftl = JOINT_INDEX["foot_l"]
+    i_tr = JOINT_INDEX["thigh_r"]
+    i_kr = JOINT_INDEX["calf_r"]
+    i_ftr = JOINT_INDEX["foot_r"]
+
+    def _cone_spec(pi: int, ci: int, r_len: float):
+        deg = HUMANOID_JOINTS[ci].cone_limit_deg
+        rad = math.radians(deg)
+        wsum = inv_masses[pi] + inv_masses[ci]
+        return (pi, ci, r_len, math.cos(rad), math.sin(rad), inv_masses[pi] / wsum, inv_masses[ci] / wsum)
+
+    def _hinge_spec(gp: int, pi: int, ci: int, sign: float):
+        r_len = _v_len(_v_sub(HUMANOID_JOINTS[ci].rest_pos, HUMANOID_JOINTS[pi].rest_pos)) * scale
+        max_rad = math.radians(HUMANOID_JOINTS[ci].hinge_max_deg or 140.0)
+        wsum = inv_masses[pi] + inv_masses[ci]
+        return (gp, pi, ci, r_len, sign, max_rad, inv_masses[pi] / wsum, inv_masses[ci] / wsum)
+
+    c_pelvis_spine = _cone_spec(i_pelvis, i_spine, bone_constraints[0][2])
+    c_spine_chest = _cone_spec(i_spine, i_chest, bone_constraints[1][2])
+    c_chest_neck = _cone_spec(i_chest, i_neck, bone_constraints[2][2])
+    c_neck_head = _cone_spec(i_neck, i_head, bone_constraints[3][2])
+
+    arm_len_l = _v_len(_v_sub(HUMANOID_JOINTS[i_fal].rest_pos, HUMANOID_JOINTS[i_ual].rest_pos)) * scale
+    arm_len_r = _v_len(_v_sub(HUMANOID_JOINTS[i_far].rest_pos, HUMANOID_JOINTS[i_uar].rest_pos)) * scale
+    c_arm_l = _cone_spec(i_ual, i_fal, arm_len_l)
+    c_arm_r = _cone_spec(i_uar, i_far, arm_len_r)
+    h_arm_l = _hinge_spec(i_ual, i_fal, i_hl, 1.0)
+    h_arm_r = _hinge_spec(i_uar, i_far, i_hr, 1.0)
+
+    thigh_len_l = _v_len(_v_sub(HUMANOID_JOINTS[i_kl].rest_pos, HUMANOID_JOINTS[i_tl].rest_pos)) * scale
+    thigh_len_r = _v_len(_v_sub(HUMANOID_JOINTS[i_kr].rest_pos, HUMANOID_JOINTS[i_tr].rest_pos)) * scale
+    c_leg_l = _cone_spec(i_tl, i_kl, thigh_len_l)
+    c_leg_r = _cone_spec(i_tr, i_kr, thigh_len_r)
+    h_leg_l = _hinge_spec(i_tl, i_kl, i_ftl, -1.0)
+    h_leg_r = _hinge_spec(i_tr, i_kr, i_ftr, -1.0)
+    max_lat_sin = math.sin(math.radians(12.0))
+
+    sqrt = math.sqrt
+    isfinite = math.isfinite
+    atan2 = math.atan2
+    cos_fn = math.cos
+    sin_fn = math.sin
+    half_iters = iters // 2
+    resolve_xyz = getattr(surf, "resolve_sphere_xyz", None)
+    resolve_slow = surf.resolve_sphere
+    sx0, sy0, sz0 = safe_origin
+
+    def _frame_from(lx: float, ly: float, lz: float, ux: float, uy: float, uz: float):
+        ul = sqrt(ux * ux + uy * uy + uz * uz)
+        if ul < 1e-8 or not isfinite(ul):
+            ux, uy, uz = 0.0, 0.0, 1.0
+        else:
+            inv = 1.0 / ul
+            ux *= inv; uy *= inv; uz *= inv
+        fx = ly * uz - lz * uy
+        fy = lz * ux - lx * uz
+        fz = lx * uy - ly * ux
+        fl = sqrt(fx * fx + fy * fy + fz * fz)
+        if fl < 1e-8 or not isfinite(fl):
+            fx, fy, fz = 1.0, 0.0, 0.0
+        else:
+            inv = 1.0 / fl
+            fx *= inv; fy *= inv; fz *= inv
+        nlx = uy * fz - uz * fy
+        nly = uz * fx - ux * fz
+        nlz = ux * fy - uy * fx
+        nll = sqrt(nlx * nlx + nly * nly + nlz * nlz)
+        if nll < 1e-8 or not isfinite(nll):
+            nlx, nly, nlz = 0.0, 1.0, 0.0
+        else:
+            inv = 1.0 / nll
+            nlx *= inv; nly *= inv; nlz *= inv
+        return fx, fy, fz, nlx, nly, nlz, ux, uy, uz
+
+    def _cone_fast(spec, rx: float, ry: float, rz: float) -> None:
+        pi, ci, r_len, cos_max, sin_max, wi_w, wj_w = spec
+        dx = px[ci] - px[pi]
+        dy = py[ci] - py[pi]
+        dz = pz[ci] - pz[pi]
+        dist = sqrt(dx * dx + dy * dy + dz * dz)
+        if dist < 1e-8:
+            return
+        inv_d = 1.0 / dist
+        cdx, cdy, cdz = dx * inv_d, dy * inv_d, dz * inv_d
+        rl = sqrt(rx * rx + ry * ry + rz * rz)
+        if rl < 1e-8:
+            rx, ry, rz = cdx, cdy, cdz
+        else:
+            inv_r = 1.0 / rl
+            rx *= inv_r; ry *= inv_r; rz *= inv_r
+        cos_a = cdx * rx + cdy * ry + cdz * rz
+        if cos_a > 1.0:
+            cos_a = 1.0
+        elif cos_a < -1.0:
+            cos_a = -1.0
+        if cos_a >= cos_max:
+            return
+        ppx = cdx - rx * cos_a
+        ppy = cdy - ry * cos_a
+        ppz = cdz - rz * cos_a
+        pl2 = ppx * ppx + ppy * ppy + ppz * ppz
+        if pl2 < 1e-10:
+            if abs(rx) < 0.9:
+                ppx, ppy, ppz = 0.0, rz, -ry
+            else:
+                ppx, ppy, ppz = -rz, 0.0, rx
+            pl2 = ppx * ppx + ppy * ppy + ppz * ppz
+        inv_p = 1.0 / sqrt(pl2) if pl2 > 1e-16 else 0.0
+        ppx *= inv_p; ppy *= inv_p; ppz *= inv_p
+        ex = (rx * cos_max + ppx * sin_max) * r_len - dx
+        ey = (ry * cos_max + ppy * sin_max) * r_len - dy
+        ez = (rz * cos_max + ppz * sin_max) * r_len - dz
+        px[pi] -= ex * wi_w; py[pi] -= ey * wi_w; pz[pi] -= ez * wi_w
+        px[ci] += ex * wj_w; py[ci] += ey * wj_w; pz[ci] += ez * wj_w
+
+    def _hinge_fast(spec, bfx: float, bfy: float, bfz: float) -> None:
+        gp, pi, ci, r_len, sign, max_bend_rad, wp_w, wc_w = spec
+        pdx = px[pi] - px[gp]
+        pdy = py[pi] - py[gp]
+        pdz = pz[pi] - pz[gp]
+        pl = sqrt(pdx * pdx + pdy * pdy + pdz * pdz)
+        if pl < 1e-8:
+            pdx, pdy, pdz = 0.0, 0.0, -1.0
+        else:
+            inv_pl = 1.0 / pl
+            pdx *= inv_pl; pdy *= inv_pl; pdz *= inv_pl
+        cdx = px[ci] - px[pi]
+        cdy = py[ci] - py[pi]
+        cdz = pz[ci] - pz[pi]
+        cl = sqrt(cdx * cdx + cdy * cdy + cdz * cdz)
+        if cl < 1e-8:
+            return
+        inv_cl = 1.0 / cl
+        udx, udy, udz = cdx * inv_cl, cdy * inv_cl, cdz * inv_cl
+        brx, bry, brz = bfx * sign, bfy * sign, bfz * sign
+        dot_bp = brx * pdx + bry * pdy + brz * pdz
+        bpx = brx - pdx * dot_bp
+        bpy = bry - pdy * dot_bp
+        bpz = brz - pdz * dot_bp
+        bp2 = bpx * bpx + bpy * bpy + bpz * bpz
+        if bp2 < 1e-8:
+            return
+        inv_bp = 1.0 / sqrt(bp2)
+        bpx *= inv_bp; bpy *= inv_bp; bpz *= inv_bp
+        hax = pdy * bpz - pdz * bpy
+        hay = pdz * bpx - pdx * bpz
+        haz = pdx * bpy - pdy * bpx
+        hl = sqrt(hax * hax + hay * hay + haz * haz)
+        if hl < 1e-8:
+            hax, hay, haz = 0.0, 0.0, 1.0
+        else:
+            inv_h = 1.0 / hl
+            hax *= inv_h; hay *= inv_h; haz *= inv_h
+        c_straight = udx * pdx + udy * pdy + udz * pdz
+        c_bend = udx * bpx + udy * bpy + udz * bpz
+        c_lat = udx * hax + udy * hay + udz * haz
+        lat_c = -max_lat_sin if c_lat < -max_lat_sin else (max_lat_sin if c_lat > max_lat_sin else c_lat)
+        bend_a = atan2(c_bend, c_straight)
+        clamp_a = 0.0 if bend_a < 0.0 else (max_bend_rad if bend_a > max_bend_rad else bend_a)
+        if abs(clamp_a - bend_a) < 1e-6 and abs(lat_c - c_lat) < 1e-6:
+            return
+        rem2 = 1.0 - lat_c * lat_c
+        in_plane = sqrt(rem2) if rem2 > 0.0 else 0.0
+        ca = cos_fn(clamp_a) * in_plane
+        sa = sin_fn(clamp_a) * in_plane
+        tx = pdx * ca + bpx * sa + hax * lat_c
+        ty = pdy * ca + bpy * sa + hay * lat_c
+        tz = pdz * ca + bpz * sa + haz * lat_c
+        tl = sqrt(tx * tx + ty * ty + tz * tz)
+        if tl < 1e-8:
+            tx, ty, tz = pdx, pdy, pdz
+        else:
+            inv_t = 1.0 / tl
+            tx *= inv_t; ty *= inv_t; tz *= inv_t
+        ex = tx * r_len - cdx
+        ey = ty * r_len - cdy
+        ez = tz * r_len - cdz
+        px[pi] -= ex * wp_w; py[pi] -= ey * wp_w; pz[pi] -= ez * wp_w
+        px[ci] += ex * wc_w; py[ci] += ey * wc_w; pz[ci] += ez * wc_w
 
     calm_steps = 0
     steps_run = 0
@@ -944,130 +1276,174 @@ def settle_ragdoll(
         steps_run = step
         for _ in range(substeps):
             for i in range(n):
-                vel = _v_scale(_v_sub(positions[i], prev_positions[i]), damp_factor / dt)
-                spd = _v_len(vel)
-                if spd > MAX_SPEED:
-                    vel = _v_scale(vel, MAX_SPEED / spd)
-                prev_positions[i] = positions[i]
-                positions[i] = _v_add(_v_add(positions[i], _v_scale(vel, dt)), grav_disp)
+                vx = (px[i] - ox[i]) * damp_inv_dt
+                vy = (py[i] - oy[i]) * damp_inv_dt
+                vz = (pz[i] - oz[i]) * damp_inv_dt
+                spd_sq = vx * vx + vy * vy + vz * vz
+                if spd_sq > max_speed_sq:
+                    sc = MAX_SPEED / sqrt(spd_sq)
+                    vx *= sc; vy *= sc; vz *= sc
+                ox[i] = px[i]; oy[i] = py[i]; oz[i] = pz[i]
+                px[i] += vx * dt
+                py[i] += vy * dt
+                pz[i] += vz * dt + grav_dz
 
-            grounded = [False] * n
-            normals: list[Vec3] = [(0.0, 0.0, 1.0)] * n
+            for i in range(n):
+                grounded[i] = False
+                gnx[i] = 0.0; gny[i] = 0.0; gnz[i] = 1.0
 
             for it in range(iters):
-                for p_idx, c_idx, r_len in bone_constraints:
-                    _solve_distance(positions, inv_masses, p_idx, c_idx, r_len)
-                for ia, ib, r_len in brace_constraints:
-                    _solve_distance(positions, inv_masses, ia, ib, r_len)
+                for ia, ib, r_len, wi_w, wj_w in all_dist:
+                    dx = px[ib] - px[ia]
+                    dy = py[ib] - py[ia]
+                    dz = pz[ib] - pz[ia]
+                    dist = sqrt(dx * dx + dy * dy + dz * dz)
+                    if dist < 1e-8:
+                        px[ib] = px[ia]; py[ib] = py[ia]; pz[ib] = pz[ia] + r_len
+                    else:
+                        diff = (dist - r_len) / dist
+                        di = diff * wi_w
+                        dj = diff * wj_w
+                        px[ia] += dx * di; py[ia] += dy * di; pz[ia] += dz * di
+                        px[ib] -= dx * dj; py[ib] -= dy * dj; pz[ib] -= dz * dj
 
-                if it >= iters // 2:
-                    p_fwd, p_left, p_up = _pelvis_frame(positions)
-                    c_fwd, c_left, c_up = _chest_frame(positions)
+                if it >= half_iters:
+                    p_fx, p_fy, p_fz, _plx, _ply, _plz, p_ux, p_uy, p_uz = _frame_from(
+                        px[i_tl] - px[i_tr], py[i_tl] - py[i_tr], pz[i_tl] - pz[i_tr],
+                        px[i_spine] - px[i_pelvis], py[i_spine] - py[i_pelvis], pz[i_spine] - pz[i_pelvis],
+                    )
+                    c_fx, c_fy, c_fz, c_lx, c_ly, c_lz, c_ux, c_uy, c_uz = _frame_from(
+                        px[i_ual] - px[i_uar], py[i_ual] - py[i_uar], pz[i_ual] - pz[i_uar],
+                        px[i_chest] - px[i_spine], py[i_chest] - py[i_spine], pz[i_chest] - pz[i_spine],
+                    )
+                    _cone_fast(c_pelvis_spine, p_ux, p_uy, p_uz)
+                    _cone_fast(c_spine_chest, p_ux, p_uy, p_uz)
+                    _cone_fast(c_chest_neck, c_ux, c_uy, c_uz)
+                    _cone_fast(c_neck_head, c_ux, c_uy, c_uz)
 
-                    _apply_cone_limit(positions, inv_masses, JOINT_INDEX["pelvis"], JOINT_INDEX["spine"],
-                                      bone_constraints[0][2], p_up, HUMANOID_JOINTS[JOINT_INDEX["spine"]].cone_limit_deg)
-                    _apply_cone_limit(positions, inv_masses, JOINT_INDEX["spine"], JOINT_INDEX["chest"],
-                                      bone_constraints[1][2], p_up, HUMANOID_JOINTS[JOINT_INDEX["chest"]].cone_limit_deg)
-                    _apply_cone_limit(positions, inv_masses, JOINT_INDEX["chest"], JOINT_INDEX["neck"],
-                                      bone_constraints[2][2], c_up, HUMANOID_JOINTS[JOINT_INDEX["neck"]].cone_limit_deg)
-                    _apply_cone_limit(positions, inv_masses, JOINT_INDEX["neck"], JOINT_INDEX["head"],
-                                      bone_constraints[3][2], c_up, HUMANOID_JOINTS[JOINT_INDEX["head"]].cone_limit_deg)
+                    _cone_fast(c_arm_l, -0.9 * c_ux + 0.35 * c_lx, -0.9 * c_uy + 0.35 * c_ly, -0.9 * c_uz + 0.35 * c_lz)
+                    _hinge_fast(h_arm_l, c_fx, c_fy, c_fz)
+                    _cone_fast(c_arm_r, -0.9 * c_ux - 0.35 * c_lx, -0.9 * c_uy - 0.35 * c_ly, -0.9 * c_uz - 0.35 * c_lz)
+                    _hinge_fast(h_arm_r, c_fx, c_fy, c_fz)
 
-                    for side, s_sign in (("l", 1.0), ("r", -1.0)):
-                        u_idx = JOINT_INDEX[f"upper_arm_{side}"]
-                        f_idx = JOINT_INDEX[f"forearm_{side}"]
-                        h_idx = JOINT_INDEX[f"hand_{side}"]
-                        arm_rest = _v_norm(_v_add(_v_scale(c_up, -0.9), _v_scale(c_left, 0.35 * s_sign)))
-                        arm_len = _v_len(_v_sub(HUMANOID_JOINTS[f_idx].rest_pos,
-                                                HUMANOID_JOINTS[u_idx].rest_pos)) * scale
-                        _apply_cone_limit(positions, inv_masses, u_idx, f_idx, arm_len,
-                                          arm_rest, HUMANOID_JOINTS[f_idx].cone_limit_deg)
-                        hand_len = _v_len(_v_sub(HUMANOID_JOINTS[h_idx].rest_pos,
-                                                 HUMANOID_JOINTS[f_idx].rest_pos)) * scale
-                        _apply_hinge_limit(positions, inv_masses, u_idx, f_idx, h_idx, hand_len,
-                                           c_fwd, 1.0, HUMANOID_JOINTS[h_idx].hinge_max_deg or 140.0)
+                    _cone_fast(c_leg_l, -p_ux, -p_uy, -p_uz)
+                    _hinge_fast(h_leg_l, p_fx, p_fy, p_fz)
+                    _cone_fast(c_leg_r, -p_ux, -p_uy, -p_uz)
+                    _hinge_fast(h_leg_r, p_fx, p_fy, p_fz)
 
-                    for side in ("l", "r"):
-                        t_idx = JOINT_INDEX[f"thigh_{side}"]
-                        k_idx = JOINT_INDEX[f"calf_{side}"]
-                        ft_idx = JOINT_INDEX[f"foot_{side}"]
-                        thigh_len = _v_len(_v_sub(HUMANOID_JOINTS[k_idx].rest_pos,
-                                                  HUMANOID_JOINTS[t_idx].rest_pos)) * scale
-                        _apply_cone_limit(positions, inv_masses, t_idx, k_idx, thigh_len,
-                                          _v_scale(p_up, -1.0), HUMANOID_JOINTS[k_idx].cone_limit_deg)
-                        calf_len = _v_len(_v_sub(HUMANOID_JOINTS[ft_idx].rest_pos,
-                                                 HUMANOID_JOINTS[k_idx].rest_pos)) * scale
-                        _apply_hinge_limit(positions, inv_masses, t_idx, k_idx, ft_idx, calf_len,
-                                           p_fwd, -1.0, HUMANOID_JOINTS[ft_idx].hinge_max_deg or 140.0)
-
-                for i in range(n):
-                    px, py, pz = positions[i]
-                    res = surf.resolve_sphere(px, py, pz, radii[i])
-                    if res.collided:
-                        positions[i] = res.position
-                        grounded[i] = True
-                        normals[i] = res.normal
-
-                for p_idx, c_idx, _ in bone_constraints:
-                    mid = _v_scale(_v_add(positions[p_idx], positions[c_idx]), 0.5)
-                    mid_r = 0.5 * (radii[p_idx] + radii[c_idx])
-                    res = surf.resolve_sphere(mid[0], mid[1], mid[2], mid_r)
-                    if res.collided:
-                        push = _v_sub(res.position, mid)
-                        positions[p_idx] = _v_add(positions[p_idx], push)
-                        positions[c_idx] = _v_add(positions[c_idx], push)
-                        grounded[p_idx] = True
-                        grounded[c_idx] = True
+                if resolve_xyz is not None:
+                    for i in range(n):
+                        hit = resolve_xyz(px[i], py[i], pz[i], radii[i])
+                        if hit is not None:
+                            px[i], py[i], pz[i], gnx[i], gny[i], gnz[i] = hit
+                            grounded[i] = True
+                    for p_idx, c_idx, mid_r in bone_mids:
+                        mx = 0.5 * (px[p_idx] + px[c_idx])
+                        my = 0.5 * (py[p_idx] + py[c_idx])
+                        mz = 0.5 * (pz[p_idx] + pz[c_idx])
+                        hit = resolve_xyz(mx, my, mz, mid_r)
+                        if hit is not None:
+                            push_x = hit[0] - mx
+                            push_y = hit[1] - my
+                            push_z = hit[2] - mz
+                            px[p_idx] += push_x; py[p_idx] += push_y; pz[p_idx] += push_z
+                            px[c_idx] += push_x; py[c_idx] += push_y; pz[c_idx] += push_z
+                            grounded[p_idx] = True
+                            grounded[c_idx] = True
+                else:
+                    for i in range(n):
+                        res = resolve_slow(px[i], py[i], pz[i], radii[i])
+                        if res.collided:
+                            px[i], py[i], pz[i] = res.position
+                            gnx[i], gny[i], gnz[i] = res.normal
+                            grounded[i] = True
+                    for p_idx, c_idx, mid_r in bone_mids:
+                        mx = 0.5 * (px[p_idx] + px[c_idx])
+                        my = 0.5 * (py[p_idx] + py[c_idx])
+                        mz = 0.5 * (pz[p_idx] + pz[c_idx])
+                        res = resolve_slow(mx, my, mz, mid_r)
+                        if res.collided:
+                            push_x = res.position[0] - mx
+                            push_y = res.position[1] - my
+                            push_z = res.position[2] - mz
+                            px[p_idx] += push_x; py[p_idx] += push_y; pz[p_idx] += push_z
+                            px[c_idx] += push_x; py[c_idx] += push_y; pz[c_idx] += push_z
+                            grounded[p_idx] = True
+                            grounded[c_idx] = True
 
             for _ in range(3):
-                for p_idx, c_idx, r_len in bone_constraints:
-                    _solve_distance(positions, inv_masses, p_idx, c_idx, r_len)
-                for i in range(n):
-                    px, py, pz = positions[i]
-                    res = surf.resolve_sphere(px, py, pz, radii[i])
-                    if res.collided:
-                        positions[i] = res.position
-                        grounded[i] = True
-                        normals[i] = res.normal
+                for ia, ib, r_len, wi_w, wj_w in bone_dist:
+                    dx = px[ib] - px[ia]
+                    dy = py[ib] - py[ia]
+                    dz = pz[ib] - pz[ia]
+                    dist = sqrt(dx * dx + dy * dy + dz * dz)
+                    if dist < 1e-8:
+                        px[ib] = px[ia]; py[ib] = py[ia]; pz[ib] = pz[ia] + r_len
+                    else:
+                        diff = (dist - r_len) / dist
+                        di = diff * wi_w
+                        dj = diff * wj_w
+                        px[ia] += dx * di; py[ia] += dy * di; pz[ia] += dz * di
+                        px[ib] -= dx * dj; py[ib] -= dy * dj; pz[ib] -= dz * dj
+                if resolve_xyz is not None:
+                    for i in range(n):
+                        hit = resolve_xyz(px[i], py[i], pz[i], radii[i])
+                        if hit is not None:
+                            px[i], py[i], pz[i], gnx[i], gny[i], gnz[i] = hit
+                            grounded[i] = True
+                else:
+                    for i in range(n):
+                        res = resolve_slow(px[i], py[i], pz[i], radii[i])
+                        if res.collided:
+                            px[i], py[i], pz[i] = res.position
+                            gnx[i], gny[i], gnz[i] = res.normal
+                            grounded[i] = True
 
             if friction > 0.0:
-                static_thresh = 10.0 * dt
                 for i in range(n):
                     if not grounded[i]:
                         continue
-                    disp = _v_sub(positions[i], prev_positions[i])
-                    if _v_len(disp) < static_thresh:
-                        prev_positions[i] = positions[i]
+                    dx = px[i] - ox[i]
+                    dy = py[i] - oy[i]
+                    dz = pz[i] - oz[i]
+                    if dx * dx + dy * dy + dz * dz < static_thresh_sq:
+                        ox[i] = px[i]; oy[i] = py[i]; oz[i] = pz[i]
                         continue
-                    nrm = normals[i]
-                    vn = _v_dot(disp, nrm)
-                    vt = _v_sub(disp, _v_scale(nrm, vn))
-                    vt_len = _v_len(vt)
-                    if vt_len < static_thresh:
-                        kept_vt = (0.0, 0.0, 0.0)
+                    nx_i, ny_i, nz_i = gnx[i], gny[i], gnz[i]
+                    vn = dx * nx_i + dy * ny_i + dz * nz_i
+                    vtx = dx - nx_i * vn
+                    vty = dy - ny_i * vn
+                    vtz = dz - nz_i * vn
+                    if vtx * vtx + vty * vty + vtz * vtz < static_thresh_sq:
+                        kvx = kvy = kvz = 0.0
                     else:
-                        kept_vt = _v_scale(vt, 1.0 - friction)
-                    kept_vn = max(0.0, vn) * _clamp(_finite_float(cfg.restitution, DEFAULT_RESTITUTION), 0.0, 0.5)
-                    if kept_vn < 4.0 * dt:
+                        kvx = vtx * one_minus_friction
+                        kvy = vty * one_minus_friction
+                        kvz = vtz * one_minus_friction
+                    kept_vn = (vn if vn > 0.0 else 0.0) * restitution_clamped
+                    if kept_vn < vn_thresh:
                         kept_vn = 0.0
-                    new_disp = _v_add(kept_vt, _v_scale(nrm, kept_vn))
-                    prev_positions[i] = _v_sub(positions[i], new_disp)
+                    ox[i] = px[i] - (kvx + nx_i * kept_vn)
+                    oy[i] = py[i] - (kvy + ny_i * kept_vn)
+                    oz[i] = pz[i] - (kvz + nz_i * kept_vn)
 
         ke = 0.0
-        step_max_speed = 0.0
+        step_max_speed_sq = 0.0
         for i in range(n):
-            v = _v_scale(_v_sub(positions[i], prev_positions[i]), 1.0 / dt)
-            spd_sq = _v_len_sq(v)
-            if not math.isfinite(spd_sq):
-                positions[i] = safe_origin
-                prev_positions[i] = safe_origin
+            vx = (px[i] - ox[i]) * inv_dt
+            vy = (py[i] - oy[i]) * inv_dt
+            vz = (pz[i] - oz[i]) * inv_dt
+            spd_sq = vx * vx + vy * vy + vz * vz
+            if not isfinite(spd_sq):
+                px[i] = ox[i] = sx0
+                py[i] = oy[i] = sy0
+                pz[i] = oz[i] = sz0
                 spd_sq = 0.0
             ke += 0.5 * masses[i] * spd_sq
-            spd = math.sqrt(spd_sq)
-            if spd > step_max_speed:
-                step_max_speed = spd
+            if spd_sq > step_max_speed_sq:
+                step_max_speed_sq = spd_sq
         kinetic_energy = ke
-        max_speed = step_max_speed
+        max_speed = sqrt(step_max_speed_sq)
 
         if kinetic_energy <= settle_energy and max_speed <= settle_speed:
             calm_steps += 1
@@ -1076,6 +1452,8 @@ def settle_ragdoll(
                 break
         else:
             calm_steps = 0
+
+    positions = [(px[i], py[i], pz[i]) for i in range(n)]
 
     bone_lengths: dict[str, float] = {}
     max_rel_err = 0.0

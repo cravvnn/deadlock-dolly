@@ -19,6 +19,11 @@ import tempfile
 import threading
 from typing import Any
 
+try:
+    import numpy as _np
+except ImportError:  # pragma: no cover
+    _np = None
+
 LOG = logging.getLogger(__name__)
 
 BAKE_MAGIC = b"DLYBAK01"
@@ -36,6 +41,53 @@ _NATIVE_GUARD = threading.Lock()
 _NATIVE_LOADED = False
 _NATIVE_LIBRARY = None
 _NATIVE_BAKE_FN = None
+
+
+class _BakeArray:
+    """Zero-copy NumPy-backed sequence view preserving list indexing and truthiness."""
+
+    __slots__ = ("_arr",)
+
+    def __init__(self, arr: Any) -> None:
+        self._arr = arr
+
+    @property
+    def array(self) -> Any:
+        return self._arr
+
+    @property
+    def shape(self) -> tuple[int, ...]:
+        return self._arr.shape
+
+    @property
+    def ndim(self) -> int:
+        return self._arr.ndim
+
+    @property
+    def dtype(self) -> Any:
+        return self._arr.dtype
+
+    def __len__(self) -> int:
+        return int(self._arr.shape[0])
+
+    def __bool__(self) -> bool:
+        return bool(self._arr.shape[0] > 0)
+
+    def __getitem__(self, idx: Any) -> Any:
+        return self._arr[idx]
+
+    def __iter__(self):
+        return iter(self._arr)
+
+    def __array__(self, dtype=None, copy=None):
+        if dtype is None:
+            return self._arr.copy() if copy else self._arr
+        if copy is True:
+            return _np.array(self._arr, dtype=dtype, copy=True)
+        return _np.asarray(self._arr, dtype=dtype)
+
+    def tolist(self):
+        return self._arr.tolist()
 
 
 @dataclass(frozen=True)
@@ -189,24 +241,42 @@ def serialize_bake(bake: SceneBake) -> bytes:
                     float(col.r0), float(col.r1),
                 )
             )
-        for frame_samples in actor.joint_samples:
-            if len(frame_samples) != jc:
+        if _np is not None and isinstance(actor.joint_samples, (_BakeArray, _np.ndarray)):
+            js_arr = _np.asarray(actor.joint_samples, dtype="<f4")
+            if js_arr.shape != (fc, jc, 7):
                 raise ValueError(f"Actor {actor.uid} frame joint count mismatch")
-            for js in frame_samples:
-                buf.extend(_JOINT_SAMPLE_STRUCT.pack(*(float(v) for v in js)))
+            buf.extend(_np.ascontiguousarray(js_arr, dtype="<f4").tobytes())
+        else:
+            for frame_samples in actor.joint_samples:
+                if len(frame_samples) != jc:
+                    raise ValueError(f"Actor {actor.uid} frame joint count mismatch")
+                for js in frame_samples:
+                    buf.extend(_JOINT_SAMPLE_STRUCT.pack(*(float(v) for v in js)))
         if mc > 0:
-            mstruct = struct.Struct(f"<{mc}f")
-            for frame_weights in actor.morph_weights:
-                if len(frame_weights) != mc:
+            if _np is not None and isinstance(actor.morph_weights, (_BakeArray, _np.ndarray)):
+                mw_arr = _np.asarray(actor.morph_weights, dtype="<f4")
+                if mw_arr.shape != (fc, mc):
                     raise ValueError(f"Actor {actor.uid} frame morph count mismatch")
-                buf.extend(mstruct.pack(*(float(v) for v in frame_weights)))
+                buf.extend(_np.ascontiguousarray(mw_arr, dtype="<f4").tobytes())
+            else:
+                mstruct = struct.Struct(f"<{mc}f")
+                for frame_weights in actor.morph_weights:
+                    if len(frame_weights) != mc:
+                        raise ValueError(f"Actor {actor.uid} frame morph count mismatch")
+                    buf.extend(mstruct.pack(*(float(v) for v in frame_weights)))
 
     for xf in xforms:
         if len(xf.samples) != fc or len(xf.visible) != fc:
             raise ValueError(f"Xform {xf.uid} frame count mismatch")
         buf.extend(struct.pack("<I", int(xf.uid)))
-        for s in xf.samples:
-            buf.extend(_XFORM_SAMPLE_STRUCT.pack(*(float(v) for v in s)))
+        if _np is not None and isinstance(xf.samples, (_BakeArray, _np.ndarray)):
+            xs_arr = _np.asarray(xf.samples, dtype="<f4")
+            if xs_arr.shape != (fc, 7):
+                raise ValueError(f"Xform {xf.uid} sample width mismatch")
+            buf.extend(_np.ascontiguousarray(xs_arr, dtype="<f4").tobytes())
+        else:
+            for s in xf.samples:
+                buf.extend(_XFORM_SAMPLE_STRUCT.pack(*(float(v) for v in s)))
         buf.extend(bytes(1 if v else 0 for v in xf.visible))
     return bytes(buf)
 
@@ -279,23 +349,39 @@ def parse_bake(data: bytes | bytearray | memoryview) -> SceneBake:
         js_bytes = frame_count * jcount * _JOINT_SAMPLE_STRUCT.size
         if off + js_bytes > n:
             raise ValueError("DLYBAK01 truncated joint samples")
-        joint_samples: list[list[tuple[float, float, float, float, float, float, float]]] = []
-        for _ in range(frame_count):
-            row = []
-            for _ in range(jcount):
-                row.append(_JOINT_SAMPLE_STRUCT.unpack_from(mv, off))
-                off += _JOINT_SAMPLE_STRUCT.size
-            joint_samples.append(row)
+        if _np is not None:
+            joint_samples: Any = _BakeArray(
+                _np.frombuffer(mv, dtype="<f4", count=frame_count * jcount * 7, offset=off).reshape(
+                    frame_count, jcount, 7
+                )
+            )
+            off += js_bytes
+        else:
+            joint_samples = []
+            for _ in range(frame_count):
+                row = []
+                for _ in range(jcount):
+                    row.append(_JOINT_SAMPLE_STRUCT.unpack_from(mv, off))
+                    off += _JOINT_SAMPLE_STRUCT.size
+                joint_samples.append(row)
 
         mw_bytes = frame_count * mcount * 4
         if off + mw_bytes > n:
             raise ValueError("DLYBAK01 truncated morph weights")
-        morph_weights: list[list[float]] = []
         if mcount > 0:
-            mstruct = struct.Struct(f"<{mcount}f")
-            for _ in range(frame_count):
-                morph_weights.append(list(mstruct.unpack_from(mv, off)))
-                off += mstruct.size
+            if _np is not None:
+                morph_weights: Any = _BakeArray(
+                    _np.frombuffer(mv, dtype="<f4", count=frame_count * mcount, offset=off).reshape(
+                        frame_count, mcount
+                    )
+                )
+                off += mw_bytes
+            else:
+                morph_weights = []
+                mstruct = struct.Struct(f"<{mcount}f")
+                for _ in range(frame_count):
+                    morph_weights.append(list(mstruct.unpack_from(mv, off)))
+                    off += mstruct.size
         else:
             morph_weights = [[] for _ in range(frame_count)]
 
@@ -320,10 +406,16 @@ def parse_bake(data: bytes | bytearray | memoryview) -> SceneBake:
         sbytes = frame_count * _XFORM_SAMPLE_STRUCT.size
         if off + sbytes + frame_count > n:
             raise ValueError("DLYBAK01 truncated xform samples")
-        samples = []
-        for _ in range(frame_count):
-            samples.append(_XFORM_SAMPLE_STRUCT.unpack_from(mv, off))
-            off += _XFORM_SAMPLE_STRUCT.size
+        if _np is not None:
+            samples: Any = _BakeArray(
+                _np.frombuffer(mv, dtype="<f4", count=frame_count * 7, offset=off).reshape(frame_count, 7)
+            )
+            off += sbytes
+        else:
+            samples = []
+            for _ in range(frame_count):
+                samples.append(_XFORM_SAMPLE_STRUCT.unpack_from(mv, off))
+                off += _XFORM_SAMPLE_STRUCT.size
         vis = [bool(mv[off + i]) for i in range(frame_count)]
         off += frame_count
         xforms[int(uid)] = XformBake(uid=int(uid), samples=samples, visible=vis)
@@ -432,11 +524,15 @@ def bake_project(
     end_s: float | None = None,
     cloth_prewarm_s: float = DEFAULT_CLOTH_PREWARM_S,
     out_path: str | Path | None = None,
-) -> SceneBake | None:
+    load_result: bool = True,
+) -> SceneBake | Path | None:
     """Run engine-free C++ ``dolly_bake_scene`` on ``project`` and return :class:`SceneBake`.
 
-    Returns ``None`` gracefully if ``DollyNative.dll`` lacks ``dolly_bake_scene``,
-    ``pak01_dir.vpk`` is unavailable, or the project has no placed Stage objects.
+    When ``load_result=False`` (and ``out_path`` is provided), skips parsing the
+    written ``DLYBAK01`` binary into Python and returns ``Path(out_path)`` once
+    verified on disk. Returns ``None`` gracefully if ``DollyNative.dll`` lacks
+    ``dolly_bake_scene``, ``pak01_dir.vpk`` is unavailable, or the project has
+    no placed Stage objects.
     """
     objects = list(getattr(project, "objects", None) or ())
     if not objects:
@@ -491,6 +587,8 @@ def bake_project(
         if rc != 0 or not target.is_file():
             LOG.debug("dolly_bake_scene returned %d: %s", rc, err_buf.value.decode("utf-8", errors="replace"))
             return None
+        if not load_result:
+            return target
         return load_bake(target)
     except Exception as exc:
         LOG.debug("scene_bake execution failed: %s", exc)

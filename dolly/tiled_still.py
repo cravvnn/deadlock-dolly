@@ -221,33 +221,44 @@ def plan_tile_grid(
     return tiles
 
 
+def _build_lanczos3_2x_weights() -> tuple[float, ...]:
+    offs = np.arange(-3, 4, dtype=np.float64) + 0.5
+    x = offs * 0.5
+    w_k = np.where(np.abs(x) < 3.0, np.sinc(x) * np.sinc(x / 3.0), 0.0)
+    w_k /= np.sum(w_k)
+    return tuple(float(v) for v in w_k.astype(np.float32))
+
+
+_LANCZOS3_2X_WEIGHTS: tuple[float, ...] = _build_lanczos3_2x_weights()
+
+
 def lanczos3_downsample_2x(linear_rgb: np.ndarray) -> np.ndarray:
-    """Separable Lanczos-3 2x downsample in linear float32 light."""
+    """Separable Lanczos-3 2x downsample in linear float32 light (edge-padded strided accumulation)."""
     src = np.asarray(linear_rgb, dtype=np.float32)
     h, w, ch = src.shape
     out_h = max(1, h // 2)
     out_w = max(1, w // 2)
+    wk = _LANCZOS3_2X_WEIGHTS
 
-    def _weights(radius: int = 3) -> tuple[np.ndarray, np.ndarray]:
-        offs = np.arange(-radius, radius + 1, dtype=np.float64) + 0.5
-        # Evaluate Lanczos-3 kernel at x = offs / 2.0 (cutoff at 0.5 cycles/px)
-        x = offs * 0.5
-        sinc1 = np.sinc(x)
-        sinc2 = np.sinc(x / float(radius))
-        w_k = np.where(np.abs(x) < float(radius), sinc1 * sinc2, 0.0)
-        w_k /= np.sum(w_k)
-        return np.arange(-radius, radius + 1, dtype=np.int64), w_k.astype(np.float32)
+    # Horizontal pass: edge-pad once and accumulate 7 strided views without 4D fancy-indexing copies.
+    pad_r = max(3, 2 * out_w + 2 - w)
+    padded_h = np.pad(src, ((0, 0), (3, pad_r), (0, 0)), mode="edge")
+    horiz = np.zeros((h, out_w, ch), dtype=np.float32)
+    span_w = 2 * out_w
+    for k in range(7):
+        horiz += padded_h[:, k:k + span_w:2, :] * np.float32(wk[k])
+    del padded_h
 
-    offs, wk = _weights(3)
-    # Horizontal pass
-    cx = (np.arange(out_w, dtype=np.int64) * 2)[:, None] + offs[None, :]
-    cx = np.clip(cx, 0, w - 1)
-    horiz = np.tensordot(src[:, cx, :], wk, axes=([2], [0]))  # (h, out_w, ch)
     # Vertical pass
-    cy = (np.arange(out_h, dtype=np.int64) * 2)[:, None] + offs[None, :]
-    cy = np.clip(cy, 0, h - 1)
-    out = np.tensordot(horiz[cy, :, :], wk, axes=([1], [0]))  # (out_h, out_w, ch)
-    return np.maximum(out, 0.0).astype(np.float32)
+    pad_b = max(3, 2 * out_h + 2 - h)
+    padded_v = np.pad(horiz, ((3, pad_b), (0, 0), (0, 0)), mode="edge")
+    del horiz
+    out = np.zeros((out_h, out_w, ch), dtype=np.float32)
+    span_h = 2 * out_h
+    for k in range(7):
+        out += padded_v[k:k + span_h:2, :, :] * np.float32(wk[k])
+    np.maximum(out, np.float32(0.0), out=out)
+    return out
 
 
 def srgb_encode_linear(linear_rgb: np.ndarray, *, odt: str = "reinhard") -> np.ndarray:

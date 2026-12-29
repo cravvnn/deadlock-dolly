@@ -629,6 +629,7 @@ def export_project_to_blender(
                 start_s=start_s,
                 end_s=end_s,
                 out_path=bake_out,
+                load_result=False,
             )
             if baked is not None and bake_out.is_file():
                 scene_bake_bin = str(bake_out)

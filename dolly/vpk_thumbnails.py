@@ -635,12 +635,15 @@ class _Raster:
         self.pixels = bytearray(width * height * 3)
 
     def gradient(self, top, bottom) -> None:
+        if top == bottom:
+            self.pixels[:] = bytes(top) * (self.width * self.height)
+            return
+        row_bytes = self.width * 3
+        denom = max(1, self.height - 1)
         for y in range(self.height):
-            color = _mix(top, bottom, y / max(1, self.height - 1))
-            row = y * self.width * 3
-            for x in range(self.width):
-                offset = row + x * 3
-                self.pixels[offset:offset + 3] = bytes(color)
+            color = _mix(top, bottom, y / denom)
+            row = y * row_bytes
+            self.pixels[row:row + row_bytes] = bytes(color) * self.width
 
     def polygon(self, points, color, alpha: float = 1.0) -> None:
         if len(points) < 3 or alpha <= 0:
@@ -846,9 +849,22 @@ def _render_light(light_type: str) -> bytes:
 def _finish(raster: _Raster) -> bytes:
     size = THUMB_SIZE
     factor = SUPERSAMPLE
+    samples = factor * factor
+    try:
+        import numpy as np
+
+        arr = np.frombuffer(raster.pixels, dtype=np.uint8).reshape(
+            size, factor, size, factor, 3
+        )
+        down = (arr.astype(np.uint16).sum(axis=(1, 3)) // samples).astype(np.uint8)
+        rgba = np.empty((size, size, 4), dtype=np.uint8)
+        rgba[:, :, :3] = down
+        rgba[:, :, 3] = 255
+        return _png_bytes(size, size, bytearray(rgba.tobytes()))
+    except ImportError:
+        pass
     width = raster.width
     output = bytearray(size * size * 4)
-    samples = factor * factor
     for y in range(size):
         for x in range(size):
             total = [0, 0, 0]
@@ -1085,11 +1101,14 @@ class ThumbnailQueue:
     def submit(self, model: str, category: str = "Misc") -> bool:
         if not isinstance(model, str) or not model or self._stop.is_set():
             return False
-        ensure_model_thumbnail_version(self.cache_dir)
         path = thumbnail_path(model, self.cache_dir)
-        needs_portrait = (self.vpk_path is not None and bool(_hero_portrait_candidates(model))
-                          and not (portrait_thumbnail_path(model, self.cache_dir).is_file()
-                                   and portrait_thumbnail_path(model, self.cache_dir).stat().st_size > 8))
+        needs_portrait = False
+        if self.vpk_path is not None and _hero_portrait_candidates(model):
+            ppath = portrait_thumbnail_path(model, self.cache_dir)
+            try:
+                needs_portrait = ppath.stat().st_size <= 8
+            except OSError:
+                needs_portrait = True
         try:
             if path.stat().st_size > 8 and not needs_portrait:
                 return False

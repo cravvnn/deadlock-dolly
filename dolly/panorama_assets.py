@@ -13,6 +13,7 @@ import time
 _VPK_TREE_CACHE_LOCK = threading.Lock()
 _VPK_TREE_CACHE_KEY = None
 _VPK_TREE_CACHE_VAL = None
+_VPK_TREE_SPANS_VAL = None
 
 STOCK_UI_SHA256 = {
     'panorama/layout/citadel_prewarm_assets_status.vxml_c': '274ef6908d928a3821c2875b2f705d989074b1bc10b7efc817107db90163de8d',
@@ -42,7 +43,7 @@ def verify_stock_ui_assets(citadel_dir):
                          "Use a Dolly build reviewed for this game update. " + str(exc)) from exc
 
 def _read_vpk_tree(index_path, max_tree_bytes):
-    global _VPK_TREE_CACHE_KEY, _VPK_TREE_CACHE_VAL
+    global _VPK_TREE_CACHE_KEY, _VPK_TREE_CACHE_VAL, _VPK_TREE_SPANS_VAL
     index = Path(index_path)
     if not index.name.casefold().endswith('_dir.vpk'):
         raise ValueError('Expected a VPK directory index.')
@@ -73,16 +74,125 @@ def _read_vpk_tree(index_path, max_tree_bytes):
         with _VPK_TREE_CACHE_LOCK:
             _VPK_TREE_CACHE_KEY = cache_key
             _VPK_TREE_CACHE_VAL = result
+            _VPK_TREE_SPANS_VAL = None
     return result
+
+
+def _index_vpk_tree_spans(tree):
+    """Structurally validate *tree* once and build {ext_lower: [(orig_ext, start, end), ...]}."""
+    position = 0
+    tree_len = len(tree)
+    index_fn = tree.index
+    unpack_skip = struct.Struct('<4xH10xH').unpack_from
+    spans = {}
+    while True:
+        try:
+            end = index_fn(b'\0', position)
+        except ValueError as exc:
+            raise ValueError('Unterminated VPK tree string.') from exc
+        if end == position:
+            position = end + 1
+            break
+        extension = tree[position:end].decode('utf-8')
+        position = end + 1
+        span_start = position
+        while True:
+            try:
+                end = index_fn(b'\0', position)
+            except ValueError as exc:
+                raise ValueError('Unterminated VPK tree string.') from exc
+            if end == position:
+                position = end + 1
+                break
+            position = end + 1
+            while True:
+                try:
+                    end = index_fn(b'\0', position)
+                except ValueError as exc:
+                    raise ValueError('Unterminated VPK tree string.') from exc
+                if end == position:
+                    position = end + 1
+                    break
+                position = end + 1
+                if position + 18 > tree_len:
+                    raise ValueError('Truncated VPK entry.')
+                preload_size, terminator = unpack_skip(tree, position)
+                position += 18
+                if terminator != 0xffff or position + preload_size > tree_len:
+                    raise ValueError('Invalid VPK entry.')
+                position += preload_size
+        spans.setdefault(extension.lower(), []).append((extension, span_start, position))
+    if position != tree_len:
+        raise ValueError('VPK tree length mismatch.')
+    return spans
+
+
+def _get_cached_tree_spans(tree):
+    global _VPK_TREE_SPANS_VAL
+    with _VPK_TREE_CACHE_LOCK:
+        cached_val = _VPK_TREE_CACHE_VAL
+        if cached_val is None or cached_val[2] is not tree:
+            return None
+        if _VPK_TREE_SPANS_VAL is not None:
+            return _VPK_TREE_SPANS_VAL
+    spans = _index_vpk_tree_spans(tree)
+    with _VPK_TREE_CACHE_LOCK:
+        if _VPK_TREE_CACHE_VAL is not None and _VPK_TREE_CACHE_VAL[2] is tree:
+            _VPK_TREE_SPANS_VAL = spans
+    return spans
+
+
+def _iter_vpk_extension_span(tree, extension, start, span_end):
+    position = start
+    index_fn = tree.index
+    unpack_entry = struct.Struct('<IHHIIH').unpack_from
+    ext_suffix = '.' + extension
+    while True:
+        try:
+            end = index_fn(b'\0', position, span_end)
+        except ValueError as exc:
+            raise ValueError('Unterminated VPK tree string.') from exc
+        if end == position:
+            break
+        directory = tree[position:end].decode('utf-8')
+        dir_prefix = (directory + '/') if directory != ' ' else ''
+        position = end + 1
+        while True:
+            try:
+                end = index_fn(b'\0', position, span_end)
+            except ValueError as exc:
+                raise ValueError('Unterminated VPK tree string.') from exc
+            if end == position:
+                position = end + 1
+                break
+            name_start = position
+            position = end + 1
+            if position + 18 > span_end:
+                raise ValueError('Truncated VPK entry.')
+            crc, preload_size, archive, offset, length, terminator = unpack_entry(tree, position)
+            position += 18
+            if terminator != 0xffff or position + preload_size > span_end:
+                raise ValueError('Invalid VPK entry.')
+            preload = tree[position:position + preload_size]
+            key = dir_prefix + tree[name_start:end].decode('utf-8') + ext_suffix
+            yield key, crc, preload, archive, offset, length
+            position += preload_size
 
 
 def _iter_vpk_tree(tree, *, extensions=None):
     """Yield one ``(key, crc, preload, archive, offset, length)`` per entry.
 
     When ``extensions`` is supplied (a frozenset/set of lowercase extensions),
-    non-matching extension groups are still structurally validated so corrupt
-    trees fail closed, while skipping UTF-8 string decoding and key joins.
+    cached settled VPKs jump directly to those validated extension byte spans;
+    uncached trees still structurally validate every extension group.
     """
+    if extensions is not None:
+        spans = _get_cached_tree_spans(tree)
+        if spans is not None:
+            for ext_low in extensions:
+                for orig_ext, span_start, span_end in spans.get(ext_low, ()):
+                    yield from _iter_vpk_extension_span(tree, orig_ext, span_start, span_end)
+            return
     position = 0
     tree_len = len(tree)
     index_fn = tree.index
