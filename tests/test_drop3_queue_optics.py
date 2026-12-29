@@ -52,7 +52,7 @@ class TestDrop3RenderQueueAndWal(unittest.TestCase):
         self.assertEqual(editor_wire.LAST_ACTION, 278)
         from dolly.editor_actions import ACTION_ORDER
         action_names = ACTION_ORDER + editor_wire.EXTRA_ACTIONS
-        self.assertEqual(len(action_names), 277)
+        self.assertEqual(len(action_names), 279)
         self.assertEqual(action_names[264], "render_queue_add_current")
         self.assertEqual(action_names[265], "render_queue_pause_resume")
         self.assertEqual(action_names[266], "render_queue_skip_job")
