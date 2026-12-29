@@ -253,6 +253,14 @@ class EditingTests(unittest.TestCase):
             anim.set_key_value(timeline, "moves", 0, 0, float("nan"))
         self.assertEqual(len(anim.MOVE_CHANNELS), 15)
         self.assertEqual(len(anim.FACE_CURVE_DETAILS), 9)
+        self.assertEqual(len(anim.FACE_LR_CURVE_DETAILS), 8)
+        pose_tl = anim.validate({
+            "duration_s": 4.0,
+            "poses": [{"uid": 4, "time_s": 1.0, "pose": {"face": {"smile": 20}}}],
+        })
+        lr_idx = rig_pose.DETAIL_IDS.index("smile_delta")
+        lr_edited = anim.set_key_value(pose_tl, "poses", 0, lr_idx, 55.0)
+        self.assertEqual(lr_edited["poses"][0]["pose"]["face_lr"]["smile_delta"], 55)
 
     def test_retime_refuses_a_twin_and_prune_drops_gone_objects(self):
         value, _ = anim.capture_move({}, 4, 0.0, {"uid": 4})

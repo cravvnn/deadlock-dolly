@@ -1161,6 +1161,7 @@ private:
     struct CurveAnimDrag {
         bool active = false, moved = false;
         int key = -1;
+        int axis_lock = 0; // 0 = free (Alt), 1 = value-only, 2 = time-only
         double value = 0, original_value = 0, time = 0, original_time = 0;
         ImVec2 mouse{};
     } curve_anim_drag_;
@@ -1190,6 +1191,7 @@ private:
     int gizmo_surface_badge_frame_ = -1;
     struct CurveAnimPending {
         bool active = false;
+        bool from_drag = false;
         int kind = 0, key = -1;
         unsigned channel = 0;
         bool face = false;
@@ -1200,7 +1202,9 @@ private:
     } curve_anim_pending_;
     double curve_anim_view_[2]{0, 1};
     bool curve_anim_view_valid_ = false;
+    bool curve_anim_view_solo_ = false, curve_anim_view_norm_ = false;
     std::uint32_t curve_anim_view_uid_ = 0;
+    std::uint32_t curve_anim_view_seq_ = 0;
     unsigned curve_anim_view_key_ = ~0u;
     double curve_anim_time_view_[2]{0, 10};
     bool curve_anim_time_full_ = true, curve_anim_panning_ = false;

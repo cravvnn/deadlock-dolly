@@ -1160,6 +1160,13 @@ int face_curve_channel(double detail) noexcept {
     for (unsigned slot = 0; slot < kFaceCurveChannels; ++slot)
         if (double(unsigned(kFaceCurveDetails[slot])) == detail)
             return int(slot);
+    static constexpr rig::Detail kFaceLrDetails[8]{
+        rig::Detail::BlinkDelta,  rig::Detail::SmileDelta, rig::Detail::BrowsDelta,
+        rig::Detail::SquintDelta, rig::Detail::CheekL,     rig::Detail::CheekR,
+        rig::Detail::UpperLip,    rig::Detail::LowerLip};
+    for (unsigned slot = 0; slot < 8; ++slot)
+        if (double(unsigned(kFaceLrDetails[slot])) == detail)
+            return int(kFaceCurveChannels + slot);
     return -1;
 }
 

@@ -2723,17 +2723,52 @@ static void anim_dock_regressions(const char* output) {
                         smile.y < panel.curve_anim_key_point(0).y,
                     "Curves: Abrams's Smile keys are not plotted");
             capture("curves_face_source_warp");
+            // Vertical drag with mild horizontal drift stays locked to Value (no accidental retime).
             observed_actions.clear();
-            drag_key(smile, ImVec2(0, 20));
+            drag_key(smile, ImVec2(14, 24));
             require(observed_actions.size() == 1 &&
                         observed_actions[0].action == dolly::EditorAction::SceneAnimPoseKey &&
                         observed_actions[0].value == 1 && observed_actions[0].pose[0] == 4 &&
                         observed_actions[0].pose[1] == double(unsigned(dolly::rig::Detail::Smile)) &&
                         observed_actions[0].pose[2] < 40 &&
-                        observed_actions[0].pose[2] == std::round(observed_actions[0].pose[2]),
-                    "Curves: a Smile drag is not one whole-number op 4 face edit");
+                        observed_actions[0].pose[2] == std::round(observed_actions[0].pose[2]) &&
+                        observed_actions[0].pose[3] == 0 && observed_actions[0].pose[4] == 0,
+                    "Curves: a Smile drag is not one value-locked whole-number op 4 face edit");
             require(an::valid_action(2, observed_actions[0].value, observed_actions[0].pose.data()),
                     "Curves: the face edit's op 4 payload is invalid");
+            // FaceLR detail op 4 payload is accepted by valid_action.
+            {
+                const double lr_pose[7]{4, double(unsigned(dolly::rig::Detail::SmileDelta)),
+                                        50.0, 0, 0, 0, 0};
+                require(an::valid_action(2, 1, lr_pose),
+                        "Curves: FaceLR detail op 4 payload was rejected");
+            }
+            // Publishing higher Smile + sibling Pucker auto-expands Y range so neither clips.
+            {
+                auto expanded = std::make_shared<an::Timeline>(*dolly::anim_timeline_stub);
+                expanded->poses[1].pose.set_detail(dolly::rig::Detail::Smile, 100.0f);
+                expanded->poses[1].pose.set_detail(dolly::rig::Detail::MouthPucker, 100.0f);
+                expanded->sequence += 2;
+                dolly::anim_timeline_stub = expanded;
+            }
+            settle(3);
+            require(panel.curve_anim_view_high() >= 100.0 &&
+                        panel.curve_anim_key_point(1).y > panel.curve_anim_plot_rect().y + 3.0f,
+                    "Curves: Y axis did not auto-expand for Smile/Pucker = 100");
+            // Sculpt mode toggle at every resolution (including 1440p fractional scale) must
+            // render live dashed preview without stalling or hanging.
+            {
+                ImGuiWindow* cwin = ImGui::FindWindowByName("##lite-timeline");
+                if (cwin) {
+                    ctx->NavNextActivateId = cwin->GetID("##kara-curve-sculpt");
+                    frame();
+                    settle(3);
+                    capture("curves_face_sculpt_warp");
+                    ctx->NavNextActivateId = cwin->GetID("##kara-curve-sculpt");
+                    frame();
+                    settle(2);
+                }
+            }
             // Camera is always a source; back to the Anim dock.
             panel.set_curve_source(0);
             settle(2);

@@ -3793,6 +3793,16 @@ void editor_framing_checks() {
                         editor_enqueue(EditorAction::SceneAnimLayer, 1.0, &anim_layer_pose) &&
                         editor_enqueue(EditorAction::SceneCurveSculpt, 0.0, &curve_sculpt_pose),
                     "Pose-carrying Rig/AnimLayer/CurveSculpt actions were dropped by editor_enqueue");
+            // Regression guard: SceneOpenFaceCapture must zero event.pose even when live camera pose is non-zero.
+            dolly::gAcknowledged = dolly::gLastEvent;
+            require(editor_enqueue(EditorAction::SceneOpenFaceCapture, 0.0),
+                    "SceneOpenFaceCapture was dropped by editor_enqueue");
+            {
+                const EditorEvent& fc_ev = dolly::gEvents[(dolly::gLastEvent - 1) % kEditorEventCount];
+                for (unsigned pi = 0; pi < 7; ++pi)
+                    require(fc_ev.pose[pi] == 0.0,
+                            "SceneOpenFaceCapture leaked non-zero live camera pose into event.pose");
+            }
             // Camera-preview PiP edits: malformed payloads never enter the ring.
             dolly::gAcknowledged = dolly::gLastEvent;
             const CameraPose pip_noop{0, 2, 0, 0, 0, 0, 2.0};

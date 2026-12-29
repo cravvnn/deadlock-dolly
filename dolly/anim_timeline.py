@@ -1245,6 +1245,8 @@ MOVE_CHANNELS = ("x", "y", "z", "pitch", "yaw", "roll", "scale", "intensity", "s
                  "color_r", "color_g", "color_b", "radius", "inner_cone", "outer_cone")
 FACE_CURVE_DETAILS = ("strength", "blink", "smile", "brows", "brow_tilt", "squint", "sneer",
                       "pucker", "jaw")
+FACE_LR_CURVE_DETAILS = ("blink_delta", "smile_delta", "brows_delta", "squint_delta",
+                         "cheek_l", "cheek_r", "upper_lip", "lower_lip")
 
 
 def set_key_value(timeline, name, index, channel, value) -> dict:
@@ -1279,7 +1281,8 @@ def set_key_value(timeline, name, index, channel, value) -> dict:
                 key[MOVE_CHANNELS[channel]] = round(min(max(value, low), high), 4) + 0.0
     elif name == "poses":
         if not 0 <= channel < len(rig_pose.DETAIL_IDS) \
-                or rig_pose.DETAIL_IDS[channel] not in FACE_CURVE_DETAILS:
+                or (rig_pose.DETAIL_IDS[channel] not in FACE_CURVE_DETAILS
+                    and rig_pose.DETAIL_IDS[channel] not in FACE_LR_CURVE_DETAILS):
             raise ValueError("Choose a face channel")
         detail = rig_pose.DETAIL_IDS[channel]
         group = next(group for group, names in rig_pose.GROUP_DETAILS.items()

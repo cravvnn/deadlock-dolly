@@ -3084,10 +3084,10 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     if (action == EditorAction::Capture || action == EditorAction::Replace ||
         action == EditorAction::ReplaceTime)
         event.value = state.horizontal_fov;
+    const bool zero_pose = action == EditorAction::SceneSandboxFocusCamera ||
+                           action == EditorAction::SceneOpenFaceCapture;
     for (unsigned i = 0; i < 7; ++i)
-        event.pose[i] = pose_override
-                            ? (*pose_override)[i]
-                            : (action == EditorAction::SceneSandboxFocusCamera ? 0.0 : state.pose[i]);
+        event.pose[i] = pose_override ? (*pose_override)[i] : (zero_pose ? 0.0 : state.pose[i]);
     event.tick = state.tick;
     event.paused = state.paused;
     if (action == EditorAction::PrepareCinematic) {
