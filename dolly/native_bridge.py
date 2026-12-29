@@ -348,9 +348,10 @@ class NativeBridge(MediaTransport):
         previous = getattr(self, attr, 0)
         odd, even = (previous + 1) & 0xffffffff, (previous + 2) & 0xffffffff
         data = build(odd)
+        mv = memoryview(data)
         self._store(offset + 8, odd)
-        self._mapping[offset:offset + 8] = data[:8]
-        self._mapping[offset + 12:offset + len(data)] = data[12:]
+        self._mapping[offset:offset + 8] = mv[:8]
+        self._mapping[offset + 12:offset + len(data)] = mv[12:]
         self._store(offset + 8, even)
         setattr(self, attr, even)
         return even
@@ -767,16 +768,17 @@ class NativeBridge(MediaTransport):
         store = str(store_path or "")
         name = str(replay or "")
         window = (float(window_start), float(window_end))
-        pack_trails_wire(0, store_path=store, window_start=window[0], window_end=window[1],
-                         replay=name)
+        packed = bytearray(pack_trails_wire(0, store_path=store, window_start=window[0],
+                                            window_end=window[1], replay=name))
         with self._operations, self._lock:
             self._check_open()
             self._trails = (store, *window, name)
-            self._publish_block(
-                TRAILS_WIRE_OFFSET, "_trails_sequence",
-                lambda sequence: pack_trails_wire(sequence, store_path=store,
-                                                  window_start=window[0], window_end=window[1],
-                                                  replay=name))
+
+            def _build(sequence):
+                struct.pack_into("<I", packed, 8, sequence)
+                return packed
+
+            self._publish_block(TRAILS_WIRE_OFFSET, "_trails_sequence", _build)
 
     def set_weather_map(self, map_name):
         name = map_name if isinstance(map_name, str) else ""
@@ -1362,11 +1364,19 @@ class NativeBridge(MediaTransport):
                     and cached_anim[0] == anim_body_live and self._scene_anim_packed is not None):
                 if cached_anim[1] != anim_header_key:
                     packed = self._scene_anim_packed
-                    self._publish_block(
-                        wire.SCENE_ANIM_OFFSET, "_editor_scene_anim_sequence",
-                        lambda odd: anim_timeline.patch_header(
-                            packed, odd, playhead=playhead_f,
-                            playhead_epoch=epoch, autokey=autokey_b))
+                    header_len = anim_timeline.HEADER.size
+                    previous = getattr(self, "_editor_scene_anim_sequence", 0)
+                    odd, even = (previous + 1) & 0xffffffff, (previous + 2) & 0xffffffff
+                    anim_timeline.patch_header(
+                        packed, odd, playhead=playhead_f,
+                        playhead_epoch=epoch, autokey=autokey_b)
+                    mv = memoryview(packed)
+                    off = wire.SCENE_ANIM_OFFSET
+                    self._store(off + 8, odd)
+                    self._mapping[off:off + 8] = mv[:8]
+                    self._mapping[off + 12:off + header_len] = mv[12:header_len]
+                    self._store(off + 8, even)
+                    self._editor_scene_anim_sequence = even
                     cache["anim"] = (cached_anim[0], anim_header_key)
                 elif not skip_unchanged:
                     packed = self._scene_anim_packed
@@ -1719,14 +1729,18 @@ class NativeBridge(MediaTransport):
         FX filter page (``demo_workspace_wire.pack`` fields). Returns the even
         sequence (0 on an older mapping)."""
         from . import demo_workspace_wire
-        demo_workspace_wire.pack(0, **fields)
+        packed = bytearray(demo_workspace_wire.pack(0, **fields))
         with self._lock:
             self._check_open()
             if len(self._mapping) < demo_workspace_wire.WIRE_OFFSET + demo_workspace_wire.BLOCK_BYTES:
                 return 0
+
+            def _build(odd):
+                struct.pack_into("<I", packed, 8, odd)
+                return packed
+
             return self._publish_block(
-                demo_workspace_wire.WIRE_OFFSET, "_demo_workspace_sequence",
-                lambda odd: demo_workspace_wire.pack(odd, **fields))
+                demo_workspace_wire.WIRE_OFFSET, "_demo_workspace_sequence", _build)
 
     def publish_collab_state(self, payload: bytes):
         """Stage Collab room and peer presence block (DLYPER01) in its own

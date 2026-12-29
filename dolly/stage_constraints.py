@@ -994,8 +994,7 @@ def bake_constraints_to_timeline(
     sampler = base_transforms_fn or _default_transforms
     template = dict(object_template) if object_template is not None else {}
 
-    baked_tl = copy.deepcopy(tl)
-    keys_written = 0
+    move_batch = []
     for ts in sample_times:
         base_at_t = sampler(ts)
         solved_at_t, _order = evaluate_constraints(
@@ -1013,10 +1012,9 @@ def bake_constraints_to_timeline(
         obj_state["angles"] = [round(v, 4) + 0.0 for v in ang]
         obj_state.setdefault("scale", 1.0)
         obj_state.setdefault("visible", True)
-        baked_tl, _idx = anim_timeline.capture_move(
-            baked_tl, slave_uid, ts, obj_state, easing=easing
-        )
-        keys_written += 1
+        move_batch.append((slave_uid, ts, obj_state, easing))
+    baked_tl = anim_timeline.batch_capture(tl, moves=move_batch) if move_batch else copy.deepcopy(tl)
+    keys_written = len(move_batch)
 
     new_constraints: list[dict] = []
     for item in src_constraints:

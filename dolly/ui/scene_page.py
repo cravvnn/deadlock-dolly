@@ -20,6 +20,7 @@ controller.
 from __future__ import annotations
 
 from collections.abc import Callable
+from collections import OrderedDict
 from dataclasses import dataclass, field
 import math
 import tkinter as tk
@@ -319,9 +320,11 @@ class ScenePage:
         self._custom_rows: list = []
         self._tile_rects: list[tuple[int, int, int, int, str, object]] = []
         self._tile_star_rects: list[tuple[int, int, int, int, int]] = []
+        self._tile_items: dict[tuple[str, object], dict] = {}
         self._tile_hover_key: tuple[str, object] | None = None
         self._tile_rows: list = []
-        self._grid_thumbs: dict[str, tk.Image] = {}
+        self._grid_thumbs: OrderedDict[str, tk.Image] = OrderedDict()
+        self._placed_tree_rows: list[tuple[str, str]] = []
 
         catalog = self.catalog_card = main.add_card("Asset browser", info=CATALOG_INFO,
                                                     edge="card_edge_pinned")
@@ -878,6 +881,7 @@ class ScenePage:
         key = f"{path}|{size}"
         cached = self._grid_thumbs.get(key)
         if cached is not None:
+            self._grid_thumbs.move_to_end(key)
             return cached
         try:
             from PIL import Image, ImageTk
@@ -890,6 +894,9 @@ class ScenePage:
             except tk.TclError:
                 return None
         self._grid_thumbs[key] = photo
+        self._grid_thumbs.move_to_end(key)
+        while len(self._grid_thumbs) > 256:
+            self._grid_thumbs.popitem(last=False)
         return photo
 
     def _light_thumb_path(self, label: str):
@@ -902,6 +909,30 @@ class ScenePage:
         except Exception:
             return None
 
+    def _update_tile_visual(self, key) -> None:
+        if key is None:
+            return
+        entry = self._tile_items.get(key)
+        canvas = getattr(self, "catalog_grid", None)
+        if entry is None or canvas is None:
+            return
+        t = ui_theme.TOKENS
+        selected = entry["selected"]
+        hovered = self._tile_hover_key == key
+        fill = t["panel"] if not (selected or hovered) else t["button_hover"]
+        outline = t["accent"] if selected else (t["edge"] if not hovered else t["muted"])
+        try:
+            canvas.itemconfigure(entry["card"], fill=fill, outline=outline,
+                                 width=2 if selected else 1)
+            canvas.itemconfigure(entry["label"],
+                                 fill=t["text"] if (selected or hovered) else t["muted"])
+            star_id = entry.get("star")
+            if star_id is not None:
+                show_star = bool(entry["favorite"] or hovered or selected)
+                canvas.itemconfigure(star_id, state="normal" if show_star else "hidden")
+        except tk.TclError:
+            pass
+
     def _redraw_tile_grid(self) -> None:
         canvas = getattr(self, "catalog_grid", None)
         if canvas is None:
@@ -909,6 +940,7 @@ class ScenePage:
         canvas.delete("all")
         self._tile_rects.clear()
         self._tile_star_rects.clear()
+        self._tile_items.clear()
         s = self.scene_page.scale
         t = ui_theme.TOKENS
         width = max(canvas.winfo_width(), px(s, 520))
@@ -951,8 +983,8 @@ class ScenePage:
             hovered = self._tile_hover_key == key
             fill = t["panel"] if not (selected or hovered) else t["button_hover"]
             outline = t["accent"] if selected else (t["edge"] if not hovered else t["muted"])
-            canvas.create_rectangle(x0, y0, x1, y1, fill=fill, outline=outline,
-                                    width=2 if selected else 1)
+            card_id = canvas.create_rectangle(x0, y0, x1, y1, fill=fill, outline=outline,
+                                              width=2 if selected else 1)
 
             img_x = x0 + (tile_w - thumb_sz) // 2
             img_y = y0 + px(s, 8)
@@ -990,12 +1022,15 @@ class ScenePage:
                     else:
                         hi = mid - 1
                 label = label[:lo].rstrip() + ell
-            canvas.create_text(
+            label_id = canvas.create_text(
                 (x0 + x1) // 2, y1 - px(s, 15), text=label,
                 fill=t["text"] if (selected or hovered) else t["muted"],
                 font=small_font, anchor="center")
 
+            star_id = None
+            favorite = False
             if kind == "model":
+                favorite = bool(item.favorite)
                 if getattr(item, "mod_pack", ""):
                     bx0, by0 = img_x + px(s, 2), img_y + px(s, 2)
                     bx1, by1 = bx0 + px(s, 30), by0 + px(s, 14)
@@ -1005,14 +1040,21 @@ class ScenePage:
                                        text="Mod", fill=t["text"], font=small_font,
                                        anchor="center")
                 sx0, sy0, sx1, sy1 = x1 - px(s, 22), y0 + px(s, 3), x1 - px(s, 3), y0 + px(s, 22)
-                if item.favorite or hovered or selected:
-                    canvas.create_text(
-                        (sx0 + sx1) // 2, (sy0 + sy1) // 2,
-                        text="★" if item.favorite else "☆",
-                        fill=t["warn"] if item.favorite else t["dim"],
-                        font=small_font, anchor="center")
+                star_id = canvas.create_text(
+                    (sx0 + sx1) // 2, (sy0 + sy1) // 2,
+                    text="★" if favorite else "☆",
+                    fill=t["warn"] if favorite else t["dim"],
+                    font=small_font, anchor="center",
+                    state="normal" if (favorite or hovered or selected) else "hidden")
                 self._tile_star_rects.append((sx0, sy0, sx1, sy1, item.id))
 
+            self._tile_items[key] = {
+                "card": card_id,
+                "label": label_id,
+                "star": star_id,
+                "selected": selected,
+                "favorite": favorite,
+            }
             self._tile_rects.append((x0, y0, x1, y1, kind, item))
 
         total_rows = (len(items) + cols - 1) // cols
@@ -1094,18 +1136,27 @@ class ScenePage:
         if kind == "star":
             row = self._catalog.get(item)
             new_hover = ("model", row.id) if row is not None else None
-        elif kind in ("model", "light"):
-            new_hover = (kind, item.id if kind == "model" else item)
+        elif kind in ("model", "light", "custom", "text3d"):
+            new_hover = (kind, item.id if kind in ("model", "custom") else item)
         else:
             new_hover = None
         if new_hover != self._tile_hover_key:
+            old_hover = self._tile_hover_key
             self._tile_hover_key = new_hover
-            self._redraw_tile_grid()
+            if self._tile_items:
+                self._update_tile_visual(old_hover)
+                self._update_tile_visual(new_hover)
+            else:
+                self._redraw_tile_grid()
 
     def _grid_leave(self, _event=None):
         if self._tile_hover_key is not None:
+            old_hover = self._tile_hover_key
             self._tile_hover_key = None
-            self._redraw_tile_grid()
+            if self._tile_items:
+                self._update_tile_visual(old_hover)
+            else:
+                self._redraw_tile_grid()
 
     def refresh_catalog(self, rows, total: int, message: str = "") -> None:
         self._sync_category_styles()
@@ -1274,16 +1325,18 @@ class ScenePage:
     def refresh_objects(self, objects, selected: int = -1) -> None:
         count = getattr(self, "_object_count", None)
         if count is not None:
-            count.set(f"{len(objects)} / {self._state.max_objects}")
+            count_text = f"{len(objects)} / {self._state.max_objects}"
+            if count.get() != count_text:
+                count.set(count_text)
         tree = getattr(self, "placed_tree", None)
         if tree is None:
             return
         self._refreshing = True
         self._selected_object = selected
         try:
-            for item in tree.get_children():
-                tree.delete(item)
-            for index, obj in enumerate(objects):
+            from ..vpk_thumbnails import LIGHT_LABELS
+            desired_rows: list[tuple[str, str]] = []
+            for obj in objects:
                 label = getattr(obj, "name", "") or self._object_name(obj)
                 kind = ("Light" if getattr(obj, "is_light", False)
                         else PLUME_LABEL if getattr(obj, "is_plume", False)
@@ -1293,12 +1346,33 @@ class ScenePage:
                         else "Hero" if getattr(obj, "is_character", False)
                         else "Prop")
                 if kind == "Light":
-                    from ..vpk_thumbnails import LIGHT_LABELS
                     kind = LIGHT_LABELS.get(getattr(obj, "light_type", "spot"), "Light")
-                tree.insert("", "end", iid=str(index), values=(kind, label))
+                desired_rows.append((kind, label))
+
+            existing_ids = list(tree.get_children())
+            prev_rows = getattr(self, "_placed_tree_rows", [])
+            if len(existing_ids) != len(prev_rows):
+                prev_rows = [None] * len(existing_ids)
+
+            if len(existing_ids) > len(desired_rows):
+                tree.delete(*existing_ids[len(desired_rows):])
+            for index, row_vals in enumerate(desired_rows):
+                iid = str(index)
+                if index < len(existing_ids) and existing_ids[index] == iid:
+                    if prev_rows[index] != row_vals:
+                        tree.item(iid, values=row_vals)
+                else:
+                    if index < len(existing_ids):
+                        tree.delete(*existing_ids[index:])
+                        existing_ids = existing_ids[:index]
+                    tree.insert("", "end", iid=iid, values=row_vals)
+            self._placed_tree_rows = desired_rows
+
             if 0 <= selected < len(objects):
-                tree.selection_set(str(selected))
-                tree.see(str(selected))
+                sel_iid = str(selected)
+                if tree.selection() != (sel_iid,):
+                    tree.selection_set(sel_iid)
+                tree.see(sel_iid)
                 obj = objects[selected]
                 self._fill_object(obj)
                 is_light = bool(getattr(obj, "is_light", False))
@@ -1309,7 +1383,9 @@ class ScenePage:
                                             custom_mesh=bool(getattr(obj, "is_custom_mesh", False)),
                                             text3d=bool(getattr(obj, "is_text3d", False)))
             else:
-                tree.selection_remove(*tree.selection())
+                cur_sel = tree.selection()
+                if cur_sel:
+                    tree.selection_remove(*cur_sel)
                 self._set_inspector_enabled(False)
         finally:
             self._refreshing = False
@@ -1371,8 +1447,10 @@ class ScenePage:
             if variable is None:
                 continue
             try:
-                variable.set(f"{value:g}" if isinstance(value, (int, float))
+                formatted = (f"{value:g}" if isinstance(value, (int, float))
                              and not isinstance(value, bool) else value)
+                if variable.get() != formatted:
+                    variable.set(formatted)
             except (tk.TclError, ValueError):
                 pass
 

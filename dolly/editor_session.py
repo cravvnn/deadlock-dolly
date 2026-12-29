@@ -139,6 +139,7 @@ def cancel_snap(app, message):
 def poll(app):
     if getattr(app, "closed", False) or getattr(app, "_editor_closed", False):
         return
+    polled_status = getattr(app, "_poll_controller_status", None)
     bridge = _bridge(app)
     if bridge is None:
         app.native_editor_active = False
@@ -151,13 +152,16 @@ def poll(app):
     try:
         if getattr(app, "_attach_snap_pending", False) and not snap_is_current(app, bridge):
             cancel_snap(app, "Attach cancelled because the selected camera changed.")
-        if (not getattr(app, "native_editor_active", False) and not app.busy
-                and app.controller.status().get("connected")):
-            recovery = bridge.editor_status()
-            if recovery.get("enabled"):
-                app.native_editor_active = True
-                if hasattr(app, "_disable_external_input"):
-                    app._disable_external_input()
+        recovered_status = None
+        if not getattr(app, "native_editor_active", False) and not app.busy:
+            ctrl_status = polled_status if polled_status is not None else app.controller.status()
+            if ctrl_status.get("connected"):
+                recovery = bridge.editor_status()
+                if recovery.get("enabled"):
+                    app.native_editor_active = True
+                    recovered_status = recovery
+                    if hasattr(app, "_disable_external_input"):
+                        app._disable_external_input()
         configure(app)
         if not getattr(app, "native_editor_active", False):
             app._native_editor_error = None
@@ -221,7 +225,7 @@ def poll(app):
         if (getattr(app, "_attach_snap_pending", False) and snap_started is not None
                 and time.monotonic() - snap_started > 5):
             cancel_snap(app, "Attach here did not finish. Pause, check the player, and try again.")
-        status = bridge.editor_status()
+        status = recovered_status if recovered_status is not None else bridge.editor_status()
         app._native_editor_status = status
         dropped = status.get("dropped_events", 0)
         seen_bridge, seen = getattr(app, "_native_editor_dropped", (None, 0))

@@ -766,47 +766,88 @@ def parse_bvh_text(text: str, *, source_name: str = "clip.bvh") -> MocapClip:
         raise ValueError("BVH HIERARCHY defines no animated channels")
 
     frames: list[MocapFrame] = []
-    data_tokens: list[str] = []
-    for line in lines[idx:]:
-        data_tokens.extend(line.split())
-
     needed = num_frames * total_channels
-    if len(data_tokens) < needed:
-        actual_frames = len(data_tokens) // total_channels
-        if actual_frames <= 0:
-            raise ValueError(
-                f"BVH MOTION data truncated: expected {needed} values, got {len(data_tokens)}"
-            )
-        num_frames = actual_frames
+    import numpy as np
 
-    cursor = 0
+    motion_text = "\n".join(lines[idx:])
+    arr = np.fromstring(motion_text, dtype=np.float64, sep=" ")
+    if arr.size < needed:
+        # Fallback to token split if non-whitespace separators or trailing tokens truncated fromstring.
+        data_tokens: list[str] = []
+        for line in lines[idx:]:
+            data_tokens.extend(line.split())
+        if len(data_tokens) > arr.size:
+            if len(data_tokens) < needed:
+                actual_frames = len(data_tokens) // total_channels
+                if actual_frames <= 0:
+                    raise ValueError(
+                        f"BVH MOTION data truncated: expected {needed} values, got {len(data_tokens)}"
+                    )
+                num_frames = actual_frames
+                needed = num_frames * total_channels
+            arr = np.fromiter(
+                (float(tok) for tok in data_tokens[:needed]),
+                dtype=np.float64,
+                count=needed,
+            )
+        else:
+            actual_frames = arr.size // total_channels
+            if actual_frames <= 0:
+                raise ValueError(
+                    f"BVH MOTION data truncated: expected {needed} values, got {arr.size}"
+                )
+            num_frames = actual_frames
+            needed = num_frames * total_channels
+
+    if needed > 0:
+        data_slice = arr[:needed]
+        if not np.all(np.isfinite(data_slice)):
+            bad_idx = int(np.flatnonzero(~np.isfinite(data_slice))[0])
+            raise ValueError(f"Non-finite channel value in BVH frame {bad_idx // total_channels}")
+        matrix = data_slice.reshape((num_frames, total_channels))
+    else:
+        matrix = np.empty((0, total_channels), dtype=np.float64)
+
+    # Precompute per-joint channel column indices once outside the frame loop.
+    joint_specs: list[tuple[str, tuple[float, float, float], int, int, int, tuple[tuple[str, int], ...]]] = []
+    col = 0
+    for joint in joints:
+        n_ch = len(joint.channels)
+        if not n_ch:
+            continue
+        px = py = pz = -1
+        rot_cols: list[tuple[str, int]] = []
+        for local_i, ch_name in enumerate(joint.channels):
+            ch_low = ch_name.lower()
+            c_idx = col + local_i
+            if ch_low == "xposition":
+                px = c_idx
+            elif ch_low == "yposition":
+                py = c_idx
+            elif ch_low == "zposition":
+                pz = c_idx
+            elif ch_low in ("xrotation", "yrotation", "zrotation"):
+                rot_cols.append((ch_low, c_idx))
+        joint_specs.append((joint.name, joint.offset, px, py, pz, tuple(rot_cols)))
+        col += n_ch
+
+    rows_list = matrix.tolist()
     for f_idx in range(num_frames):
+        row = rows_list[f_idx]
         rotations: dict[str, tuple[float, float, float, float]] = {}
         translations: dict[str, tuple[float, float, float]] = {}
-        for joint in joints:
-            if not joint.channels:
-                continue
-            vals = [float(data_tokens[cursor + c]) for c in range(len(joint.channels))]
-            cursor += len(joint.channels)
-            if not all(math.isfinite(v) for v in vals):
-                raise ValueError(f"Non-finite channel value in BVH frame {f_idx}")
-            pos_map: dict[str, float] = {}
-            rot_pairs: list[tuple[str, float]] = []
-            for ch_name, val in zip(joint.channels, vals):
-                ch_low = ch_name.lower()
-                if ch_low in ("xposition", "yposition", "zposition"):
-                    pos_map[ch_low[0]] = val
-                elif ch_low in ("xrotation", "yrotation", "zrotation"):
-                    rot_pairs.append((ch_low, val))
-            if pos_map:
-                ox, oy, oz = joint.offset
-                translations[joint.name] = (
-                    pos_map.get("x", ox),
-                    pos_map.get("y", oy),
-                    pos_map.get("z", oz),
+        for j_name, offset, px, py, pz, rot_cols in joint_specs:
+            if px >= 0 or py >= 0 or pz >= 0:
+                ox, oy, oz = offset
+                translations[j_name] = (
+                    row[px] if px >= 0 else ox,
+                    row[py] if py >= 0 else oy,
+                    row[pz] if pz >= 0 else oz,
                 )
-            if rot_pairs:
-                rotations[joint.name] = euler_channels_to_quat(rot_pairs)
+            if rot_cols:
+                rotations[j_name] = euler_channels_to_quat(
+                    [(ch_low, row[c_idx]) for ch_low, c_idx in rot_cols]
+                )
         frames.append(MocapFrame(
             time_s=round(f_idx * frame_time, 6),
             rotations=rotations,
@@ -1400,8 +1441,36 @@ def _pose_interp_error(
     return max_err
 
 
-def _rdp_indices(keys: Sequence[RetargetedKey], epsilon: float) -> list[int]:
+def _flatten_keys_for_rdp(keys: Sequence[RetargetedKey]):
+    import numpy as np
+
     n = len(keys)
+    times_arr = np.fromiter((k.time_s for k in keys), dtype=np.float64, count=n)
+    bone_names: set[str] = set()
+    for k in keys:
+        bone_names.update(k.pose.get("bones", ()))
+    ordered_bones = sorted(bone_names)
+    bone_col = {name: i * 3 for i, name in enumerate(ordered_bones)}
+    root_col = len(ordered_bones) * 3
+    mat = np.zeros((n, root_col + 3), dtype=np.float64)
+    for row_i, k in enumerate(keys):
+        for name, vals in (k.pose.get("bones") or {}).items():
+            c = bone_col[name]
+            mat[row_i, c] = vals[0]
+            mat[row_i, c + 1] = vals[1]
+            mat[row_i, c + 2] = vals[2]
+        rp = k.pose.get("root_pos")
+        if rp is not None:
+            mat[row_i, root_col] = rp[0]
+            mat[row_i, root_col + 1] = rp[1]
+            mat[row_i, root_col + 2] = rp[2]
+    return times_arr, mat
+
+
+def _rdp_indices_flat(times_arr, mat, epsilon: float) -> list[int]:
+    import numpy as np
+
+    n = int(times_arr.shape[0])
     if n <= 2 or epsilon <= 0.0:
         return list(range(n))
 
@@ -1413,18 +1482,30 @@ def _rdp_indices(keys: Sequence[RetargetedKey], epsilon: float) -> list[int]:
         lo, hi = stack.pop()
         if hi - lo <= 1:
             continue
-        best_idx = -1
-        best_err = -1.0
-        for i in range(lo + 1, hi):
-            err = _pose_interp_error(keys[lo], keys[hi], keys[i])
-            if err > best_err:
-                best_err = err
-                best_idx = i
-        if best_err > epsilon and best_idx >= 0:
+        t0 = float(times_arr[lo])
+        span = float(times_arr[hi]) - t0
+        if span > 1e-9:
+            u = (times_arr[lo + 1:hi] - t0) / span
+        else:
+            u = np.zeros(hi - lo - 1, dtype=np.float64)
+        v0 = mat[lo]
+        interp = v0 + u[:, None] * (mat[hi] - v0)
+        errs = np.max(np.abs(mat[lo + 1:hi] - interp), axis=1)
+        rel_idx = int(np.argmax(errs))
+        if float(errs[rel_idx]) > epsilon:
+            best_idx = lo + 1 + rel_idx
             keep[best_idx] = True
             stack.append((lo, best_idx))
             stack.append((best_idx, hi))
     return [i for i, flag in enumerate(keep) if flag]
+
+
+def _rdp_indices(keys: Sequence[RetargetedKey], epsilon: float) -> list[int]:
+    n = len(keys)
+    if n <= 2 or epsilon <= 0.0:
+        return list(range(n))
+    times_arr, mat = _flatten_keys_for_rdp(keys)
+    return _rdp_indices_flat(times_arr, mat, epsilon)
 
 
 def decimate_keys_to_budget(
@@ -1438,36 +1519,34 @@ def decimate_keys_to_budget(
     if not keys or max_keys <= 0 or max_rows <= 0:
         return []
 
-    def _rows(seq: Sequence[RetargetedKey]) -> int:
-        return sum(rig_pose.row_count(k.pose) for k in seq)
+    row_counts = [rig_pose.row_count(k.pose) for k in keys]
+    times_arr, mat = _flatten_keys_for_rdp(keys)
 
-    def _fits(seq: Sequence[RetargetedKey]) -> bool:
-        return len(seq) <= max_keys and _rows(seq) <= max_rows
+    def _fits_indices(indices: Sequence[int]) -> bool:
+        return len(indices) <= max_keys and sum(row_counts[i] for i in indices) <= max_rows
 
     tol = max(0.0, float(rdp_tolerance_deg))
-    indices = _rdp_indices(keys, tol)
-    candidate = [keys[i] for i in indices]
-    if _fits(candidate):
-        return candidate
+    indices = _rdp_indices_flat(times_arr, mat, tol)
+    if _fits_indices(indices):
+        return [keys[i] for i in indices]
 
     low_tol = max(tol, 0.25)
     high_tol = low_tol
     while high_tol < 720.0:
         high_tol *= 2.0
-        cand_idx = _rdp_indices(keys, high_tol)
-        cand = [keys[i] for i in cand_idx]
-        if _fits(cand):
+        cand_idx = _rdp_indices_flat(times_arr, mat, high_tol)
+        if _fits_indices(cand_idx):
             lo, hi = low_tol, high_tol
-            best = cand
+            best_idx = cand_idx
             for _ in range(10):
                 mid = 0.5 * (lo + hi)
-                mid_cand = [keys[i] for i in _rdp_indices(keys, mid)]
-                if _fits(mid_cand):
-                    best = mid_cand
+                mid_idx = _rdp_indices_flat(times_arr, mat, mid)
+                if _fits_indices(mid_idx):
+                    best_idx = mid_idx
                     hi = mid
                 else:
                     lo = mid
-            return best
+            return [keys[i] for i in best_idx]
 
     n = len(keys)
     max_rows_per_key = max((rig_pose.row_count(k.pose) for k in keys), default=1)
@@ -1748,15 +1827,16 @@ def import_mocap_to_stage_project(
 
     latest_time = 0.0
     last_written_t: float | None = None
+    pose_batch = []
     for key in retargeted.keys:
         t_shot = round(min(anim_timeline.DURATION_MAX, float(start_s) + key.time_s), 4) + 0.0
         if last_written_t is not None and abs(t_shot - last_written_t) < anim_timeline.SAME_TIME:
             continue
-        result_tl, _idx = anim_timeline.capture_pose(
-            result_tl, uid, t_shot, key.pose, easing=easing, cloth=False
-        )
+        pose_batch.append((uid, t_shot, key.pose, easing, False))
         last_written_t = t_shot
         latest_time = max(latest_time, t_shot)
+    if pose_batch:
+        result_tl = anim_timeline.batch_capture(result_tl, poses=pose_batch)
 
     if had_timeline:
         result_tl = anim_timeline.set_loop(result_tl, orig_loop)

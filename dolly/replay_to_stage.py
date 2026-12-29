@@ -1417,6 +1417,8 @@ def attach_bone_strips_to_stage_project(
     min_tick = source_start_tick
     max_tick = source_end_tick
 
+    pose_batch = []
+    move_batch = []
     for raw_strip in strips:
         strip = _coerce_bone_strip(raw_strip)
         uid = _resolve_strip_uid(result, strip)
@@ -1433,9 +1435,7 @@ def attach_bone_strips_to_stage_project(
             easing = sample.easing if sample.easing in anim_timeline.EASINGS else "linear"
             if sample.pose_patch and actor.is_character:
                 validated_pose = rig_pose.validate(rig_pose.upgrade_legacy(sample.pose_patch))
-                timeline, _ = anim_timeline.capture_pose(
-                    timeline, uid, t, validated_pose, easing=easing
-                )
+                pose_batch.append((uid, t, validated_pose, easing))
                 attached_any = True
                 max_time_s = max(max_time_s, t)
             if sample.root_position is not None or sample.root_angles is not None:
@@ -1446,11 +1446,12 @@ def attach_bone_strips_to_stage_project(
                     "scale": actor.scale,
                     "visible": actor.visible,
                 }
-                timeline, _ = anim_timeline.capture_move(
-                    timeline, uid, t, move_obj, easing=easing
-                )
+                move_batch.append((uid, t, move_obj, easing))
                 attached_any = True
                 max_time_s = max(max_time_s, t)
+
+    if pose_batch or move_batch:
+        timeline = anim_timeline.batch_capture(timeline, poses=pose_batch, moves=move_batch)
 
     if attached_any:
         target_dur = min(anim_timeline.DURATION_MAX, max(anim_timeline.DURATION_MIN, float(math.ceil(max_time_s))))

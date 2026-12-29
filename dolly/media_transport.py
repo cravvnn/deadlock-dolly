@@ -11,6 +11,15 @@ from . import media_wire as wire
 from .native_errors import NativeBridgeError
 
 
+def _clone_media_status(status: dict) -> dict:
+    """Fast isolated copy for unpacked media status (flat primitives + reshade sub-dict)."""
+    copied = dict(status)
+    reshade = copied.get("reshade")
+    if isinstance(reshade, dict):
+        copied["reshade"] = dict(reshade)
+    return copied
+
+
 class MediaTransport:
     def _init_media(self):
         self._media_mapping = None
@@ -58,7 +67,7 @@ class MediaTransport:
     def media_status(self):
         with self._lock:
             if self._media_mapping is None or self._closed:
-                return deepcopy(self._media_last)
+                return _clone_media_status(self._media_last)
             for _ in range(3):
                 before = self._media_atomic(wire.STATUS_OFFSET + 8)
                 if before & 1:
@@ -67,11 +76,11 @@ class MediaTransport:
                 if before == self._media_atomic(wire.STATUS_OFFSET + 8):
                     try:
                         self._media_last = wire.unpack_status(data)
-                        return deepcopy(self._media_last)
+                        return _clone_media_status(self._media_last)
                     except ValueError as exc:
                         raise NativeBridgeError(str(exc)) from exc
             # A transient concurrent publication must not interrupt a recording.
-            return deepcopy(self._media_last)
+            return _clone_media_status(self._media_last)
 
     def video_status(self):
         return self.media_status()
@@ -80,7 +89,7 @@ class MediaTransport:
         default = {"available": False, "tap_state": "idle", "proven_hdr": False}
         with self._lock:
             if self._media_mapping is None or self._closed:
-                return deepcopy(getattr(self, "_media_aov_last", default))
+                return dict(getattr(self, "_media_aov_last", default))
             for _ in range(3):
                 before = self._media_atomic(wire.AOV_STATUS_OFFSET + 8)
                 if before & 1:
@@ -91,10 +100,10 @@ class MediaTransport:
                 if before == self._media_atomic(wire.AOV_STATUS_OFFSET + 8):
                     try:
                         self._media_aov_last = wire.unpack_aov_status(data)
-                        return deepcopy(self._media_aov_last)
+                        return dict(self._media_aov_last)
                     except ValueError as exc:
                         raise NativeBridgeError(str(exc)) from exc
-            return deepcopy(getattr(self, "_media_aov_last", default))
+            return dict(getattr(self, "_media_aov_last", default))
 
     def _media_command(self, command, *, wait=True, timeout=5, required=True, aov=None, **options):
         with self._operations:

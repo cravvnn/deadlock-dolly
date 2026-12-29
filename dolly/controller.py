@@ -551,22 +551,23 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
     def status(self):
         with self._state_lock:
             state = dict(self._state)
-        state["connected"] = bool(console_connected(self._console) and self._alive())
-        state["unlocker_ready"] = bool(self._alive() and self._unlocker_pid == self._session.pid)
+        alive = self._alive()
+        state["connected"] = bool(console_connected(self._console) and alive)
+        state["unlocker_ready"] = bool(alive and self._unlocker_pid == self._session.pid)
         state["camera_backend"] = "native" if self._native_bridge() is not None else "console"
         state["native_holding"] = self._native_active and not state.get("playing", False)
         state["native_editor_active"] = self._native_manual
         state["scene_appearance_flags"] = _scene_appearance_flags(self)
         state["exposure_pin"] = float(self._exposure_pin_value) if self._exposure_pin_restore else 0.0
-        state["debug_view"] = self._debug_view.current if self._alive() else DEBUG_VIEW_DEFAULT
+        state["debug_view"] = self._debug_view.current if alive else DEBUG_VIEW_DEFAULT
         state["game_ui_visible"] = self._game_ui_visible
         state["health_panel_restore_pending"] = self._game_ui_restore.get(OWN_HEALTH_HUD) == 0
         state["game_follow_active"] = self._follow_active
         state["hero_take_recording"] = self.hero_take_recording_active()
         state["replay_lift_state"] = int(getattr(self, "_replay_lift_state", 0) or 0)
-        participant = self._participant_follow_current() if self._alive() else None
+        participant = self._participant_follow_current() if alive else None
         state["participant_follow_player_id"] = participant['identifier'] if participant is not None else None
-        state["game_running"] = self._alive()
+        state["game_running"] = alive
         state["stage_map"] = self._stage_map
         if self._last_seek_details:
             state["last_seek"] = {
@@ -576,7 +577,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 "elapsed_ms": self._last_seek_details.get("elapsed_ms"),
                 "boundary": self._last_seek_details.get("boundary"),
             }
-        if self._session and not self._alive():
+        if self._session and not alive:
             exit_code = self._session.process.poll()
             state.update(playing=False, paused_flight=False, paused_camera=False,
                          native_editor_active=False, native_holding=False,
@@ -3834,7 +3835,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 status = bridge.status()
                 self._require_native_demo(status)
                 frame = self._native_pose(status)
-                frame.update(time=shot_time, cvars=dict(project.evaluate(shot_time)["cvars"]))
+                cvars_fn = getattr(project, "evaluate_cvars", None)
+                frame.update(time=shot_time, cvars=dict(cvars_fn(shot_time) if callable(cvars_fn) else project.evaluate(shot_time)["cvars"]))
                 self._set_paused_pose(frame, int(status["tick"]))
                 message = ("Saved camera applied on the live stage." if self._stage_map
                            else "Saved camera applied at the current paused replay moment.")
@@ -3919,7 +3921,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._invalidate_paused_camera()
                 raise
             frame = self._native_pose(status)
-            frame.update(time=shot_time, cvars=dict(view.evaluate(shot_time)["cvars"]))
+            cvars_fn = getattr(view, "evaluate_cvars", None)
+            frame.update(time=shot_time, cvars=dict(cvars_fn(shot_time) if callable(cvars_fn) else view.evaluate(shot_time)["cvars"]))
             self._set_paused_pose(frame, int(status["tick"]))
             self._message("Camera moved to the focus view. Orbit, pan and Flight stay live.",
                           time=shot_time, paused_flight=False)
@@ -4043,7 +4046,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._invalidate_paused_camera()
                 raise
             self._native_active = self._native_manual = True
-            frame = dict(pose, time=shot_time, cvars=project.evaluate(shot_time)["cvars"])
+            cvars_fn = getattr(project, "evaluate_cvars", None)
+            frame = dict(pose, time=shot_time, cvars=(cvars_fn(shot_time) if callable(cvars_fn) else project.evaluate(shot_time)["cvars"]))
             self._set_paused_pose(frame, int(result["tick"]))
             self._message("Native DOF updated at the current camera.", time=shot_time, paused_flight=True)
             return deepcopy(frame)
@@ -4058,11 +4062,13 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
 
     def set_native_scene_sandbox(self, objects, *, active=False, selected=-1, cache_dir="",
                                  prewarmed=False, anim=None, anim_playhead=0.0,
-                                 anim_playhead_epoch=0, anim_autokey=False):
+                                 anim_playhead_epoch=0, anim_autokey=False,
+                                 cameras=None, skip_unchanged=True):
         return _call_bridge(
             self, "configure_scene_sandbox", objects, active=active, selected=selected,
             cache_dir=cache_dir, prewarmed=prewarmed, anim=anim, anim_playhead=anim_playhead,
             anim_playhead_epoch=anim_playhead_epoch, anim_autokey=anim_autokey,
+            cameras=cameras, skip_unchanged=skip_unchanged,
         )
 
     def set_native_confetti(self, enabled, spawn_height, despawn_on_ground):
@@ -5516,7 +5522,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 status = bridge.status()
                 self._require_native_demo(status)
                 frame = self._native_pose(status)
-                frame.update(time=shot_time, cvars=dict(project.evaluate(shot_time)["cvars"]))
+                cvars_fn = getattr(project, "evaluate_cvars", None)
+                frame.update(time=shot_time, cvars=dict(cvars_fn(shot_time) if callable(cvars_fn) else project.evaluate(shot_time)["cvars"]))
                 self._set_paused_pose(frame, int(status["tick"]))
                 bridge.configure_editor(owner="panel")
                 self._message("Stage camera positioned at the requested path time.", time=shot_time)
@@ -5539,7 +5546,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     self._release_native_camera()
                     raise RuntimeError("The replay moved while applying the shot view. Pause it and retry.")
                 frame = self._native_pose(status)
-                frame.update(time=shot_time, cvars=dict(project.evaluate(shot_time)["cvars"]))
+                cvars_fn = getattr(project, "evaluate_cvars", None)
+                frame.update(time=shot_time, cvars=dict(cvars_fn(shot_time) if callable(cvars_fn) else project.evaluate(shot_time)["cvars"]))
                 self._set_paused_pose(frame, int(status["tick"]))
                 bridge.configure_editor(owner="panel")
             boundary = positioned_demo.get("seek_boundary")
@@ -6130,6 +6138,10 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         try:
             if bridge is None:
                 raise RuntimeError("This session has no native camera bridge. Relaunch with the Native camera driver.")
+            evaluator = (project.compile_evaluator()
+                         if callable(getattr(project, "compile_evaluator", None))
+                         and (getattr(project, "keyframes", None) or getattr(project, "camera_cuts", None))
+                         else None)
             while not self._stop_event.is_set():
                 self._require_connection()
                 now = time.perf_counter()
@@ -6201,7 +6213,10 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                                                         curve_gain)
                         curve_sent = None
                     curve_sent = self._drive_curve_timescale(curve, phase, curve_sent)
-                evaluated = project.evaluate(min(project.duration, max(0, phase)))
+                eval_t = min(project.duration, max(0, phase))
+                cvars_fn = getattr(project, "evaluate_cvars", None)
+                evaluated_cvars = (evaluator.evaluate_cvars(eval_t) if evaluator is not None
+                                   else (cvars_fn(eval_t) if callable(cvars_fn) else project.evaluate(eval_t)["cvars"]))
                 if status.get("effect_count", 0) != expected_effects:
                     raise RuntimeError("Native effect count does not match the shot. Rebuild the complete Windows package.")
                 if expected_effects and (status.get("effect_error", 0) or
@@ -6270,7 +6285,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     if frozen and tick != previous_tick:
                         raise RuntimeError("The scene resumed during native Frozen preview. Camera playback stopped.")
                 pose = self._native_pose(status)
-                pose.update(time=phase, cvars=dict(evaluated.get("cvars", {})))
+                pose.update(time=phase, cvars=dict(evaluated_cvars))
                 self._applied_pose = pose
                 updates += 1
                 elapsed = max(0, time.perf_counter() - began)
@@ -6386,6 +6401,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         if end_time is not None:
             limit = min(limit, float(end_time))
         try:
+            evaluator = (project.compile_evaluator()
+                         if callable(getattr(project, "compile_evaluator", None)) else None)
             window = smoothing_window(smoothing)
             phase = PhaseSmoother(window, began, start) if window else None
             if self._playback_details is not None:
@@ -6451,7 +6468,9 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 # camera ahead. Once both have arrived, send the exact last key.
                 if reached_end:
                     shot_time = limit
-                frame = dict(project.evaluate(min(limit, shot_time)), time=shot_time)
+                eval_t = min(limit, shot_time)
+                frame = dict(evaluator.evaluate(eval_t) if evaluator is not None
+                             else project.evaluate(eval_t), time=shot_time)
                 command = self._position_commands(frame)
                 if frozen and tick is None:
                     command += "; demo_pause"

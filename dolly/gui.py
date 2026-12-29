@@ -64,7 +64,6 @@ from dolly.launcher import discover_game, recover_pending, validate_game
 from dolly.launcher import recover_at_startup, resolve_gameinfo_conflict
 from dolly.gameinfo_transaction import GameinfoConflict
 from dolly.launch_errors import LaunchError as _LaunchError
-from dolly.launcher import discover_game, recover_pending
 from dolly.memory_watch import PausedMemoryWatch
 from dolly.navigation import CameraMotion
 from dolly.path import (AttachKey, CONFETTI_SPAWN_HEIGHT_DEFAULT, CURVE_CHANNELS,
@@ -3581,8 +3580,10 @@ class DollyApp:
         widget = getattr(self, "reshade_runtime_path", None)
         selection = (widget.get() if widget is not None
                      else self.app_settings.reshade_runtime_path).strip()
-        issue = runtime_issue(selection, application_root=application_root()) if selection else None
-        runtime_label = runtime_version_label(selection) if selection and issue is None else "ReShade"
+        issue = (runtime_issue(selection, application_root=application_root(), mtime_check_ttl=2.0)
+                 if selection else None)
+        runtime_label = (runtime_version_label(selection, mtime_check_ttl=2.0)
+                         if selection and issue is None else "ReShade")
         # Selecting a runtime must be possible without a live session; the
         # worker explains that a DirectX 11 replay is still required if pressed.
         _set_widget_state(
@@ -5147,8 +5148,14 @@ class DollyApp:
             if category == "Characters":
                 category = "All"
                 self.scene_object_category.set("All")
-            rows = [r for r in vpk_models.search(catalog, query, category, limit=None)
-                    if r.category != "Characters"][:200]
+            if category not in (None, "All", "Favorites"):
+                rows = vpk_models.search(catalog, query, category, limit=200)
+            else:
+                raw = vpk_models.search(catalog, query, category, limit=200)
+                rows = [r for r in raw if r.category != "Characters"]
+                if len(rows) < 200 and len(raw) == 200:
+                    rows = [r for r in vpk_models.search(catalog, query, category, limit=None)
+                            if r.category != "Characters"][:200]
         view.refresh_catalog(rows, len(catalog.rows))
         if select is not None:
             view.select_catalog(select)
@@ -5796,10 +5803,19 @@ class DollyApp:
     def _tick_tracks_status(self):
         if getattr(self, "closed", False):
             return
-        try:
-            self._show_trails_status()
-        except Exception:
-            LOG.debug("Hero tracks status failed", exc_info=True)
+        scene_tab = getattr(self, "scene_tab", None)
+        notebook = getattr(self, "notebook", None)
+        scene_visible = True
+        if scene_tab is not None and notebook is not None:
+            try:
+                scene_visible = notebook.select() == str(scene_tab)
+            except tk.TclError:
+                scene_visible = False
+        if scene_visible:
+            try:
+                self._show_trails_status()
+            except Exception:
+                LOG.debug("Hero tracks status failed", exc_info=True)
         self.root.after(1500, self._tick_tracks_status)
 
     def _refresh_atmosphere(self):
@@ -6190,6 +6206,8 @@ class DollyApp:
                     self._log(str(payload))
                 elif isinstance(payload, GameinfoConflict):
                     self._ask_gameinfo_conflict(payload)
+                elif kind == "export_error":
+                    self._report_operation_error(label, payload, force_dialog=True)
                 else:
                     self._report_operation_error(label, payload)
             elif kind == "done":
@@ -6204,8 +6222,10 @@ class DollyApp:
                         self._error(label, exc)
                 if self.closed:
                     return
+        polled_status = None
         try:
             status = self.controller.status()
+            polled_status = status
             self._handle_game_exit(status)
             self.playing = bool(status.get("playing"))
             self._adopt_demo_fx_filter()
@@ -6290,8 +6310,9 @@ class DollyApp:
             elif not native and not getattr(self, "_smoothing_packed", False):
                 self.smoothing_row.pack(fill="x", pady=(self._px(10), 0))
                 self._smoothing_packed = True
+            recording = (self.video_export.status().get("state")
+                         if self.video_export is not None else None)
             if hasattr(self, "camera_curve_workspace"):
-                recording = self.video_export.status().get("state") if self.video_export is not None else None
                 self.camera_curve_workspace.set_enabled(available and recording not in ACTIVE_STATES
                     and not getattr(self, "_layer_queue", None) and not getattr(self, "_active_layer_take", None)
                     and not getattr(self, "_bone_picker_context", None) and not getattr(self, "preview_attach", False))
@@ -6320,7 +6341,6 @@ class DollyApp:
                 _set_widget_state(seek_button, "disabled" if on_stage else "normal")
             debug_combo = getattr(self, "debug_view_combo", None)
             if debug_combo is not None:
-                recording = self.video_export.status().get("state") if self.video_export is not None else None
                 debug_available = (capture_available and recording not in ACTIVE_STATES
                                    and not getattr(self, "_layer_queue", None)
                                    and not getattr(self, "_active_layer_take", None)
@@ -6355,6 +6375,7 @@ class DollyApp:
                     self._log(message)
             self._check_paused_memory(status)
         self._refresh_renderer_pressure()
+        self._poll_controller_status = polled_status
         try:
             editor_session.poll(self)
             capture_state = "disabled" if self.native_editor_active else "normal"
@@ -6368,6 +6389,8 @@ class DollyApp:
                 _set_var(self.hotkey_label, self._capture_binding_label())
         except Exception as exc:
             self._log("Editor connection unavailable: " + str(exc))
+        finally:
+            self._poll_controller_status = None
         if getattr(self, "_dropped_logs", 0):
             dropped, self._dropped_logs = self._dropped_logs, 0
             self._log(f"Interface log backlog dropped {dropped} line(s) to stay responsive.")
@@ -6570,7 +6593,7 @@ class DollyApp:
         if label is not None and label.cget("style") != style:
             label.configure(style=style)
 
-    def _report_operation_error(self, title, exc):
+    def _report_operation_error(self, title, exc, *, force_dialog=False):
         """Deadlock's missing intro/preload gets an actionable manual load.
 
         Only one error dialog is allowed at a time. The native dialog runs a
@@ -6587,6 +6610,8 @@ class DollyApp:
             self._error(title, exc, offer_unverified_replay=True)
         elif _offer_fixed_step(self, title, exc):
             pass
+        elif force_dialog:
+            self._error(title, exc, force_dialog=True)
         else:
             self._error(title, exc)
 
@@ -6599,7 +6624,14 @@ class DollyApp:
                                parent=self.root):
             self._load_replay()
 
-    def _error(self, title, exc, *, offer_unverified_replay=False):
+    @staticmethod
+    def _is_critical_export_or_audio_error(title, exc) -> bool:
+        label = str(title or "").casefold()
+        if "in-game editor" in label:
+            return False
+        return any(token in label for token in ("video", "recording", "export", "audio", "mux", "ffmpeg"))
+
+    def _error(self, title, exc, *, offer_unverified_replay=False, force_dialog=False):
         text = str(exc) or type(exc).__name__
         self._status_error_text = text[:240]
         self.status_text.set(text[:240])
@@ -6608,7 +6640,8 @@ class DollyApp:
             return
         if getattr(self, "_error_dialog_open", False):
             return
-        if getattr(self, "native_editor_active", False) is True and not offer_unverified_replay:
+        critical = force_dialog or DollyApp._is_critical_export_or_audio_error(title, exc)
+        if getattr(self, "native_editor_active", False) is True and not offer_unverified_replay and not critical:
             return
         self._error_dialog_open = True
         try:

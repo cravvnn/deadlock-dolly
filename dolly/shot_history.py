@@ -1,6 +1,6 @@
 """Bounded, in-memory undo/redo for authored shot data, never game state."""
-from copy import deepcopy
-from dataclasses import dataclass, fields as dataclass_fields, is_dataclass
+from copy import copy as shallow_copy, deepcopy
+from dataclasses import dataclass, field, fields as dataclass_fields, is_dataclass
 from time import monotonic
 import secrets
 
@@ -72,104 +72,72 @@ def _clone_keyframes(keyframes):
     return out
 
 
-def _clone_objects(objects):
+def clone_placed_object(obj):
+    """Fast detached copy of a single ``PlacedObject`` preserving every field."""
     from .object_model import PlacedObject
-    out = []
-    for obj in objects:
-        if type(obj) is not PlacedObject:
-            out.append(deepcopy(obj))
-            continue
-        out.append(PlacedObject(
-            library_id=obj.library_id,
-            model=obj.model,
-            position=list(obj.position),
-            angles=list(obj.angles),
-            scale=obj.scale,
-            kind=obj.kind,
-            name=obj.name,
-            light_type=obj.light_type,
-            color=list(obj.color),
-            intensity=obj.intensity,
-            radius=obj.radius,
-            inner_cone=obj.inner_cone,
-            outer_cone=obj.outer_cone,
-            softness=obj.softness,
-            cast_shadows=obj.cast_shadows,
-            include_in_players=obj.include_in_players,
-            visible=obj.visible,
-            uid=obj.uid,
-            rig_pose=clone_plain(obj.rig_pose) if obj.rig_pose else {},
-            attach_uid=obj.attach_uid,
-            attach_bone=obj.attach_bone,
-            volumetric_fog=obj.volumetric_fog,
-            soft_y=obj.soft_y,
-            luminaire_scale=obj.luminaire_scale,
-            attach_camera=obj.attach_camera,
-            natural_falloff=obj.natural_falloff,
-            fog_height_falloff=obj.fog_height_falloff,
-        ))
-    return out
+    if type(obj) is not PlacedObject:
+        return deepcopy(obj)
+    copied = shallow_copy(obj)
+    copied.position = list(obj.position)
+    copied.angles = list(obj.angles)
+    copied.color = list(obj.color)
+    copied.mount_offset = list(obj.mount_offset)
+    copied.mesh_emissive_color = list(obj.mesh_emissive_color)
+    copied.rig_pose = clone_plain(obj.rig_pose) if obj.rig_pose else {}
+    return copied
+
+
+def _clone_objects(objects):
+    return [clone_placed_object(obj) for obj in objects]
+
+
+def _clone_tracks(tracks):
+    from .path import CvarTrack, TrackKey
+    return [
+        CvarTrack(
+            name=track.name,
+            keys=[TrackKey(tk.time, clone_plain(tk.value)) for tk in track.keys],
+            interpolation=track.interpolation,
+            restore_value=clone_plain(track.restore_value),
+        )
+        for track in tracks
+    ]
+
+
+def _clone_cameras(cameras):
+    from .path import ShotCamera
+    return [
+        ShotCamera(id=cam.id, name=cam.name, keyframes=_clone_keyframes(cam.keyframes))
+        for cam in cameras
+    ]
 
 
 def clone_project(project):
     """Fast detached copy of a ``dolly.path.Project`` preserving full isolation.
 
     Deeply immutable frozen dataclasses (weather, cinema, post_fx, fx_filter,
-    aov_profile, hud_presets, optical_dof, CameraCut, SpeedKey, CameraRig,
-    CameraTangent) are shared safely by reference; all mutable containers and
-    records are freshly allocated.
+    aov_profile, hud_presets, optical_dof, kill_feed, CameraCut, SpeedKey,
+    CameraRig, CameraTangent) are shared safely by reference; all mutable
+    containers and records are freshly allocated.
     """
     global _PROJECT_STANDARD_FIELDS
-    from .path import CvarTrack, Project, ShotCamera, TrackKey
+    from .path import Project
 
     if _PROJECT_STANDARD_FIELDS is None:
         _PROJECT_STANDARD_FIELDS = frozenset(f.name for f in dataclass_fields(Project))
 
-    cloned = Project(
-        name=project.name,
-        keyframes=_clone_keyframes(project.keyframes),
-        tracks=[
-            CvarTrack(
-                name=track.name,
-                keys=[TrackKey(tk.time, clone_plain(tk.value)) for tk in track.keys],
-                interpolation=track.interpolation,
-                restore_value=clone_plain(track.restore_value),
-            )
-            for track in project.tracks
-        ],
-        interpolation=project.interpolation,
-        rotation_mode=project.rotation_mode,
-        start_tick=project.start_tick,
-        tick_rate=project.tick_rate,
-        warmup_seconds=project.warmup_seconds,
-        setup_values={k: clone_plain(v) for k, v in project.setup_values.items()},
-        standard_aspect=project.standard_aspect,
-        lens_interpolation=project.lens_interpolation,
-        confetti_enabled=project.confetti_enabled,
-        confetti_spawn_height=project.confetti_spawn_height,
-        confetti_despawn_on_ground=project.confetti_despawn_on_ground,
-        particles_preset=project.particles_preset,
-        particles_intensity=project.particles_intensity,
-        objects=_clone_objects(project.objects),
-        weather=project.weather,
-        anim_timeline=clone_plain(project.anim_timeline),
-        anim_audio=clone_plain(project.anim_audio) if project.anim_audio is not None else None,
-        cinema=project.cinema,
-        post_fx=project.post_fx,
-        fx_filter=project.fx_filter,
-        cameras=[
-            ShotCamera(id=cam.id, name=cam.name, keyframes=_clone_keyframes(cam.keyframes))
-            for cam in project.cameras
-        ],
-        camera_cuts=list(project.camera_cuts),
-        active_camera_id=project.active_camera_id,
-        speed_keys=list(project.speed_keys),
-        camera_rigs=list(project.camera_rigs),
-        replay_moment=clone_plain(project.replay_moment) if project.replay_moment is not None else None,
-        aov_profile=project.aov_profile,
-        hud_presets=project.hud_presets,
-        optical_dof=project.optical_dof,
-    )
+    cloned = shallow_copy(project)
+    cloned.keyframes = _clone_keyframes(project.keyframes)
+    cloned.tracks = _clone_tracks(project.tracks)
+    cloned.setup_values = {k: clone_plain(v) for k, v in project.setup_values.items()}
+    cloned.objects = _clone_objects(project.objects)
+    cloned.anim_timeline = clone_plain(project.anim_timeline)
+    cloned.anim_audio = clone_plain(project.anim_audio) if project.anim_audio is not None else None
+    cloned.cameras = _clone_cameras(project.cameras)
+    cloned.camera_cuts = list(project.camera_cuts)
+    cloned.speed_keys = list(project.speed_keys)
+    cloned.camera_rigs = list(project.camera_rigs)
+    cloned.replay_moment = clone_plain(project.replay_moment) if project.replay_moment is not None else None
     if len(project.__dict__) > len(_PROJECT_STANDARD_FIELDS):
         for attr, val in project.__dict__.items():
             if attr not in _PROJECT_STANDARD_FIELDS:
@@ -249,36 +217,173 @@ def _estimate_plain_size(value) -> int:
     return 16
 
 
+def _estimate_keyframes_size(keyframes) -> int:
+    total = len(keyframes) * 260
+    for key in keyframes:
+        if key.attach is not None:
+            total += 160 + len(key.attach.model) + len(key.attach.bone)
+        if key.tangents:
+            total += len(key.tangents) * 48
+    return total
+
+
+def _estimate_tracks_size(tracks) -> int:
+    total = 0
+    for track in tracks:
+        total += 48 + len(track.name) + len(track.keys) * 32
+    return total
+
+
+def _estimate_object_size(obj) -> int:
+    total = 320 + len(obj.model) + len(obj.name)
+    if getattr(obj, "mesh_path", ""):
+        total += len(obj.mesh_path)
+    if getattr(obj, "text3d_content", ""):
+        total += len(obj.text3d_content)
+    if obj.rig_pose:
+        total += _estimate_plain_size(obj.rig_pose)
+    return total
+
+
+def _estimate_cameras_size(cameras) -> int:
+    total = 0
+    for cam in cameras:
+        total += 48 + len(cam.name) + _estimate_keyframes_size(cam.keyframes)
+    return total
+
+
+def _project_sizes(project) -> tuple[dict[str, int], list[int], int]:
+    domain_sizes = {
+        "keyframes": _estimate_keyframes_size(project.keyframes),
+        "tracks": _estimate_tracks_size(project.tracks),
+        "setup_values": _estimate_plain_size(project.setup_values) if project.setup_values else 0,
+        "anim_timeline": _estimate_plain_size(project.anim_timeline) if project.anim_timeline else 0,
+        "anim_audio": _estimate_plain_size(project.anim_audio) if project.anim_audio is not None else 0,
+        "cameras": _estimate_cameras_size(project.cameras),
+        "camera_cuts": len(project.camera_cuts) * 64,
+        "speed_keys": len(project.speed_keys) * 40,
+        "camera_rigs": len(project.camera_rigs) * 240,
+        "replay_moment": _estimate_plain_size(project.replay_moment) if project.replay_moment is not None else 0,
+    }
+    obj_sizes = [_estimate_object_size(obj) for obj in project.objects]
+    total = max(1, 1600 + len(project.name) + sum(domain_sizes.values()) + sum(obj_sizes))
+    return domain_sizes, obj_sizes, total
+
+
 def estimate_size(project) -> int:
     """Estimate serialized byte size of a shot snapshot without calling ``repr``."""
     if _is_project_instance(project):
-        # Static frozen settings add ~1.5 KiB in repr; walk variable containers directly.
-        total = 1600 + len(project.name)
-        total += len(project.keyframes) * 260
-        for key in project.keyframes:
-            if key.attach is not None:
-                total += 160 + len(key.attach.model) + len(key.attach.bone)
-            if key.tangents:
-                total += len(key.tangents) * 48
-        for track in project.tracks:
-            total += 48 + len(track.name) + len(track.keys) * 32
-        if project.setup_values:
-            total += _estimate_plain_size(project.setup_values)
-        for obj in project.objects:
-            total += 280 + len(obj.model) + len(obj.name)
-            if obj.rig_pose:
-                total += _estimate_plain_size(obj.rig_pose)
-        if project.anim_timeline:
-            total += _estimate_plain_size(project.anim_timeline)
-        if project.anim_audio is not None:
-            total += _estimate_plain_size(project.anim_audio)
-        for cam in project.cameras:
-            total += 48 + len(cam.name) + len(cam.keyframes) * 260
-        total += len(project.camera_cuts) * 64 + len(project.speed_keys) * 40 + len(project.camera_rigs) * 240
-        if project.replay_moment is not None:
-            total += _estimate_plain_size(project.replay_moment)
-        return max(1, total)
+        return _project_sizes(project)[2]
     return max(1, _estimate_plain_size(project))
+
+
+def _clone_project_sharing(project, prev, prev_domain_sizes, prev_obj_sizes):
+    """Build a detached copy of ``project`` reusing equal private subtrees from ``prev``.
+
+    ``prev`` is owned exclusively by ``ShotHistory`` (no external references),
+    so any field equal to ``prev`` can be shared safely by reference between
+    stored snapshots while preserving 100% isolation from caller mutations.
+    """
+    global _PROJECT_STANDARD_FIELDS
+    from .path import Project
+
+    if _PROJECT_STANDARD_FIELDS is None:
+        _PROJECT_STANDARD_FIELDS = frozenset(f.name for f in dataclass_fields(Project))
+
+    cloned = shallow_copy(project)
+    d_sizes: dict[str, int] = {}
+
+    if project.keyframes == prev.keyframes:
+        cloned.keyframes = prev.keyframes
+        d_sizes["keyframes"] = prev_domain_sizes["keyframes"]
+    else:
+        cloned.keyframes = _clone_keyframes(project.keyframes)
+        d_sizes["keyframes"] = _estimate_keyframes_size(cloned.keyframes)
+
+    if project.tracks == prev.tracks:
+        cloned.tracks = prev.tracks
+        d_sizes["tracks"] = prev_domain_sizes["tracks"]
+    else:
+        cloned.tracks = _clone_tracks(project.tracks)
+        d_sizes["tracks"] = _estimate_tracks_size(cloned.tracks)
+
+    if project.setup_values == prev.setup_values:
+        cloned.setup_values = prev.setup_values
+        d_sizes["setup_values"] = prev_domain_sizes["setup_values"]
+    else:
+        cloned.setup_values = {k: clone_plain(v) for k, v in project.setup_values.items()}
+        d_sizes["setup_values"] = _estimate_plain_size(cloned.setup_values) if cloned.setup_values else 0
+
+    prev_objs = prev.objects
+    prev_n = len(prev_objs)
+    objs = []
+    obj_sizes = []
+    for idx, obj in enumerate(project.objects):
+        if idx < prev_n and obj == prev_objs[idx]:
+            objs.append(prev_objs[idx])
+            obj_sizes.append(prev_obj_sizes[idx])
+        else:
+            copied_obj = clone_placed_object(obj)
+            objs.append(copied_obj)
+            obj_sizes.append(_estimate_object_size(copied_obj))
+    cloned.objects = objs
+
+    if project.anim_timeline == prev.anim_timeline:
+        cloned.anim_timeline = prev.anim_timeline
+        d_sizes["anim_timeline"] = prev_domain_sizes["anim_timeline"]
+    else:
+        cloned.anim_timeline = clone_plain(project.anim_timeline)
+        d_sizes["anim_timeline"] = _estimate_plain_size(cloned.anim_timeline) if cloned.anim_timeline else 0
+
+    if project.anim_audio == prev.anim_audio:
+        cloned.anim_audio = prev.anim_audio
+        d_sizes["anim_audio"] = prev_domain_sizes["anim_audio"]
+    else:
+        cloned.anim_audio = clone_plain(project.anim_audio) if project.anim_audio is not None else None
+        d_sizes["anim_audio"] = _estimate_plain_size(cloned.anim_audio) if cloned.anim_audio is not None else 0
+
+    if project.cameras == prev.cameras:
+        cloned.cameras = prev.cameras
+        d_sizes["cameras"] = prev_domain_sizes["cameras"]
+    else:
+        cloned.cameras = _clone_cameras(project.cameras)
+        d_sizes["cameras"] = _estimate_cameras_size(cloned.cameras)
+
+    if project.camera_cuts == prev.camera_cuts:
+        cloned.camera_cuts = prev.camera_cuts
+        d_sizes["camera_cuts"] = prev_domain_sizes["camera_cuts"]
+    else:
+        cloned.camera_cuts = list(project.camera_cuts)
+        d_sizes["camera_cuts"] = len(cloned.camera_cuts) * 64
+
+    if project.speed_keys == prev.speed_keys:
+        cloned.speed_keys = prev.speed_keys
+        d_sizes["speed_keys"] = prev_domain_sizes["speed_keys"]
+    else:
+        cloned.speed_keys = list(project.speed_keys)
+        d_sizes["speed_keys"] = len(cloned.speed_keys) * 40
+
+    if project.camera_rigs == prev.camera_rigs:
+        cloned.camera_rigs = prev.camera_rigs
+        d_sizes["camera_rigs"] = prev_domain_sizes["camera_rigs"]
+    else:
+        cloned.camera_rigs = list(project.camera_rigs)
+        d_sizes["camera_rigs"] = len(cloned.camera_rigs) * 240
+
+    if project.replay_moment == prev.replay_moment:
+        cloned.replay_moment = prev.replay_moment
+        d_sizes["replay_moment"] = prev_domain_sizes["replay_moment"]
+    else:
+        cloned.replay_moment = clone_plain(project.replay_moment) if project.replay_moment is not None else None
+        d_sizes["replay_moment"] = _estimate_plain_size(cloned.replay_moment) if cloned.replay_moment is not None else 0
+
+    if len(project.__dict__) > len(_PROJECT_STANDARD_FIELDS):
+        for attr, val in project.__dict__.items():
+            if attr not in _PROJECT_STANDARD_FIELDS:
+                setattr(cloned, attr, clone_plain(val))
+
+    total = max(1, 1600 + len(cloned.name) + sum(d_sizes.values()) + sum(obj_sizes))
+    return cloned, d_sizes, obj_sizes, total
 
 
 _ABSENT = object()
@@ -359,6 +464,8 @@ class ShotState:
     project: object
     selected_time: float | None = None
     size: int = 0
+    _domain_sizes: dict[str, int] | None = field(default=None, repr=False, compare=False)
+    _obj_sizes: list[int] | None = field(default=None, repr=False, compare=False)
 
 
 class ShotHistory:
@@ -370,8 +477,21 @@ class ShotHistory:
         self.reset(project)
 
     def _state(self, project, selected_time=None):
+        if _is_project_instance(project):
+            cloned = clone_project(project)
+            d_sizes, obj_sizes, size = _project_sizes(cloned)
+            return ShotState(cloned, selected_time, size, d_sizes, obj_sizes)
         size = estimate_size(project)
         return ShotState(_clone_entry(project), selected_time, size)
+
+    def _state_sharing(self, project, prev_state: ShotState, selected_time=None):
+        if (_is_project_instance(project) and _is_project_instance(prev_state.project)
+                and prev_state._domain_sizes is not None and prev_state._obj_sizes is not None):
+            cloned, d_sizes, obj_sizes, size = _clone_project_sharing(
+                project, prev_state.project, prev_state._domain_sizes, prev_state._obj_sizes
+            )
+            return ShotState(cloned, selected_time, size, d_sizes, obj_sizes)
+        return self._state(project, selected_time)
 
     def reset(self, project):
         self.session_id = secrets.randbits(64) or 1
@@ -398,10 +518,11 @@ class ShotHistory:
         self._states[self._index].selected_time = selected_time
 
     def record(self, project, selected_time=None, *, merge_key=None):
-        same, hint = _projects_equal(project, self._states[self._index].project, None)
+        prev_state = self._states[self._index]
+        same, hint = _projects_equal(project, prev_state.project, None)
         if same:
             return False
-        state = self._state(project, selected_time)
+        state = self._state_sharing(project, prev_state, selected_time)
         now = monotonic()
         if len(self._diff_hints) != len(self._states):
             self._diff_hints = [None] * len(self._states)
@@ -441,6 +562,8 @@ class ShotHistory:
             self._diff_hints = [None] * len(self._states)
         for state in self._states:
             state.project = transform(state.project)
+            state._domain_sizes = None
+            state._obj_sizes = None
         collapsed = False
         position = 1
         while position < len(self._states):

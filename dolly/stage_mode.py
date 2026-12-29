@@ -794,6 +794,10 @@ class StageModeMixin:
         identity_misses = 0
         waiter = FrameWait()
         try:
+            evaluator = (project.compile_evaluator()
+                         if callable(getattr(project, "compile_evaluator", None))
+                         and (getattr(project, "keyframes", None) or getattr(project, "camera_cuts", None))
+                         else None)
             while not self._stop_event.is_set():
                 self._require_connection()
                 now = time.perf_counter()
@@ -831,14 +835,17 @@ class StageModeMixin:
                             if identity_misses > 1:
                                 raise
                     next_identity = time.perf_counter() + 1
-                evaluated = project.evaluate(min(project.duration, max(0, phase)))
+                eval_t = min(project.duration, max(0, phase))
+                cvars_fn = getattr(project, "evaluate_cvars", None)
+                evaluated_cvars = (evaluator.evaluate_cvars(eval_t) if evaluator is not None
+                                   else (cvars_fn(eval_t) if callable(cvars_fn) else project.evaluate(eval_t)["cvars"]))
                 if status.get("effect_count", 0) != expected_effects:
                     raise RuntimeError("Native effect count does not match the shot. Rebuild the complete Windows package.")
                 if expected_effects and (status.get("effect_error", 0) or
                         abs(float(status.get("effect_phase", -1)) - phase) > 1e-9):
                     raise RuntimeError("Native effects did not acknowledge the camera phase. Playback stopped.")
                 pose = self._native_pose(status)
-                pose.update(time=phase, cvars=dict(evaluated.get("cvars", {})))
+                pose.update(time=phase, cvars=dict(evaluated_cvars))
                 self._applied_pose = pose
                 updates += 1
                 elapsed = max(0, time.perf_counter() - began)

@@ -381,8 +381,9 @@ class CurveWorkspaceState:
         if (not isinstance(index, int) or isinstance(index, bool)
                 or channel not in LABELS or not self.editable(index, channel)):
             return False
+        from .shot_history import clone_project
         key = self.project.keyframes[index]
-        self.gesture = CurveGesture(self.project, copy.deepcopy(self.project), self.context,
+        self.gesture = CurveGesture(self.project, clone_project(self.project), self.context,
                                     index, channel, key.time, channel_value(key, channel))
         return True
 
@@ -413,8 +414,9 @@ class CurveWorkspaceState:
         self.tangent_error = ""
         if not isinstance(index, int) or isinstance(index, bool) or not self.tangent_editable(index, channel):
             return False
+        from .shot_history import clone_project
         self.gesture = TangentGesture(
-            self.project, copy.deepcopy(self.project), self.context, index, channel,
+            self.project, clone_project(self.project), self.context, index, channel,
             self.project.keyframes[index].time, self.project.camera_tangent(index, channel),
             self.project.camera_tangent_slopes(index, channel))
         return True
@@ -428,10 +430,41 @@ class CurveWorkspaceState:
         if not self.tangent_current():
             self.cancel()
             return None
+        from .path import (CameraTangent, _validate_authored_segment, _validate_camera_tangent)
         edit = self.gesture
-        preview = copy.deepcopy(self.project)
+        preview = copy.copy(self.project)
+        keys = list(self.project.keyframes)
+        target_key = keys[edit.index]
         try:
-            preview.set_camera_tangent(edit.index, edit.channel, mode, incoming=incoming, outgoing=outgoing)
+            tangent = CameraTangent(mode, incoming, outgoing)
+            _validate_camera_tangent(tangent, "Camera tangent")
+            tangents = dict(target_key.tangents)
+            if mode == "auto":
+                tangents.pop(edit.channel, None)
+            else:
+                tangents[edit.channel] = tangent
+            keys[edit.index] = replace(target_key, tangents=tangents)
+            preview.keyframes = keys
+            if preview.interpolation == "smooth" and len(keys) > 1:
+                authored = [key.tangents.get(edit.channel, CameraTangent()).mode != "auto"
+                            for key in keys]
+                if any(authored):
+                    samples = preview._camera_channel_samples(edit.channel)
+                    if samples.incoming_tangents is None:
+                        raise ValueError(
+                            f"Authored {edit.channel.upper()} slopes cannot be represented at these camera times"
+                        )
+                    lo = max(0, edit.index - 1)
+                    hi = min(len(keys) - 2, edit.index)
+                    for seg_idx in range(lo, hi + 1):
+                        if authored[seg_idx] or authored[seg_idx + 1]:
+                            _validate_authored_segment(
+                                samples.values[seg_idx], samples.values[seg_idx + 1],
+                                samples.times[seg_idx + 1] - samples.times[seg_idx],
+                                samples.outgoing_tangents[seg_idx],
+                                samples.incoming_tangents[seg_idx + 1],
+                                f"Authored {edit.channel.upper()} segment {seg_idx + 1}",
+                            )
         except (ValueError, TypeError, OverflowError) as error:
             self.tangent_error = str(error)
             return None
@@ -2372,17 +2405,18 @@ class CameraCurveWorkspace(tk.Frame):
             self.schedule_redraw()
 
     def set_enabled(self, enabled):
-        changed = self.state.enabled != bool(enabled)
-        self.state.enabled = bool(enabled)
-        if not self.state.enabled:
+        enabled = bool(enabled)
+        if self.state.enabled == enabled:
+            return
+        self.state.enabled = enabled
+        if not enabled:
             self.cancel_edits()
         for lane in self.lanes:
             lane._sync_value()
         self.speed_lane._sync_value()
-        if changed:
-            if self.source != "Camera":
-                self.anim_lane._redraw()
-            self._schedule_measure()
+        if self.source != "Camera":
+            self.anim_lane._redraw()
+        self._schedule_measure()
 
     def select(self, index):
         if index != self.state.selected:

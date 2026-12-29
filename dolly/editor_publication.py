@@ -30,7 +30,10 @@ def _default_cache_dir_str() -> str:
 
 
 def _bridge(app):
-    if app.controller.status().get('game_running') is False:
+    status = getattr(app, "_poll_controller_status", None)
+    if status is None:
+        status = app.controller.status()
+    if status.get('game_running') is False:
         return None
     return app.controller._native_bridge()
 
@@ -235,7 +238,7 @@ def _camera_signature(project):
                   for cut in cuts), speed)
 
 
-def _configure_visualization(app, bridge, active, selected):
+def _configure_visualization(app, bridge, active, selected, *, cam_sig=None):
     publish = getattr(bridge, "publish_visualization", None)
     if publish is None:
         return
@@ -254,15 +257,16 @@ def _configure_visualization(app, bridge, active, selected):
                    if key.tangents else ())
                   for key in project.keyframes)
             if len(project.keyframes) <= MAX_CAMERA_KEYS else len(project.keyframes))
-    cam_sig = (active, selected, project.interpolation, project.rotation_mode,
+    proj_cam_sig = _camera_signature(project) if cam_sig is None else cam_sig
+    vis_sig = (active, selected, project.interpolation, project.rotation_mode,
                project.lens_interpolation, project.standard_aspect, project.duration, keys,
-               _camera_signature(project))
-    signature = (cam_sig, revision, session_id)
+               proj_cam_sig)
+    signature = (vis_sig, revision, session_id)
     cached = getattr(app, "_native_visualization_cache", None)
     if getattr(app, "_native_visualization_bridge", None) is bridge:
         if cached == signature:
             return
-        if (isinstance(cached, tuple) and len(cached) == 3 and cached[0] == cam_sig
+        if (isinstance(cached, tuple) and len(cached) == 3 and cached[0] == vis_sig
                 and getattr(app, "_native_visualization_ok", False)):
             repub = getattr(bridge, "republish_visualization_revision", None)
             if callable(repub):
@@ -470,7 +474,7 @@ def post_fx_warp_hold(app) -> bool:
     return False
 
 
-def publish_post_fx(app, bridge=None, *, force=False):
+def publish_post_fx(app, bridge=None, *, force=False, _publish_killfeed=True):
     """Publish the shot's Post-FX (DLYPFX01) when it, the warp hold or the
     bridge changed since the last publish."""
     from . import post_fx
@@ -488,18 +492,20 @@ def publish_post_fx(app, bridge=None, *, force=False):
     state = (settings, post_fx_warp_hold(app))
     if (not force and getattr(app, "_native_post_fx_bridge", None) is bridge
             and getattr(app, "_native_post_fx_cache", None) == state):
-        return publish_optical_dof(app, bridge=bridge, force=force)
+        return publish_optical_dof(app, bridge=bridge, force=force,
+                                   _publish_killfeed=_publish_killfeed)
     try:
         publish(settings, warp_hold=state[1])
     except Exception:  # noqa: BLE001 - a closed bridge must never break an edit
         LOG.debug("Post-FX publish deferred", exc_info=True)
         return False
     app._native_post_fx_bridge, app._native_post_fx_cache = bridge, state
-    publish_optical_dof(app, bridge=bridge, force=force)
+    publish_optical_dof(app, bridge=bridge, force=force,
+                        _publish_killfeed=_publish_killfeed)
     return True
 
 
-def publish_optical_dof(app, bridge=None, *, force=False):
+def publish_optical_dof(app, bridge=None, *, force=False, _publish_killfeed=True):
     """Publish W3-2 Optical DOF (DLYODOF1) and sync engine DOF ConVar suppression."""
     from . import optical_dof
     if bridge is None:
@@ -516,7 +522,8 @@ def publish_optical_dof(app, bridge=None, *, force=False):
     settings = settings.normalized()
     if (not force and getattr(app, "_native_optical_dof_bridge", None) is bridge
             and getattr(app, "_native_optical_dof_cache", None) == settings):
-        publish_killfeed(app, bridge=bridge, force=force)
+        if _publish_killfeed:
+            publish_killfeed(app, bridge=bridge, force=force)
         return False
     try:
         publish(settings)
@@ -531,7 +538,8 @@ def publish_optical_dof(app, bridge=None, *, force=False):
             sync_fn(settings.enabled)
         except Exception:  # noqa: BLE001 - never break UI publish
             LOG.debug("Optical DOF ConVar suppression deferred", exc_info=True)
-    publish_killfeed(app, bridge=bridge, force=force)
+    if _publish_killfeed:
+        publish_killfeed(app, bridge=bridge, force=force)
     return True
 
 
@@ -923,20 +931,23 @@ def configure(app):
             return
         except (AttributeError, TypeError):
             pass
+    status = getattr(app, "_poll_controller_status", None)
+    if status is None:
+        status = app.controller.status()
     bridge = _bridge(app)
     if bridge is None or getattr(app, "closed", False):
         return
-    publish_post_fx(app, bridge)
+    publish_post_fx(app, bridge, _publish_killfeed=False)
     apply_fx_filter(app)
     publish_fx_filter(app, bridge)
     publish_demo_workspace(app, bridge)
-    status = app.controller.status()
     was_active = bool(getattr(app, "native_editor_active", False))
     active = bool(was_active or status.get("native_editor_active")) and bool(status.get("connected"))
     if not active and getattr(app, "_bone_picker_context", None):
         from .bone_picker import discard
         discard(app)
     if not active and not was_active:
+        publish_killfeed(app, bridge=bridge)
         return
     if not active:
         app.native_editor_active = False
@@ -1005,7 +1016,8 @@ def configure(app):
             bridge.configure_editor(**values)
             app._native_editor_config_cache = values
             app._native_editor_bridge = bridge
-    _configure_visualization(app, bridge, active, selected)
+    proj_cam_sig = _camera_signature(app.project)
+    _configure_visualization(app, bridge, active, selected, cam_sig=proj_cam_sig)
     curve_preview.configure(app, bridge, active=active, selected=selected)
 
     history = getattr(app, "shot_history", None)
@@ -1041,7 +1053,7 @@ def configure(app):
         reader = getattr(app, "_replay_event_reader", None) or setattr(app, "_replay_event_reader", ReplayEventReader()) or app._replay_event_reader
         index = reader.snapshot(getattr(app.controller, "_demo", None))
         _publish_cached(app, bridge, "_replay_events", index, fn, index)
-        publish_killfeed(app, bridge=bridge)
+    publish_killfeed(app, bridge=bridge)
     if callable(fn := getattr(bridge, "configure_framing_grid", None)):
         from .cinema import FramingGuide
         grid_binding = settings.action_bindings.get("framing_grid")
@@ -1122,7 +1134,7 @@ def configure(app):
         prewarmed = bool(getattr(app, "_vpk_thumbs_warmed", False))
         scalars = (sandbox_active, sandbox_selected, cache, prewarmed,
                    anim_playhead, anim_playhead_epoch, anim_autokey)
-        cam_sig = _camera_signature(app.project)
+        cam_sig = proj_cam_sig
         prev_snap = getattr(app, "_native_sandbox_cache", None)
         if (getattr(app, "_native_sandbox_bridge", None) is not bridge
                 or not _sandbox_matches(prev_snap, objects, scalars, anim, cam_sig, rig_pose)):

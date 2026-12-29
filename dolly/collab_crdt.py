@@ -225,6 +225,7 @@ class CrdtOp:
     value: Any = None
     deleted: bool = False
     _json_cache: str | None = field(default=None, init=False, repr=False, compare=False)
+    _entry_json_cache: str | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self):
         if not is_wire_key(self.key):
@@ -241,6 +242,18 @@ class CrdtOp:
         if cached is None:
             cached = canonical_json(self.value)
             object.__setattr__(self, "_json_cache", cached)
+        return cached
+
+    def _entry_json(self) -> str:
+        cached = self._entry_json_cache
+        if cached is None:
+            val_json = "null" if self.deleted else self._tie_json()
+            del_json = "true" if self.deleted else "false"
+            cached = (
+                f'{{"deleted":{del_json},"hlc":[{self.hlc.ts_ms},{self.hlc.counter},'
+                f'{self.hlc.peer_id}],"value":{val_json}}}'
+            )
+            object.__setattr__(self, "_entry_json_cache", cached)
         return cached
 
     @property
@@ -280,6 +293,7 @@ class CrdtOp:
         object.__setattr__(op, "value", value)
         object.__setattr__(op, "deleted", deleted)
         object.__setattr__(op, "_json_cache", None)
+        object.__setattr__(op, "_entry_json_cache", None)
         return op
 
 
@@ -374,6 +388,8 @@ class CollabDocument:
         self._version = 0
         self._reset_version = 0
         self._recent_keys: deque[tuple[int, str]] = deque(maxlen=512)
+        self._digest_cache: tuple[int, str] | None = None
+        self._value_digest_cache: tuple[int, str] | None = None
 
     @property
     def version(self) -> int:
@@ -498,11 +514,29 @@ class CollabDocument:
         return grouped
 
     def digest(self) -> str:
-        return hashlib.sha256(canonical_json(self.export_state()).encode("utf-8")).hexdigest()
+        cached = self._digest_cache
+        if cached is not None and cached[0] == self._version:
+            return cached[1]
+        parts = [
+            f"{json.dumps(k, separators=(',', ':'), ensure_ascii=False, allow_nan=False)}:{self._entries[k]._entry_json()}"
+            for k in sorted(self._entries)
+        ]
+        result = hashlib.sha256(("{" + ",".join(parts) + "}").encode("utf-8")).hexdigest()
+        self._digest_cache = (self._version, result)
+        return result
 
     def value_digest(self) -> str:
-        live = {k: op.value for k, op in sorted(self._entries.items()) if not op.deleted}
-        return hashlib.sha256(canonical_json(live).encode("utf-8")).hexdigest()
+        cached = self._value_digest_cache
+        if cached is not None and cached[0] == self._version:
+            return cached[1]
+        parts = [
+            f"{json.dumps(k, separators=(',', ':'), ensure_ascii=False, allow_nan=False)}:{op._tie_json()}"
+            for k, op in sorted(self._entries.items())
+            if not op.deleted
+        ]
+        result = hashlib.sha256(("{" + ",".join(parts) + "}").encode("utf-8")).hexdigest()
+        self._value_digest_cache = (self._version, result)
+        return result
 
 
 # Soft locks ----------------------------------------------------------------------

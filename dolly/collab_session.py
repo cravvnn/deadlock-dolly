@@ -261,7 +261,7 @@ def _anim_from_items(items: Mapping) -> dict:
         namespace = key.split(":", 1)[0]
         name = _ANIM_NAMESPACES.get(namespace)
         if name is not None and isinstance(value, dict):
-            lists[name].append(copy.deepcopy(value))
+            lists[name].append(value)
     if not any(lists.values()):
         return {}
     timeline: dict = {}
@@ -1246,6 +1246,8 @@ class CollabSession:
         self.peers: list[dict] = []
         self.presence: dict[int, dict] = {}
         self.lock_info: dict = {}
+        self._net_version: int = 0
+        self._last_block_sig: tuple | None = None
         self._doc_post: tuple[dict, int] | None = None
         self._posted_doc_id = 0
         self._posted_version = 0
@@ -1574,6 +1576,7 @@ class CollabSession:
                                           "dragging_uid": peer.get("dragging_uid", 0),
                                           "follow_peer_id": peer.get("follow_peer_id", 0),
                                           "activity": peer.get("activity", "")}
+            self._net_version += 1
 
     def _post_doc(self, client) -> None:
         doc = client.document
@@ -1650,6 +1653,7 @@ class CollabSession:
                             "loop": message.get("loop") is True,
                             "clean_view": message.get("clean_view") is True,
                         }
+                        self._net_version += 1
             elif kind in (cp.T_PEERS, cp.T_LOCKS, cp.T_WELCOME):
                 self._room_from_client(client)
                 if kind == cp.T_PEERS:
@@ -2504,7 +2508,7 @@ class CollabSession:
         """The DLYPER01 block for the current room."""
         with self._lock:
             peers_info = [dict(p) for p in self.peers]
-            presence = copy.deepcopy(self.presence)
+            presence = {pid: dict(info) for pid, info in self.presence.items()}
             locks = dict(self.lock_info)
         rows = []
         lock_by_owner: dict[int, int] = {}
@@ -2563,6 +2567,44 @@ class CollabSession:
             room_code=cp.format_room_code(self.room_code) if self.room_code else "", notice=notice,
             peers=rows)
 
+    def _block_state_sig(self) -> tuple:
+        pb = self.local_playback
+        with self._lock:
+            net_ver = self._net_version
+            n_peers = len(self.peers)
+            n_pres = len(self.presence)
+            n_locks = len(self.lock_info)
+        return (
+            net_ver,
+            n_peers,
+            n_pres,
+            n_locks,
+            self.state,
+            self.mode,
+            self.peer_id,
+            self.role,
+            self.default_role,
+            self.room_code,
+            bool(self.passcode),
+            self.warning,
+            self.notice,
+            self.follow_peer_id,
+            self.mirror_timeline,
+            self._mirror_peer,
+            self.display_name,
+            self._camera_pose,
+            self.selected_uid,
+            self.dragging_uid,
+            self.activity,
+            bool(pb.get("playing")),
+            bool(pb.get("loop")),
+            bool(pb.get("clean_view")),
+            pb.get("playhead_s", 0.0),
+            pb.get("duration_s", 0.0),
+            self._has_own_timeline(),
+            frozenset(timeline_owners(self._last_flat)),
+        )
+
     def _publish_block(self, now: float, *, force: bool = False) -> None:
         """Publish DLYPER01. A publisher returning ``False`` (no game attached) leaves the
         block unpublished, so it goes out as soon as a game appears."""
@@ -2570,8 +2612,12 @@ class CollabSession:
             return
         if not force and now - self._last_block_at < self.PUBLISH_INTERVAL_S:
             return
+        sig = self._block_state_sig()
+        if not force and self._last_block is not None and sig == self._last_block_sig:
+            return
         data = self.collab_block()
         if data == self._last_block and not force:
+            self._last_block_sig = sig
             return
         try:
             published = self.publisher(data)
@@ -2580,6 +2626,7 @@ class CollabSession:
             return
         self._last_block_at = now
         self._last_block = data if published is not False else None
+        self._last_block_sig = sig if published is not False else None
 
     def _set_uid_lane(self, peer_id: int | None) -> None:
         from . import object_picker, stage_fx
@@ -2590,6 +2637,7 @@ class CollabSession:
     def republish(self) -> None:
         """Publish DLYPER01 again on the next poll (e.g. a new game session)."""
         self._last_block = None
+        self._last_block_sig = None
 
 
 def _push_seq(value: Any) -> int:

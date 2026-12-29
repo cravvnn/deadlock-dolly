@@ -15,6 +15,7 @@ import binascii
 import contextlib
 import hashlib
 import itertools
+import json
 import logging
 import re
 import secrets
@@ -1636,7 +1637,7 @@ class CollabLanServer:
             self._send(peer, cp.error_message(cp.E_BAD_REQUEST, "op.ops must be an array"))
             return
         now = self.now_ms()
-        accepted: list[CrdtOp] = []
+        accepted_wire_json: list[tuple[str, int]] = []
         locked: set[int] = set()
         bad: list[str] = []
         full_keys: list[str] = []
@@ -1657,19 +1658,43 @@ class CollabLanServer:
                 continue
             if not op.beats(room.doc.entry(op.key)):
                 continue
-            size = _op_bytes(op)
+            # Serialize op value once for both quota accounting and broadcast framing.
+            entry_json = op._entry_json()
+            size = len(op.key.encode("utf-8")) + len(entry_json.encode("utf-8"))
             if not room.fits(op, size):
                 full_keys.append(op.key)
                 continue
             if room.apply(op, size):
-                accepted.append(op)
-        if accepted:
-            if len(accepted) == 1:
-                self._broadcast(room, {"t": cp.T_OP, "from": peer.peer_id, "ops": [accepted[0].to_wire()]},
-                                exclude=peer)
-            else:
-                for chunk in cp.chunk_wire_ops([op.to_wire() for op in accepted]):
-                    self._broadcast(room, {"t": cp.T_OP, "from": peer.peer_id, "ops": chunk}, exclude=peer)
+                key_json = json.dumps(op.key, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+                wire_json = f'{{"key":{key_json},{entry_json[1:]}'
+                accepted_wire_json.append((wire_json, len(wire_json.encode("utf-8"))))
+        if accepted_wire_json:
+            budget = cp.STATE_CHUNK_BYTES
+            chunks: list[list[str]] = []
+            current: list[str] = []
+            chunk_size = 2
+            for wire_json, wire_bytes in accepted_wire_json:
+                step = wire_bytes + 1
+                if step + 2 > budget:
+                    log.warning("collab host: not broadcasting op exceeding %s bytes", budget)
+                    continue
+                if current and chunk_size + step > budget:
+                    chunks.append(current)
+                    current, chunk_size = [], 2
+                current.append(wire_json)
+                chunk_size += step
+            if current:
+                chunks.append(current)
+            prefix = f'{{"t":"{cp.T_OP}","from":{peer.peer_id},"ops":['
+            for chunk in chunks:
+                text = prefix + ",".join(chunk) + "]}"
+                if len(text.encode("utf-8")) > self.max_size:
+                    log.warning("collab host: not broadcasting %s to room: exceeds %s bytes",
+                                cp.T_OP, self.max_size)
+                    continue
+                for target in room.peers():
+                    if target is not peer:
+                        self._send_raw(target, text)
         if locked:
             self._send(peer, cp.error_message(cp.E_LOCKED, "Some ops target objects locked by another peer",
                                               uids=sorted(locked)))

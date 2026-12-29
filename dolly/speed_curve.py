@@ -78,6 +78,14 @@ class SpeedMap:
     pieces: tuple[Piece, ...]
     shot_duration: float
     out_duration: float
+    begins: tuple[float, ...] = ()
+    out0s: tuple[float, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.begins and self.pieces:
+            object.__setattr__(self, "begins", tuple(p.begin for p in self.pieces))
+        if not self.out0s and self.pieces:
+            object.__setattr__(self, "out0s", tuple(p.out0 for p in self.pieces))
 
     @property
     def min_speed(self) -> float:
@@ -87,12 +95,12 @@ class SpeedMap:
     def max_speed(self) -> float:
         return max(max(p.e0, p.e1) for p in self.pieces)
 
-    def _begins(self) -> list[float]:
-        return [p.begin for p in self.pieces]
+    def _begins(self) -> tuple[float, ...]:
+        return self.begins
 
     def speed_at(self, t: float) -> float:
         n = len(self.pieces)
-        i = min(max(bisect_right(self._begins(), t) - 1, 0), n - 1)
+        i = min(max(bisect_right(self.begins, t) - 1, 0), n - 1)
         p = self.pieces[i]
         u = min(max((t - p.begin) / (p.end - p.begin), 0.0), 1.0)
         return p.e0 + (p.e1 - p.e0) * u
@@ -102,7 +110,7 @@ class SpeedMap:
             return t / self.pieces[0].e0
         if t >= self.shot_duration:
             return self.out_duration + (t - self.shot_duration) / self.pieces[-1].e1
-        p = self.pieces[bisect_right(self._begins(), t) - 1]
+        p = self.pieces[bisect_right(self.begins, t) - 1]
         e = p.e0 + (p.e1 - p.e0) * (t - p.begin) / (p.end - p.begin)
         return p.out0 + _span_out(t - p.begin, p.e0, e)
 
@@ -111,7 +119,7 @@ class SpeedMap:
             return tau * self.pieces[0].e0
         if tau >= self.out_duration:
             return self.shot_duration + (tau - self.out_duration) * self.pieces[-1].e1
-        p = self.pieces[bisect_right([q.out0 for q in self.pieces], tau) - 1]
+        p = self.pieces[bisect_right(self.out0s, tau) - 1]
         x = tau - p.out0
         z = (p.e1 - p.e0) / (p.end - p.begin) * x
         return min(p.end, p.begin + p.e0 * x * (math.expm1(z) / z if abs(z) > 1e-9
@@ -156,7 +164,14 @@ def compile_map(keys, duration: float, gain: float = 1.0) -> SpeedMap:
         speed = min(SPEED_MAX, max(SPEED_MIN, (keys[-1].speed if keys else 1.0) * gain))
         pieces.append(Piece(0.0, duration, speed, speed, 0.0))
         out = duration / speed
-    return SpeedMap(tuple(pieces), duration, out)
+    compiled = tuple(pieces)
+    return SpeedMap(
+        compiled,
+        duration,
+        out,
+        tuple(p.begin for p in compiled),
+        tuple(p.out0 for p in compiled),
+    )
 
 
 def _shot_length(project: Project) -> float:

@@ -816,34 +816,36 @@ def decimate_face_frames(
     """
     if len(samples) <= 2:
         return list(samples)
+    import numpy as np
+
     ordered = sorted(samples, key=lambda pair: pair[0])
-    vectors = [_pose_patch_vector(patch) for _t, patch in ordered]
+    n = len(ordered)
+    times_arr = np.fromiter((pair[0] for pair in ordered), dtype=np.float64, count=n)
+    vec_arr = np.asarray([_pose_patch_vector(patch) for _t, patch in ordered], dtype=np.float64)
     eps = max(0.1, float(epsilon))
 
-    def _rdp(start: int, end: int, keep: list[int]) -> None:
+    keep_mask = [False] * n
+    keep_mask[0] = True
+    keep_mask[n - 1] = True
+    stack = [(0, n - 1)]
+    while stack:
+        start, end = stack.pop()
         if end <= start + 1:
-            return
-        t0, t1 = ordered[start][0], ordered[end][0]
+            continue
+        t0, t1 = float(times_arr[start]), float(times_arr[end])
         span = max(1e-6, t1 - t0)
-        v0, v1 = vectors[start], vectors[end]
-        best_idx = -1
-        best_err = -1.0
-        for idx in range(start + 1, end):
-            u = (ordered[idx][0] - t0) / span
-            vi = vectors[idx]
-            err = max(abs(vi[c] - (v0[c] + (v1[c] - v0[c]) * u)) for c in range(len(vi)))
-            if err > best_err:
-                best_err = err
-                best_idx = idx
-        if best_err > eps and best_idx > start:
-            _rdp(start, best_idx, keep)
-            keep.append(best_idx)
-            _rdp(best_idx, end, keep)
+        u = (times_arr[start + 1:end] - t0) / span
+        v0 = vec_arr[start]
+        interp = v0 + u[:, None] * (vec_arr[end] - v0)
+        errs = np.max(np.abs(vec_arr[start + 1:end] - interp), axis=1)
+        rel_idx = int(np.argmax(errs))
+        if float(errs[rel_idx]) > eps:
+            best_idx = start + 1 + rel_idx
+            keep_mask[best_idx] = True
+            stack.append((best_idx, end))
+            stack.append((start, best_idx))
 
-    keep_indices = [0]
-    _rdp(0, len(ordered) - 1, keep_indices)
-    keep_indices.append(len(ordered) - 1)
-    keep_indices.sort()
+    keep_indices = [i for i, flag in enumerate(keep_mask) if flag]
 
     filtered: list[tuple[float, dict[str, dict[str, float | int]]]] = []
     for idx in keep_indices:
@@ -880,13 +882,19 @@ def _is_face_only_key(key: dict) -> bool:
 def _sample_face_patch(take: list[tuple[float, dict]], t: float) -> dict:
     """The facial take linearly interpolated at timeline time ``t`` (held at
     either end). ``take`` is sorted ``(time, patch)``."""
+    from bisect import bisect_right
+
     if t <= take[0][0]:
         return take[0][1]
     if t >= take[-1][0]:
         return take[-1][1]
-    for (t0, a), (t1, b) in zip(take, take[1:]):
-        if t0 <= t <= t1:
-            break
+    idx = bisect_right(take, t, key=lambda pair: pair[0]) - 1
+    if idx < 0:
+        idx = 0
+    elif idx > len(take) - 2:
+        idx = len(take) - 2
+    t0, a = take[idx]
+    t1, b = take[idx + 1]
     u = (t - t0) / (t1 - t0) if t1 > t0 else 1.0
     result: dict[str, Any] = {}
     for group in (set(a) | set(b)) - {"root_pos"}:
@@ -982,24 +990,27 @@ def record_face_take_to_timeline(
         updated = anim_timeline.validate(updated)
         body_timeline = updated
         has_cloth = anim_timeline.has_cloth_track(body_timeline, uid)
+        pose_batch = []
         for key_t, patch in take:
             evaluated = anim_timeline.evaluate_pose(body_timeline, uid, key_t)
             body = dict(evaluated) if evaluated is not None else dict(base_pose or {})
-            at = anim_timeline.key_at(updated, "poses", uid, key_t)
-            if at is not None and updated["poses"][at].get("cloth") is not None:
-                body["cloth"] = updated["poses"][at]["cloth"]
+            at = anim_timeline.key_at(body_timeline, "poses", uid, key_t)
+            if at is not None and body_timeline["poses"][at].get("cloth") is not None:
+                body["cloth"] = body_timeline["poses"][at]["cloth"]
             elif has_cloth:
                 cloth_eval = anim_timeline.evaluate_cloth(body_timeline, uid, key_t)
                 if cloth_eval is not None:
                     body["cloth"] = cloth_eval
             normalized = rig_pose.validate(_merge_face_patch(body, patch))
-            updated, _idx = anim_timeline.capture_pose(updated, uid, key_t, normalized,
-                                                       easing=easing)
+            pose_batch.append((uid, key_t, normalized, easing))
+        updated = anim_timeline.batch_capture(updated, poses=pose_batch)
         return updated, len(take)
 
-    for key_t, patch in take:
-        normalized = rig_pose.validate(_merge_face_patch(dict(base_pose or {}), patch))
-        updated, _idx = anim_timeline.capture_pose(updated, uid, key_t, normalized, easing=easing)
+    pose_batch = [
+        (uid, key_t, rig_pose.validate(_merge_face_patch(dict(base_pose or {}), patch)), easing)
+        for key_t, patch in take
+    ]
+    updated = anim_timeline.batch_capture(updated, poses=pose_batch)
     return updated, len(take)
 
 

@@ -17,6 +17,7 @@ import secrets
 import struct
 import sys
 import tempfile
+import time
 
 from .file_ops import publish_new, replace_retrying
 
@@ -44,6 +45,8 @@ _IMAGE_FILE_MACHINE_AMD64 = 0x8664
 _IMAGE_FILE_MACHINE_I386 = 0x014C
 _REQUIRED_RESHADE_EXPORTS = ("ReShadeCreateEffectRuntime", "ReShadeRegisterAddon")
 _DLL_INSPECT_CACHE: dict[tuple[str, int, int], dict[str, object]] = {}
+_RUNTIME_ISSUE_CACHE: dict[tuple[str, str], tuple[float, str | None]] = {}
+_RUNTIME_LABEL_CACHE: dict[str, tuple[float, str]] = {}
 
 
 def _candidate_roots() -> list[Path]:
@@ -317,12 +320,25 @@ def inspect_runtime_dll(selected) -> dict[str, object]:
     return info
 
 
-def runtime_version_label(selected) -> str:
+def runtime_version_label(selected, *, mtime_check_ttl: float = 0.0) -> str:
     if not selected:
         return "ReShade"
+    key = str(selected)
+    if mtime_check_ttl > 0.0:
+        if not _DLL_INSPECT_CACHE:
+            _RUNTIME_LABEL_CACHE.clear()
+        cached = _RUNTIME_LABEL_CACHE.get(key)
+        now = time.monotonic()
+        if cached is not None and now - cached[0] < mtime_check_ttl:
+            return cached[1]
     info = inspect_runtime_dll(selected)
     ver = info.get("version")
-    return f"ReShade {ver}" if ver else "ReShade"
+    label = f"ReShade {ver}" if ver else "ReShade"
+    if mtime_check_ttl > 0.0:
+        if len(_RUNTIME_LABEL_CACHE) > 64:
+            _RUNTIME_LABEL_CACHE.clear()
+        _RUNTIME_LABEL_CACHE[key] = (time.monotonic(), label)
+    return label
 
 
 def _strip_recursive_suffix(text: str) -> tuple[str, bool]:
@@ -353,36 +369,65 @@ def _format_search_entry(path: Path, *, recursive: bool = True) -> str:
     return base
 
 
-def runtime_issue(selected, *, application_root: Path | None = None) -> str | None:
+def runtime_issue(selected, *, application_root: Path | None = None,
+                  mtime_check_ttl: float = 0.0) -> str | None:
+    cache_key = (str(selected), str(application_root) if application_root is not None else "")
+    if mtime_check_ttl > 0.0:
+        if not _DLL_INSPECT_CACHE:
+            _RUNTIME_ISSUE_CACHE.clear()
+        cached = _RUNTIME_ISSUE_CACHE.get(cache_key)
+        now = time.monotonic()
+        if cached is not None and now - cached[0] < mtime_check_ttl:
+            return cached[1]
+
+    def _store(result: str | None) -> str | None:
+        if mtime_check_ttl > 0.0:
+            if len(_RUNTIME_ISSUE_CACHE) > 64:
+                _RUNTIME_ISSUE_CACHE.clear()
+            _RUNTIME_ISSUE_CACHE[cache_key] = (time.monotonic(), result)
+        return result
+
     candidate = Path(str(selected)).expanduser()
     if not candidate.is_file():
-        return (f"ReShade runtime missing: {candidate}. Choose the DLL again; Dolly never "
-                "moves or deletes it.")
+        return _store(
+            f"ReShade runtime missing: {candidate}. Choose the DLL again; Dolly never "
+            "moves or deletes it."
+        )
     if application_root is not None:
         try:
             inside = candidate.resolve().is_relative_to(Path(application_root).resolve())
         except (OSError, ValueError):
             inside = False
         if inside:
-            return ("ReShade runtime is inside the Dolly folder, which an update replaces. "
-                    "Move the DLL to its own folder (for example Documents\\Dolly-ReShade) "
-                    "and select it again.")
+            return _store(
+                "ReShade runtime is inside the Dolly folder, which an update replaces. "
+                "Move the DLL to its own folder (for example Documents\\Dolly-ReShade) "
+                "and select it again."
+            )
     info = inspect_runtime_dll(candidate)
     if not info.get("is_pe"):
-        return ("Selected file is not a valid Windows DLL. Choose a 64-bit ReShade 6.x "
-                "runtime (ReShade64.dll) with full add-on support.")
+        return _store(
+            "Selected file is not a valid Windows DLL. Choose a 64-bit ReShade 6.x "
+            "runtime (ReShade64.dll) with full add-on support."
+        )
     if info.get("is_32bit") or not info.get("is_64bit"):
-        return ("Selected ReShade DLL is 32-bit. Choose the 64-bit ReShade 6.x runtime "
-                "(ReShade64.dll) with full add-on support.")
+        return _store(
+            "Selected ReShade DLL is 32-bit. Choose the 64-bit ReShade 6.x runtime "
+            "(ReShade64.dll) with full add-on support."
+        )
     if not info.get("has_addon_api"):
-        return ("Selected DLL is missing ReShade 6.x add-on exports. Download ReShade 6.x "
-                "with full add-on support (v6.0-v6.9.1+) and select ReShade64.dll.")
+        return _store(
+            "Selected DLL is missing ReShade 6.x add-on exports. Download ReShade 6.x "
+            "with full add-on support (v6.0-v6.9.1+) and select ReShade64.dll."
+        )
     major = info.get("major")
     if isinstance(major, int) and major > 0 and major < 6:
         ver = info.get("version") or f"{major}.x"
-        return (f"ReShade {ver} is too old. Choose any 64-bit ReShade 6.x runtime "
-                "(v6.0-v6.9.1+) with full add-on support.")
-    return None
+        return _store(
+            f"ReShade {ver} is too old. Choose any 64-bit ReShade 6.x runtime "
+            "(v6.0-v6.9.1+) with full add-on support."
+        )
+    return _store(None)
 
 
 def _bundled_family(value: str):

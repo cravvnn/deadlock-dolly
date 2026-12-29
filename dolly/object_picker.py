@@ -11,7 +11,7 @@ live project.
 """
 from __future__ import annotations
 
-from copy import deepcopy
+from copy import copy as shallow_copy, deepcopy
 import math
 import re
 
@@ -96,6 +96,55 @@ def _next_uid(items) -> int:
     return min(0xFFFFFFFF, uid)
 
 
+def _cow_assign_uids(existing: list) -> None:
+    """Assign missing/duplicate UIDs without mutating shared source objects."""
+    from .shot_history import clone_placed_object
+    seen = set()
+    needs_assign = False
+    for obj in existing:
+        uid = getattr(obj, "uid", 0)
+        if not uid or uid in seen:
+            needs_assign = True
+            break
+        seen.add(uid)
+    if not needs_assign:
+        return
+    seen.clear()
+    for i, obj in enumerate(existing):
+        uid = getattr(obj, "uid", 0)
+        if not uid or uid in seen:
+            existing[i] = clone_placed_object(obj)
+        seen.add(uid)
+    assign_uids(existing)
+
+
+def _cow_project(project):
+    if _is_real_project(project):
+        copied = shallow_copy(project)
+        copied.objects = list(project.objects)
+        return copied
+    return deepcopy(project)
+
+
+def _cow_project_for_index(project, index: int):
+    from .shot_history import clone_placed_object
+    if _is_real_project(project):
+        copied = shallow_copy(project)
+        objs = list(project.objects)
+        objs[index] = clone_placed_object(objs[index])
+        copied.objects = objs
+        return copied
+    return deepcopy(project)
+
+
+def _validate_single_object(candidate, index: int) -> None:
+    item = candidate.objects[index]
+    if isinstance(item, PlacedObject) and _is_real_project(candidate):
+        item.validate(f"Placed objects entry {index}")
+    else:
+        candidate.validate()
+
+
 def place(project, library_id, position, *, angles=None, scale=1.0, model="", name="",
           light_type=None):
     if library_id not in OBJECT_IDS:
@@ -112,9 +161,9 @@ def place(project, library_id, position, *, angles=None, scale=1.0, model="", na
         _check_plume_room(current)
     if fog_vol:
         _check_fog_volume_room(current)
-    candidate = deepcopy(project)
+    candidate = _cow_project(project)
     existing = list(getattr(candidate, "objects", None) or [])
-    assign_uids(existing)
+    _cow_assign_uids(existing)
     light = is_light_id(library_id)
     item = PlacedObject(library_id=library_id,
                         model="" if light or plume or fog_vol or custom_mesh else str(model),
@@ -148,8 +197,9 @@ def place(project, library_id, position, *, angles=None, scale=1.0, model="", na
         item.softness = FOG_DEFAULT_EDGE_FALLOFF
         item.fog_height_falloff = FOG_DEFAULT_HEIGHT_FALLOFF
         item.cast_shadows = False
-    candidate.objects = existing + [item]
-    candidate.validate()
+    existing.append(item)
+    candidate.objects = existing
+    _validate_single_object(candidate, len(existing) - 1)
     return candidate
 
 
@@ -172,7 +222,7 @@ def place_stock_prop(project, model, position, *, name="", angles=None, scale=1.
         others = sum(_rig_rows(obj) for obj in candidate.objects[:-1])
         if pose and others + rig_pose.row_count(pose) <= rig_pose.MAX_WIRE_ROWS:
             item.rig_pose = pose
-            candidate.validate()
+            _validate_single_object(candidate, len(candidate.objects) - 1)
     return candidate
 
 
@@ -197,7 +247,7 @@ def place_light(project, light_type, position, *, name="", angles=None, scale=1.
         item.outer_cone = float(outer_cone)
     if softness is not None:
         item.softness = float(softness)
-    candidate.validate()
+    _validate_single_object(candidate, len(candidate.objects) - 1)
     return candidate
 
 
@@ -237,7 +287,7 @@ def place_fog_volume(project, position, *, shape=FOG_DEFAULT_SHAPE,
     item.color = [float(v) for v in color]
     item.softness = float(edge_falloff)
     item.fog_height_falloff = float(height_falloff)
-    candidate.validate()
+    _validate_single_object(candidate, len(candidate.objects) - 1)
     return candidate
 
 
@@ -254,7 +304,7 @@ def place_custom_mesh(project, mesh_path: str, position, *, name: str = "",
     item.mesh_path = mesh_path.strip()
     item.mesh_shader = str(shader or "lit_npr")
     item.mesh_unlit = bool(unlit)
-    candidate.validate()
+    _validate_single_object(candidate, len(candidate.objects) - 1)
     return candidate
 
 
@@ -276,7 +326,7 @@ def place_text3d(project, text: str = "DOLLY", position=(0.0, 0.0, 0.0), *,
     item.text3d_bevel = float(bevel)
     item.mesh_shader = str(shader or "lit_npr")
     item.mesh_unlit = bool(unlit)
-    candidate.validate()
+    _validate_single_object(candidate, len(candidate.objects) - 1)
     return candidate
 
 
@@ -322,19 +372,28 @@ def _prune_cinema(project):
 
 def _prune_look_targets(project):
     from . import rig_pose
+    from .shot_history import clone_placed_object
     current = list(getattr(project, "objects", None) or [])
     uids = {obj.uid for obj in current if obj.uid}
-    for obj in current:
+    changed = False
+    for idx, obj in enumerate(current):
         target = rig_pose.look_target_uid(obj.rig_pose)
         if target and (target not in uids or target == obj.uid):
-            obj.rig_pose = rig_pose.with_look_target(obj.rig_pose, None)
+            cloned = clone_placed_object(obj)
+            cloned.rig_pose = rig_pose.with_look_target(cloned.rig_pose, None)
+            current[idx] = cloned
+            changed = True
+    if changed:
+        project.objects = current
 
 
 def _prune_ik_space_targets(project):
     from . import rig_pose
+    from .shot_history import clone_placed_object
     current = list(getattr(project, "objects", None) or [])
     uids = {obj.uid for obj in current if obj.uid}
-    for obj in current:
+    any_changed = False
+    for idx, obj in enumerate(current):
         if not isinstance(obj.rig_pose, dict) or not obj.rig_pose.get("ik"):
             continue
         ik = rig_pose.ik_of(obj.rig_pose)
@@ -354,30 +413,46 @@ def _prune_ik_space_targets(project):
                     next_pose = rig_pose.with_ik_space(next_pose, limb_name, for_pole=True, space="model")
                     changed = True
         if changed:
-            obj.rig_pose = next_pose
+            cloned = clone_placed_object(obj)
+            cloned.rig_pose = next_pose
+            current[idx] = cloned
+            any_changed = True
+    if any_changed:
+        project.objects = current
 
 
 def _prune_light_mounts(project):
+    from .shot_history import clone_placed_object
     current = list(getattr(project, "objects", None) or [])
     uids = {obj.uid for obj in current if obj.uid}
-    for obj in current:
+    any_changed = False
+    for idx, obj in enumerate(current):
         if not obj.is_light:
             continue
-        if obj.mount_target_uid and (obj.mount_target_uid & 0x80000000) == 0:
-            if obj.mount_target_uid not in uids or obj.mount_target_uid == obj.uid:
-                obj.mount_target_uid = 0
-                if obj.mount_mode in ("mounted", "chase", "drone", "orbit"):
-                    obj.mount_mode = "world"
-        if obj.lock_target_uid and (obj.lock_target_uid & 0x80000000) == 0:
-            if obj.lock_target_uid not in uids or obj.lock_target_uid == obj.uid:
-                obj.lock_target_uid = 0
-                if obj.lock_on_mode == "target":
-                    obj.lock_on_mode = "off"
-        if obj.isolation_target_uid and (obj.isolation_target_uid & 0x80000000) == 0:
-            if obj.isolation_target_uid not in uids or obj.isolation_target_uid == obj.uid:
-                obj.isolation_target_uid = 0
-                if obj.isolation_mode == "specific_hero":
-                    obj.isolation_mode = "off"
+        clear_mount = (obj.mount_target_uid and (obj.mount_target_uid & 0x80000000) == 0
+                       and (obj.mount_target_uid not in uids or obj.mount_target_uid == obj.uid))
+        clear_lock = (obj.lock_target_uid and (obj.lock_target_uid & 0x80000000) == 0
+                      and (obj.lock_target_uid not in uids or obj.lock_target_uid == obj.uid))
+        clear_iso = (obj.isolation_target_uid and (obj.isolation_target_uid & 0x80000000) == 0
+                     and (obj.isolation_target_uid not in uids or obj.isolation_target_uid == obj.uid))
+        if clear_mount or clear_lock or clear_iso:
+            cloned = clone_placed_object(obj)
+            if clear_mount:
+                cloned.mount_target_uid = 0
+                if cloned.mount_mode in ("mounted", "chase", "drone", "orbit"):
+                    cloned.mount_mode = "world"
+            if clear_lock:
+                cloned.lock_target_uid = 0
+                if cloned.lock_on_mode == "target":
+                    cloned.lock_on_mode = "off"
+            if clear_iso:
+                cloned.isolation_target_uid = 0
+                if cloned.isolation_mode == "specific_hero":
+                    cloned.isolation_mode = "off"
+            current[idx] = cloned
+            any_changed = True
+    if any_changed:
+        project.objects = current
 
 
 def _prune_anim_timeline(project):
@@ -513,13 +588,16 @@ def duplicate(project, index, *, offset=DUPLICATE_OFFSET):
     if isinstance(offset, bool) or not isinstance(offset, (int, float)) \
             or not math.isfinite(offset) or not 0 <= offset <= POSITION_LIMIT:
         raise ValueError("Duplicate offset is invalid")
-    candidate = deepcopy(project)
+    candidate = _cow_project(project)
     existing = list(getattr(candidate, "objects", None) or [])
-    assign_uids(existing)
+    _cow_assign_uids(existing)
     source = existing[index]
     if source.is_plume:
         _check_plume_room(existing)
-    clone = deepcopy(source)
+    if source.is_fog_volume:
+        _check_fog_volume_room(existing)
+    from .shot_history import clone_placed_object
+    clone = clone_placed_object(source)
     clone.uid = _next_uid(existing)
     offset_x = source.position[0] + float(offset)
     clone.position = [offset_x if abs(offset_x) <= POSITION_LIMIT else source.position[0],
@@ -535,7 +613,7 @@ def duplicate(project, index, *, offset=DUPLICATE_OFFSET):
             clone.attach_uid, clone.attach_bone = 0, ""
     existing.append(clone)
     candidate.objects = existing
-    candidate.validate()
+    _validate_single_object(candidate, len(existing) - 1)
     return candidate
 
 
@@ -609,7 +687,7 @@ def set_transform(project, index, *, position=None, angles=None, scale=None):
     current = objects(project)
     if not 0 <= index < len(current):
         raise ValueError("Choose a placed object first")
-    candidate = _clone_project_fast(project)
+    candidate = _cow_project_for_index(project, index)
     item = candidate.objects[index]
     if position is not None:
         item.position = [float(v) for v in position]
@@ -617,10 +695,7 @@ def set_transform(project, index, *, position=None, angles=None, scale=None):
         item.angles = [float(v) for v in angles]
     if scale is not None:
         item.scale = float(scale)
-    if isinstance(item, PlacedObject) and _is_real_project(candidate):
-        item.validate(f"Placed objects entry {index}")
-    else:
-        candidate.validate()
+    _validate_single_object(candidate, index)
     return candidate
 
 
@@ -731,8 +806,8 @@ def set_properties(project, index, **changes):
     if unknown:
         raise ValueError("Unknown object property: " + ", ".join(sorted(unknown)))
     if not changes:
-        return deepcopy(project)
-    candidate = deepcopy(project)
+        return _cow_project(project)
+    candidate = _cow_project_for_index(project, index)
     item = candidate.objects[index]
     for name, value in changes.items():
         if name == "light_type":
@@ -853,7 +928,7 @@ def set_properties(project, index, **changes):
             item.beam_haze = value
         else:
             raise ValueError(f"Unsupported object property: {name}")
-    candidate.validate()
+    _validate_single_object(candidate, index)
     return candidate
 
 
@@ -867,7 +942,7 @@ def rename(project, index, name):
     if not cleaned:
         raise ValueError("Enter an object name")
     cleaned = cleaned[:63]
-    candidate = deepcopy(project)
+    candidate = _cow_project_for_index(project, index)
     candidate.objects[index].name = cleaned
     return candidate
 
@@ -914,9 +989,14 @@ def set_rig_pose(project, index, pose):
     others = sum(_rig_rows(obj) for i, obj in enumerate(current) if i != index)
     if others + rig_pose.row_count(normalized) > rig_pose.MAX_WIRE_ROWS:
         raise ValueError("The scene holds too many posed bones; reset a pose first")
-    candidate = deepcopy(project)
+    target = rig_pose.look_target_uid(normalized)
+    if target:
+        subject_uid = current[index].uid
+        if target == subject_uid or not any(obj.uid == target for obj in current):
+            raise ValueError(f"Placed objects entry {index} looks at an object that is not placed")
+    candidate = _cow_project_for_index(project, index)
     candidate.objects[index].rig_pose = normalized
-    candidate.validate()
+    _validate_single_object(candidate, index)
     return candidate
 
 
@@ -996,16 +1076,41 @@ def add_three_point_rig(project, index, preset=0):
         raise ValueError(f"A 3-point rig needs room for three lights "
                          f"(at most {MAX_OBJECTS} objects in a shot)")
     taken = {obj.name for obj in current if obj.name}
-    candidate = project
-    for light in three_point_layout(subject, preset):
+    layout = three_point_layout(subject, preset)
+    candidate = _cow_project(project)
+    existing = list(getattr(candidate, "objects", None) or [])
+    _cow_assign_uids(existing)
+    for light in layout:
         shadows = light.pop("cast_shadows")
         name = _unique_light_name(light.pop("name"), taken)
         taken.add(name)
         light_type = light.pop("light_type")
         position = light.pop("position")
-        candidate = place_light(candidate, light_type, position, name=name, **light)
-        candidate.objects[-1].cast_shadows = shadows
-    candidate.validate()
+        if light_type not in LIGHT_TYPE_IDS:
+            raise ValueError("Choose a light type from the library")
+        item = PlacedObject(
+            library_id=light_library_id(light_type),
+            model="",
+            position=[float(v) for v in position],
+            angles=[float(v) for v in light["angles"]],
+            scale=1.0,
+            kind="light",
+            name=str(name),
+            uid=_next_uid(existing),
+            light_type=str(light_type),
+            color=[float(v) for v in light["color"]],
+            intensity=float(light["intensity"]),
+            radius=float(light["radius"]),
+            inner_cone=float(light["inner_cone"]),
+            outer_cone=float(light["outer_cone"]),
+            softness=float(light["softness"]),
+            cast_shadows=bool(shadows),
+        )
+        existing.append(item)
+        item.validate(f"Placed objects entry {len(existing) - 1}")
+    candidate.objects = existing
+    if not _is_real_project(candidate):
+        candidate.validate()
     return candidate
 
 

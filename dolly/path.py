@@ -938,6 +938,9 @@ def _parse_speed_keys(raw: Any) -> list[SpeedKey]:
     return keys
 
 
+_UNSET_TRACK = object()
+
+
 @dataclass(frozen=True)
 class CameraChannelSamples:
     times: tuple[float, ...]
@@ -1560,13 +1563,21 @@ class Project:
             raise ValueError("Add a camera keyframe before evaluating the shot")
         return self._camera_channel_samples(name)
 
-    def _camera_channel_samples(self, name: str) -> CameraChannelSamples:
+    def _position_track_table(self, times: tuple[float, ...]):
+        if self.interpolation != "track" or len(times) <= 1:
+            return None
+        raw_eases = (tuple(camera_key_ease(key) for key in self.keyframes)
+                     if any(_ease_authored(key) for key in self.keyframes[:-1]) else None)
+        return build_track(times, *(tuple(branch_values(self, axis)) for axis in POSITION_CHANNELS),
+                           eases=raw_eases)
+
+    def _camera_channel_samples(self, name: str, *, _track_table=_UNSET_TRACK) -> CameraChannelSamples:
         fields = CAMERA_FIELDS + (("lens_scale",) if any(k.lens_scale is not None for k in self.keyframes) else ())
         if name not in fields:
             raise KeyError(name)
         times = tuple(float(key.time) for key in self.keyframes)
         values = tuple(branch_values(self, name))
-        samples = self._legacy_channel_samples(name, times, values)
+        samples = self._legacy_channel_samples(name, times, values, _track_table=_track_table)
         if len(times) > 1 and any(_ease_authored(key) for key in self.keyframes[:-1]):
             raw_eases = tuple(camera_key_ease(key) for key in self.keyframes)
             if samples.interpolation == "track" and name in POSITION_CHANNELS:
@@ -1581,17 +1592,16 @@ class Project:
         return samples
 
     def _legacy_channel_samples(self, name: str, times: tuple[float, ...],
-                                values: tuple[float, ...]) -> CameraChannelSamples:
+                                values: tuple[float, ...], *,
+                                _track_table=_UNSET_TRACK) -> CameraChannelSamples:
         interpolation = self.lens_interpolation if name in ("aspect_ratio", "lens_scale") else self.interpolation
         monotone = name not in ("x", "y", "z")
         tangents = None
         authored = (interpolation == "smooth" and name in POSITION_CHANNELS
                     and any(name in _authored_tangents(key) for key in self.keyframes))
         if interpolation == "track" and name in POSITION_CHANNELS and len(times) > 1:
-            raw_eases = (tuple(camera_key_ease(key) for key in self.keyframes)
-                         if any(_ease_authored(key) for key in self.keyframes[:-1]) else None)
-            table = build_track(times, *(tuple(branch_values(self, axis)) for axis in POSITION_CHANNELS),
-                                eases=raw_eases)
+            table = (self._position_track_table(times)
+                     if _track_table is _UNSET_TRACK else _track_table)
             if table is None:
                 return CameraChannelSamples(times, values, "linear", False)
             axis = POSITION_CHANNELS.index(name)
@@ -1719,10 +1729,26 @@ class Project:
             raise ValueError("Add a camera keyframe before evaluating the shot")
         result: dict[str, Any] = {}
         fields = CAMERA_FIELDS + (("lens_scale",) if any(k.lens_scale is not None for k in self.keyframes) else ())
+        track_table = (self._position_track_table(tuple(float(k.time) for k in self.keyframes))
+                       if self.interpolation == "track" and len(self.keyframes) > 1 else _UNSET_TRACK)
         for name in fields:
-            result[name] = self._camera_channel_samples(name).evaluate(time)
+            result[name] = self._camera_channel_samples(name, _track_table=track_table).evaluate(time)
         result["cvars"] = self._evaluate_cvars(time)
         return result
+
+    def evaluate_cvars(self, time: float) -> dict[str, CvarValue]:
+        """Evaluate only setup and animated cvar tracks at ``time``.
+
+        Skips full ``Project.validate()`` and all camera channels, making it
+        suitable for live native-playback monitoring loops where only cvars are
+        needed.
+        """
+        time = _finite(time, "Evaluation time")
+        return self._evaluate_cvars(time)
+
+    def compile_evaluator(self) -> "ProjectEvaluator":
+        """Validate once and compile a reusable evaluator for repeated / batch queries."""
+        return ProjectEvaluator(self)
 
     def master_has_lens(self) -> bool:
         return any(key.lens_scale is not None for key in self.all_camera_keys())
@@ -2083,3 +2109,311 @@ class Project:
         except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
             raise ValueError(f"Invalid project JSON: {exc}") from exc
         return cls.from_dict(obj), obj["version"]
+
+
+def _eval_samples_batch(samples: CameraChannelSamples, t_arr) -> Any:
+    import numpy as np
+
+    n_out = t_arr.shape[0]
+    if n_out == 0:
+        return np.empty(0, dtype=np.float64)
+    times = samples.times
+    values = samples.values
+    if len(times) == 1:
+        return np.full(n_out, values[0], dtype=np.float64)
+
+    times_np = np.asarray(times, dtype=np.float64)
+    values_np = np.asarray(values, dtype=np.float64)
+    left = np.searchsorted(times_np, t_arr, side="right") - 1
+    left = np.clip(left, 0, len(times) - 2)
+
+    t0 = times_np[left]
+    t1 = times_np[left + 1]
+    v0 = values_np[left]
+    v1 = values_np[left + 1]
+
+    if samples.interpolation == "step":
+        out = v0.copy()
+    else:
+        span = t1 - t0
+        u = (t_arr - t0) / span
+        if samples.interpolation == "linear" or (
+                len(times) == 2 and samples.incoming_tangents is None):
+            out = (1.0 - u) * v0 + u * v1
+        else:
+            tangents = samples.tangents
+            if tangents is None:
+                auto = _auto_tangents(times, values, samples.interpolation, samples.monotone)
+                if auto is None:
+                    out = (1.0 - u) * v0 + u * v1
+                else:
+                    tangents = tuple(auto)
+            if tangents is not None:
+                inc = np.asarray(
+                    tangents if samples.incoming_tangents is None else samples.incoming_tangents,
+                    dtype=np.float64,
+                )
+                out_t = np.asarray(
+                    tangents if samples.outgoing_tangents is None else samples.outgoing_tangents,
+                    dtype=np.float64,
+                )
+                u2 = u * u
+                u3 = u2 * u
+                out = (
+                    (2.0 * u3 - 3.0 * u2 + 1.0) * v0
+                    + (u3 - 2.0 * u2 + u) * span * out_t[left]
+                    + (-2.0 * u3 + 3.0 * u2) * v1
+                    + (u3 - u2) * span * inc[left + 1]
+                )
+                bad = ~np.isfinite(out)
+                if np.any(bad):
+                    out[bad] = (1.0 - u[bad]) * v0[bad] + u[bad] * v1[bad]
+                if samples.monotone and samples.interpolation != "spline":
+                    lo = np.minimum(v0, v1)
+                    hi = np.maximum(v0, v1)
+                    out = np.clip(out, lo, hi)
+
+    out[t_arr <= times[0]] = values[0]
+    out[t_arr >= times[-1]] = values[-1]
+
+    if samples.eases is not None and samples.key_times is not None and len(samples.key_times) >= 2:
+        kt = samples.key_times
+        kv = samples.key_values
+        kt_np = np.asarray(kt, dtype=np.float64)
+        inside = (t_arr > kt[0]) & (t_arr < kt[-1])
+        if np.any(inside):
+            idxs = np.nonzero(inside)[0]
+            k_left = np.searchsorted(kt_np, t_arr[idxs], side="right") - 1
+            for pos, seg in zip(idxs.tolist(), k_left.tolist()):
+                ease = samples.eases[seg]
+                if ease is None:
+                    continue
+                u_val = (float(t_arr[pos]) - kt[seg]) / (kt[seg + 1] - kt[seg])
+                progress = camera_ease_progress(ease, u_val)
+                if samples.clamp_ease:
+                    progress = min(1.0, max(0.0, progress))
+                out[pos] = kv[seg] + (kv[seg + 1] - kv[seg]) * progress
+    return out
+
+
+class ProjectEvaluator:
+    """Reusable evaluator compiled once from a validated :class:`Project`.
+
+    Holds precomputed :class:`CameraChannelSamples`, pre-validated cvar tracks
+    with precomputed tangents, and multicam spans/blends so repeated per-frame
+    or batch evaluations avoid repeated ``Project.validate()`` and tangent
+    recomputation.
+    """
+
+    def __init__(self, project: Project) -> None:
+        project.validate()
+        self.project = project
+        self.multicam = bool(project.camera_cuts)
+        self._setup_cvars: dict[str, CvarValue] = {
+            name: validate_cvar_value(name, value)
+            for name, value in project.setup_values.items()
+        }
+
+        compiled_tracks: list[tuple[str, tuple[float, ...], int, str, tuple[CameraChannelSamples, ...]]] = []
+        for track in project.tracks:
+            if not track.keys:
+                continue
+            key_times = tuple(float(k.time) for k in track.keys)
+            values = [validate_cvar_value(track.name, k.value) for k in track.keys]
+            count = CVAR_COMPONENTS.get(track.name, 1)
+            interp = track.interpolation
+            comps: list[CameraChannelSamples] = []
+            if count == 1:
+                comp_vals = tuple(float(v) for v in values)
+                tangs = None
+                if interp not in ("step", "linear") and len(key_times) > 2:
+                    auto = _auto_tangents(key_times, comp_vals, interp, True)
+                    tangs = tuple(auto) if auto is not None else None
+                comps.append(CameraChannelSamples(key_times, comp_vals, interp, True, tangs))
+            else:
+                for i in range(count):
+                    comp_vals = tuple(float(v[i]) for v in values)
+                    tangs = None
+                    if interp not in ("step", "linear") and len(key_times) > 2:
+                        auto = _auto_tangents(key_times, comp_vals, interp, True)
+                        tangs = tuple(auto) if auto is not None else None
+                    comps.append(CameraChannelSamples(key_times, comp_vals, interp, True, tangs))
+            compiled_tracks.append((track.name, key_times, count, interp, tuple(comps)))
+        self._compiled_tracks = tuple(compiled_tracks)
+
+        if not self.multicam:
+            if not project.keyframes:
+                raise ValueError("Add a camera keyframe before evaluating the shot")
+            has_lens = any(k.lens_scale is not None for k in project.keyframes)
+            self.fields = CAMERA_FIELDS + (("lens_scale",) if has_lens else ())
+            track_table = (project._position_track_table(tuple(float(k.time) for k in project.keyframes))
+                           if project.interpolation == "track" and len(project.keyframes) > 1
+                           else _UNSET_TRACK)
+            self._channels: tuple[tuple[str, CameraChannelSamples], ...] = tuple(
+                (name, project._camera_channel_samples(name, _track_table=track_table))
+                for name in self.fields
+            )
+            self._spans: tuple[tuple[float, float, int, float], ...] = ()
+            self._span_begins: tuple[float, ...] = ()
+            self._blends: dict[int, tuple] = {}
+            self._cam_channels: dict[tuple[int, str], CameraChannelSamples | float] = {}
+            self._blend_branches: dict[tuple[int, str], float] = {}
+        else:
+            spans = tuple(project.master_spans())
+            if not spans:
+                raise ValueError("Add a camera keyframe before evaluating the shot")
+            self._spans = spans
+            self._span_begins = tuple(s[0] for s in spans)
+            blends_list = project.master_blends()
+            self._blends = {b[0]: b for b in blends_list}
+            self.fields = CAMERA_FIELDS + (("lens_scale",) if project.master_has_lens() else ())
+            cam_ids = sorted({s[2] for s in spans} | {b[4] for b in blends_list})
+            cam_channels: dict[tuple[int, str], CameraChannelSamples | float] = {}
+            for cid in cam_ids:
+                view = project.camera_view(cid)
+                has_cam_lens = any(k.lens_scale is not None for k in view.keyframes)
+                track_table = (view._position_track_table(tuple(float(k.time) for k in view.keyframes))
+                               if view.interpolation == "track" and len(view.keyframes) > 1
+                               else _UNSET_TRACK)
+                for name in self.fields:
+                    if name == "lens_scale" and not has_cam_lens:
+                        cam_channels[(cid, name)] = float(channel_value(view.keyframes[0], "lens_scale"))
+                    else:
+                        cam_channels[(cid, name)] = view._camera_channel_samples(name, _track_table=track_table)
+            self._cam_channels = cam_channels
+            branches: dict[tuple[int, str], float] = {}
+            for index, a, _b, _ease, out_cam, out_offset in blends_list:
+                in_cam, in_offset = spans[index][2], spans[index][3]
+                for name in ("yaw", "roll"):
+                    out_s = cam_channels[(out_cam, name)]
+                    in_s = cam_channels[(in_cam, name)]
+                    out_v = out_s if isinstance(out_s, float) else out_s.evaluate(a + out_offset)
+                    in_v = in_s if isinstance(in_s, float) else in_s.evaluate(a + in_offset)
+                    branches[(index, name)] = math.floor((out_v - in_v + 180.0) / 360.0)
+            self._blend_branches = branches
+            self._channels = ()
+
+    def evaluate_cvars(self, time: float) -> dict[str, CvarValue]:
+        time = _finite(time, "Evaluation time")
+        cvars = dict(self._setup_cvars)
+        for name, _times, count, _interp, comps in self._compiled_tracks:
+            if count == 1:
+                cvars[name] = comps[0].evaluate(time)
+            else:
+                cvars[name] = tuple(comp.evaluate(time) for comp in comps)
+        return cvars
+
+    def _eval_cam_channel(self, cam: int, name: str, at: float) -> float:
+        samples = self._cam_channels[(cam, name)]
+        return samples if isinstance(samples, float) else samples.evaluate(at)
+
+    def evaluate_pose(self, time: float) -> dict[str, float]:
+        time = _finite(time, "Evaluation time")
+        if not self.multicam:
+            return {name: samples.evaluate(time) for name, samples in self._channels}
+        spans = self._spans
+        index = max(0, bisect_right(self._span_begins, time) - 1)
+        _begin, end, cam, offset = spans[index]
+        if index + 1 < len(spans) and time > end - CUT_HOLD:
+            time = end - CUT_HOLD
+        blend = self._blends.get(index)
+        if blend is None or not blend[1] <= time < blend[2]:
+            at = time + offset
+            return {name: self._eval_cam_channel(cam, name, at) for name in self.fields}
+        b_idx, a, b, ease, out_cam, out_offset = blend
+        weight = blend_weight(ease, (time - a) / (b - a))
+        out_at, in_at = time + out_offset, time + offset
+        pose: dict[str, float] = {}
+        for name in self.fields:
+            outgoing = self._eval_cam_channel(out_cam, name, out_at)
+            incoming = self._eval_cam_channel(cam, name, in_at)
+            if name in ("yaw", "roll"):
+                outgoing -= 360.0 * self._blend_branches[(b_idx, name)]
+            pose[name] = outgoing + weight * (incoming - outgoing)
+        return pose
+
+    def evaluate(self, time: float) -> dict[str, Any]:
+        result: dict[str, Any] = self.evaluate_pose(time)
+        result["cvars"] = self.evaluate_cvars(time)
+        return result
+
+    def evaluate_batch(self, times: Iterable[float]) -> dict[str, Any]:
+        """Vectorized NumPy evaluation over a sequence of shot timestamps.
+
+        Returns a dict mapping each camera channel name to a 1D float64 ndarray
+        plus ``"cvars"`` mapping each active cvar name to a 1D (scalar) or 2D
+        (vector) float64 ndarray.
+        """
+        import numpy as np
+
+        t_arr = np.asarray(list(times) if not isinstance(times, np.ndarray) else times, dtype=np.float64)
+        if t_arr.ndim != 1:
+            raise ValueError("Evaluation times must be a 1D sequence")
+        if t_arr.size and not np.all(np.isfinite(t_arr)):
+            raise ValueError("Evaluation time must be a finite number")
+
+        n = t_arr.shape[0]
+        result: dict[str, Any] = {}
+        if not self.multicam:
+            for name, samples in self._channels:
+                result[name] = _eval_samples_batch(samples, t_arr)
+        else:
+            for name in self.fields:
+                result[name] = np.empty(n, dtype=np.float64)
+            if n:
+                span_begins = np.asarray(self._span_begins, dtype=np.float64)
+                span_idxs = np.maximum(0, np.searchsorted(span_begins, t_arr, side="right") - 1)
+                n_spans = len(self._spans)
+                for s_idx in np.unique(span_idxs).tolist():
+                    mask = span_idxs == s_idx
+                    _begin, end, cam, offset = self._spans[s_idx]
+                    t_sub = t_arr[mask].copy()
+                    if s_idx + 1 < n_spans:
+                        t_sub = np.minimum(t_sub, end - CUT_HOLD)
+                    in_at = t_sub + offset
+                    for name in self.fields:
+                        samples = self._cam_channels[(cam, name)]
+                        if isinstance(samples, float):
+                            result[name][mask] = samples
+                        else:
+                            result[name][mask] = _eval_samples_batch(samples, in_at)
+                    blend = self._blends.get(s_idx)
+                    if blend is not None:
+                        b_idx, a, b, ease, out_cam, out_offset = blend
+                        b_local = (t_sub >= a) & (t_sub < b)
+                        if np.any(b_local):
+                            pos_indices = np.nonzero(mask)[0][b_local]
+                            t_b = t_sub[b_local]
+                            u = np.clip((t_b - a) / (b - a), 0.0, 1.0)
+                            if ease == "linear":
+                                w = u
+                            elif ease == "ease_in":
+                                w = u * u
+                            elif ease == "ease_out":
+                                w = 1.0 - (1.0 - u) * (1.0 - u)
+                            else:
+                                w = u * u * (3.0 - 2.0 * u)
+                            out_at = t_b + out_offset
+                            for name in self.fields:
+                                out_s = self._cam_channels[(out_cam, name)]
+                                outgoing = (np.full(t_b.shape[0], out_s, dtype=np.float64)
+                                            if isinstance(out_s, float)
+                                            else _eval_samples_batch(out_s, out_at))
+                                if name in ("yaw", "roll"):
+                                    outgoing = outgoing - 360.0 * self._blend_branches[(b_idx, name)]
+                                incoming = result[name][pos_indices]
+                                result[name][pos_indices] = outgoing + w * (incoming - outgoing)
+
+        cvars: dict[str, Any] = {}
+        for name, val in self._setup_cvars.items():
+            if isinstance(val, tuple):
+                cvars[name] = np.broadcast_to(np.asarray(val, dtype=np.float64), (n, len(val))).copy()
+            else:
+                cvars[name] = np.full(n, float(val), dtype=np.float64)
+        for name, _times, count, _interp, comps in self._compiled_tracks:
+            if count == 1:
+                cvars[name] = _eval_samples_batch(comps[0], t_arr)
+            else:
+                cvars[name] = np.column_stack([_eval_samples_batch(c, t_arr) for c in comps])
+        result["cvars"] = cvars
+        return result

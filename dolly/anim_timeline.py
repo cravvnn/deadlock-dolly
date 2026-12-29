@@ -47,7 +47,7 @@ previous one for Undo). ``evaluate_*`` mirror the native evaluator
 """
 from __future__ import annotations
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right, insort
 import copy
 import math
 import struct
@@ -369,12 +369,15 @@ def _move_key(value, label):
 
 
 def _no_twins(keys, label):
-    seen = {}
+    by_uid: dict[int, list[float]] = {}
     for key in keys:
-        for other in seen.get(key["uid"], ()):
-            if abs(other - key["time_s"]) < 1e-6:
-                raise ValueError(f"{label} holds two keys at one time for one object")
-        seen.setdefault(key["uid"], []).append(key["time_s"])
+        by_uid.setdefault(key["uid"], []).append(key["time_s"])
+    for times in by_uid.values():
+        if len(times) > 1:
+            times.sort()
+            for a, b in zip(times, times[1:]):
+                if b - a < 1e-6:
+                    raise ValueError(f"{label} holds two keys at one time for one object")
 
 
 def validate(value, label: str = "Anim timeline") -> dict:
@@ -920,6 +923,153 @@ def capture_move(timeline, uid, time_s, obj, easing=DEFAULT_MOVE_EASING) -> tupl
             result[name] = clone_plain(items)
     result["moves"] = moves
     return result, index
+
+
+def _find_same_time(sorted_pairs: list[tuple[float, int]], target_t: float) -> int:
+    """Return the lowest list index in ``sorted_pairs`` within ``SAME_TIME`` of ``target_t``, or -1."""
+    if not sorted_pairs:
+        return -1
+    pos = bisect_left(sorted_pairs, (target_t - SAME_TIME, -1))
+    hit_idx = -1
+    n = len(sorted_pairs)
+    while pos < n:
+        t_val, list_idx = sorted_pairs[pos]
+        if t_val - target_t >= SAME_TIME:
+            break
+        if abs(t_val - target_t) < SAME_TIME:
+            if hit_idx < 0 or list_idx < hit_idx:
+                hit_idx = list_idx
+        pos += 1
+    return hit_idx
+
+
+def batch_capture(timeline, *, poses=(), moves=()) -> dict:
+    """Apply many pose and/or move captures to ``timeline`` in one O(K log K) pass.
+
+    Clones and validates the base timeline once, indexes existing keys per uid,
+    validates each incoming key once, enforces key/row budgets once, and runs
+    ``_no_twins`` once.
+
+    Each entry in ``poses`` may be a tuple ``(uid, time_s, pose[, easing[, cloth]])``
+    or a dict with keys ``uid``, ``time_s``, ``pose`` (and optional ``easing``, ``cloth``).
+    Each entry in ``moves`` may be a tuple ``(uid, time_s, obj[, easing])`` or a dict
+    with keys ``uid``, ``time_s``, ``obj`` (and optional ``easing``).
+    """
+    result = _base(timeline)
+
+    if poses:
+        pose_list = result.setdefault("poses", [])
+        cloth_counts: dict[int, int] = {}
+        pose_index: dict[int, list[tuple[float, int]]] = {}
+        for idx, existing in enumerate(pose_list):
+            insort(pose_index.setdefault(existing["uid"], []), (existing["time_s"], idx))
+            if "cloth" in existing:
+                cloth_counts[existing["uid"]] = cloth_counts.get(existing["uid"], 0) + 1
+
+        for item in poses:
+            if isinstance(item, dict):
+                uid = item["uid"]
+                time_s = item["time_s"]
+                pose = item["pose"]
+                easing = item.get("easing", DEFAULT_EASING)
+                cloth = item.get("cloth", None)
+            else:
+                n_item = len(item)
+                uid, time_s, pose = item[0], item[1], item[2]
+                easing = item[3] if n_item > 3 else DEFAULT_EASING
+                cloth = item[4] if n_item > 4 else None
+            t_val = _time(time_s, "Pose key time")
+            uid_val = _uid(uid, "Anim timeline pose uid")
+            pairs = pose_index.setdefault(uid_val, [])
+            hit_idx = _find_same_time(pairs, t_val)
+            if cloth is None:
+                cloth = (cloth_counts.get(uid_val, 0) > 0) or (
+                    hit_idx >= 0 and "cloth" in pose_list[hit_idx]
+                )
+            raw_key = {"uid": uid_val, "time_s": t_val, "easing": easing, "pose": pose_layers(pose)}
+            if cloth:
+                raw_key["cloth"] = rig_pose.cloth_of(pose or {})
+            if hit_idx >= 0:
+                existing = pose_list[hit_idx]
+                had_cloth = "cloth" in existing
+                old_t = existing["time_s"]
+                raw_key["easing"] = existing.get("easing", DEFAULT_EASING)
+                if "bezier" in existing:
+                    raw_key["bezier"] = list(existing["bezier"])
+                validated = _pose_key(raw_key, f"Anim timeline pose {hit_idx}")
+                pose_list[hit_idx] = validated
+                if validated["time_s"] != old_t:
+                    pairs.remove((old_t, hit_idx))
+                    insort(pairs, (validated["time_s"], hit_idx))
+                has_cloth = "cloth" in validated
+                if has_cloth != had_cloth:
+                    cloth_counts[uid_val] = max(0, cloth_counts.get(uid_val, 0) + (1 if has_cloth else -1))
+            else:
+                if len(pose_list) >= MAX_POSE_KEYS:
+                    raise ValueError(f"The timeline holds at most {MAX_POSE_KEYS} pose keys")
+                validated = _pose_key(raw_key, f"Anim timeline pose {len(pose_list)}")
+                new_idx = len(pose_list)
+                pose_list.append(validated)
+                insort(pairs, (validated["time_s"], new_idx))
+                if "cloth" in validated:
+                    cloth_counts[uid_val] = cloth_counts.get(uid_val, 0) + 1
+
+        total_pose_rows = sum(
+            rig_pose.row_count(k["pose"]) + ("cloth" in k) for k in pose_list
+        )
+        if total_pose_rows > MAX_POSE_ROWS:
+            raise ValueError("Anim timeline pose keys hold too many bones")
+        _no_twins(pose_list, "Anim timeline")
+
+    if moves:
+        move_list = result.setdefault("moves", [])
+        move_index: dict[int, list[tuple[float, int]]] = {}
+        for idx, existing in enumerate(move_list):
+            insort(move_index.setdefault(existing["uid"], []), (existing["time_s"], idx))
+
+        for item in moves:
+            if isinstance(item, dict):
+                uid = item["uid"]
+                time_s = item["time_s"]
+                obj = item["obj"]
+                easing = item.get("easing", DEFAULT_MOVE_EASING)
+            else:
+                uid, time_s, obj = item[0], item[1], item[2]
+                easing = item[3] if len(item) > 3 else DEFAULT_MOVE_EASING
+            t_val = _time(time_s, "Move key time")
+            uid_val = _uid(uid, "Anim timeline move uid")
+            pairs = move_index.setdefault(uid_val, [])
+            hit_idx = _find_same_time(pairs, t_val)
+            raw_key = {"uid": uid_val, "time_s": t_val, "easing": easing, **move_values(obj)}
+            if hit_idx >= 0:
+                existing = move_list[hit_idx]
+                old_t = existing["time_s"]
+                raw_key["easing"] = existing.get("easing", DEFAULT_EASING)
+                if "bezier" in existing:
+                    raw_key["bezier"] = list(existing["bezier"])
+                validated = _move_key(raw_key, f"Anim timeline move {hit_idx}")
+                move_list[hit_idx] = validated
+                if validated["time_s"] != old_t:
+                    pairs.remove((old_t, hit_idx))
+                    insort(pairs, (validated["time_s"], hit_idx))
+            else:
+                if len(move_list) >= MAX_MOVE_KEYS:
+                    raise ValueError(f"The timeline holds at most {MAX_MOVE_KEYS} move keys")
+                validated = _move_key(raw_key, f"Anim timeline move {len(move_list)}")
+                new_idx = len(move_list)
+                move_list.append(validated)
+                insort(pairs, (validated["time_s"], new_idx))
+
+        _no_twins(move_list, "Anim timeline")
+
+    if not any(result.get(name) for name in ("clips", "poses", "moves", "fx", "constraints")):
+        return {}
+    out = {"duration_s": result["duration_s"], "loop": result["loop"]}
+    for name in ("clips", "poses", "moves", "fx", "constraints"):
+        items = result.get(name)
+        if items:
+            out[name] = items
+    return out
 
 
 def _key_list(result, name, index):
@@ -2319,15 +2469,13 @@ def bake_strip_root_motion_to_moves(
                 thinned.append(kept[-1])
         kept = thinned[:room]
 
-    updated = tl
-    written = 0
-    for idx in kept:
-        t, pos, ang = samples[idx]
-        updated, _ = capture_move(
-            updated, uid, t,
-            {"position": pos, "angles": ang, "scale": scale0, "visible": True},
-            easing="smooth",
-        )
-        written += 1
+    move_batch = [
+        (uid, samples[idx][0],
+         {"position": samples[idx][1], "angles": samples[idx][2], "scale": scale0, "visible": True},
+         "smooth")
+        for idx in kept
+    ]
+    updated = batch_capture(tl, moves=move_batch)
+    written = len(move_batch)
     updated = update_strip(updated, strip_index, in_place=True)
     return updated, written

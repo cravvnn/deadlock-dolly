@@ -39,19 +39,33 @@ class _MemoryStatusEx(ctypes.Structure):
                 ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
 
 
-def private_bytes(pid) -> int | None:
-    if not isinstance(pid, int) or pid <= 0:
-        return None
-    try:
+_KERNEL32 = None
+_PSAPI = None
+
+
+def _get_win_dlls():
+    global _KERNEL32, _PSAPI
+    if _KERNEL32 is None:
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
         kernel32.OpenProcess.restype = wintypes.HANDLE
         kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        _KERNEL32 = kernel32
+    if _PSAPI is None:
         psapi = ctypes.WinDLL("psapi", use_last_error=True)
         psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE,
                                                ctypes.POINTER(_ProcessMemoryCounters),
                                                wintypes.DWORD]
         psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+        _PSAPI = psapi
+    return _KERNEL32, _PSAPI
+
+
+def private_bytes(pid) -> int | None:
+    if not isinstance(pid, int) or pid <= 0:
+        return None
+    try:
+        kernel32, psapi = _get_win_dlls()
         handle = kernel32.OpenProcess(_QUERY_LIMITED_INFORMATION, False, pid)
         if not handle:
             return None
@@ -70,7 +84,7 @@ def private_bytes(pid) -> int | None:
 def available_commit() -> int | None:
     """System-wide available commit (physical + pagefile), or None."""
     try:
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32, _ = _get_win_dlls()
         status = _MemoryStatusEx()
         status.dwLength = ctypes.sizeof(status)
         if not kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
