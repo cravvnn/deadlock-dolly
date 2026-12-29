@@ -103,11 +103,26 @@ class ReplayTracksReader:
                 flags |= subprocess.BELOW_NORMAL_PRIORITY_CLASS
             runner = self._run
             if runner is subprocess.run:
-                from .process_job import run_in_job
-                runner = run_in_job
-            process = runner([str(helper), key, str(out)], capture_output=True,
-                             timeout=TIMEOUT_SECONDS, creationflags=flags)
+                from .process_job import HELPER_POOL, PARSER_MEMORY_LIMIT_BYTES, run_in_job
+                process = run_in_job(
+                    [str(helper), key, str(out)],
+                    capture_output=True,
+                    timeout=TIMEOUT_SECONDS,
+                    creationflags=flags,
+                    memory_limit_bytes=PARSER_MEMORY_LIMIT_BYTES,
+                    helper_kind="go",
+                    pool=HELPER_POOL,
+                )
+            else:
+                process = runner(
+                    [str(helper), key, str(out)],
+                    capture_output=True,
+                    timeout=TIMEOUT_SECONDS,
+                    creationflags=flags,
+                )
             if process.returncode:
+                if getattr(process, "memory_limit_exceeded", False):
+                    raise ValueError("The replay track reader exceeded its 2 GB memory limit.")
                 detail = process.stderr.decode("utf-8", "replace").strip()[:160]
                 raise ValueError(detail or "The replay's hero positions could not be read.")
             _meta(out).write_text(json.dumps(identity), encoding="utf-8")

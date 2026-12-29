@@ -17,11 +17,14 @@ from . import film as film_mod
 from . import film_export, ui_theme
 from .film import (
     FILM_EXTENSION,
+    FILM_PACK_EXTENSION,
     Film,
     FilmPreflightReport,
     FilmShot,
     VALID_TRANSITIONS,
     effective_duration_s,
+    export_film_pack,
+    import_film_pack,
     load_film,
     preflight_film,
     save_film,
@@ -39,6 +42,8 @@ class FilmStripCallbacks:
     on_jump_to_shot: Callable[[FilmShot], object] | None = None
     on_queue_and_stitch: Callable[[Film, Path | None], object] | None = None
     on_export_edl_otio: Callable[[Film, Path | None], object] | None = None
+    on_export_film_pack: Callable[[Film, Path], object] | None = None
+    on_import_film_pack: Callable[[Path, Path], tuple[Film, Path] | None] | None = None
     on_film_changed: Callable[[Film, Path | None, FilmPreflightReport | None], object] | None = None
 
 
@@ -188,7 +193,11 @@ class FilmStripPanel(tk.Frame):
         self.load_btn = _make_button(file_bar, "Load .dlyfilm…", self._on_load)
         self.load_btn.pack(side="left", padx=(0, 6))
         self.save_btn = _make_button(file_bar, "Save .dlyfilm…", self._on_save)
-        self.save_btn.pack(side="left", padx=(0, 10))
+        self.save_btn.pack(side="left", padx=(0, 6))
+        self.export_pack_btn = _make_button(file_bar, "Export Pack…", self._on_export_pack)
+        self.export_pack_btn.pack(side="left", padx=(0, 6))
+        self.import_pack_btn = _make_button(file_bar, "Import Pack…", self._on_import_pack)
+        self.import_pack_btn.pack(side="left", padx=(0, 10))
         self.add_shot_btn = _make_button(
             file_bar, "+ Add Current Shot", self._on_add_current, primary=True
         )
@@ -426,6 +435,59 @@ class FilmStripPanel(tk.Frame):
         except Exception as exc:
             messagebox.showerror("Save Film", str(exc), parent=self.winfo_toplevel())
 
+    def _on_export_pack(self) -> None:
+        raw = filedialog.asksaveasfilename(
+            title="Export Portable Film Pack",
+            initialfile=f"{self.film.name}{FILM_PACK_EXTENSION}",
+            defaultextension=FILM_PACK_EXTENSION,
+            filetypes=[("Dolly Film Pack", f"*{FILM_PACK_EXTENSION}")],
+            parent=self.winfo_toplevel(),
+        )
+        if not raw:
+            return
+        target = Path(raw)
+        base_dir = self.film_path.parent if self.film_path is not None else None
+        try:
+            if callable(self.callbacks.on_export_film_pack):
+                self.callbacks.on_export_film_pack(self.film, target)
+            else:
+                export_film_pack(self.film, target, base_dir=base_dir)
+        except Exception as exc:
+            messagebox.showerror("Export Film Pack", str(exc), parent=self.winfo_toplevel())
+
+    def _on_import_pack(self) -> None:
+        raw = filedialog.askopenfilename(
+            title="Import Portable Film Pack",
+            filetypes=[
+                ("Dolly Film Pack", f"*{FILM_PACK_EXTENSION}"),
+                ("ZIP archives", "*.zip"),
+                ("All files", "*.*"),
+            ],
+            parent=self.winfo_toplevel(),
+        )
+        if not raw:
+            return
+        pack = Path(raw)
+        dest_raw = filedialog.askdirectory(
+            title="Choose Folder to Unpack Film Pack",
+            initialdir=str(pack.parent),
+            parent=self.winfo_toplevel(),
+        )
+        if not dest_raw:
+            return
+        extract_dir = Path(dest_raw)
+        try:
+            if callable(self.callbacks.on_import_film_pack):
+                result = self.callbacks.on_import_film_pack(pack, extract_dir)
+                if result is None:
+                    return
+                loaded, film_path = result
+            else:
+                loaded, film_path = import_film_pack(pack, extract_dir)
+            self.set_film(loaded, film_path=film_path, active_shot_id=None, dirty=False)
+        except Exception as exc:
+            messagebox.showerror("Import Film Pack", str(exc), parent=self.winfo_toplevel())
+
     def _on_add_current(self) -> None:
         if not callable(self.callbacks.on_add_current_shot):
             return
@@ -588,6 +650,11 @@ class FilmStripCard:
         self.load_btn = file_row.button("Load .dlyfilm…", self._on_load, width="fill")
         file_row.gap(8)
         self.save_btn = file_row.button("Save .dlyfilm…", self._on_save, width="fill")
+
+        pack_row = card.row(top=6)
+        self.export_pack_btn = pack_row.button("Export Pack…", self._on_export_pack, width="fill")
+        pack_row.gap(8)
+        self.import_pack_btn = pack_row.button("Import Pack…", self._on_import_pack, width="fill")
 
         # Ordered shot list using Kara's native card.treeview
         self.tree, _ = card.treeview(
@@ -778,6 +845,59 @@ class FilmStripCard:
             self.refresh()
         except Exception as exc:
             messagebox.showerror("Save Film", str(exc), parent=self._parent_window())
+
+    def _on_export_pack(self) -> None:
+        raw = filedialog.asksaveasfilename(
+            title="Export Portable Film Pack",
+            initialfile=f"{self.film.name}{FILM_PACK_EXTENSION}",
+            defaultextension=FILM_PACK_EXTENSION,
+            filetypes=[("Dolly Film Pack", f"*{FILM_PACK_EXTENSION}")],
+            parent=self._parent_window(),
+        )
+        if not raw:
+            return
+        target = Path(raw)
+        base_dir = self.film_path.parent if self.film_path is not None else None
+        try:
+            if callable(self.callbacks.on_export_film_pack):
+                self.callbacks.on_export_film_pack(self.film, target)
+            else:
+                export_film_pack(self.film, target, base_dir=base_dir)
+        except Exception as exc:
+            messagebox.showerror("Export Film Pack", str(exc), parent=self._parent_window())
+
+    def _on_import_pack(self) -> None:
+        raw = filedialog.askopenfilename(
+            title="Import Portable Film Pack",
+            filetypes=[
+                ("Dolly Film Pack", f"*{FILM_PACK_EXTENSION}"),
+                ("ZIP archives", "*.zip"),
+                ("All files", "*.*"),
+            ],
+            parent=self._parent_window(),
+        )
+        if not raw:
+            return
+        pack = Path(raw)
+        dest_raw = filedialog.askdirectory(
+            title="Choose Folder to Unpack Film Pack",
+            initialdir=str(pack.parent),
+            parent=self._parent_window(),
+        )
+        if not dest_raw:
+            return
+        extract_dir = Path(dest_raw)
+        try:
+            if callable(self.callbacks.on_import_film_pack):
+                result = self.callbacks.on_import_film_pack(pack, extract_dir)
+                if result is None:
+                    return
+                loaded, film_path = result
+            else:
+                loaded, film_path = import_film_pack(pack, extract_dir)
+            self.set_film(loaded, film_path=film_path, active_shot_id=None, dirty=False)
+        except Exception as exc:
+            messagebox.showerror("Import Film Pack", str(exc), parent=self._parent_window())
 
     def _on_add_current(self) -> None:
         if not callable(self.callbacks.on_add_current_shot):

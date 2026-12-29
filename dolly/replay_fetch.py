@@ -70,7 +70,12 @@ import urllib.request
 
 from . import __version__
 from .file_ops import publish_new
-from .process_job import ProcessJob
+from .process_job import (
+    PARSER_MEMORY_LIMIT_BYTES,
+    ProcessJob,
+    helper_env,
+    is_memory_limit_exit,
+)
 from .replays import discover_replays, find_replay_folder
 from .tls import build_https_opener
 
@@ -444,7 +449,10 @@ class SteamGCHelperSaltResolver:
             creationflags=creationflags,
         )
         deadline = time.monotonic() + max(0.5, self.timeout)
-        with ProcessJob(process, required=False) as job:
+        peak_bytes = 0
+        with ProcessJob(
+            process, required=False, memory_limit_bytes=PARSER_MEMORY_LIMIT_BYTES
+        ) as job:
             while process.poll() is None:
                 if cancel_check is not None and cancel_check():
                     job.terminate(1)
@@ -471,14 +479,21 @@ class SteamGCHelperSaltResolver:
                     return None
                 time.sleep(0.05)
             stdout, stderr = process.communicate()
+            peak_bytes = job.peak_memory_bytes()
 
         if process.returncode != 0:
-            LOG.warning(
-                "Steam GC helper exited with status %d for match %d: %s",
-                process.returncode,
-                mid,
-                (stderr or stdout).strip()[:200],
-            )
+            if is_memory_limit_exit(process.returncode, peak_bytes, PARSER_MEMORY_LIMIT_BYTES):
+                LOG.warning(
+                    "Steam GC helper exceeded its 2 GB memory limit for match %d; falling back.",
+                    mid,
+                )
+            else:
+                LOG.warning(
+                    "Steam GC helper exited with status %d for match %d: %s",
+                    process.returncode,
+                    mid,
+                    (stderr or stdout).strip()[:200],
+                )
             return None
 
         try:
@@ -802,11 +817,12 @@ def _decompress_zstd_via_replay_server(
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        env=helper_env("go"),
         creationflags=creationflags,
     )
     demo_hasher = hashlib.sha256()
     total_out = 0
-    with ProcessJob(proc, required=False) as job:
+    with ProcessJob(proc, required=False, memory_limit_bytes=PARSER_MEMORY_LIMIT_BYTES) as job:
         try:
             assert proc.stdout is not None and proc.stderr is not None
             with dest_temp_path.open("wb") as dst:
@@ -821,6 +837,11 @@ def _decompress_zstd_via_replay_server(
                 err_bytes = proc.stderr.read()
                 rc = proc.wait()
                 if rc != 0:
+                    peak_bytes = job.peak_memory_bytes()
+                    if is_memory_limit_exit(rc, peak_bytes, PARSER_MEMORY_LIMIT_BYTES):
+                        raise CorruptReplayError(
+                            "Failed to decompress zstd replay archive: helper exceeded its 2 GB memory limit."
+                        )
                     detail = err_bytes.decode("utf-8", errors="replace").strip() or f"exit {rc}"
                     raise CorruptReplayError(f"Failed to decompress zstd replay archive: {detail}")
                 if total_out <= 0:

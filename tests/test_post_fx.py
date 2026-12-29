@@ -96,7 +96,7 @@ class WireTests(unittest.TestCase):
             "magic": (0, b"DLYPFX02"),
             "abi": (12, struct.pack("<I", 2)),
             "flags": (16, struct.pack("<I", 1 << 7)),
-            "warp": (20, struct.pack("<I", 3)),
+            "warp": (20, struct.pack("<I", 4)),
             "preset": (24, struct.pack("<I", 6)),
             "nan": (28, struct.pack("<f", float("nan"))),
             "inf": (32, struct.pack("<f", float("inf"))),
@@ -135,6 +135,18 @@ class WireTests(unittest.TestCase):
         self.assertTrue(active().any_active)
         self.assertEqual(post_fx.summary(active()), "Teal & Amber · Halation · Grain · Panini")
         self.assertTrue(replace(post_fx.POST_FX_DEFAULT, warp_mode="fisheye").any_active)
+        equisolid = replace(post_fx.POST_FX_DEFAULT, warp_mode="equisolid", warp_strength=0.85)
+        self.assertTrue(equisolid.any_active)
+        self.assertEqual(post_fx.summary(equisolid), "Equisolid")
+        packed = equisolid.pack_wire(11)
+        self.assertEqual(struct.unpack_from("<I", packed, 20)[0], 3)
+        decoded, hold = post_fx.unpack_wire(packed)
+        self.assertFalse(hold)
+        self.assertEqual(decoded, equisolid)
+        self.assertEqual(post_fx.PostFx.from_dict(equisolid.to_dict()), equisolid)
+        self.assertEqual(post_fx.POST_FX_DEFAULT.with_warp_mode(3).warp_mode, "equisolid")
+        with self.assertRaisesRegex(ValueError, "equisolid"):
+            post_fx.POST_FX_DEFAULT.with_warp_mode(4)
 
 
 class SavedShotTests(unittest.TestCase):
@@ -361,6 +373,8 @@ class ActionTests(unittest.TestCase):
         self.dispatch(app, "set_post_fx_scalar", 11, [0.8, 0, 0, 0, 0, 0, 0])
         self.dispatch(app, "set_post_fx_scalar", 11, [0.9, 0, 0, 0, 0, 0, 0])
         self.assertEqual(app.project.post_fx.grain_amount, 0.9)
+        self.dispatch(app, "set_post_fx_warp_mode", 3)
+        self.assertEqual(app.project.post_fx.warp_mode, "equisolid")
         self.dispatch(app, "set_post_fx_warp_mode", 1)
         self.assertEqual(app.project.post_fx.warp_mode, "fisheye")
         self.dispatch(app, "set_post_fx_toggle", 5, [0, 0, 0, 0, 0, 0, 0])
@@ -370,6 +384,8 @@ class ActionTests(unittest.TestCase):
         self.assertEqual(app.history_keys[2], ("set_post_fx_scalar", 11))
         state = app.shot_history.move()
         self.assertTrue(state.project.post_fx.warp_auto_zoom)
+        state = app.shot_history.move()
+        self.assertEqual(state.project.post_fx.warp_mode, "equisolid")
         state = app.shot_history.move()
         self.assertEqual(state.project.post_fx.warp_mode, "off")
         state = app.shot_history.move()
@@ -386,7 +402,7 @@ class ActionTests(unittest.TestCase):
                 ("set_post_fx_scalar", 15, [0.5, 0, 0, 0, 0, 0, 0]),
                 ("set_post_fx_scalar", 12, [9.0, 0, 0, 0, 0, 0, 0]),
                 ("set_post_fx_scalar", 0, [float("nan"), 0, 0, 0, 0, 0, 0]),
-                ("set_post_fx_warp_mode", 3, None),
+                ("set_post_fx_warp_mode", 4, None),
                 ("set_post_fx_lut_preset", 6, None),
                 ("set_post_fx_lut_preset", -1, None),
                 ("browse_post_fx_lut", 1, None),

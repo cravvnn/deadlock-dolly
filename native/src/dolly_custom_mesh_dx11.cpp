@@ -10,6 +10,7 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
+#include "dolly_dx11_device_sentinel.hpp"
 #include <d2d1.h>
 #ifdef GetGlyphIndices
 #undef GetGlyphIndices
@@ -1802,12 +1803,15 @@ bool prepare_mesh_depth_locked(ID3D11Device* device, ID3D11DeviceContext* ctx,
         ntd.SampleDesc.Count = 1;
         ntd.Usage = D3D11_USAGE_DEFAULT;
         ntd.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
-        if (FAILED(device->CreateTexture2D(&ntd, nullptr, &gGpu.mesh_depth_tex)))
+        if (FAILED(device->CreateTexture2D(&ntd, nullptr, &gGpu.mesh_depth_tex))) {
+            dx11::device_sentinel().check_alive(device, "custom_mesh_depth");
             return false;
+        }
         D3D11_DEPTH_STENCIL_VIEW_DESC dsvd{};
         dsvd.Format = dsv_fmt;
         dsvd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
         if (FAILED(device->CreateDepthStencilView(gGpu.mesh_depth_tex.Get(), &dsvd, &gGpu.mesh_dsv))) {
+            dx11::device_sentinel().check_alive(device, "custom_mesh_depth");
             gGpu.mesh_depth_tex.Reset();
             return false;
         }
@@ -1890,8 +1894,10 @@ bool upload_cpu_mesh_locked(ID3D11Device* device, const CpuMesh& cpu, GpuMeshEnt
     vbd.Usage = D3D11_USAGE_IMMUTABLE;
     vbd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
     D3D11_SUBRESOURCE_DATA vinit{cpu.vertices.data(), 0, 0};
-    if (FAILED(device->CreateBuffer(&vbd, &vinit, &dst.vb)))
+    if (FAILED(device->CreateBuffer(&vbd, &vinit, &dst.vb))) {
+        dx11::device_sentinel().check_alive(device, "custom_mesh_vb");
         return false;
+    }
 
     D3D11_BUFFER_DESC ibd{};
     ibd.ByteWidth = UINT(cpu.indices.size() * sizeof(std::uint32_t));
@@ -1899,6 +1905,7 @@ bool upload_cpu_mesh_locked(ID3D11Device* device, const CpuMesh& cpu, GpuMeshEnt
     ibd.BindFlags = D3D11_BIND_INDEX_BUFFER;
     D3D11_SUBRESOURCE_DATA iinit{cpu.indices.data(), 0, 0};
     if (FAILED(device->CreateBuffer(&ibd, &iinit, &dst.ib))) {
+        dx11::device_sentinel().check_alive(device, "custom_mesh_ib");
         dst.vb.Reset();
         return false;
     }
@@ -2073,6 +2080,8 @@ ID3D11Texture2D* render_internal_locked(
     if (!device || !ctx || !target || !scene_depth_tex || width == 0 || height == 0 ||
         !instances || instance_count == 0 || (!gpu_view_srv && (!view_proj || !cam_pos)))
         return nullptr;
+    if (!dx11::device_sentinel().check_alive(device, "custom_mesh_render"))
+        return nullptr;
 
     gGpu.idle_frames = 0;
     if (!ensure_pipeline_locked(device, allow_async))
@@ -2235,8 +2244,12 @@ ID3D11Texture2D* render_internal_locked(
         }
 
         D3D11_MAPPED_SUBRESOURCE mapped{};
-        if (FAILED(ctx->Map(gGpu.cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+        const HRESULT map_hr = ctx->Map(gGpu.cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
+        if (FAILED(map_hr)) {
+            if (!dx11::device_sentinel().check_result(map_hr, device, "custom_mesh_cb"))
+                return nullptr;
             continue;
+        }
         std::memcpy(mapped.pData, &cb, sizeof(cb));
         ctx->Unmap(gGpu.cb.Get(), 0);
 
@@ -3117,6 +3130,8 @@ ID3D11Texture2D* render(ID3D11Device* device, ID3D11DeviceContext* ctx,
             local_lights[i] = gState.lights[i];
     }
     if (inst_count == 0 || !device || !ctx || !target || !frame)
+        return nullptr;
+    if (!dx11::device_sentinel().check_alive(device, "custom_mesh"))
         return nullptr;
     ID3D11Texture2D* depth_tex = frame->texture();
     if (!depth_tex)

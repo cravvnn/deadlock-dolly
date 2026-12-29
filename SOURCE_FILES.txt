@@ -488,7 +488,11 @@ dolly/ExportCleanup.tla
 dolly/ExportCleanupApi.tla
 dolly/FileOpsApi.tla
 dolly/FilmHotSwitch.cfg
+dolly/FilmHotSwitch.mutants.json
 dolly/FilmHotSwitch.tla
+dolly/FilmStitch.cfg
+dolly/FilmStitch.mutants.json
+dolly/FilmStitch.tla
 dolly/FollowLens.cfg
 dolly/FollowLens.mutants.json
 dolly/FollowLens.tla
@@ -1037,6 +1041,7 @@ native/include/dolly_depth_readback.hpp
 native/include/dolly_depth_scene.hpp
 native/include/dolly_depth_sequence.hpp
 native/include/dolly_depth_viewport.hpp
+native/include/dolly_dx11_device_sentinel.hpp
 native/include/dolly_editor.hpp
 native/include/dolly_effects.hpp
 native/include/dolly_encoder_error.hpp
@@ -1221,6 +1226,8 @@ native/replay_server/internal/particles/particles_test.go
 native/replay_server/internal/rebase/messages.go
 native/replay_server/internal/rebase/rebase.go
 native/replay_server/internal/rebase/rebase_test.go
+native/replay_server/internal/repair/controller.go
+native/replay_server/internal/repair/controller_test.go
 native/replay_server/internal/s2/decoder.go
 native/replay_server/internal/s2/fieldpath.go
 native/replay_server/internal/s2/fpencode.go
@@ -1681,6 +1688,7 @@ tests/test_follow_stance.py
 tests/test_fx_filter.py
 tests/test_graphics_session_profiles.py
 tests/test_hero_take_recorder.py
+tests/test_hlae_campath.py
 tests/test_hud_ownership.py
 tests/test_hud_presets.py
 tests/test_ingame_audio_bus.py

@@ -58,8 +58,8 @@ TOGGLE_LABELS = ("Color LUT", "Film halation", "Anamorphic flare", "Film grain",
 FLAG_WARP_HOLD = 1 << 6
 FLAG_MASK = ((1 << len(TOGGLES)) - 1) | FLAG_WARP_HOLD
 
-WARP_MODES = ("off", "fisheye", "panini")
-WARP_LABELS = {"off": "Off", "fisheye": "Fisheye", "panini": "Panini"}
+WARP_MODES = ("off", "fisheye", "panini", "equisolid")
+WARP_LABELS = {"off": "Off", "fisheye": "Fisheye", "panini": "Panini", "equisolid": "Equisolid"}
 
 # LUT preset ids in wire order; "custom" reads ``lut_file``.
 PRESETS = ("neutral", "print_film_warm", "teal_amber", "bleach_bypass", "cool_nocturne", "custom")
@@ -176,7 +176,7 @@ class PostFx:
         if self.lut_preset not in PRESETS:
             raise ValueError("Choose a Post-FX LUT preset from the list")
         if self.warp_mode not in WARP_MODES:
-            raise ValueError("Lens warp must be off, fisheye or panini")
+            raise ValueError("Lens warp must be off, fisheye, panini or equisolid")
         if not isinstance(self.lut_file, str) or (self.lut_file and not valid_lut_basename(self.lut_file)):
             raise ValueError("The LUT file name is not allowed")
         return self
@@ -218,7 +218,7 @@ class PostFx:
 
     def with_warp_mode(self, index: int) -> "PostFx":
         if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(WARP_MODES):
-            raise ValueError("Lens warp must be off, fisheye or panini")
+            raise ValueError("Lens warp must be off, fisheye, panini or equisolid")
         return replace(self, warp_mode=WARP_MODES[index]).validate()
 
     def with_preset(self, index: int, lut_file: str | None = None) -> "PostFx":

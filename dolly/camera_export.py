@@ -28,9 +28,21 @@ import json
 import math
 from pathlib import Path
 from typing import NamedTuple
+import xml.etree.ElementTree as ET
 
 from .file_ops import publish_new
-from .path import CURVE_CHANNELS, POSITION_CHANNELS, Project, _finite
+from .path import (
+    ASPECT_MAX,
+    ASPECT_MIN,
+    CURVE_CHANNELS,
+    Keyframe,
+    MAX_KEYS,
+    POSITION_CHANNELS,
+    Project,
+    STANDARD_ASPECT,
+    _finite,
+    channel_value,
+)
 
 DEFAULT_LENS = .75
 DEFAULT_COMP = 1920
@@ -851,6 +863,310 @@ def export_usda(project: Project, path: str | Path, fps: float, **options) -> li
     stage, warnings = build_usda(project, fps, **options)
     write_script(path, stage)
     return warnings
+
+
+def _hlae_angles_from_quaternion(
+    qw: float, qx: float, qy: float, qz: float
+) -> tuple[float, float, float]:
+    """Convert a Source 2 / advancedfx camera quaternion (W, X, Y, Z) to (pitch, yaw, roll) degrees.
+
+    Exact inverse of ``qYawZ * qPitchY * qRollX`` matching ``angle_vectors``.
+    """
+    norm = math.sqrt(qw * qw + qx * qx + qy * qy + qz * qz)
+    if not math.isfinite(norm) or norm <= 1e-12:
+        raise ValueError("HLAE camera keyframe has a degenerate quaternion.")
+    w, x, y, z = qw / norm, qx / norm, qy / norm, qz / norm
+    sqw, sqx, sqy, sqz = w * w, x * x, y * y, z * z
+    ssq = sqx + sqy + sqz + sqw
+    invs = 1.0 / ssq if ssq else 0.0
+
+    m00 = (sqx - sqy - sqz + sqw) * invs
+    m10 = 2.0 * (x * y + z * w) * invs
+    m20 = 2.0 * (x * z - y * w) * invs
+    m21 = 2.0 * (y * z + x * w) * invs
+    m22 = (-sqx - sqy + sqz + sqw) * invs
+
+    sin_pitch = max(-1.0, min(1.0, -m20))
+    if sin_pitch > 1.0 - 1e-6:
+        pitch = math.pi / 2.0
+        yaw = 0.0
+        roll = -2.0 * math.atan2(z * invs, w * invs)
+    elif sin_pitch < -1.0 + 1e-6:
+        pitch = -math.pi / 2.0
+        yaw = 0.0
+        roll = 2.0 * math.atan2(z * invs, w * invs)
+    else:
+        pitch = math.asin(sin_pitch)
+        yaw = math.atan2(m10, m00)
+        roll = math.atan2(m21, m22)
+    return (math.degrees(pitch), math.degrees(yaw), math.degrees(roll))
+
+
+def _hlae_interp(value: str | None) -> str:
+    return "linear" if str(value or "").strip().lower() == "linear" else "cubic"
+
+
+def _clean_zero(value: float) -> float:
+    return 0.0 if value == 0.0 else float(value)
+
+
+def build_hlae_xml(
+    project: Project,
+    fps: float = 60.0,
+    *,
+    camera_data: str | Path | None = None,
+    speed: float = 1.0,
+    video_frames: int | None = None,
+    pov: bool = False,
+    take: Take | None = None,
+    baked: bool = False,
+) -> tuple[str, list[str]]:
+    """Build an HLAE ``mirv_campath`` XML document (``rx=roll, ry=pitch, rz=yaw``)."""
+    if not math.isfinite(fps) or fps <= 0:
+        raise ValueError(f"Invalid fps ({fps})")
+    if not math.isfinite(speed) or speed <= 0:
+        raise ValueError(f"Invalid export speed ({speed})")
+
+    pos_interp = _hlae_interp(project.interpolation)
+    rot_interp = _hlae_interp(project.interpolation)
+    fov_interp = _hlae_interp(getattr(project, "lens_interpolation", project.interpolation))
+
+    points: list[tuple[float, float, float, float, float, float, float, float]] = []
+    warnings: list[str] = []
+
+    if (
+        not baked
+        and project.keyframes
+        and take is None
+        and camera_data is None
+        and not pov
+        and not project.camera_cuts
+    ):
+        project.validate()
+        has_lens = any(key.lens_scale is not None for key in project.keyframes)
+        if any(key.source == "attach" for key in project.keyframes):
+            warnings.append("Attach keys are currently unsupported; authored coordinates were exported.")
+        if not has_lens:
+            warnings.append("No captured lens, assuming a standard 90-degree lens.")
+        for key in project.keyframes:
+            lens_scale = key.lens_scale if key.lens_scale is not None else DEFAULT_LENS
+            fov = horizontal_fov(lens_scale, key.aspect_ratio)
+            pitch = channel_value(key, "pitch")
+            yaw = channel_value(key, "yaw")
+            roll = channel_value(key, "roll")
+            points.append((
+                _clean_zero(key.time / speed),
+                _clean_zero(key.x),
+                _clean_zero(key.y),
+                _clean_zero(key.z),
+                _clean_zero(roll),
+                _clean_zero(pitch),
+                _clean_zero(yaw),
+                _clean_zero(fov),
+            ))
+    else:
+        resolved = take if take is not None else load_take(
+            project, fps, camera_data, speed, video_frames, pov
+        )
+        warnings = list(resolved.warnings)
+        for frame in resolved.frames:
+            pitch, yaw, roll = frame.angles
+            points.append((
+                _clean_zero(frame.time),
+                _clean_zero(frame.position[0]),
+                _clean_zero(frame.position[1]),
+                _clean_zero(frame.position[2]),
+                _clean_zero(roll),
+                _clean_zero(pitch),
+                _clean_zero(yaw),
+                _clean_zero(frame.fov),
+            ))
+
+    lines = [
+        '<?xml version="1.0" encoding="utf-8"?>',
+        f'<campath positionInterp="{pos_interp}" rotationInterp="{rot_interp}" fovInterp="{fov_interp}">',
+        "  <points>",
+    ]
+    for t, x, y, z, roll, pitch, yaw, fov in points:
+        lines.append(
+            f'    <p t="{number(t)}" x="{number(x)}" y="{number(y)}" z="{number(z)}" '
+            f'rx="{number(roll)}" ry="{number(pitch)}" rz="{number(yaw)}" fov="{number(fov)}" />'
+        )
+    lines.append("  </points>")
+    lines.append("</campath>")
+    return "\n".join(lines) + "\n", warnings
+
+
+def export_hlae_xml(project: Project, path: str | Path, fps: float = 60.0, **options) -> list[str]:
+    xml_text, warnings = build_hlae_xml(project, fps, **options)
+    write_script(path, xml_text)
+    return warnings
+
+
+def _parse_hlae_float(raw: str, label: str) -> float:
+    try:
+        value = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"HLAE camera path has invalid {label}: {raw!r}") from exc
+    if not math.isfinite(value):
+        raise ValueError(f"HLAE camera path has non-finite {label}: {raw!r}")
+    return value
+
+
+def import_hlae_xml(
+    source: str | Path,
+    *,
+    name: str | None = None,
+    aspect_ratio: float = STANDARD_ASPECT,
+    max_bytes: int = MAX_CAMERA_BYTES,
+) -> Project:
+    """Import an HLAE ``mirv_campath`` XML file or text into a validated Dolly ``Project``."""
+    aspect = _finite(aspect_ratio, "Aspect ratio")
+    if not ASPECT_MIN <= aspect <= ASPECT_MAX:
+        raise ValueError(f"Aspect ratio must be between {ASPECT_MIN:g} and {ASPECT_MAX:g}.")
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0:
+        raise ValueError("max_bytes must be a positive integer.")
+
+    default_name = "HLAE Camera"
+    if isinstance(source, Path):
+        with source.open("rb") as handle:
+            raw = handle.read(max_bytes + 1)
+        if not raw or len(raw) > max_bytes:
+            raise ValueError(f"HLAE camera path is empty or exceeds the {max_bytes} byte limit.")
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise ValueError("HLAE camera path XML is not valid UTF-8.") from exc
+        default_name = source.stem or default_name
+    elif isinstance(source, str):
+        if not source.lstrip().startswith("<") and not any(ch in source for ch in "\r\n\x00"):
+            candidate = Path(source)
+            if candidate.is_file():
+                with candidate.open("rb") as handle:
+                    raw = handle.read(max_bytes + 1)
+                if not raw or len(raw) > max_bytes:
+                    raise ValueError(f"HLAE camera path is empty or exceeds the {max_bytes} byte limit.")
+                try:
+                    text = raw.decode("utf-8-sig")
+                except UnicodeDecodeError as exc:
+                    raise ValueError("HLAE camera path XML is not valid UTF-8.") from exc
+                default_name = candidate.stem or default_name
+            else:
+                encoded = source.encode("utf-8")
+                if not encoded or len(encoded) > max_bytes:
+                    raise ValueError(f"HLAE camera path is empty or exceeds the {max_bytes} byte limit.")
+                text = source
+        else:
+            encoded = source.encode("utf-8")
+            if not encoded or len(encoded) > max_bytes:
+                raise ValueError(f"HLAE camera path is empty or exceeds the {max_bytes} byte limit.")
+            text = source
+    else:
+        raise ValueError("HLAE camera source must be a Path or XML string.")
+
+    if "\x00" in text:
+        raise ValueError("HLAE camera path XML contains NUL bytes.")
+    upper = text.upper()
+    if "<!DOCTYPE" in upper or "<!ENTITY" in upper:
+        raise ValueError("HLAE camera path XML with DOCTYPE or ENTITY declarations is not accepted.")
+
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError as exc:
+        raise ValueError(f"HLAE camera path XML could not be parsed: {exc}") from exc
+
+    if root.tag.rsplit("}", 1)[-1].lower() != "campath":
+        raise ValueError(f"HLAE camera path root element must be <campath>, got <{root.tag}>.")
+
+    root_attrs = {key.lower(): value for key, value in root.attrib.items()}
+    points_node = None
+    for child in root:
+        if child.tag.rsplit("}", 1)[-1].lower() == "points":
+            points_node = child
+            break
+    if points_node is None:
+        raise ValueError("HLAE camera path XML is missing a <points> block.")
+
+    parsed: dict[float, tuple[float, float, float, float, float, float, float, float]] = {}
+    point_count = 0
+    for child in points_node:
+        if child.tag.rsplit("}", 1)[-1].lower() != "p":
+            continue
+        point_count += 1
+        if point_count > MAX_KEYS:
+            raise ValueError(f"HLAE camera path exceeds the {MAX_KEYS:,} keyframe limit.")
+        values = {key.lower(): value for key, value in child.attrib.items()}
+        if "t" not in values:
+            raise ValueError(f"HLAE camera keyframe {point_count} is missing required 't' attribute.")
+        t = _parse_hlae_float(values["t"], "t")
+        x = _parse_hlae_float(values["x"], "x") if "x" in values else 0.0
+        y = _parse_hlae_float(values["y"], "y") if "y" in values else 0.0
+        z = _parse_hlae_float(values["z"], "z") if "z" in values else 0.0
+        fov = _parse_hlae_float(values["fov"], "fov") if "fov" in values else 90.0
+        if not 1.0 < fov < 179.0:
+            raise ValueError(f"HLAE camera keyframe {point_count} fov ({fov}) must be between 1 and 179 degrees.")
+        lens_scale = math.tan(math.radians(fov) / 2.0) / aspect
+        if not math.isfinite(lens_scale) or not 0.001 <= lens_scale <= 100.0:
+            raise ValueError(f"HLAE camera keyframe {point_count} fov ({fov}) is outside supported lens range.")
+
+        quat_keys = ("qw", "qx", "qy", "qz")
+        has_any_quat = any(k in values for k in quat_keys)
+        if has_any_quat:
+            if not all(k in values for k in quat_keys):
+                raise ValueError(
+                    f"HLAE camera keyframe {point_count} must provide all four quaternion attributes (qw, qx, qy, qz)."
+                )
+            pitch, yaw, roll = _hlae_angles_from_quaternion(
+                _parse_hlae_float(values["qw"], "qw"),
+                _parse_hlae_float(values["qx"], "qx"),
+                _parse_hlae_float(values["qy"], "qy"),
+                _parse_hlae_float(values["qz"], "qz"),
+            )
+        else:
+            roll = _parse_hlae_float(values["rx"], "rx") if "rx" in values else 0.0
+            pitch = _parse_hlae_float(values["ry"], "ry") if "ry" in values else 0.0
+            yaw = _parse_hlae_float(values["rz"], "rz") if "rz" in values else 0.0
+
+        parsed[t] = (x, y, z, pitch, yaw, roll, fov, lens_scale)
+
+    if not parsed:
+        raise ValueError("HLAE camera path XML contains no <p> keyframes.")
+
+    sorted_times = sorted(parsed)
+    base_t = sorted_times[0]
+    keyframes: list[Keyframe] = []
+    for raw_t in sorted_times:
+        rel_t = _clean_zero(raw_t - base_t)
+        x, y, z, pitch, yaw, roll, fov, lens_scale = parsed[raw_t]
+        kf = Keyframe(
+            time=rel_t,
+            x=x,
+            y=y,
+            z=z,
+            pitch=pitch,
+            yaw=yaw,
+            roll=roll,
+            fov=fov,
+            aspect_ratio=aspect,
+            lens_scale=lens_scale,
+        )
+        if keyframes and rel_t <= keyframes[-1].time:
+            keyframes[-1] = kf
+        else:
+            keyframes.append(kf)
+
+    pos_interp = "linear" if root_attrs.get("positioninterp", "").strip().lower() == "linear" else "smooth"
+    fov_interp = "linear" if root_attrs.get("fovinterp", "").strip().lower() == "linear" else "smooth"
+    proj_name = (name if name is not None else default_name).strip() or "HLAE Camera"
+    project = Project(
+        name=proj_name,
+        interpolation=pos_interp,
+        lens_interpolation=fov_interp,
+        standard_aspect=aspect,
+        keyframes=keyframes,
+    )
+    project.validate()
+    return project
 
 
 def export_camera_track_json(

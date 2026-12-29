@@ -1,16 +1,19 @@
-"""Make an optional, separate copy of a replay with a specific manifest workaround.
+"""Make an optional, separate copy of a replay with a supported workaround.
 
-This recognizes one specific Source 2 recording pattern. It does not claim to
-repair arbitrary demo corruption and never changes the selected recording.
+This recognizes narrowly supported Source 2 recording defects (incomplete
+spawn-group manifests and missing player controller entities). It does not
+claim to repair arbitrary demo corruption and never changes the selected
+recording.
 """
 from __future__ import annotations
 
-import os
 import errno
-import secrets
 import hashlib
+import os
 from pathlib import Path
+import secrets
 import struct
+import subprocess
 
 from .demo_packets import packet_index
 from .file_ops import publish_new
@@ -18,6 +21,12 @@ from .file_ops import publish_new
 _MAX_PACKET = 8 * 1024 * 1024
 _MAX_FILE = (1 << 32) - 1
 _COPY_CHUNK = 1024 * 1024
+_REPAIR_HELPER_TIMEOUT_SECONDS = 120
+_REPAIR_NOT_APPLICABLE_EXIT = 3
+_UNSUPPORTED_REPAIR_MESSAGE = (
+    "This replay does not contain a supported repair pattern "
+    "(incomplete manifest or missing player controller)."
+)
 
 
 class ReplayRepairUnavailable(ValueError):
@@ -305,8 +314,60 @@ def _copy_exact(source, target, count: int) -> None:
         count -= len(chunk)
 
 
+def _run_controller_repair_helper(source: Path, candidate_path: Path) -> None:
+    """Invoke DollyReplayServer repair-controller to stage a repaired copy."""
+    from .process_job import HELPER_POOL, PARSER_MEMORY_LIMIT_BYTES, run_in_job
+    from .replay_stream import helper_path
+
+    # Locate the native replay helper; absence degrades to unsupported pattern.
+    helper = helper_path()
+    if not helper.is_file():
+        raise ReplayRepairUnavailable(_UNSUPPORTED_REPAIR_MESSAGE)
+
+    # Run the Go helper inside the bounded helper pool and memory-capped job.
+    flags = 0
+    if os.name == "nt":
+        flags = (
+            getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+        )
+    try:
+        proc = run_in_job(
+            [str(helper), "repair-controller", str(source), str(candidate_path)],
+            capture_output=True,
+            timeout=_REPAIR_HELPER_TIMEOUT_SECONDS,
+            creationflags=flags,
+            memory_limit_bytes=PARSER_MEMORY_LIMIT_BYTES,
+            helper_kind="go",
+            pool=HELPER_POOL,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ReplayRepairUnavailable("The replay controller repair timed out.") from exc
+    except OSError as exc:
+        raise ReplayRepairUnavailable(f"The replay repair helper could not run: {exc}") from exc
+
+    # Classify OOM, inapplicable demo (exit 3), and general helper failures.
+    if getattr(proc, "memory_limit_exceeded", False):
+        raise ReplayRepairUnavailable("The replay controller repair exceeded its memory limit.")
+    if proc.returncode == _REPAIR_NOT_APPLICABLE_EXIT:
+        raise ReplayRepairUnavailable(_UNSUPPORTED_REPAIR_MESSAGE)
+    if proc.returncode != 0:
+        raw_stderr = proc.stderr
+        if isinstance(raw_stderr, bytes):
+            detail = raw_stderr.decode("utf-8", "replace").strip()[:200]
+        else:
+            detail = str(raw_stderr or "").strip()[:200]
+        raise ReplayRepairUnavailable(detail or "The replay controller repair failed.")
+    if not candidate_path.is_file():
+        raise ReplayRepairUnavailable("The replay repair helper did not produce an output file.")
+
+    # Flush staged bytes to disk before verification and atomic publication.
+    with candidate_path.open("r+b") as written:
+        os.fsync(written.fileno())
+
+
 def repair_replay(source: Path, output: Path) -> Path:
-    """Create a new .dem with the narrow manifest workaround; keep the original."""
+    """Create a new .dem with a supported repair workaround; keep the original."""
     source = Path(source).resolve(strict=True)
     output = Path(output).resolve()
     if source == output or source.suffix.lower() != ".dem" or output.suffix.lower() != ".dem":
@@ -317,6 +378,7 @@ def repair_replay(source: Path, output: Path) -> Path:
         raise ReplayRepairUnavailable("This is not a completed, supported replay file.")
     staging: Path | None = None
     try:
+        use_pass2 = False
         with source.open("rb") as original:
             before = os.fstat(original.fileno())
             if (indexed_stat.st_dev, indexed_stat.st_ino, indexed_stat.st_size) != (
@@ -353,61 +415,78 @@ def repair_replay(source: Path, output: Path) -> Path:
                     original.seek(record_end)
             patches = _manifest_patches(loads, updates)
             if not patches:
-                raise ReplayRepairUnavailable(
-                    "This replay does not contain the incomplete-manifest pattern this repair recognizes.")
-            replacements = []
-            for record_start, positions in sorted(patches.items()):
-                command, _tick, size_pos, body, record_end = locations[record_start]
-                if len(positions) != len(set(positions)):
-                    raise ReplayRepairUnavailable("The replay has overlapping manifest flags.")
-                original.seek(body)
-                payload = original.read(record_end - body)
-                decoded = _uncompress_snappy(payload) if command & 64 else payload
-                fixed = bytearray(decoded)
-                for bit in positions:
-                    if bit >= len(fixed) * 8 or not (fixed[bit // 8] & (1 << (bit % 8))):
-                        raise ReplayRepairUnavailable("A replay manifest changed during repair.")
-                    fixed[bit // 8] &= ~(1 << (bit % 8))
-                encoded = _compress_literal(fixed) if command & 64 else bytes(fixed)
-                original.seek(record_start)
-                prefix = original.read(size_pos - record_start)
-                replacement = prefix + _write_varint(len(encoded)) + encoded
-                replacements.append((record_start, record_end, replacement))
-            after_scan = os.fstat(original.fileno())
-            if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
-                    after_scan.st_dev, after_scan.st_ino, after_scan.st_size, after_scan.st_mtime_ns):
-                raise ReplayRepairUnavailable("The original replay changed while it was being checked.")
-            delta = sum(len(data) - (end - start) for start, end, data in replacements)
-            last_end = replacements[-1][1]
-            if not (info >= last_end and spawn >= last_end
-                    and 16 <= info + delta <= _MAX_FILE and 16 <= spawn + delta <= _MAX_FILE
-                    and before.st_size + delta <= _MAX_FILE):
-                raise ReplayRepairUnavailable("The replay's footer cannot be adjusted safely.")
-            fixed_header = header[:8] + struct.pack("<II", info + delta, spawn + delta)
+                after_scan = os.fstat(original.fileno())
+                if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
+                        after_scan.st_dev, after_scan.st_ino, after_scan.st_size, after_scan.st_mtime_ns):
+                    raise ReplayRepairUnavailable("The original replay changed while it was being checked.")
+                use_pass2 = True
+            else:
+                replacements = []
+                for record_start, positions in sorted(patches.items()):
+                    command, _tick, size_pos, body, record_end = locations[record_start]
+                    if len(positions) != len(set(positions)):
+                        raise ReplayRepairUnavailable("The replay has overlapping manifest flags.")
+                    original.seek(body)
+                    payload = original.read(record_end - body)
+                    decoded = _uncompress_snappy(payload) if command & 64 else payload
+                    fixed = bytearray(decoded)
+                    for bit in positions:
+                        if bit >= len(fixed) * 8 or not (fixed[bit // 8] & (1 << (bit % 8))):
+                            raise ReplayRepairUnavailable("A replay manifest changed during repair.")
+                        fixed[bit // 8] &= ~(1 << (bit % 8))
+                    encoded = _compress_literal(fixed) if command & 64 else bytes(fixed)
+                    original.seek(record_start)
+                    prefix = original.read(size_pos - record_start)
+                    replacement = prefix + _write_varint(len(encoded)) + encoded
+                    replacements.append((record_start, record_end, replacement))
+                after_scan = os.fstat(original.fileno())
+                if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
+                        after_scan.st_dev, after_scan.st_ino, after_scan.st_size, after_scan.st_mtime_ns):
+                    raise ReplayRepairUnavailable("The original replay changed while it was being checked.")
+                delta = sum(len(data) - (end - start) for start, end, data in replacements)
+                last_end = replacements[-1][1]
+                if not (info >= last_end and spawn >= last_end
+                        and 16 <= info + delta <= _MAX_FILE and 16 <= spawn + delta <= _MAX_FILE
+                        and before.st_size + delta <= _MAX_FILE):
+                    raise ReplayRepairUnavailable("The replay's footer cannot be adjusted safely.")
+                fixed_header = header[:8] + struct.pack("<II", info + delta, spawn + delta)
+                if output.exists():
+                    raise FileExistsError(errno.EEXIST, "File exists", str(output))
+                candidate_path = output.with_name(f".dolly-repair-{secrets.token_hex(16)}.tmp")
+                with candidate_path.open("xb") as target:
+                    staging = candidate_path
+                    target.write(fixed_header)
+                    previous = 16
+                    for start, end, replacement in replacements:
+                        original.seek(previous)
+                        _copy_exact(original, target, start - previous)
+                        target.write(replacement)
+                        previous = end
+                    original.seek(previous)
+                    _copy_exact(original, target, before.st_size - previous)
+                    target.flush()
+                    os.fsync(target.fileno())
+                after = os.fstat(original.fileno())
+                if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
+                        after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
+                    raise ReplayRepairUnavailable("The original replay changed while the copy was made.")
+                current_source = source.stat()
+                if (before.st_dev, before.st_ino, before.st_size) != (
+                        current_source.st_dev, current_source.st_ino, current_source.st_size):
+                    raise ReplayRepairUnavailable("The original replay was replaced while the copy was made.")
+        if use_pass2:
             if output.exists():
                 raise FileExistsError(errno.EEXIST, "File exists", str(output))
             candidate_path = output.with_name(f".dolly-repair-{secrets.token_hex(16)}.tmp")
-            with candidate_path.open("xb") as target:
-                staging = candidate_path
-                target.write(fixed_header)
-                previous = 16
-                for start, end, replacement in replacements:
-                    original.seek(previous)
-                    _copy_exact(original, target, start - previous)
-                    target.write(replacement)
-                    previous = end
-                original.seek(previous)
-                _copy_exact(original, target, before.st_size - previous)
-                target.flush()
-                os.fsync(target.fileno())
-            after = os.fstat(original.fileno())
+            staging = candidate_path
+            _run_controller_repair_helper(source, candidate_path)
+            try:
+                current_source = source.stat()
+            except OSError as exc:
+                raise ReplayRepairUnavailable("The original replay changed while the copy was made.") from exc
             if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
-                    after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
+                    current_source.st_dev, current_source.st_ino, current_source.st_size, current_source.st_mtime_ns):
                 raise ReplayRepairUnavailable("The original replay changed while the copy was made.")
-            current_source = source.stat()
-            if (before.st_dev, before.st_ino, before.st_size) != (
-                    current_source.st_dev, current_source.st_ino, current_source.st_size):
-                raise ReplayRepairUnavailable("The original replay was replaced while the copy was made.")
         verified = packet_index(staging)
         if (verified is None or verified.ticks != index.ticks or verified.total_ticks != index.total_ticks
                 or verified.playback_time != index.playback_time):

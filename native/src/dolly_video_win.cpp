@@ -31,6 +31,7 @@
 #include "dolly_capture_timing.hpp"
 #include "dolly_depth_scene.hpp"
 #include "dolly_depth_sequence.hpp"
+#include "dolly_dx11_device_sentinel.hpp"
 #include "dolly_exr_writer.hpp"
 #include "dolly_cryptomatte.hpp"
 #include "dolly_hdr_tap.hpp"
@@ -2118,6 +2119,12 @@ void encode(std::shared_ptr<Session> s) noexcept {
 
 bool initialize_resources(Session& s, IDXGISwapChain* swapchain, ID3D11Device* device,
                           ID3D11Texture2D* backbuffer, const D3D11_TEXTURE2D_DESC& desc) noexcept {
+    HRESULT lost_hr = S_OK;
+    if (!dx11::device_sentinel().check_alive(device, "video_init", &lost_hr)) {
+        fail(s, FAILED(lost_hr) ? lost_hr : DXGI_ERROR_DEVICE_REMOVED,
+             L"DirectX 11 GPU device lost before video capture started.");
+        return false;
+    }
     const bool rgba =
         desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM || desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
     const bool bgra =
@@ -2167,6 +2174,7 @@ bool initialize_resources(Session& s, IDXGISwapChain* swapchain, ID3D11Device* d
             hr = device->CreateTexture2D(&resolved_desc, nullptr, gpu.resolved.put());
     }
     if (FAILED(hr)) {
+        dx11::device_sentinel().check_result(hr, device, "video_staging_alloc");
         fail(s, hr, L"DirectX 11 could not allocate the bounded video readback buffers.");
         return false;
     }
@@ -2953,11 +2961,18 @@ void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContex
     }
     if (FAILED(s.error.load()) || s.cancel.load())
         return;
+    HRESULT dev_hr = S_OK;
+    if (!dx11::device_sentinel().check_alive(device, "video_capture", &dev_hr)) {
+        fail(s, FAILED(dev_hr) ? dev_hr : DXGI_ERROR_DEVICE_REMOVED,
+             L"DirectX 11 GPU device lost during video capture; recording stopped.");
+        return;
+    }
     const auto read_backbuffer = [&](Com<ID3D11Texture2D>& texture,
                                      D3D11_TEXTURE2D_DESC& texture_desc) {
         HRESULT hr = swapchain->GetBuffer(0, __uuidof(ID3D11Texture2D),
                                           reinterpret_cast<void**>(texture.put()));
         if (FAILED(hr)) {
+            dx11::device_sentinel().check_result(hr, device, "video_get_buffer");
             fail(s, hr, L"The game's DirectX 11 backbuffer became unavailable.");
             return false;
         }
@@ -3154,6 +3169,7 @@ void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContex
         if (hr == DXGI_ERROR_WAS_STILL_DRAWING)
             break;
         if (FAILED(hr)) {
+            dx11::device_sentinel().check_result(hr, device, "video_readback_map");
             fail(s, hr, L"DirectX 11 video readback failed; recording stopped.");
             return;
         }

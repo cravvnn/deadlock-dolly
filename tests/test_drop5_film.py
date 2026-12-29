@@ -648,8 +648,183 @@ class TestFilmStripPanelSmoke(unittest.TestCase):
 
                 panel._on_queue_stitch()
                 self.assertEqual(queued, ["Desktop Strip"])
+                self.assertIsNotNone(panel.export_pack_btn)
+                self.assertIsNotNone(panel.import_pack_btn)
         finally:
             root.destroy()
+
+
+class TestFilmPackPortableBundle(unittest.TestCase):
+    def test_export_and_import_film_pack_roundtrip(self):
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as src_td, tempfile.TemporaryDirectory() as dst_td:
+            src_root = Path(src_td)
+            dst_root = Path(dst_td) / "unpacked"
+            s1_path, s1_proj = _make_shot_file(src_root, "opener", duration_s=3.5)
+            s2_path, s2_proj = _make_shot_file(src_root, "hero_stage", duration_s=2.5)
+            demo = src_root / "match_555.dem"
+            demo.write_bytes(b"PBDEMS2\x00demo")
+
+            shot1 = film_mod.film_shot_from_project(
+                s1_proj, s1_path, demo_path=demo, shot_id="opener-01"
+            )
+            shot2 = film_mod.film_shot_from_project(
+                s2_proj,
+                s2_path,
+                stage_map="dl_midtown",
+                shot_id="stage-02",
+                transition_in="dissolve",
+                transition_duration_s=0.4,
+            )
+            film = film_mod.Film(
+                name="Portable Edit",
+                fps=60,
+                resolution="1920x1080",
+                shots=[shot1, shot2],
+            )
+            pack_path = src_root / f"portable{film_mod.FILM_PACK_EXTENSION}"
+            out = film_mod.export_film_pack(film, pack_path, base_dir=src_root)
+            self.assertEqual(out, pack_path)
+            self.assertTrue(pack_path.is_file())
+
+            with zipfile.ZipFile(pack_path, "r") as zf:
+                names = set(zf.namelist())
+                self.assertIn("manifest.json", names)
+                self.assertIn("film.dlyfilm", names)
+                self.assertIn("shots/01_opener-01.dolly.json", names)
+                self.assertIn("shots/02_stage-02.dolly.json", names)
+                manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+                self.assertEqual(manifest["format"], "dolly-film-pack")
+                self.assertEqual(manifest["version"], 1)
+                self.assertEqual(manifest["film_entry"], "film.dlyfilm")
+                self.assertIn("shots/01_opener-01.dolly.json", manifest["shots"])
+
+            loaded, film_file = film_mod.import_film_pack(pack_path, dst_root)
+            self.assertEqual(loaded.name, "Portable Edit")
+            self.assertEqual(film_file, (dst_root / "film.dlyfilm").resolve())
+            self.assertEqual(loaded.shots[0].shot_path, "shots/01_opener-01.dolly.json")
+            self.assertEqual(loaded.shots[1].shot_path, "shots/02_stage-02.dolly.json")
+            self.assertEqual(loaded.shots[0].demo_path, str(demo))
+            self.assertEqual(
+                (dst_root / "shots/01_opener-01.dolly.json").read_bytes(),
+                s1_path.read_bytes(),
+            )
+            self.assertEqual(
+                (dst_root / "shots/02_stage-02.dolly.json").read_bytes(),
+                s2_path.read_bytes(),
+            )
+            report = film_mod.preflight_film(loaded, base_dir=film_file.parent)
+            self.assertTrue(report.ok, report.error_messages())
+
+    def test_export_pack_rejects_missing_shot_and_symlink(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            missing_film = film_mod.Film(
+                name="MissingShot",
+                shots=[film_mod.FilmShot(shot_id="gone", shot_path="missing.dolly.json", duration_s=2.0)],
+            )
+            with self.assertRaises(FileNotFoundError):
+                film_mod.export_film_pack(missing_film, root / "out.dlyfilmpack", base_dir=root)
+
+            shot_file, proj = _make_shot_file(root, "real_shot", duration_s=2.0)
+            symlink_film = film_mod.Film(
+                name="SymlinkShot",
+                shots=[film_mod.film_shot_from_project(proj, shot_file.name, shot_id="sym1")],
+            )
+            orig_is_symlink = Path.is_symlink
+
+            def fake_is_symlink(p: Path) -> bool:
+                if p.name == shot_file.name:
+                    return True
+                return orig_is_symlink(p)
+
+            with patch.object(Path, "is_symlink", fake_is_symlink):
+                with self.assertRaisesRegex(ValueError, "symlink"):
+                    film_mod.export_film_pack(symlink_film, root / "sym.dlyfilmpack", base_dir=root)
+
+    def test_import_pack_hardening_zip_slip_symlink_bomb_tamper_dups(self):
+        import hashlib
+        import stat
+        import zipfile
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            s1_path, s1_proj = _make_shot_file(root, "valid_shot", duration_s=2.0)
+            film = film_mod.Film(
+                name="Valid",
+                shots=[film_mod.film_shot_from_project(s1_proj, s1_path, shot_id="v1")],
+            )
+            good_pack = root / "good.dlyfilmpack"
+            film_mod.export_film_pack(film, good_pack, base_dir=root)
+
+            # 1. Zip-Slip traversal, absolute path, Windows drive letter, backslash
+            for bad_name in ("../escape.txt", "shots/../../evil.json", "/etc/passwd", "C:/evil.json", "shots\\evil.json"):
+                bad_zip = root / f"slip_{abs(hash(bad_name))}.dlyfilmpack"
+                with zipfile.ZipFile(bad_zip, "w") as zf:
+                    zf.writestr(bad_name, b"evil")
+                with self.assertRaises(ValueError, msg=bad_name):
+                    film_mod.import_film_pack(bad_zip, root / "extract_slip")
+
+            # 2. Symlink entry inside ZIP
+            sym_zip = root / "symlink.dlyfilmpack"
+            with zipfile.ZipFile(sym_zip, "w") as zf:
+                info = zipfile.ZipInfo("shots/link.dolly.json")
+                info.external_attr = (stat.S_IFLNK | 0o777) << 16
+                zf.writestr(info, b"/etc/passwd")
+            with self.assertRaisesRegex(ValueError, "symlink"):
+                film_mod.import_film_pack(sym_zip, root / "extract_sym")
+
+            # 3. Duplicate member names (case-insensitive collision on Windows)
+            dup_zip = root / "dup.dlyfilmpack"
+            with zipfile.ZipFile(dup_zip, "w") as zf:
+                zf.writestr("film.dlyfilm", b"{}")
+                zf.writestr("Film.dlyfilm", b"{}")
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                film_mod.import_film_pack(dup_zip, root / "extract_dup")
+
+            # 4. Too many entries
+            many_zip = root / "many.dlyfilmpack"
+            with zipfile.ZipFile(many_zip, "w") as zf:
+                for i in range(film_mod.MAX_FILM_PACK_ENTRIES + 1):
+                    zf.writestr(f"shots/f_{i:04d}.json", b"{}")
+            with self.assertRaisesRegex(ValueError, "entry limit"):
+                film_mod.import_film_pack(many_zip, root / "extract_many")
+
+            # 5. Zip bomb (compressible zeros exceeding MAX_FILM_PACK_BYTES)
+            bomb_zip = root / "bomb.dlyfilmpack"
+            with zipfile.ZipFile(bomb_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("manifest.json", b"0" * 4096)
+            with patch.object(film_mod, "MAX_FILM_PACK_BYTES", 1024):
+                with self.assertRaisesRegex(ValueError, "size"):
+                    film_mod.import_film_pack(bomb_zip, root / "extract_bomb")
+
+            # 6. SHA-256 tamper on shot file (same length byte-flip catches digest mismatch directly)
+            tamper_zip = root / "tamper.dlyfilmpack"
+            with zipfile.ZipFile(good_pack, "r") as zin, zipfile.ZipFile(tamper_zip, "w") as zout:
+                for info in zin.infolist():
+                    data = zin.read(info.filename)
+                    if info.filename.startswith("shots/"):
+                        flipped = bytearray(data)
+                        flipped[-1] ^= 0x01
+                        data = bytes(flipped)
+                    zout.writestr(info.filename, data)
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                film_mod.import_film_pack(tamper_zip, root / "extract_tamper")
+
+            # 7. Duplicate JSON keys in manifest.json
+            dup_json_zip = root / "dupjson.dlyfilmpack"
+            with zipfile.ZipFile(dup_json_zip, "w") as zf:
+                zf.writestr(
+                    "manifest.json",
+                    b'{"format":"dolly-film-pack","version":1,"version":1,"film_entry":"film.dlyfilm","shots":{}}',
+                )
+                zf.writestr("film.dlyfilm", b'{"format":"dolly-film","version":1,"shots":[]}')
+            with self.assertRaises(ValueError):
+                film_mod.import_film_pack(dup_json_zip, root / "extract_dupjson")
 
 
 class TestFilmStripDispatchAndPublication(unittest.TestCase):

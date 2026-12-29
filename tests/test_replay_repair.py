@@ -1,11 +1,13 @@
 """The optional manifest repair preserves the original and all other records."""
 from pathlib import Path
+import os
 import struct
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from dolly import demo_packets, replay_repair
+from dolly import demo_packets, process_job, replay_repair
 def varint(number):
     result = bytearray()
     while number >= 128:
@@ -425,6 +427,151 @@ class PlayerRecordedDemoTests(unittest.TestCase):
         corrupt = self.demo("corrupt_info.dem",
                             b"PBDEMS2\0" + struct.pack("<II", info_offset, spawn_offset) + bad_info_body)
         self.assertIsNone(demo_packets.read_demo_file_info(corrupt))
+
+
+class ControllerRepairPass2Tests(unittest.TestCase):
+    """Pass 2 delegates missing-controller repair to DollyReplayServer with atomic publish."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.source = self.root / "listen.dem"
+        self.output = self.root / "listen-repaired.dem"
+        self.fake_helper = self.root / "DollyReplayServer.exe"
+        self.fake_helper.write_bytes(b"stub")
+        # Valid demo with no incomplete-manifest pattern so Pass 1 misses cleanly.
+        self.source.write_bytes(make_demo(duplicate=False))
+
+    def test_pass1_manifest_match_does_not_invoke_pass2_helper(self):
+        self.source.write_bytes(make_demo(duplicate=True))
+        with patch("dolly.replay_stream.helper_path", return_value=self.fake_helper), \
+                patch("dolly.process_job.run_in_job") as run_job:
+            result = replay_repair.repair_replay(self.source, self.output)
+        self.assertEqual(result, self.output.resolve())
+        run_job.assert_not_called()
+
+    def test_pass2_invoked_on_manifest_miss_verifies_and_publishes_atomically(self):
+        repaired_bytes = make_demo(duplicate=False, compressed=False)
+        observed = {}
+
+        def fake_run(command, **kwargs):
+            observed["command"] = list(command)
+            observed["kwargs"] = dict(kwargs)
+            candidate = Path(command[3])
+            self.assertFalse(self.output.exists())
+            self.assertEqual(candidate.parent, self.output.parent)
+            self.assertTrue(candidate.name.startswith(".dolly-repair-"))
+            self.assertTrue(candidate.name.endswith(".tmp"))
+            candidate.write_bytes(repaired_bytes)
+            proc = subprocess.CompletedProcess(
+                command, 0,
+                stdout=b'{"repaired":true,"controllers":[],"patched_packets":1,"patched_fullpackets":0}\n',
+                stderr=b"",
+            )
+            proc.memory_limit_exceeded = False
+            return proc
+
+        with patch("dolly.replay_stream.helper_path", return_value=self.fake_helper), \
+                patch("dolly.process_job.run_in_job", side_effect=fake_run):
+            result = replay_repair.repair_replay(self.source, self.output)
+
+        self.assertEqual(result, self.output.resolve())
+        self.assertEqual(self.output.read_bytes(), repaired_bytes)
+        self.assertEqual(observed["command"][:3], [
+            str(self.fake_helper), "repair-controller", str(self.source.resolve()),
+        ])
+        kwargs = observed["kwargs"]
+        self.assertEqual(kwargs["timeout"], 120)
+        self.assertEqual(kwargs["memory_limit_bytes"], process_job.PARSER_MEMORY_LIMIT_BYTES)
+        self.assertEqual(kwargs["helper_kind"], "go")
+        self.assertIs(kwargs["pool"], process_job.HELPER_POOL)
+        if os.name == "nt":
+            expected_flags = (
+                getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+            )
+            self.assertEqual(kwargs["creationflags"], expected_flags)
+        self.assertEqual(set(self.root.iterdir()), {self.source, self.output, self.fake_helper})
+
+    def test_pass2_exit_code_3_and_missing_helper_raise_unavailable(self):
+        proc = subprocess.CompletedProcess([], 3, stdout=b"", stderr=b"repair: replay has no missing player controllers\n")
+        proc.memory_limit_exceeded = False
+        with patch("dolly.replay_stream.helper_path", return_value=self.fake_helper), \
+                patch("dolly.process_job.run_in_job", return_value=proc):
+            with self.assertRaisesRegex(
+                replay_repair.ReplayRepairUnavailable,
+                "incomplete manifest or missing player controller",
+            ):
+                replay_repair.repair_replay(self.source, self.output)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(set(self.root.iterdir()), {self.source, self.fake_helper})
+
+        missing_helper = self.root / "missing.exe"
+        with patch("dolly.replay_stream.helper_path", return_value=missing_helper):
+            with self.assertRaisesRegex(
+                replay_repair.ReplayRepairUnavailable,
+                "incomplete manifest or missing player controller",
+            ):
+                replay_repair.repair_replay(self.source, self.output)
+        self.assertFalse(self.output.exists())
+
+    def test_pass2_oom_error_timeout_and_bad_output_leave_no_tmp_files(self):
+        def oom_run(command, **_kwargs):
+            Path(command[3]).write_bytes(b"partial-oom-output")
+            proc = subprocess.CompletedProcess(command, 0xC0000017, stdout=b"", stderr=b"")
+            proc.memory_limit_exceeded = True
+            return proc
+
+        def fail_run(command, **_kwargs):
+            Path(command[3]).write_bytes(b"partial-error-output")
+            proc = subprocess.CompletedProcess(command, 1, stdout=b"", stderr=b"corrupt packet entities\n")
+            proc.memory_limit_exceeded = False
+            return proc
+
+        def timeout_run(command, **_kwargs):
+            Path(command[3]).write_bytes(b"partial-timeout-output")
+            raise subprocess.TimeoutExpired(command, 120)
+
+        def bad_demo_run(command, **_kwargs):
+            Path(command[3]).write_bytes(b"not a valid demo")
+            proc = subprocess.CompletedProcess(command, 0, stdout=b"{}", stderr=b"")
+            proc.memory_limit_exceeded = False
+            return proc
+
+        def toctou_run(command, **_kwargs):
+            Path(command[3]).write_bytes(make_demo(duplicate=False))
+            # Mutate source size while helper runs to trigger source TOCTOU refusal.
+            self.source.write_bytes(make_demo(duplicate=False) + b"\x00")
+            proc = subprocess.CompletedProcess(command, 0, stdout=b"{}", stderr=b"")
+            proc.memory_limit_exceeded = False
+            return proc
+
+        cases = (
+            ("oom", oom_run, "memory limit"),
+            ("nonzero", fail_run, "corrupt packet entities"),
+            ("timeout", timeout_run, "timed out"),
+            ("bad_output", bad_demo_run, "did not pass"),
+            ("toctou", toctou_run, "changed while the copy was made"),
+        )
+        for label, side_effect, pattern in cases:
+            with self.subTest(case=label):
+                self.source.write_bytes(make_demo(duplicate=False))
+                with patch("dolly.replay_stream.helper_path", return_value=self.fake_helper), \
+                        patch("dolly.process_job.run_in_job", side_effect=side_effect):
+                    with self.assertRaisesRegex(replay_repair.ReplayRepairUnavailable, pattern):
+                        replay_repair.repair_replay(self.source, self.output)
+                self.assertFalse(self.output.exists())
+                self.assertEqual(set(self.root.iterdir()), {self.source, self.fake_helper})
+
+    def test_pass2_refuses_existing_destination_without_running_helper(self):
+        self.output.write_bytes(b"existing output")
+        with patch("dolly.replay_stream.helper_path", return_value=self.fake_helper), \
+                patch("dolly.process_job.run_in_job") as run_job:
+            with self.assertRaises(FileExistsError):
+                replay_repair.repair_replay(self.source, self.output)
+        run_job.assert_not_called()
+        self.assertEqual(self.output.read_bytes(), b"existing output")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 #include "dolly_hero_relight_dx11.hpp"
+#include "dolly_dx11_device_sentinel.hpp"
 #include "dolly_light_mount.hpp"
 #include "dolly_player_capture.hpp"
 #include "dolly_shader_cache.hpp"
@@ -604,13 +605,16 @@ ID3D11ShaderResourceView* copy_depth_srv_locked(ID3D11Device* device, ID3D11Devi
         ctd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         ctd.CPUAccessFlags = 0;
         ctd.MiscFlags = 0;
-        if (FAILED(device->CreateTexture2D(&ctd, nullptr, &gGpu.depth_copy)))
+        if (FAILED(device->CreateTexture2D(&ctd, nullptr, &gGpu.depth_copy))) {
+            dx11::device_sentinel().check_alive(device, "hero_relight_depth");
             return nullptr;
+        }
         D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
         sd.Format = srv_fmt;
         sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
         sd.Texture2D.MipLevels = 1;
         if (FAILED(device->CreateShaderResourceView(gGpu.depth_copy.Get(), &sd, &gGpu.depth_srv))) {
+            dx11::device_sentinel().check_alive(device, "hero_relight_depth");
             gGpu.depth_copy.Reset();
             return nullptr;
         }
@@ -682,8 +686,11 @@ bool render_impl_locked(ID3D11Device* device, ID3D11DeviceContext* ctx,
     cb.meta[3] = gpu_view_srv ? 1.0f : 0.0f;
 
     D3D11_MAPPED_SUBRESOURCE mapped{};
-    if (FAILED(ctx->Map(gGpu.cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+    const HRESULT map_hr = ctx->Map(gGpu.cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
+    if (FAILED(map_hr)) {
+        dx11::device_sentinel().check_result(map_hr, device, "hero_relight_cb");
         return false;
+    }
     std::memcpy(mapped.pData, &cb, sizeof(cb));
     ctx->Unmap(gGpu.cb.Get(), 0);
 
@@ -795,6 +802,8 @@ bool render_explicit(ID3D11Device* device, ID3D11DeviceContext* ctx,
     if (!device || !ctx || !target || !hero_matte_srv || !depth_srv || width == 0 || height == 0 ||
         !inv_view_proj || !cam_pos || !lights || light_count == 0)
         return false;
+    if (!dx11::device_sentinel().check_alive(device, "hero_relight"))
+        return false;
 
     std::lock_guard<std::mutex> lock(gGpuMutex);
     return render_impl_locked(device, ctx, target, hero_matte_srv, depth_srv, nullptr, width,
@@ -818,6 +827,8 @@ bool render(ID3D11Device* device, ID3D11DeviceContext* ctx,
         return false;
     }
     if (!device || !ctx || !target || !frame)
+        return false;
+    if (!dx11::device_sentinel().check_alive(device, "hero_relight"))
         return false;
     ID3D11Texture2D* depth_tex = frame->texture();
     if (!depth_tex)

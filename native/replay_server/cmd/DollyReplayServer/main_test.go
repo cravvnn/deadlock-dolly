@@ -2,9 +2,14 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/klauspost/compress/zstd"
+
+	"dolly/replay_server/internal/demofile"
+	"dolly/replay_server/internal/repair"
 )
 
 func compressFixture(t *testing.T, parts ...[]byte) []byte {
@@ -61,5 +66,33 @@ func TestDecompressZstdStreamRejectsTruncatedAndGarbage(t *testing.T) {
 	out.Reset()
 	if err := decompressZstdStream(bytes.NewReader(corrupt), &out); err == nil {
 		t.Fatal("expected error on trailing garbage after zstd frame")
+	}
+}
+
+func TestRunRepairControllerArgsAndNotApplicable(t *testing.T) {
+	if err := runRepairController(nil); err == nil {
+		t.Fatal("expected usage error with no args")
+	}
+	if err := runRepairController([]string{"only-one.dem"}); err == nil {
+		t.Fatal("expected usage error with one arg")
+	}
+
+	dir := t.TempDir()
+	inPath := filepath.Join(dir, "minimal.dem")
+	outPath := filepath.Join(dir, "out.dem")
+	w, err := demofile.Create(inPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(demofile.Stop, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(demofile.Header{}); err != nil {
+		t.Fatal(err)
+	}
+
+	err = runRepairController([]string{inPath, outPath})
+	if !errors.Is(err, repair.ErrNotApplicable) {
+		t.Fatalf("runRepairController(minimal) = %v, want ErrNotApplicable", err)
 	}
 }

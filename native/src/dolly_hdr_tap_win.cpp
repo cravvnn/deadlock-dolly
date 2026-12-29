@@ -4,6 +4,7 @@
 
 #include "dolly_depth_scene.hpp"
 #include "dolly_depth_viewport.hpp"
+#include "dolly_dx11_device_sentinel.hpp"
 #include "dolly_exr_writer.hpp"
 #include "dolly_media.hpp"
 #include "dolly_player_capture.hpp"
@@ -452,7 +453,9 @@ bool ensure_default_rgba16f(ID3D11Device* device,
     desc.Usage = D3D11_USAGE_DEFAULT;
     desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     ID3D11Texture2D* tex = nullptr;
-    if (FAILED(device->CreateTexture2D(&desc, nullptr, &tex)) || !tex) {
+    const HRESULT tex_hr = device->CreateTexture2D(&desc, nullptr, &tex);
+    if (FAILED(tex_hr) || !tex) {
+        dx11::device_sentinel().check_result(tex_hr, device, "hdr_tap_alloc");
         return false;
     }
     if (srv_out) {
@@ -461,7 +464,9 @@ bool ensure_default_rgba16f(ID3D11Device* device,
         sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
         sv.Texture2D.MipLevels = 1;
         ID3D11ShaderResourceView* view = nullptr;
-        if (FAILED(device->CreateShaderResourceView(tex, &sv, &view)) || !view) {
+        const HRESULT srv_hr = device->CreateShaderResourceView(tex, &sv, &view);
+        if (FAILED(srv_hr) || !view) {
+            dx11::device_sentinel().check_result(srv_hr, device, "hdr_tap_alloc");
             tex->Release();
             return false;
         }
@@ -488,7 +493,9 @@ bool ensure_staging_rgba16f(ID3D11Device* device, std::uint32_t w, std::uint32_t
     desc.Usage = D3D11_USAGE_STAGING;
     desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     ID3D11Texture2D* tex = nullptr;
-    if (FAILED(device->CreateTexture2D(&desc, nullptr, &tex)) || !tex) {
+    const HRESULT stg_hr = device->CreateTexture2D(&desc, nullptr, &tex);
+    if (FAILED(stg_hr) || !tex) {
+        dx11::device_sentinel().check_result(stg_hr, device, "hdr_tap_staging");
         return false;
     }
     gGpu.staging.reset(tex);
@@ -563,8 +570,11 @@ bool ensure_probe_staging_locked(ID3D11Device* device, TapProbe& probe) noexcept
     desc.Usage = D3D11_USAGE_STAGING;
     desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     ID3D11Texture2D* tex = nullptr;
-    if (FAILED(device->CreateTexture2D(&desc, nullptr, &tex)) || !tex)
+    const HRESULT prb_hr = device->CreateTexture2D(&desc, nullptr, &tex);
+    if (FAILED(prb_hr) || !tex) {
+        dx11::device_sentinel().check_result(prb_hr, device, "hdr_tap_probe");
         return false;
+    }
     probe.staging.reset(tex);
     return true;
 }
@@ -577,8 +587,11 @@ bool read_tap_probe_locked(ID3D11DeviceContext* ctx, TapProbe& probe, bool allow
     if (hr == DXGI_ERROR_WAS_STILL_DRAWING)
         return probe.has_result;
     probe.pending = false;
-    if (FAILED(hr) || !mapped.pData || mapped.RowPitch < 10u * 8u)
+    if (FAILED(hr) || !mapped.pData || mapped.RowPitch < 10u * 8u) {
+        if (FAILED(hr))
+            dx11::device_sentinel().check_result(hr, nullptr, "hdr_tap_probe_map");
         return probe.has_result;
+    }
     float max_lum = 0.0f;
     bool has_non_finite = false;
     const auto* base = static_cast<const std::uint8_t*>(mapped.pData);
@@ -1462,6 +1475,7 @@ bool acquire_gpu_tap(ID3D11Device* device,
                      bool require_nonblack) noexcept {
     out = GpuTapView{};
     if (!device || !immediate) return false;
+    if (!dx11::device_sentinel().check_alive(device, "hdr_tap_acquire")) return false;
     std::lock_guard<std::mutex> lock(gTapMutex);
     if (gResizing) return false;
     if ((!gFrame.tap_a_captured || gFrame.tap_a_dirty) && gFrame.scene_tex.p &&
@@ -1558,6 +1572,7 @@ bool consume_frame(ID3D11Device* device,
                    bool reset_frame) noexcept {
     out = CapturedFrame{};
     if (!device || !immediate) return false;
+    if (!dx11::device_sentinel().check_alive(device, "hdr_tap_consume")) return false;
 
     std::uint32_t sel_w = 0, sel_h = 0;
     TapPoint sel_point = TapPoint::None;
@@ -1613,7 +1628,10 @@ bool consume_frame(ID3D11Device* device,
 
         immediate->CopyResource(gGpu.staging.p, selected);
         D3D11_MAPPED_SUBRESOURCE mapped{};
-        if (FAILED(immediate->Map(gGpu.staging.p, 0, D3D11_MAP_READ, 0, &mapped)) || !mapped.pData) {
+        const HRESULT map_hr = immediate->Map(gGpu.staging.p, 0, D3D11_MAP_READ, 0, &mapped);
+        if (FAILED(map_hr) || !mapped.pData) {
+            if (FAILED(map_hr))
+                dx11::device_sentinel().check_result(map_hr, device, "hdr_tap_map");
             gStatus.tap_state = aov::kTapStateMissed;
             set_status_message_locked("Could not map RGBA16F HDR staging readback texture.");
             finish_frame();

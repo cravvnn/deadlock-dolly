@@ -5961,6 +5961,7 @@ std::string lens_grain_summary(const post_fx::Settings& p, const post_fx::Optics
     add(p.on(post_fx::kToggleFlare), "Flare");
     add(p.warp == post_fx::kWarpFisheye, "Fisheye");
     add(p.warp == post_fx::kWarpPanini, "Panini");
+    add(p.warp == post_fx::kWarpEquisolid, "Equisolid");
     add(p.warp == post_fx::kWarpOff && opt.moustache(), "Moustache");
     add(opt.glass_edge(), "Edge optics");
     add(p.on(post_fx::kToggleGrain), "Grain");
@@ -6395,16 +6396,33 @@ void draw_post_fx_lens_grain(RailDesignState& d, const EditorSnapshot& s, bool l
     post_fx::OpticsSettings opt{};
     post_fx_runtime::panel_optics(opt);
     {
-        static const char* const modes[4]{"Off##pfx-warp", "Fisheye##pfx-warp", "Panini##pfx-warp",
-                                          "Moustache##pfx-warp"};
+        static const char* const modes[5]{"Off##pfx-warp", "Fisheye##pfx-warp", "Panini##pfx-warp",
+                                          "Equisolid##pfx-warp", "Moustache##pfx-warp"};
+        static const char* const labels[5]{"Off", "Fisheye", "Panini", "Equisolid", "Moustache"};
         const std::uint32_t active_mode =
-            (p.warp == post_fx::kWarpOff && opt.moustache()) ? 3u : p.warp;
-        k::BeginRow(30, 4);
+            (p.warp == post_fx::kWarpOff && opt.moustache()) ? post_fx::kWarpModeCount : p.warp;
+        k::BeginRow(18, 8);
         k::Text("Lens warp", t::text_primary, k::Role::Body, 18, 72.0f);
-        k::ItemTooltip("Fisheye bends lines around the centre. Panini keeps verticals straight. "
-                       "Moustache uses Brown-Conrady k1/k2 barrel, pincushion, or wave warp.");
-        const float w = (k::Avail() - 3 * 4) / 4;
-        for (std::uint32_t mode = 0; mode < 4; ++mode) {
+        k::ItemTooltip("Fisheye bends lines equidistantly. Panini keeps verticals straight. "
+                       "Equisolid preserves solid angle area. Moustache uses Brown-Conrady "
+                       "k1/k2 barrel, pincushion, or wave warp.");
+        if (active_mode == post_fx::kWarpOff) {
+            const float ow = std::ceil(k::TextWidth("Off"));
+            k::Spring(ow);
+            k::Text("Off", t::text_dim, k::Role::Body, 18, ow);
+        }
+        k::EndRow();
+        k::VGap(4);
+        k::BeginRow(30, 4);
+        float text_w[5]{};
+        float total_tw = 0.0f;
+        for (std::uint32_t m = 0; m < 5; ++m) {
+            text_w[m] = k::TextWidth(labels[m], k::Role::Body);
+            total_tw += text_w[m];
+        }
+        const float pad = (std::max)(8.0f, (k::Avail() - 4.0f * 4.0f - total_tw) / 5.0f);
+        for (std::uint32_t mode = 0; mode < 5; ++mode) {
+            const float w = (mode == 4) ? 0.0f : std::floor(text_w[mode] + pad);
             if (k::Tab(modes[mode], active_mode == mode, w) && active_mode != mode) {
                 if (mode < post_fx::kWarpModeCount) {
                     if (opt.moustache())
@@ -6420,9 +6438,13 @@ void draw_post_fx_lens_grain(RailDesignState& d, const EditorSnapshot& s, bool l
         k::EndRow();
     }
     if (p.warp != post_fx::kWarpOff) {
-        slider("Strength###pfx-warp-strength", post_fx::kWarpStrength, "%.2f",
-               p.warp == post_fx::kWarpPanini ? "Panini distance: 0 is rectilinear, 1 is full Panini."
-                                              : "0 is rectilinear, 1 is a full equidistant fisheye.");
+        const char* strength_tip =
+            p.warp == post_fx::kWarpPanini
+                ? "Panini distance: 0 is rectilinear, 1 is full Panini."
+                : (p.warp == post_fx::kWarpEquisolid
+                       ? "0 is rectilinear, 1 is a full equisolid-angle fisheye."
+                       : "0 is rectilinear, 1 is a full equidistant fisheye.");
+        slider("Strength###pfx-warp-strength", post_fx::kWarpStrength, "%.2f", strength_tip);
         k::VGap(kPostFxGap);
         k::BeginRow(18, 0);
         k::HGap(kPostFxIndent);

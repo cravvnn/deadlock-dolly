@@ -115,6 +115,7 @@ class ExportState:
     codec_choices: tuple[str, ...]
     format_choices: tuple[str, ...]
     bitrate_choices: tuple[str, ...]
+    video_hlae_camera: "tk.Variable | None" = None
     video_sfx_ref: "tk.Variable | None" = None
     video_clean_world_plate: "tk.Variable | None" = None
     video_world_hide_shadows: "tk.Variable | None" = None
@@ -290,6 +291,10 @@ class ExportPage:
         self.video_ae_camera_check = row.check("Export After Effects camera (.jsx)", state.video_ae_camera)
         row.gap(20)
         self.video_usd_camera_check = row.check("Export USD camera (.usda)", state.video_usd_camera)
+        self.video_hlae_camera_check = None
+        if state.video_hlae_camera is not None:
+            self.video_hlae_camera_check = section.row(height=18).check(
+                "Export HLAE camera (.xml)", state.video_hlae_camera)
         self.video_sfx_ref_check = None
         if state.video_sfx_ref is not None:
             self.video_sfx_ref_check = section.row(height=18).check(

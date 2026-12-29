@@ -28,14 +28,15 @@ from .tls import default_ssl_context
 
 LOG = logging.getLogger("dolly")
 
-SOURCE2VIEWER_VERSION = "20.1"
+SOURCE2VIEWER_VERSION = "21.2"
 SOURCE2VIEWER_URL = (
     "https://github.com/ValveResourceFormat/ValveResourceFormat/releases/download/"
     f"{SOURCE2VIEWER_VERSION}/cli-windows-x64.zip")
-SOURCE2VIEWER_SHA256 = "67aaf8a67a85ca60fd09ff343e62103a4cdf3a2d177fc656231d7d734c5b3aa3"
-SOURCE2VIEWER_SIZE = 52_773_073
-SOURCE2VIEWER_CLI_SHA256 = "ef9f6fb3943c30b73f0991bce6654128727b0807968f7997a6bb014efbec8830"
+SOURCE2VIEWER_SHA256 = "baf2c34a5d6a7b8424a9f67444823871bdf585f3a3be8d1bd1c2e92974da41ba"
+SOURCE2VIEWER_SIZE = 67_735_296
+SOURCE2VIEWER_CLI_SHA256 = "13ab252b5d5ffa115a79396f077abf3cbeff6cf6712e7fad8e5953e9cd442f87"
 HELP_SIZE_MB = SOURCE2VIEWER_SIZE / (1024 * 1024)
+_MAX_EXTRACT_BYTES = 256 * 1024 * 1024
 _ALLOWED_FILES = ("Source2Viewer-CLI.exe", "libSkiaSharp.dll", "spirv-cross.dll")
 _ALLOWED_HOSTS = ("github.com", "release-assets.githubusercontent.com",
                   "objects.githubusercontent.com")
@@ -102,6 +103,7 @@ def _candidate_paths() -> list[Path]:
         home = None
     if home is not None:
         paths.extend((
+            home / "Tools" / "ValveResourceFormat-21.2" / "Source2Viewer-CLI.exe",
             home / "Tools" / "ValveResourceFormat-20.1" / "Source2Viewer-CLI.exe",
             home / "Tools" / "ValveResourceFormat-20.0" / "Source2Viewer-CLI.exe",
         ))
@@ -166,10 +168,10 @@ def _safe_extract(archive: Path, destination: Path) -> Path:
             name = PurePosixPath(info.filename).name
             if info.is_dir() or name not in _ALLOWED_FILES:
                 continue
-            if info.file_size <= 0 or info.file_size > 200 * 1024 * 1024:
+            if info.file_size <= 0 or info.file_size > _MAX_EXTRACT_BYTES:
                 raise RuntimeError("The reconstructed-audio helper archive contains an invalid file.")
             total += info.file_size
-            if total > 200 * 1024 * 1024:
+            if total > _MAX_EXTRACT_BYTES:
                 raise RuntimeError("The reconstructed-audio helper archive is too large.")
             with bundle.open(info) as source, (destination / name).open("wb") as target:
                 shutil.copyfileobj(source, target)

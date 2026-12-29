@@ -13,7 +13,7 @@
 //    16  flags       bit0 LUT, bit1 halation, bit2 flare, bit3 grain,
 //                    bit4 vignette, bit5 warp auto-zoom, bit6 warp hold
 //                    (a layered export is recording)
-//    20  warp        0 off, 1 fisheye, 2 panini
+//    20  warp        0 off, 1 fisheye, 2 panini, 3 equisolid
 //    24  preset      0..4 built-in, 5 custom (lut_file)
 //    28  values[15]  in kParam order (kRanges)
 //    88  lut_file    UTF-8 basename, NUL padded (custom only)
@@ -57,8 +57,13 @@ constexpr std::uint32_t kFlagWarpAutoZoom = 1u << kToggleWarpAutoZoom;
 constexpr std::uint32_t kFlagWarpHold = 1u << 6;
 constexpr std::uint32_t kFlagMask = ((1u << kToggleCount) - 1u) | kFlagWarpHold;
 
-enum WarpMode : std::uint32_t { kWarpOff = 0, kWarpFisheye = 1, kWarpPanini = 2 };
-constexpr std::uint32_t kWarpModeCount = 3;
+enum WarpMode : std::uint32_t {
+    kWarpOff = 0,
+    kWarpFisheye = 1,
+    kWarpPanini = 2,
+    kWarpEquisolid = 3,
+};
+constexpr std::uint32_t kWarpModeCount = 4;
 constexpr std::uint32_t kPresetSlots = 6;
 
 // Scalar controls in wire and SetPostFxScalar order.

@@ -13,13 +13,17 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field, replace
+import hashlib
+import hmac
 import json
 import math
 import os
 from pathlib import Path
 import re
 import secrets
+import stat
 from typing import Any, NamedTuple
+import zipfile
 
 from . import custom_maps, file_ops
 from .path import Project
@@ -28,8 +32,13 @@ from .settings import _unique_object
 FILM_FORMAT = "dolly-film"
 FILM_VERSION = 1
 FILM_EXTENSION = ".dlyfilm"
+FILM_PACK_FORMAT = "dolly-film-pack"
+FILM_PACK_VERSION = 1
+FILM_PACK_EXTENSION = ".dlyfilmpack"
 MAX_FILM_BYTES = 512 * 1024
 MAX_FILM_SHOTS = 500
+MAX_FILM_PACK_BYTES = 128 * 1024 * 1024
+MAX_FILM_PACK_ENTRIES = 256
 
 VALID_MODES = ("replay", "stage")
 VALID_TRANSITIONS = ("cut", "dissolve", "fade", "wipeleft", "wiperight")
@@ -860,11 +869,400 @@ def update_shot(film: Film, shot_id: str, **changes: Any) -> FilmShot:
     return updated
 
 
+_SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}\Z")
+
+
+def _resolve_pack_shot_source(shot: FilmShot, base: Path | None) -> Path:
+    """Resolve *shot.shot_path* for packing, refusing missing files or symlink escapes."""
+    validate_path_string(
+        shot.shot_path,
+        field_name=f"shot[{shot.shot_id}].shot_path",
+        base_dir=base,
+    )
+    raw = Path(shot.shot_path)
+    if not raw.is_absolute():
+        if base is not None:
+            base_resolved = base.resolve()
+            cur = base
+            for part in raw.parts:
+                cur = cur / part
+                if cur.is_symlink():
+                    raise ValueError(
+                        f"Shot '{shot.shot_id}' path traverses a symlink: {shot.shot_path!r}"
+                    )
+            resolved = cur.resolve()
+            try:
+                resolved.relative_to(base_resolved)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Shot '{shot.shot_id}' escapes film directory '{base_resolved}': {shot.shot_path!r}"
+                ) from exc
+        else:
+            if raw.is_symlink() or raw.parent.is_symlink():
+                raise ValueError(
+                    f"Shot '{shot.shot_id}' shot_path must not be a symlink: {shot.shot_path!r}"
+                )
+            resolved = raw.resolve()
+    else:
+        if raw.is_symlink():
+            raise ValueError(
+                f"Shot '{shot.shot_id}' shot_path must not be a symlink: {shot.shot_path!r}"
+            )
+        if base is not None:
+            base_resolved = base.resolve()
+            try:
+                rel = raw.relative_to(base)
+            except ValueError:
+                rel = None
+            if rel is not None:
+                cur = base
+                for part in rel.parts:
+                    cur = cur / part
+                    if cur.is_symlink():
+                        raise ValueError(
+                            f"Shot '{shot.shot_id}' path traverses a symlink: {shot.shot_path!r}"
+                        )
+                resolved = raw.resolve()
+                try:
+                    resolved.relative_to(base_resolved)
+                except ValueError as exc:
+                    raise ValueError(
+                        f"Shot '{shot.shot_id}' escapes film directory '{base_resolved}': {shot.shot_path!r}"
+                    ) from exc
+            else:
+                if raw.parent.is_symlink():
+                    raise ValueError(
+                        f"Shot '{shot.shot_id}' parent directory must not be a symlink: {shot.shot_path!r}"
+                    )
+                resolved = raw.resolve()
+        else:
+            if raw.parent.is_symlink():
+                raise ValueError(
+                    f"Shot '{shot.shot_id}' parent directory must not be a symlink: {shot.shot_path!r}"
+                )
+            resolved = raw.resolve()
+
+    if not resolved.is_file():
+        raise FileNotFoundError(f"Shot '{shot.shot_id}' missing .dolly.json: {resolved}")
+    return resolved
+
+
+def export_film_pack(
+    film: Film,
+    dest_path: str | Path,
+    *,
+    base_dir: str | Path | None = None,
+) -> Path:
+    """Atomically bundle *film* and all shot `.dolly.json` files into a portable `.dlyfilmpack` ZIP."""
+    target = Path(dest_path)
+    base = Path(base_dir) if base_dir is not None else None
+    validate_film(film, base_dir=base.resolve() if base is not None else None)
+
+    if len(film.shots) + 2 > MAX_FILM_PACK_ENTRIES:
+        raise ValueError(
+            f"Film pack exceeds maximum entry limit ({MAX_FILM_PACK_ENTRIES} entries)."
+        )
+
+    shot_blobs: list[tuple[str, bytes]] = []
+    manifest_shots: dict[str, dict[str, Any]] = {}
+    portable_shots: list[FilmShot] = []
+    total_bytes = 0
+
+    for idx, shot in enumerate(film.shots, start=1):
+        source_file = _resolve_pack_shot_source(shot, base)
+        shot_bytes = source_file.read_bytes()
+        total_bytes += len(shot_bytes)
+        if total_bytes > MAX_FILM_PACK_BYTES:
+            raise ValueError(
+                f"Film pack exceeds maximum uncompressed size ({MAX_FILM_PACK_BYTES} bytes)."
+            )
+        member_name = f"shots/{idx:02d}_{shot.shot_id}.dolly.json"
+        digest = hashlib.sha256(shot_bytes).hexdigest()
+        shot_blobs.append((member_name, shot_bytes))
+        manifest_shots[member_name] = {
+            "shot_id": shot.shot_id,
+            "sha256": digest,
+            "size": len(shot_bytes),
+            "demo_path": shot.demo_path,
+            "demo_basename": Path(shot.demo_path).name if shot.demo_path else None,
+        }
+        portable_shots.append(replace(shot, shot_path=member_name))
+
+    portable_film = Film(
+        name=film.name,
+        fps=film.fps,
+        resolution=film.resolution,
+        codec=film.codec,
+        output_path="",
+        shots=portable_shots,
+    )
+    film_bytes = json.dumps(portable_film.to_dict(), indent=2, ensure_ascii=False).encode("utf-8")
+    if len(film_bytes) > MAX_FILM_BYTES:
+        raise ValueError(f"Film file exceeds {MAX_FILM_BYTES} bytes ({len(film_bytes)} bytes).")
+    film_sha256 = hashlib.sha256(film_bytes).hexdigest()
+
+    manifest = {
+        "format": FILM_PACK_FORMAT,
+        "version": FILM_PACK_VERSION,
+        "film_entry": "film.dlyfilm",
+        "film_sha256": film_sha256,
+        "film_name": film.name,
+        "shots": manifest_shots,
+    }
+    manifest_bytes = json.dumps(manifest, indent=2, ensure_ascii=False).encode("utf-8")
+    total_bytes += len(film_bytes) + len(manifest_bytes)
+    if total_bytes > MAX_FILM_PACK_BYTES:
+        raise ValueError(
+            f"Film pack exceeds maximum uncompressed size ({MAX_FILM_PACK_BYTES} bytes)."
+        )
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f".{target.name}.{secrets.token_hex(8)}.tmp")
+    try:
+        with tmp.open("wb") as raw_handle:
+            with zipfile.ZipFile(raw_handle, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("manifest.json", manifest_bytes)
+                zf.writestr("film.dlyfilm", film_bytes)
+                for member_name, shot_bytes in shot_blobs:
+                    zf.writestr(member_name, shot_bytes)
+            raw_handle.flush()
+            os.fsync(raw_handle.fileno())
+        file_ops.replace_retrying(tmp, target)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return target
+
+
+def _validate_pack_member_name(name: str, *, is_dir: bool = False) -> str:
+    if not isinstance(name, str) or not name:
+        raise ValueError("Film pack contains an empty archive entry name.")
+    if _has_control_or_nul(name):
+        raise ValueError(f"Film pack entry contains NUL or control characters: {name!r}")
+    if "\\" in name or name.startswith("/") or ":" in name:
+        raise ValueError(f"Film pack entry has an unsafe path: {name!r}")
+    trimmed = name[:-1] if (is_dir and name.endswith("/")) else name
+    if not trimmed or trimmed.endswith("/"):
+        raise ValueError(f"Film pack entry has an invalid path: {name!r}")
+    segments = trimmed.split("/")
+    for seg in segments:
+        if not seg or seg in (".", ".."):
+            raise ValueError(f"Film pack entry contains path traversal: {name!r}")
+    return trimmed
+
+
+def _read_zip_member_bounded(zf: zipfile.ZipFile, info: zipfile.ZipInfo, remaining: int) -> bytes:
+    chunks: list[bytes] = []
+    read_total = 0
+    with zf.open(info, "r") as stream:
+        while True:
+            chunk = stream.read(min(65536, remaining - read_total + 1))
+            if not chunk:
+                break
+            read_total += len(chunk)
+            if read_total > remaining:
+                raise ValueError(
+                    f"Film pack exceeds maximum uncompressed size ({MAX_FILM_PACK_BYTES} bytes)."
+                )
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def import_film_pack(
+    pack_path: str | Path,
+    extract_dir: str | Path,
+) -> tuple[Film, Path]:
+    """Validate and extract a `.dlyfilmpack` bundle into *extract_dir*, returning ``(Film, film_path)``."""
+    pack = Path(pack_path)
+    if not pack.is_file():
+        raise FileNotFoundError(f"Film pack not found: {pack}")
+
+    entries: dict[str, bytes] = {}
+    seen_exact: set[str] = set()
+    seen_folded: set[str] = set()
+    total_uncompressed = 0
+
+    try:
+        with zipfile.ZipFile(pack, "r") as zf:
+            infos = zf.infolist()
+            if not infos:
+                raise ValueError("Film pack archive is empty.")
+            if len(infos) > MAX_FILM_PACK_ENTRIES:
+                raise ValueError(
+                    f"Film pack exceeds maximum entry limit ({MAX_FILM_PACK_ENTRIES})."
+                )
+            for info in infos:
+                mode = (info.external_attr >> 16) & 0xFFFF
+                if stat.S_ISLNK(mode):
+                    raise ValueError(f"Film pack contains a symlink entry: {info.filename!r}")
+                file_type = stat.S_IFMT(mode)
+                if file_type and file_type not in (stat.S_IFREG, stat.S_IFDIR):
+                    raise ValueError(
+                        f"Film pack contains an unsupported special file: {info.filename!r}"
+                    )
+                is_dir = info.is_dir()
+                norm_name = _validate_pack_member_name(info.filename, is_dir=is_dir)
+                folded = norm_name.casefold()
+                if norm_name in seen_exact or folded in seen_folded:
+                    raise ValueError(f"Film pack contains duplicate member: {norm_name!r}")
+                seen_exact.add(norm_name)
+                seen_folded.add(folded)
+                if is_dir:
+                    continue
+                if info.file_size < 0 or info.file_size > MAX_FILM_PACK_BYTES:
+                    raise ValueError(
+                        f"Film pack entry '{norm_name}' exceeds maximum size ({MAX_FILM_PACK_BYTES} bytes)."
+                    )
+                remaining = MAX_FILM_PACK_BYTES - total_uncompressed
+                if remaining <= 0 and info.file_size > 0:
+                    raise ValueError(
+                        f"Film pack exceeds maximum uncompressed size ({MAX_FILM_PACK_BYTES} bytes)."
+                    )
+                blob = _read_zip_member_bounded(zf, info, remaining)
+                total_uncompressed += len(blob)
+                entries[norm_name] = blob
+    except zipfile.BadZipFile as exc:
+        raise ValueError(f"Invalid film pack archive: {exc}") from exc
+
+    if "manifest.json" not in entries:
+        raise ValueError("Film pack is missing manifest.json.")
+    try:
+        manifest = json.loads(
+            entries["manifest.json"].decode("utf-8-sig"),
+            object_pairs_hook=_unique_object,
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Film pack manifest.json is invalid JSON: {exc}") from exc
+
+    if not isinstance(manifest, dict):
+        raise ValueError("Film pack manifest.json must be a JSON object.")
+    if manifest.get("format") != FILM_PACK_FORMAT:
+        raise ValueError(f"Invalid film pack format: {manifest.get('format')!r}")
+    if manifest.get("version") != FILM_PACK_VERSION:
+        raise ValueError(f"Unsupported film pack version: {manifest.get('version')!r}")
+
+    film_entry_raw = manifest.get("film_entry")
+    if not isinstance(film_entry_raw, str):
+        raise ValueError("Film pack manifest.json is missing a valid film_entry.")
+    film_entry = _validate_pack_member_name(film_entry_raw, is_dir=False)
+    if film_entry not in entries:
+        raise ValueError(f"Film pack is missing film entry {film_entry!r}.")
+
+    film_sha_expected = manifest.get("film_sha256")
+    if film_sha_expected is not None:
+        if not isinstance(film_sha_expected, str) or not _SHA256_HEX_RE.fullmatch(film_sha_expected):
+            raise ValueError("Film pack manifest.json has an invalid film_sha256 digest.")
+        actual_film_sha = hashlib.sha256(entries[film_entry]).hexdigest()
+        if not hmac.compare_digest(actual_film_sha, film_sha_expected.lower()):
+            raise ValueError(
+                f"Film pack SHA-256 mismatch for {film_entry!r}: expected {film_sha_expected.lower()}, got {actual_film_sha}."
+            )
+
+    raw_shots = manifest.get("shots")
+    if not isinstance(raw_shots, dict):
+        raise ValueError("Film pack manifest.json 'shots' must be an object mapping entries to digests.")
+
+    verified_shot_entries: set[str] = set()
+    for raw_key, meta in raw_shots.items():
+        if not isinstance(raw_key, str):
+            raise ValueError("Film pack manifest shot keys must be strings.")
+        entry_name = _validate_pack_member_name(raw_key, is_dir=False)
+        if entry_name not in entries:
+            raise ValueError(f"Film pack is missing manifest shot entry {entry_name!r}.")
+        if isinstance(meta, dict):
+            expected_sha = meta.get("sha256")
+            expected_size = meta.get("size")
+        elif isinstance(meta, str):
+            expected_sha = meta
+            expected_size = None
+        else:
+            raise ValueError(f"Film pack manifest metadata for {entry_name!r} is invalid.")
+        if not isinstance(expected_sha, str) or not _SHA256_HEX_RE.fullmatch(expected_sha):
+            raise ValueError(f"Film pack manifest has invalid sha256 for {entry_name!r}.")
+        blob = entries[entry_name]
+        if expected_size is not None:
+            if not _is_int(expected_size) or expected_size != len(blob):
+                raise ValueError(
+                    f"Film pack size mismatch for {entry_name!r}: expected {expected_size}, got {len(blob)}."
+                )
+        actual_sha = hashlib.sha256(blob).hexdigest()
+        if not hmac.compare_digest(actual_sha, expected_sha.lower()):
+            raise ValueError(
+                f"Film pack SHA-256 mismatch for {entry_name!r}: expected {expected_sha.lower()}, got {actual_sha}."
+            )
+        verified_shot_entries.add(entry_name)
+
+    allowed_members = {"manifest.json", film_entry} | verified_shot_entries
+    unexpected = sorted(set(entries) - allowed_members)
+    if unexpected:
+        raise ValueError(f"Film pack contains unlisted archive member(s): {', '.join(unexpected[:5])}")
+
+    film_raw = entries[film_entry]
+    if len(film_raw) > MAX_FILM_BYTES:
+        raise ValueError(f"Film file exceeds {MAX_FILM_BYTES} bytes ({len(film_raw)} bytes).")
+    try:
+        film_payload = json.loads(
+            film_raw.decode("utf-8-sig"),
+            object_pairs_hook=_unique_object,
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Film pack {film_entry!r} is invalid JSON: {exc}") from exc
+    parsed_film = Film.from_dict(film_payload)
+    for shot in parsed_film.shots:
+        norm_shot = _validate_pack_member_name(shot.shot_path, is_dir=False)
+        if norm_shot not in verified_shot_entries:
+            raise ValueError(
+                f"Film pack shot '{shot.shot_id}' references unverified member {shot.shot_path!r}."
+            )
+
+    dest_root = Path(extract_dir)
+    dest_root.mkdir(parents=True, exist_ok=True)
+    dest_resolved = dest_root.resolve()
+
+    to_write = [film_entry, *sorted(verified_shot_entries)]
+    for member_name in to_write:
+        cur = dest_resolved
+        parts = member_name.split("/")
+        for part in parts[:-1]:
+            cur = cur / part
+            if cur.is_symlink():
+                raise ValueError(f"Extraction directory contains symlink at {cur}")
+            cur.mkdir(exist_ok=True)
+        dest_file = cur / parts[-1]
+        if dest_file.is_symlink():
+            raise ValueError(f"Extraction target is a symlink: {dest_file}")
+        resolved_target = dest_file.resolve()
+        try:
+            resolved_target.relative_to(dest_resolved)
+        except ValueError as exc:
+            raise ValueError(f"Extraction target escapes destination: {member_name!r}") from exc
+        tmp = resolved_target.with_name(f".{resolved_target.name}.{secrets.token_hex(8)}.tmp")
+        try:
+            with tmp.open("wb") as handle:
+                handle.write(entries[member_name])
+                handle.flush()
+                os.fsync(handle.fileno())
+            file_ops.replace_retrying(tmp, resolved_target)
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    film_path = (dest_resolved / film_entry).resolve()
+    return load_film(film_path), film_path
+
+
 __all__ = (
     "BUILTIN_STAGE_MAPS",
     "CutPoint",
     "FILM_EXTENSION",
     "FILM_FORMAT",
+    "FILM_PACK_EXTENSION",
+    "FILM_PACK_FORMAT",
+    "FILM_PACK_VERSION",
     "FILM_VERSION",
     "Film",
     "FilmPreflightIssue",
@@ -872,6 +1270,8 @@ __all__ = (
     "FilmShot",
     "MAX_AUDIO_GAIN",
     "MAX_FILM_BYTES",
+    "MAX_FILM_PACK_BYTES",
+    "MAX_FILM_PACK_ENTRIES",
     "MAX_FILM_SHOTS",
     "MAX_FPS",
     "MAX_TRANSITION_S",
@@ -884,7 +1284,9 @@ __all__ = (
     "clamp_transition_duration_s",
     "cut_points",
     "effective_duration_s",
+    "export_film_pack",
     "film_shot_from_project",
+    "import_film_pack",
     "load_film",
     "max_transition_duration_s",
     "move_shot",

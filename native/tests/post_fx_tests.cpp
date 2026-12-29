@@ -7,6 +7,7 @@
 //   post_fx_tests --reference-luts <dir>              compare presets to <dir>/*.cube
 #include "dolly_collab_wire.hpp"
 #include "dolly_cube_lut.hpp"
+#include "dolly_dx11_device_sentinel.hpp"
 #include "dolly_lens_rain_wire.hpp"
 #include "dolly_post_fx_dx11.hpp"
 #include "dolly_post_fx_wire.hpp"
@@ -310,8 +311,18 @@ void wire_tests() {
     bad.flags |= pfx::kFlagWarpHold;
     expect(pfx::decode(bad).has_value(), "the warp hold bit is accepted");
     bad = wire;
-    bad.warp = 3;
+    bad.warp = 4;
     expect(!pfx::decode(bad), "an unknown warp mode is refused");
+    {
+        pfx::Settings eq;
+        eq.warp = pfx::kWarpEquisolid;
+        eq.values[pfx::kWarpStrength] = 0.85f;
+        const auto eq_wire = pfx::encode(eq, 44);
+        const auto eq_back = pfx::decode(eq_wire);
+        expect(eq.any_active() && eq_back && eq_back->warp == pfx::kWarpEquisolid &&
+                   std::fabs(eq_back->values[pfx::kWarpStrength] - 0.85f) < 1e-6f,
+               "kWarpEquisolid round-trips through DLYPFX01");
+    }
     bad = wire;
     bad.preset = 6;
     expect(!pfx::decode(bad), "an unknown preset is refused");
@@ -331,8 +342,8 @@ void wire_tests() {
                !pfx::valid_scalar(15, 0.5) && !pfx::valid_scalar(2, 0.4) &&
                !pfx::valid_scalar(1, std::numeric_limits<double>::quiet_NaN()),
            "SetPostFxScalar payloads");
-    expect(pfx::valid_warp_mode(2) && !pfx::valid_warp_mode(3) && pfx::valid_preset(5) &&
-               !pfx::valid_preset(6) && !pfx::valid_preset(1.5),
+    expect(pfx::valid_warp_mode(2) && pfx::valid_warp_mode(3) && !pfx::valid_warp_mode(4) &&
+               pfx::valid_preset(5) && !pfx::valid_preset(6) && !pfx::valid_preset(1.5),
            "SetPostFxWarpMode / SetPostFxLutPreset payloads");
 }
 
@@ -482,6 +493,7 @@ void gpu_tests() {
         {"flare and dirt", [](pfx::Settings& s) { s.flags |= pfx::kFlagFlare; s.values[pfx::kFlareIntensity] = 1.0f; s.values[pfx::kDirtAmount] = 1.0f; }, 0.05},
         {"fisheye", [](pfx::Settings& s) { s.warp = pfx::kWarpFisheye; s.values[pfx::kWarpStrength] = 1.0f; }, 1.0},
         {"panini", [](pfx::Settings& s) { s.warp = pfx::kWarpPanini; s.values[pfx::kWarpStrength] = 1.0f; }, 1.0},
+        {"equisolid", [](pfx::Settings& s) { s.warp = pfx::kWarpEquisolid; s.values[pfx::kWarpStrength] = 1.0f; }, 1.0},
         {"grain", [](pfx::Settings& s) { s.flags |= pfx::kFlagGrain; s.values[pfx::kGrainAmount] = 1.0f; }, 0.5},
         {"vignette", [](pfx::Settings& s) { s.flags |= pfx::kFlagVignette; s.values[pfx::kVignetteAmount] = 1.0f; }, 1.0},
     };
@@ -593,6 +605,46 @@ void gpu_tests() {
             return at;
         };
         expect(std::abs(brightest_bent(10) - brightest_bent(h / 2)) >= 2, "Fisheye bends verticals");
+        // Equisolid-angle fisheye bends verticals, differs from equidistant, and is exact identity at strength 0.
+        {
+            pfx::Settings eq = s;
+            eq.warp = pfx::kWarpEquisolid;
+            eq.values[pfx::kWarpStrength] = 1.0f;
+            auto eq_tex = upload(gpu, lines, w, h);
+            const bool eq_ok = renderer.render(gpu.device.Get(), gpu.context.Get(), eq_tex.Get(),
+                                               eq, frame, nullptr);
+            const auto eq_out = download(gpu, eq_tex.Get());
+            auto brightest_eq = [&](UINT y) {
+                int best = 0, at = 0;
+                for (UINT x = 0; x < w / 2; ++x)
+                    if (channel(eq_out[std::size_t(y) * w + x], 0) > best) {
+                        best = channel(eq_out[std::size_t(y) * w + x], 0);
+                        at = int(x);
+                    }
+                return at;
+            };
+            expect(eq_ok && std::abs(brightest_eq(10) - brightest_eq(h / 2)) >= 2,
+                   "Equisolid bends verticals");
+            expect(compare(eq_out, bent).mean > 0.05,
+                   "Equisolid produces a distinct projection from equidistant fisheye");
+            // Identity at strength = 0.
+            eq.values[pfx::kWarpStrength] = 0.0f;
+            auto eq_zero = upload(gpu, lines, w, h);
+            renderer.render(gpu.device.Get(), gpu.context.Get(), eq_zero.Get(), eq, frame, nullptr);
+            expect(compare(download(gpu, eq_zero.Get()), lines).max == 0,
+                   "Equisolid at strength 0 is the exact identity");
+            // Corner pinning with auto-zoom on leaves zero black borders on a bright plate.
+            Image bright(std::size_t(w) * h, 0xffd0c0b0u);
+            eq.values[pfx::kWarpStrength] = 1.0f;
+            eq.flags |= pfx::kFlagWarpAutoZoom;
+            auto eq_bright = upload(gpu, bright, w, h);
+            renderer.render(gpu.device.Get(), gpu.context.Get(), eq_bright.Get(), eq, frame,
+                            nullptr);
+            const auto eq_corner = download(gpu, eq_bright.Get());
+            expect(channel(eq_corner[0], 0) > 150 &&
+                       channel(eq_corner[std::size_t(h - 1) * w + (w - 1)], 0) > 150,
+                   "Equisolid with auto-zoom keeps corners populated with zero black borders");
+        }
         // The layered-export hold: warp alone draws nothing.
         pfx::FrameInputs held = frame;
         held.allow_warp = false;
@@ -792,6 +844,87 @@ void gpu_tests() {
         const auto diff_wrong = compare(download(gpu, vf_wrong_tex.Get()), scene);
         expect(diff_true.mean > 0.2 && diff_wrong.max <= 1,
                "B03: focus peaking uses calibrated Projection::linearize instead of near/d");
+    }
+}
+
+void device_sentinel_tests() {
+    using namespace dolly::dx11;
+    expect(std::strcmp(format_device_removed_reason(S_OK), "S_OK") == 0, "sentinel formats S_OK");
+    expect(std::strcmp(format_device_removed_reason(DXGI_ERROR_DEVICE_HUNG),
+                       "DXGI_ERROR_DEVICE_HUNG") == 0,
+           "sentinel formats DXGI_ERROR_DEVICE_HUNG");
+    expect(std::strcmp(format_device_removed_reason(DXGI_ERROR_DEVICE_REMOVED),
+                       "DXGI_ERROR_DEVICE_REMOVED") == 0,
+           "sentinel formats DXGI_ERROR_DEVICE_REMOVED");
+    expect(std::strcmp(format_device_removed_reason(DXGI_ERROR_DEVICE_RESET),
+                       "DXGI_ERROR_DEVICE_RESET") == 0,
+           "sentinel formats DXGI_ERROR_DEVICE_RESET");
+    expect(std::strcmp(format_device_removed_reason(DXGI_ERROR_DRIVER_INTERNAL_ERROR),
+                       "DXGI_ERROR_DRIVER_INTERNAL_ERROR") == 0,
+           "sentinel formats DXGI_ERROR_DRIVER_INTERNAL_ERROR");
+    expect(std::strcmp(format_device_removed_reason(DXGI_ERROR_INVALID_CALL),
+                       "DXGI_ERROR_INVALID_CALL") == 0,
+           "sentinel formats DXGI_ERROR_INVALID_CALL");
+    expect(std::strcmp(format_device_removed_reason(E_FAIL), "DXGI_DEVICE_LOST") == 0,
+           "sentinel formats unknown HR as DXGI_DEVICE_LOST");
+
+    Gpu gpu;
+    if (!make_gpu(gpu)) {
+        std::printf("FAIL: no WARP device for sentinel tests\n");
+        ++failures;
+        return;
+    }
+
+    DeviceSentinel s;
+    char buf[192]{};
+    expect(!s.is_faulted() && !s.snapshot().faulted && !s.format_status(buf, sizeof(buf)) &&
+               buf[0] == '\0',
+           "fresh sentinel starts healthy");
+    HRESULT reason = S_OK;
+    expect(!s.check_alive(nullptr, "null_pass", &reason) && reason == E_POINTER && !s.is_faulted(),
+           "null device returns false without poisoning sentinel");
+    expect(s.check_alive(gpu.device.Get(), "alive_pass", &reason) && reason == S_OK &&
+               !s.is_faulted(),
+           "live WARP device passes check_alive");
+    expect(s.check_result(S_OK, gpu.device.Get(), "ok_pass") && !s.is_faulted(),
+           "S_OK check_result stays healthy");
+    expect(s.check_result(E_INVALIDARG, gpu.device.Get(), "non_lost") && !s.is_faulted(),
+           "non-device-lost HRESULT on live device stays healthy");
+    expect(!s.check_result(DXGI_ERROR_DEVICE_HUNG, nullptr, "first_pass") && s.is_faulted(),
+           "DXGI_ERROR_DEVICE_HUNG latches fault");
+    expect(!s.check_result(DXGI_ERROR_DEVICE_RESET, nullptr, "second_pass"),
+           "subsequent fault check returns false");
+    const auto snap = s.snapshot();
+    expect(snap.faulted && snap.hr == DXGI_ERROR_DEVICE_HUNG &&
+               std::strcmp(snap.pass, "first_pass") == 0,
+           "sentinel retains first failing pass without overwrite");
+    expect(!s.check_alive(gpu.device.Get(), "third_pass", &reason) &&
+               reason == DXGI_ERROR_DEVICE_HUNG,
+           "faulted sentinel fast-exits check_alive with latched reason");
+    expect(s.format_status(buf, sizeof(buf)) &&
+               std::strcmp(buf, "GPU device lost during first_pass (0x887A0006 DXGI_ERROR_DEVICE_HUNG)") == 0,
+           "format_status produces expected diagnostic string");
+    s.reset();
+    expect(!s.is_faulted() && !s.snapshot().faulted &&
+               s.check_alive(gpu.device.Get(), "after_reset", &reason) && reason == S_OK,
+           "reset clears latched fault cleanly");
+
+    // Global sentinel integrates with Post-FX Renderer::render and recovers after reset.
+    device_sentinel().reset();
+    expect(!device_sentinel().check_result(DXGI_ERROR_DEVICE_REMOVED, nullptr, "global_test"),
+           "global sentinel latches fault");
+    {
+        pfx::Renderer renderer;
+        pfx::Settings cfg;
+        cfg.flags |= pfx::kFlagVignette;
+        pfx::FrameInputs fi;
+        const Image img = plate(64, 64);
+        auto tex = upload(gpu, img, 64, 64);
+        expect(!renderer.render(gpu.device.Get(), gpu.context.Get(), tex.Get(), cfg, fi, nullptr),
+               "Post-FX skips GPU draw when global sentinel is faulted");
+        device_sentinel().reset();
+        expect(renderer.render(gpu.device.Get(), gpu.context.Get(), tex.Get(), cfg, fi, nullptr),
+               "Post-FX resumes cleanly after global sentinel reset");
     }
 }
 
@@ -1087,6 +1220,7 @@ int main(int argc, char** argv) {
     preset_tests();
     wire_tests();
     gpu_tests();
+    device_sentinel_tests();
     if (failures) {
         std::printf("%d Post-FX check(s) failed.\n", failures);
         return 1;

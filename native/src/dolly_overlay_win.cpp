@@ -29,6 +29,7 @@
 #include "dolly_rail_kit.hpp"
 #include "MinHook.h"
 #include <d3d11_1.h>
+#include "dolly_dx11_device_sentinel.hpp"
 #include "dolly_camera_pip_dx11.hpp"
 #include <dxgi.h>
 #include <intrin.h>
@@ -75,6 +76,7 @@ std::atomic<std::uint64_t> diagnostic_draw{0}, diagnostic_guides{0}, diagnostic_
     diagnostic_lock_skips{0}, diagnostic_overlay_active_ms{0}, diagnostic_present_active_ms{0},
     diagnostic_guide_lines{0}, diagnostic_guide_labels{0}, diagnostic_grid{0};
 std::atomic<const char*> last_error{"Waiting for the DirectX 11 game window."};
+char device_lost_status[192]{};
 std::recursive_mutex render_mutex;
 struct InputMessage {
     HWND window;
@@ -562,6 +564,8 @@ bool create_target(IDXGISwapChain* chain) noexcept {
     buffer->GetDesc(&description);
     const HRESULT result = device->CreateRenderTargetView(buffer, nullptr, &target);
     buffer->Release();
+    if (FAILED(result))
+        dx11::device_sentinel().check_result(result, device, "overlay_create_target");
     target_width = SUCCEEDED(result) ? description.Width : 0;
     target_height = SUCCEEDED(result) ? description.Height : 0;
     return SUCCEEDED(result);
@@ -727,6 +731,15 @@ bool initialize_device(IDXGISwapChain* chain) {
         return false;
     if (FAILED(chain->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&device)))) {
         last_error = "The presenting game window is not using DirectX 11.";
+        return false;
+    }
+    if (SUCCEEDED(device->GetDeviceRemovedReason())) {
+        dx11::device_sentinel().reset();
+    } else {
+        dx11::device_sentinel().check_alive(device, "overlay_init");
+        if (dx11::device_sentinel().format_status(device_lost_status, sizeof(device_lost_status)))
+            last_error = device_lost_status;
+        release_device();
         return false;
     }
     device->GetImmediateContext(&immediate);
@@ -952,6 +965,12 @@ void render_overlay(IDXGISwapChain* chain) {
     }
     if (!target && !create_target(chain))
         return;
+    if (!dx11::device_sentinel().check_alive(device, "overlay_present")) {
+        if (dx11::device_sentinel().format_status(device_lost_status, sizeof(device_lost_status)))
+            last_error = device_lost_status;
+        release_device();
+        return;
+    }
     player_capture::present_boundary(immediate);
     if (player_capture::layout_hook_requested())
         player_capture::install_layout_hook(device);
@@ -1203,7 +1222,8 @@ void render_overlay(IDXGISwapChain* chain) {
     }
     if (!pip_action.restore_main)
         pip_scheduler.note_live_main_frame();
-    const bool pip_skip_effects = pip_action.skip_effects && !pip_action.capture;
+    const bool pip_skip_effects =
+        (pip_action.skip_effects && !pip_action.capture) || dx11::device_sentinel().is_faulted();
     const bool pip_capture = pip_action.capture;
     // W3-2 + W3-1: Optical DOF (True Lens Fill) runs strictly in scene-linear HDR,
     // followed by Pre-Tonemap Post-FX + ODT BEFORE weather_runtime::render() so
@@ -1659,10 +1679,15 @@ HRESULT STDMETHODCALLTYPE present_hook(IDXGISwapChain* chain, UINT interval, UIN
         fence_wait->Release();
         fence_ctx->Release();
     }
-    if (result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_RESET) {
+    if (dx11::is_device_lost_result(result)) {
         std::lock_guard<std::recursive_mutex> lock(render_mutex);
         if (chain == swapchain) {
-            last_error = "DirectX device reset; waiting for the game renderer to recover.";
+            dx11::device_sentinel().check_result(result, device, "dxgi_present");
+            if (dx11::device_sentinel().format_status(device_lost_status,
+                                                      sizeof(device_lost_status)))
+                last_error = device_lost_status;
+            else
+                last_error = "DirectX device reset; waiting for the game renderer to recover.";
             release_device();
         }
     }
@@ -1695,9 +1720,13 @@ HRESULT STDMETHODCALLTYPE resize_hook(IDXGISwapChain* chain, UINT count, UINT wi
     const HRESULT result = original_resize(chain, count, width, height, format, flags);
     if (game_resize) {
         std::lock_guard<std::recursive_mutex> lock(render_mutex);
-        if (chain == swapchain &&
-            (result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_RESET))
+        if (chain == swapchain && dx11::is_device_lost_result(result)) {
+            dx11::device_sentinel().check_result(result, device, "dxgi_resize_buffers");
+            if (dx11::device_sentinel().format_status(device_lost_status,
+                                                      sizeof(device_lost_status)))
+                last_error = device_lost_status;
             release_device();
+        }
         hdr_tap::end_resize();
         resizing = false;
     }

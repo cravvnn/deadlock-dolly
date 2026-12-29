@@ -22,9 +22,12 @@
 //		--fx-names <file>         effect paths, one per line, that name particle systems in fx_list
 //	writes the stub, prints one ready JSON line and serves the live stream until the
 //	client sends close, closes the pipe, or process <pid> exits.
+//	DollyReplayServer repair-controller <in.dem> <out.dem>
+//		synthesize missing CCitadelPlayerController entities into non-delta PacketEntities
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -40,13 +43,15 @@ import (
 
 	"dolly/replay_server/internal/index"
 	"dolly/replay_server/internal/microdemo"
+	"dolly/replay_server/internal/repair"
 )
 
 const usage = `usage:
   DollyReplayServer microdemo <in.dem> <startTick> <seconds> <out.dem> [--strip] [--rebase=N] [--jump=t:T] [--keyframes=N] [--non-transmitted=copy|omit] [--verify]
   DollyReplayServer index <in.dem> [seeks]
   DollyReplayServer serve <in.dem> --pid <pid> --stub <out_stub.dem> [--pipe <name>] [--shm <name>] [--ring-mb=N] [--idle-seconds=S] [--start=T] [--hide=M] [--attach-sync=full|delta] [--fx-names=F]
-  DollyReplayServer zstd-decompress <in.zst|-> [out.dem|-]`
+  DollyReplayServer zstd-decompress <in.zst|-> [out.dem|-]
+  DollyReplayServer repair-controller <in.dem> <out.dem>`
 
 func main() {
 	if len(os.Args) < 2 {
@@ -62,6 +67,8 @@ func main() {
 		err = runServe(os.Args[2:])
 	case "zstd-decompress":
 		err = runZstdDecompress(os.Args[2:])
+	case "repair-controller":
+		err = runRepairController(os.Args[2:])
 	default:
 		err = errors.New(usage)
 	}
@@ -72,6 +79,9 @@ func main() {
 
 func fail(err error) {
 	fmt.Fprintln(os.Stderr, err)
+	if errors.Is(err, repair.ErrNotApplicable) {
+		os.Exit(3)
+	}
 	os.Exit(1)
 }
 
@@ -301,4 +311,33 @@ func runZstdDecompress(args []string) error {
 		return err
 	}
 	return nil
+}
+
+type repairControllerSummary struct {
+	Repaired           bool                    `json:"repaired"`
+	Controllers        []repair.ControllerSpec `json:"controllers"`
+	PatchedPackets     int                     `json:"patched_packets"`
+	PatchedFullPackets int                     `json:"patched_fullpackets"`
+}
+
+func runRepairController(args []string) error {
+	if len(args) != 2 {
+		return errors.New(usage)
+	}
+	rep, err := repair.RepairMissingControllers(args[0], args[1])
+	if err != nil {
+		return err
+	}
+	summary := repairControllerSummary{
+		Repaired:           true,
+		Controllers:        rep.Controllers,
+		PatchedPackets:     rep.PatchedPackets,
+		PatchedFullPackets: rep.PatchedFullPackets,
+	}
+	encoded, err := json.Marshal(summary)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Println(string(encoded))
+	return err
 }
