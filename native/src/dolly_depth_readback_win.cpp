@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include "dolly_depth_readback.hpp"
+#include "dolly_dx11_device_sentinel.hpp"
 
 namespace dolly::depth {
 namespace {
@@ -105,6 +106,10 @@ ReadbackResult Readback::enqueue(ID3D11Device* device, ID3D11DeviceContext* cont
         !std::isfinite(frame.replay_time) || frame.replay_time < 0 ||
         !same_device(context, source, device))
         return ReadbackResult::invalid;
+    if (!dx11::device_sentinel().check_alive(device, "depth_readback_enqueue", &state.failure)) {
+        state.reason = "GPU device removed";
+        return ReadbackResult::failed;
+    }
     std::array<std::uint32_t, kCalibrationSlots> copy_bytes{};
     for (std::size_t i = 0; i < calibration_count; ++i) {
         const auto& input = calibration[i];
@@ -180,8 +185,10 @@ ReadbackResult Readback::enqueue(ID3D11Device* device, ID3D11DeviceContext* cont
         staging.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         staging.MiscFlags = 0;
         state.failure = device->CreateTexture2D(&staging, nullptr, &slot.staging.p);
-        if (FAILED(state.failure))
+        if (FAILED(state.failure)) {
+            dx11::device_sentinel().check_result(state.failure, device, "depth_readback_alloc");
             return ReadbackResult::failed;
+        }
     }
     for (std::size_t i = 0; i < calibration_count; ++i) {
         if (!slot.calibration[i].p || slot.sizes[i] != copy_bytes[i]) {
@@ -191,8 +198,10 @@ ReadbackResult Readback::enqueue(ID3D11Device* device, ID3D11DeviceContext* cont
             buffer.Usage = D3D11_USAGE_STAGING;
             buffer.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
             state.failure = device->CreateBuffer(&buffer, nullptr, &slot.calibration[i].p);
-            if (FAILED(state.failure))
+            if (FAILED(state.failure)) {
+                dx11::device_sentinel().check_result(state.failure, device, "depth_calib_alloc");
                 return ReadbackResult::failed;
+            }
             slot.sizes[i] = copy_bytes[i];
         }
     }
@@ -207,8 +216,7 @@ ReadbackResult Readback::enqueue(ID3D11Device* device, ID3D11DeviceContext* cont
         context->CopySubresourceRegion(slot.calibration[i].p, 0, 0, 0, 0, calibration[i].buffer, 0,
                                        &range);
     }
-    state.failure = device->GetDeviceRemovedReason();
-    if (FAILED(state.failure))
+    if (!dx11::device_sentinel().check_alive(device, "depth_readback_copy", &state.failure))
         return ReadbackResult::failed;
     slot.frame = frame;
     slot.frame.width = vp.vp_w;
@@ -246,6 +254,7 @@ ReadbackResult Readback::poll(ID3D11DeviceContext* context, RawFrame& output) no
     if (result == DXGI_ERROR_WAS_STILL_DRAWING)
         return ReadbackResult::pending;
     if (FAILED(result)) {
+        dx11::device_sentinel().check_result(result, device.p, "depth_readback_map");
         state.failure = result;
         state.reason = "depth texture map failed";
         return ReadbackResult::failed;
@@ -265,6 +274,7 @@ ReadbackResult Readback::poll(ID3D11DeviceContext* context, RawFrame& output) no
                 break;
             }
             if (FAILED(mapped_buffer)) {
+                dx11::device_sentinel().check_result(mapped_buffer, device.p, "depth_calib_map");
                 state.failure = mapped_buffer;
                 state.reason = "camera calibration map failed";
                 break;

@@ -1,0 +1,62 @@
+[
+  {
+    "name": "M1_StopWorldWithoutBridgeRelease",
+    "replace": [
+      [
+        "    /\\ opLock' = TRUE\n    /\\ gCmdMode' = \"release\"\n    /\\ viewState' = \"stopped\"\n    /\\ stageHeroHidden' = FALSE\n    /\\ switchPc' = \"released\"\n    /\\ UNCHANGED <<curMode, curAsset, fastOn, replayJournals, stageJournals,\n                   stageSandboxDirty, svCheats, editorStageBit, demoPlaying,\n                   editorReady>>",
+        "    /\\ opLock' = TRUE\n    /\\ viewState' = \"stopped\"\n    /\\ stageHeroHidden' = FALSE\n    /\\ switchPc' = \"released\"\n    /\\ UNCHANGED <<curMode, curAsset, fastOn, replayJournals, stageJournals,\n                   stageSandboxDirty, svCheats, gCmdMode, editorStageBit, demoPlaying,\n                   editorReady>>"
+      ]
+    ],
+    "expect": "NoFaultOnStopWorld"
+  },
+  {
+    "name": "M2_LeakReplayJournalsIntoStage",
+    "replace": [
+      [
+        "    /\\ replayJournals' = IF targetMode = \"replay\" THEN \"dirty\" ELSE \"clean\"",
+        "    /\\ replayJournals' = \"dirty\""
+      ]
+    ],
+    "expect": "NoLeakedReplayJournalsInStage"
+  },
+  {
+    "name": "M3_SkipSvCheatsForStage",
+    "replace": [
+      [
+        "    /\\ svCheats' = IF targetMode = \"stage\" THEN 1 ELSE svCheats",
+        "    /\\ svCheats' = svCheats"
+      ]
+    ],
+    "expect": "CheatsActiveForStage"
+  },
+  {
+    "name": "M4_LeaveStageHeroHiddenOnRelease",
+    "replace": [
+      [
+        "ReleaseActiveCamera ==\n    /\\ switchPc = \"ready\"\n    /\\ ~opLock\n    /\\ gCmdMode /= \"release\"\n    /\\ gCmdMode' = \"release\"\n    /\\ viewState' = \"stopped\"\n    /\\ stageHeroHidden' = FALSE",
+        "ReleaseActiveCamera ==\n    /\\ switchPc = \"ready\"\n    /\\ ~opLock\n    /\\ gCmdMode /= \"release\"\n    /\\ gCmdMode' = \"release\"\n    /\\ viewState' = \"stopped\"\n    /\\ stageHeroHidden' = stageHeroHidden"
+      ]
+    ],
+    "expect": "NoOrphanStageHeroHide"
+  },
+  {
+    "name": "M5_SkipConfigureEditorStageBit",
+    "replace": [
+      [
+        "ConfigureEditor ==\n    /\\ switchPc = \"world_loaded\"\n    /\\ editorStageBit' = (targetMode = \"stage\")\n    /\\ switchPc' = \"configured\"",
+        "ConfigureEditor ==\n    /\\ switchPc = \"world_loaded\"\n    /\\ editorStageBit' = editorStageBit\n    /\\ switchPc' = \"configured\""
+      ]
+    ],
+    "expect": "ConfiguredBecomesReady"
+  },
+  {
+    "name": "M6_FaultLeaksOpLock",
+    "replace": [
+      [
+        "    /\\ editorReady' = FALSE\n    /\\ opLock' = FALSE\n    /\\ switchPc' = \"faulted\"",
+        "    /\\ editorReady' = FALSE\n    /\\ opLock' = opLock\n    /\\ switchPc' = \"faulted\""
+      ]
+    ],
+    "expect": "FaultLeavesCleanStoppedState"
+  }
+]

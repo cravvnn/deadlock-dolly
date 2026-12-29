@@ -1,0 +1,72 @@
+[
+  {
+    "name": "M1_LeakPartialOnXfadeFail",
+    "replace": [
+      [
+        "XfadeFail ==\n    /\\ pc = \"xfade_try\"\n    /\\ outcome = \"running\"\n    /\\ partialExists' = FALSE",
+        "XfadeFail ==\n    /\\ pc = \"xfade_try\"\n    /\\ outcome = \"running\"\n    /\\ partialExists' = partialExists"
+      ]
+    ],
+    "expect": "NoPartialLeakOnTerminal"
+  },
+  {
+    "name": "M2_LeakConcatListOnFallback",
+    "replace": [
+      [
+        "ConcatFallbackToXfade ==\n    /\\ pc = \"concat_try\"\n    /\\ outcome = \"running\"\n    /\\ concatListExists' = FALSE",
+        "ConcatFallbackToXfade ==\n    /\\ pc = \"concat_try\"\n    /\\ outcome = \"running\"\n    /\\ concatListExists' = concatListExists"
+      ]
+    ],
+    "expect": "NoPartialLeakOnTerminal"
+  },
+  {
+    "name": "M3_PublishBeforeCancelCheck",
+    "replace": [
+      [
+        "       THEN /\\ partialExists' = FALSE\n            /\\ pc' = \"done\"\n            /\\ outcome' = \"cancelled\"\n            /\\ UNCHANGED <<finalExists, finalValid, concatListExists, cancelReq,\n                           mode, otioWritten, edlWritten>>",
+        "       THEN /\\ partialExists' = FALSE\n            /\\ finalExists' = TRUE\n            /\\ finalValid' = TRUE\n            /\\ pc' = \"done\"\n            /\\ outcome' = \"cancelled\"\n            /\\ UNCHANGED <<concatListExists, cancelReq, mode, otioWritten, edlWritten>>"
+      ]
+    ],
+    "expect": "CancelNeverPublishes"
+  },
+  {
+    "name": "M4_WriteSidecarsBeforePublish",
+    "replace": [
+      [
+        "ConcatSucceed ==\n    /\\ pc = \"concat_try\"\n    /\\ outcome = \"running\"\n    /\\ concatListExists' = FALSE\n    /\\ mode' = \"concat\"\n    /\\ pc' = \"concat_ok\"\n    /\\ UNCHANGED <<partialExists, finalExists, finalValid, cancelReq,\n                   otioWritten, edlWritten, outcome>>",
+        "ConcatSucceed ==\n    /\\ pc = \"concat_try\"\n    /\\ outcome = \"running\"\n    /\\ concatListExists' = FALSE\n    /\\ mode' = \"concat\"\n    /\\ otioWritten' = TRUE\n    /\\ pc' = \"concat_ok\"\n    /\\ UNCHANGED <<partialExists, finalExists, finalValid, cancelReq,\n                   edlWritten, outcome>>"
+      ]
+    ],
+    "expect": "SidecarsOnlyAfterFinal"
+  },
+  {
+    "name": "M5_PublishUnvalidatedPartial",
+    "replace": [
+      [
+        "       ELSE /\\ partialExists' = FALSE\n            /\\ finalExists' = TRUE\n            /\\ finalValid' = TRUE\n            /\\ pc' = \"publishing\"",
+        "       ELSE /\\ partialExists' = FALSE\n            /\\ finalExists' = TRUE\n            /\\ finalValid' = FALSE\n            /\\ pc' = \"publishing\""
+      ]
+    ],
+    "expect": "AtomicFinalOutput"
+  },
+  {
+    "name": "M6_CompleteWithoutStitchMode",
+    "replace": [
+      [
+        "XfadeSucceed ==\n    /\\ pc = \"xfade_try\"\n    /\\ outcome = \"running\"\n    /\\ mode' = \"xfade\"",
+        "XfadeSucceed ==\n    /\\ pc = \"xfade_try\"\n    /\\ outcome = \"running\"\n    /\\ mode' = mode"
+      ]
+    ],
+    "expect": "CompletedImpliesValidFinal"
+  },
+  {
+    "name": "M7_StallAtSidecars",
+    "replace": [
+      [
+        "CompleteStitch ==\n    /\\ pc = \"sidecars\"\n    /\\ outcome = \"running\"\n    /\\ pc' = \"done\"\n    /\\ outcome' = \"completed\"",
+        "CompleteStitch ==\n    /\\ pc = \"sidecars\"\n    /\\ outcome = \"running\"\n    /\\ pc' = \"sidecars\"\n    /\\ outcome' = outcome"
+      ]
+    ],
+    "expect": "StitchTerminates"
+  }
+]

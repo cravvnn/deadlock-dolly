@@ -1,6 +1,7 @@
 // Weather volumetric raymarch, surface coating, wet ground and hero trail passes
 // (EnvRendererDX11). Volumetric raymarch, floor-layer height sampling, flow-mapped 3D
-// billow erosion and edge-preserving depth normal reconstruction are adapted from
+// billow erosion, edge-preserving depth normal reconstruction, and DepthTexelCenter /
+// SurfacePointAt render-scale depth reconstruction are adapted from
 // Wockstajit/SourceMVM under the MIT License: Copyright (c) 2021 advancedfx.org,
 // Copyright (c) 2026 Wockstajit (SOURCE:MVM). See native/src/dolly_env_render_dx11.cpp.
 //
@@ -321,14 +322,37 @@ bool IsSky(float d) {
     return cameraPos.w > 0.5 ? (d <= 1e-6) : (d >= 1.0 - 1e-6);
 }
 
-float ReadDepthPx(float2 px) {
+int2 DepthTexelAt(float2 px) {
     uint dw, dh;
     sceneDepth.GetDimensions(dw, dh);
     float2 dims = max(float2(dw, dh), float2(1.0, 1.0));
     float2 halfPx = 0.5 / dims;
     float2 uv = clamp((px + 0.5) * screenInfo.zw, halfPx, 1.0 - halfPx);
-    int2 q = clamp(int2(floor(uv * dims)), int2(0, 0), int2(dw, dh) - 1);
-    return sceneDepth.Load(int3(q, 0));
+    return clamp(int2(floor(uv * dims)), int2(0, 0), max(int2(dw, dh) - 1, int2(0, 0)));
+}
+
+// Under render scaling (<100% FSR/DLSS) one depth texel serves several frame pixels.
+// A depth sample is exact only at its own depth texel center; normals are reconstructed
+// at DepthTexelCenter in whole DepthTexelStep increments, and SurfacePointAt carries the
+// surface position along the local tangent plane to the frame pixel itself.
+float2 DepthTexelStep() {
+    uint dw, dh;
+    sceneDepth.GetDimensions(dw, dh);
+    float2 dims = max(float2(dw, dh), float2(1.0, 1.0));
+    return max(screenInfo.xy / dims, float2(1.0, 1.0));
+}
+
+float2 DepthTexelCenter(float2 px) {
+    uint dw, dh;
+    sceneDepth.GetDimensions(dw, dh);
+    float2 dims = max(float2(dw, dh), float2(1.0, 1.0));
+    if (float(dw) < screenInfo.x - 0.5 || float(dh) < screenInfo.y - 0.5)
+        return (float2(DepthTexelAt(px)) + 0.5) * screenInfo.xy / dims - 0.5;
+    return px;
+}
+
+float ReadDepthPx(float2 px) {
+    return sceneDepth.Load(int3(DepthTexelAt(px), 0));
 }
 
 float3 WorldFromPixelDepth(float2 px, float d) {
@@ -339,6 +363,18 @@ float3 WorldFromPixelDepth(float2 px, float d) {
     return world.xyz / max(abs(world.w), 1e-6) * (world.w < 0.0 ? -1.0 : 1.0);
 }
 
+// Intersects frame pixel `px`'s view ray with the local tangent plane `(center, normal)`
+// reconstructed at the depth texel center. Edge-on planes stay clamped within +/-12.5% of reach.
+float3 SurfacePointAt(float2 px, float3 center, float3 normal) {
+    float farZ = cameraPos.w > 0.5 ? 1e-5 : (1.0 - 1e-5);
+    float3 ray = normalize(WorldFromPixelDepth(px, farZ) - gCamPos);
+    float3 toward = center - gCamPos;
+    float reach = length(toward);
+    float facing = dot(ray, normal);
+    float along = abs(facing) > 1e-4 ? dot(toward, normal) / facing : reach;
+    return gCamPos + ray * clamp(along, reach * 0.875, reach * 1.125);
+}
+
 float3 CoatingBaseNormal(float2 pixel, float depth, float3 center, float3 fallback,
                          out float cavity, out float3 depthPlane) {
     cavity = 0.0;
@@ -346,16 +382,14 @@ float3 CoatingBaseNormal(float2 pixel, float depth, float3 center, float3 fallba
     float3 bend[2];
     float bendSpan[2];
     bool both[2];
-    uint dw, dh;
-    sceneDepth.GetDimensions(dw, dh);
-    float2 texel = max(float2(1.0, 1.0), ceil(screenInfo.xy / float2(dw, dh)));
+    float2 texel = DepthTexelStep();
     float3 tangent[2];
     [unroll] for (int a = 0; a < 2; ++a) {
         float2 s = a ? float2(0.0, texel.y) : float2(texel.x, 0.0);
         float2 l1 = pixel - s, l2 = pixel - 2.0 * s;
         float2 r1 = pixel + s, r2 = pixel + 2.0 * s;
-        bool left = all(l2 >= 0.5) && all(l2 < screenInfo.xy - 0.5);
-        bool right = all(r2 >= 0.5) && all(r2 < screenInfo.xy - 0.5);
+        bool left = all(l2 + 0.5 > 0.0) && all(l2 + 0.5 < screenInfo.xy);
+        bool right = all(r2 + 0.5 > 0.0) && all(r2 + 0.5 < screenInfo.xy);
         float dl1 = left ? ReadDepthPx(l1) : 0.0;
         float dl2 = left ? ReadDepthPx(l2) : 0.0;
         float dr1 = right ? ReadDepthPx(r1) : 0.0;
@@ -1772,12 +1806,6 @@ float ColorDistSq(float3 cA, float3 cB) {
     return dl * dl + 0.65 * dot(dc, dc);
 }
 
-float2 DepthTexelStep() {
-    uint dw, dh;
-    sceneDepth.GetDimensions(dw, dh);
-    return max(float2(1.0, 1.0), ceil(screenInfo.xy / float2(max(dw, 1u), max(dh, 1u))));
-}
-
 float EdgeActivity(float2 px, float depth, float2 dt, out float4 nb) {
     nb.x = ReadDepthPx(px - float2(dt.x, 0.0));
     nb.y = ReadDepthPx(px + float2(dt.x, 0.0));
@@ -1864,16 +1892,31 @@ float4 EnvCompositePS(FullscreenVSOut i) : SV_Target {
     float hitDist = maxDist;
     float3 surfPos = gCamPos + rayDir * maxDist;
     if (!sky) {
-        surfPos = WorldFromPixelDepth(px, depth);
+        float2 at = DepthTexelCenter(px);
+        float3 atPos = WorldFromPixelDepth(at, depth);
+        surfPos = atPos;
         hitDist = min(length(surfPos - gCamPos), maxDist);
+#if ENV_COAT_WET
+        bool haveBaseNormal = false;
+        float3 cachedBaseNormal = -rayDir;
+#endif
 #if ENV_COAT_SOLID || ENV_COAT_WET
-        float2 suv = MapUV(surfPos.xy);
+        float2 suv = MapUV(atPos.xy);
         if (hasHaze && sunDir.w > 0.5 && styleB.y * coatingInfo.x > 0.001 &&
-            (SkyOpenAt(suv, surfPos.z) > 0.001 ||
-             (OnMap(suv) && surfPos.z - streetZMap.SampleLevel(linearClamp, suv, 0) < 64.0))) {
+            (SkyOpenAt(suv, atPos.z) > 0.001 ||
+             (OnMap(suv) && atPos.z - streetZMap.SampleLevel(linearClamp, suv, 0) < 64.0))) {
             float cavity;
             float3 depthPlane;
-            float3 surfNormal = CoatingBaseNormal(px, depth, surfPos, -rayDir, cavity, depthPlane);
+            float3 rawNormal = CoatingBaseNormal(at, depth, atPos, -rayDir, cavity, depthPlane);
+#if ENV_COAT_WET
+            cachedBaseNormal = rawNormal;
+            haveBaseNormal = true;
+#endif
+            if (any(at != px)) {
+                surfPos = SurfacePointAt(px, atPos, rawNormal);
+                hitDist = min(length(surfPos - gCamPos), maxDist);
+            }
+            float3 surfNormal = rawNormal;
             float fz = surfPos.z, fxp = fz, fxm = fz, fyp = fz, fym = fz;
             [branch] if (surfNormal.z > 0.28) {
                 fz = SampleFloorBelowSmooth(surfPos);
@@ -1900,9 +1943,16 @@ float4 EnvCompositePS(FullscreenVSOut i) : SV_Target {
 #endif
 #if ENV_COAT_WET
         [branch] if (wetInfo.x > 0.0) {
-            float wetCavity;
-            float3 wetPlane;
-            float3 wetNormal = CoatingBaseNormal(px, depth, surfPos, -rayDir, wetCavity, wetPlane);
+            float3 wetNormal = cachedBaseNormal;
+            if (!haveBaseNormal) {
+                float wetCavity;
+                float3 wetPlane;
+                wetNormal = CoatingBaseNormal(at, depth, atPos, -rayDir, wetCavity, wetPlane);
+                if (any(at != px)) {
+                    surfPos = SurfacePointAt(px, atPos, wetNormal);
+                    hitDist = min(length(surfPos - gCamPos), maxDist);
+                }
+            }
             baseColor = ApplyWetGround(baseColor, surfPos, wetNormal, -rayDir, hitDist, preset);
         }
 #endif

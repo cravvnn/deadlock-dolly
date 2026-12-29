@@ -1,4 +1,5 @@
 #include "dolly_post_fx_dx11.hpp"
+#include "dolly_dx11_device_sentinel.hpp"
 #include "dolly_dx11_state_scope.hpp"
 #include "dolly_odt_hlsl.hpp"
 
@@ -20,7 +21,7 @@ cbuffer Params : register(b0) {
     float4 g_src;     // source texel size xy, tap offset / step, 1 when the SRV is already linear
     float4 g_bright;  // prefilter threshold, knee, streak threshold (0: none), streak knee
     float4 g_view;    // output size xy, aspect, tan(hfov / 2)
-    float4 g_warp;    // mode (0 off, 1 fisheye, 2 panini), strength, auto-zoom, 0
+    float4 g_warp;    // mode (0 off, 1 fisheye, 2 panini, 3 equisolid), strength, auto-zoom, 0
     float4 g_lut;     // on, intensity, points, 0
     float4 g_lut_min; // domain min
     float4 g_lut_inv; // 1 / (domain max - domain min)
@@ -161,7 +162,7 @@ float2 warp_uv_scaled(float2 uv, float radial_mult) {
         float angle = min(r / pin * atan(pin), 1.45);
         float rs = lerp(r, tan(angle), strength);
         s = q * rs / max(r, 1e-6);
-    } else {
+    } else if (mode < 2.5) {
         // Panini (cylindrical stereographic, d = strength): straight verticals.
         float d = strength;
         float2 pp;
@@ -176,6 +177,17 @@ float2 warp_uv_scaled(float2 uv, float radial_mult) {
         float phi = clamp(atan(k) + asin(clamp(k * d / sqrt(1.0 + k * k), -1.0, 1.0)), -1.45, 1.45);
         float S = (d + 1.0) / (d + cos(phi));
         s = float2(tan(phi), pp.y / (S * cos(phi)));
+    } else {
+        // Equisolid-angle fisheye: r_eq = 2*f*sin(theta/2) preserves solid angle area.
+        float2 q = p * float2(tx, ty);
+        float pin = zoom ? length(float2(tx, ty)) : ty;
+        float r = length(q);
+        float theta_pin = atan(pin);
+        float k_eq = 2.0 * sin(0.5 * theta_pin);
+        float half_theta = asin(clamp((r / max(pin, 1e-6)) * 0.5 * k_eq, 0.0, 0.999));
+        float angle = min(2.0 * half_theta, 1.45);
+        float rs = lerp(r, tan(angle), strength);
+        s = q * rs / max(r, 1e-6);
     }
     return s / float2(tx, ty) * 0.5 + 0.5;
 }
@@ -773,6 +785,7 @@ bool Renderer::ensure_scene(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& de
     view.Texture2D.MipLevels = 1;
     if (FAILED(device->CreateTexture2D(&copy, nullptr, &scene_)) ||
         FAILED(device->CreateShaderResourceView(scene_.Get(), &view, &scene_view_))) {
+        dolly::dx11::device_sentinel().check_alive(device, "post_fx_scene");
         scene_.Reset();
         scene_view_.Reset();
         return fail("post-fx: scene copy");
@@ -796,6 +809,7 @@ bool Renderer::make_target(ID3D11Device* device, Target& t, std::uint32_t width,
     if (FAILED(device->CreateTexture2D(&map, nullptr, &t.texture)) ||
         FAILED(device->CreateRenderTargetView(t.texture.Get(), nullptr, &t.rtv)) ||
         FAILED(device->CreateShaderResourceView(t.texture.Get(), nullptr, &t.srv))) {
+        dolly::dx11::device_sentinel().check_alive(device, "post_fx_bloom");
         t = Target{};
         return fail("post-fx: bloom target");
     }
@@ -865,6 +879,7 @@ bool Renderer::ensure_lut(ID3D11Device* device, const std::shared_ptr<const LutT
                                 UINT(lut->size) * UINT(lut->size) * 8u};
     if (FAILED(device->CreateTexture3D(&desc, &data, &lut_)) ||
         FAILED(device->CreateShaderResourceView(lut_.Get(), nullptr, &lut_view_))) {
+        dolly::dx11::device_sentinel().check_alive(device, "post_fx_lut");
         lut_.Reset();
         lut_view_.Reset();
         return fail("post-fx: LUT texture");
@@ -903,6 +918,8 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
         return false;
     if (!device || !context || !back_buffer)
         return fail("post-fx: missing device or back buffer");
+    if (!dolly::dx11::device_sentinel().check_alive(device, "post_fx_render"))
+        return fail("post-fx: device removed");
     D3D11_TEXTURE2D_DESC desc{};
     back_buffer->GetDesc(&desc);
     const DXGI_FORMAT format = view_format(desc.Format);
@@ -951,8 +968,11 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
         D3D11_RENDER_TARGET_VIEW_DESC target{};
         target.Format = format;
         target.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
-        if (FAILED(device->CreateRenderTargetView(back_buffer, &target, &back_target)))
+        const HRESULT rtv_hr = device->CreateRenderTargetView(back_buffer, &target, &back_target);
+        if (FAILED(rtv_hr)) {
+            dolly::dx11::device_sentinel().check_result(rtv_hr, device, "post_fx_rtv");
             return fail("post-fx: back-buffer view");
+        }
     }
 
     StateScope scope(context);
@@ -1029,8 +1049,11 @@ bool Renderer::render(ID3D11Device* device, ID3D11DeviceContext* context,
     ID3D11Buffer* constants = constants_.Get();
     auto upload = [&]() {
         D3D11_MAPPED_SUBRESOURCE mapped{};
-        if (FAILED(context->Map(constants, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+        const HRESULT map_hr = context->Map(constants, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
+        if (FAILED(map_hr)) {
+            dolly::dx11::device_sentinel().check_result(map_hr, device, "post_fx_cb");
             return false;
+        }
         std::memcpy(mapped.pData, &k, sizeof(k));
         context->Unmap(constants, 0);
         return true;
@@ -1165,6 +1188,8 @@ bool Renderer::render_god_rays(ID3D11Device* device, ID3D11DeviceContext* contex
         return false;
     if (!device || !context || !back_buffer)
         return fail("god-rays: missing device or back buffer");
+    if (!dolly::dx11::device_sentinel().check_alive(device, "post_fx_god_rays"))
+        return fail("god-rays: device removed");
     D3D11_TEXTURE2D_DESC desc{};
     back_buffer->GetDesc(&desc);
     const DXGI_FORMAT format = view_format(desc.Format);
@@ -1211,8 +1236,11 @@ bool Renderer::render_god_rays(ID3D11Device* device, ID3D11DeviceContext* contex
     k.w2_d[2] = depth.reversed_z ? 1.0f : 0.0f;
 
     D3D11_MAPPED_SUBRESOURCE mapped{};
-    if (FAILED(context->Map(constants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+    const HRESULT gr_map_hr = context->Map(constants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
+    if (FAILED(gr_map_hr)) {
+        dolly::dx11::device_sentinel().check_result(gr_map_hr, device, "post_fx_god_rays_cb");
         return fail("god-rays: map constants");
+    }
     std::memcpy(mapped.pData, &k, sizeof(k));
     context->Unmap(constants_.Get(), 0);
 
@@ -1258,6 +1286,8 @@ bool Renderer::render_viewfinder(ID3D11Device* device, ID3D11DeviceContext* cont
         return false;
     if (!device || !context || !back_buffer)
         return fail("viewfinder: missing device or back buffer");
+    if (!dolly::dx11::device_sentinel().check_alive(device, "post_fx_viewfinder"))
+        return fail("viewfinder: device removed");
     D3D11_TEXTURE2D_DESC desc{};
     back_buffer->GetDesc(&desc);
     const DXGI_FORMAT format = view_format(desc.Format);
@@ -1311,8 +1341,11 @@ bool Renderer::render_viewfinder(ID3D11Device* device, ID3D11DeviceContext* cont
     k.w2_d[3] = depth.has_projection ? 1.0f : 0.0f;
 
     D3D11_MAPPED_SUBRESOURCE mapped{};
-    if (FAILED(context->Map(constants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+    const HRESULT vf_map_hr = context->Map(constants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
+    if (FAILED(vf_map_hr)) {
+        dolly::dx11::device_sentinel().check_result(vf_map_hr, device, "post_fx_viewfinder_cb");
         return fail("viewfinder: map constants");
+    }
     std::memcpy(mapped.pData, &k, sizeof(k));
     context->Unmap(constants_.Get(), 0);
 

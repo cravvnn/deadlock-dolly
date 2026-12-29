@@ -426,6 +426,7 @@ def build_export(app):
         video_status_text=app.video_status_text,
         video_ae_camera=app.video_ae_camera,
         video_usd_camera=app.video_usd_camera,
+        video_hlae_camera=getattr(app, "video_hlae_camera", None),
         video_sfx_ref=app.video_sfx_ref,
         export_loop_range=getattr(app, "export_loop_range", None),
         speed_curve_project=lambda: getattr(app, "project", None),
@@ -525,6 +526,7 @@ def build_export(app):
     app.video_reconstructed_audio_check = view.video_reconstructed_audio_check
     app.video_ae_camera_check = view.video_ae_camera_check
     app.video_usd_camera_check = view.video_usd_camera_check
+    app.video_hlae_camera_check = getattr(view, "video_hlae_camera_check", None)
     app.video_sfx_ref_check = view.video_sfx_ref_check
     app.video_output_template_combo = getattr(view, "video_output_template_combo", None)
     app.video_timing_sidecar_check = getattr(view, "video_timing_sidecar_check", None)

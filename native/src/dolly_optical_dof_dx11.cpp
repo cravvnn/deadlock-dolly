@@ -1,5 +1,6 @@
 #include "dolly_optical_dof_dx11.hpp"
 
+#include "dolly_dx11_device_sentinel.hpp"
 #include "dolly_dx11_state_scope.hpp"
 
 #include <d3dcompiler.h>
@@ -479,23 +480,27 @@ bool create_rt(ID3D11Device* device, std::uint32_t w, std::uint32_t h, DXGI_FORM
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-    if (FAILED(device->CreateTexture2D(&td, nullptr, tex.GetAddressOf())))
+    if (FAILED(device->CreateTexture2D(&td, nullptr, tex.GetAddressOf())) ||
+        FAILED(device->CreateRenderTargetView(tex.Get(), nullptr, rtv.GetAddressOf())) ||
+        FAILED(device->CreateShaderResourceView(tex.Get(), nullptr, srv.GetAddressOf()))) {
+        dolly::dx11::device_sentinel().check_alive(device, "optical_dof_rt");
         return false;
-    if (FAILED(device->CreateRenderTargetView(tex.Get(), nullptr, rtv.GetAddressOf())))
-        return false;
-    if (FAILED(device->CreateShaderResourceView(tex.Get(), nullptr, srv.GetAddressOf())))
-        return false;
+    }
     const std::size_t bpp =
         (fmt == DXGI_FORMAT_R16_FLOAT) ? 2u : (fmt == DXGI_FORMAT_R16G16_FLOAT ? 4u : 8u);
     bytes_out += std::size_t(w) * std::size_t(h) * bpp;
     return true;
 }
 
-void write_cb(ID3D11DeviceContext* ctx, ID3D11Buffer* cb, const DofConstants& k) noexcept {
+void write_cb(ID3D11Device* device, ID3D11DeviceContext* ctx, ID3D11Buffer* cb,
+              const DofConstants& k) noexcept {
     D3D11_MAPPED_SUBRESOURCE m{};
-    if (SUCCEEDED(ctx->Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+    const HRESULT hr = ctx->Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m);
+    if (SUCCEEDED(hr)) {
         std::memcpy(m.pData, &k, sizeof(k));
         ctx->Unmap(cb, 0);
+    } else {
+        dolly::dx11::device_sentinel().check_result(hr, device, "optical_dof_cb");
     }
 }
 
@@ -525,6 +530,8 @@ void draw_pass(ID3D11DeviceContext* ctx, ID3D11VertexShader* vs, ID3D11PixelShad
 }  // namespace
 
 bool Engine::ensure_shaders(ID3D11Device* device) noexcept {
+    if (!dolly::dx11::device_sentinel().check_alive(device, "optical_dof_shaders"))
+        return false;
     if (device_.Get() == device && vs_full_ && ps_composite_)
         return true;
     release();
@@ -707,6 +714,8 @@ ID3D11ShaderResourceView* Engine::render(ID3D11Device* device, ID3D11DeviceConte
     if (!device || !context || !hdr_srv || !depth_srv || !settings.enabled() || width == 0 ||
         height == 0)
         return nullptr;
+    if (!dolly::dx11::device_sentinel().check_alive(device, "optical_dof_render"))
+        return nullptr;
     if (!ensure_shaders(device) || !ensure_surfaces(device, width, height))
         return nullptr;
     idle_frames_ = 0;
@@ -772,7 +781,7 @@ ID3D11ShaderResourceView* Engine::render(ID3D11Device* device, ID3D11DeviceConte
     k.depth[3] = depth_inputs.has_projection ? 1.0f : 0.0f;
 
     // Stage 1: CoC
-    write_cb(context, cb_.Get(), k);
+    write_cb(device, context, cb_.Get(), k);
     draw_pass(context, vs_full_.Get(), ps_coc_.Get(), coc_rtv_.Get(), width, height, depth_srv);
 
     // Stage 2A & 2B: 1/16 tile min/max + 5x5 dilate
@@ -791,7 +800,7 @@ ID3D11ShaderResourceView* Engine::render(ID3D11Device* device, ID3D11DeviceConte
         k.pass[1] = 1.0f / float(mip_h_[l - 1]);
         k.pass[2] = 0.0f;
         k.pass[3] = 0.0f;
-        write_cb(context, cb_.Get(), k);
+        write_cb(device, context, cb_.Get(), k);
         draw_pass(context, vs_full_.Get(), ps_mip_down_.Get(), bg_mip_rtv_[l].Get(), mip_w_[l],
                   mip_h_[l], bg_mip_lvl_srv_[l - 1].Get());
         draw_pass(context, vs_full_.Get(), ps_mip_down_.Get(), fg_mip_rtv_[l].Get(), mip_w_[l],
@@ -803,7 +812,7 @@ ID3D11ShaderResourceView* Engine::render(ID3D11Device* device, ID3D11DeviceConte
     k.pass[1] = 1.0f / float(height);
     k.pass[2] = 0.0f;
     k.pass[3] = float(mip_levels_);
-    write_cb(context, cb_.Get(), k);
+    write_cb(device, context, cb_.Get(), k);
     draw_pass(context, vs_full_.Get(), ps_bg_gather_.Get(), bg_rtv_.Get(), width, height, hdr_srv,
               coc_srv_.Get(), bg_mip_srv_.Get());
     draw_pass(context, vs_full_.Get(), ps_tent_smooth_.Get(), bg_fill_rtv_.Get(), width, height,
@@ -818,7 +827,7 @@ ID3D11ShaderResourceView* Engine::render(ID3D11Device* device, ID3D11DeviceConte
         k.pass[1] = 1.0f / float(prev_h);
         k.pass[2] = 0.0f;
         k.pass[3] = 0.0f;
-        write_cb(context, cb_.Get(), k);
+        write_cb(device, context, cb_.Get(), k);
         draw_pass(context, vs_full_.Get(), ps_pull_.Get(), pull_rtv_[l].Get(), pyr_w_[l],
                   pyr_h_[l], prev_srv);
         prev_srv = pull_srv_[l].Get();
@@ -833,7 +842,7 @@ ID3D11ShaderResourceView* Engine::render(ID3D11Device* device, ID3D11DeviceConte
         k.pass[1] = 1.0f / float(pyr_h_[l]);
         k.pass[2] = 0.0f;
         k.pass[3] = 0.0f;
-        write_cb(context, cb_.Get(), k);
+        write_cb(device, context, cb_.Get(), k);
         draw_pass(context, vs_full_.Get(), ps_push_.Get(), push_rtv_[l].Get(), pyr_w_[l],
                   pyr_h_[l], pull_srv_[l].Get(), coarse_srv);
         coarse_srv = push_srv_[l].Get();
@@ -843,7 +852,7 @@ ID3D11ShaderResourceView* Engine::render(ID3D11Device* device, ID3D11DeviceConte
     k.pass[1] = 1.0f / float(height);
     k.pass[2] = 1.0f;
     k.pass[3] = 0.0f;
-    write_cb(context, cb_.Get(), k);
+    write_cb(device, context, cb_.Get(), k);
     draw_pass(context, vs_full_.Get(), ps_push_.Get(), bg_rtv_.Get(), width, height,
               bg_fill_srv_.Get(), coarse_srv);
 
@@ -852,7 +861,7 @@ ID3D11ShaderResourceView* Engine::render(ID3D11Device* device, ID3D11DeviceConte
     k.pass[1] = 1.0f / float(height);
     k.pass[2] = 1.0f;
     k.pass[3] = float(mip_levels_);
-    write_cb(context, cb_.Get(), k);
+    write_cb(device, context, cb_.Get(), k);
     draw_pass(context, vs_full_.Get(), ps_fg_gather_.Get(), fg_rtv_.Get(), width, height, hdr_srv,
               coc_srv_.Get(), tile_dil_srv_.Get(), fg_mip_srv_.Get());
     draw_pass(context, vs_full_.Get(), ps_tent_smooth_.Get(), bg_fill_rtv_.Get(), width, height,

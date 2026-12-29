@@ -596,7 +596,7 @@ class DollyApp:
             "ffmpeg_path": str(_active_ffmpeg) if _active_ffmpeg else "",
             "video_status_text": "Launch a replay to record video.",
             "video_game_audio": False, "video_reconstructed_audio": False,
-            "video_ae_camera": False, "video_usd_camera": False, "video_sfx_ref": True,
+            "video_ae_camera": False, "video_usd_camera": False, "video_hlae_camera": False, "video_sfx_ref": True,
             "video_output_template": file_ops.OUTPUT_TEMPLATE_PRESETS[0][0],
             "video_timing_sidecar": False, "video_save_project": False,
             "video_aov_beauty_hdr": False, "video_aov_players_hdr": False,
@@ -1720,7 +1720,8 @@ class DollyApp:
         jobs = []
         for attribute, export, suffix, label, extra in (
                 ("_ae_camera_take", "export_jsx", "_camera.jsx", "After Effects camera", {"video": video.name}),
-                ("_usd_camera_take", "export_usda", "_camera.usda", "USD camera", {})):
+                ("_usd_camera_take", "export_usda", "_camera.usda", "USD camera", {}),
+                ("_hlae_camera_take", "export_hlae_xml", "_camera.xml", "HLAE camera", {})):
             pending = getattr(self, attribute, None)
             setattr(self, attribute, None)
             if pending is not None:
@@ -2457,7 +2458,7 @@ class DollyApp:
                                    layers=layers, shot_only=pov or bone_project is not None,
                                    players_scratch=(getattr(self, "players_scratch", None).get().strip() or None) if getattr(self, "players_scratch", None) is not None else None,
                                    camera_track=any(getattr(self, name, None) is not None and getattr(self, name).get()
-                                                    for name in ("video_ae_camera", "video_usd_camera")),
+                                                    for name in ("video_ae_camera", "video_usd_camera", "video_hlae_camera")),
                                    bundle_audio=bool(
                                        (self.video_game_audio.get()
                                         and not stage_sfx_only(stage, self))
@@ -2550,7 +2551,8 @@ class DollyApp:
         camera_project = project or Project.from_dict(self.project.to_dict())
         camera_take = (camera_project, options.fps, speed, pov, shutter_plan)
         for attribute, variable in (("_ae_camera_take", "video_ae_camera"),
-                                    ("_usd_camera_take", "video_usd_camera")):
+                                    ("_usd_camera_take", "video_usd_camera"),
+                                    ("_hlae_camera_take", "video_hlae_camera")):
             ticked = getattr(self, variable, None)
             setattr(self, attribute, camera_take if ticked is not None and ticked.get() else None)
         self._sfx_ref_take = self._stage_sfx_take(stage, speed, camera_project)
@@ -3522,6 +3524,7 @@ class DollyApp:
         check_state = "disabled" if active or self.busy else "normal"
         for widget in (self.video_game_audio_check, self.video_reconstructed_audio_check, getattr(self, "video_ae_camera_check", None),
                        getattr(self, "video_usd_camera_check", None),
+                       getattr(self, "video_hlae_camera_check", None),
                        getattr(self, "video_timing_sidecar_check", None),
                        getattr(self, "video_save_project_check", None)):
             if widget is not None:
@@ -9159,11 +9162,14 @@ class DollyApp:
         if "camera_track" in settings and hasattr(self, "video_ae_camera"):
             want_track = bool(settings["camera_track"])
             usd_var = getattr(self, "video_usd_camera", None)
+            hlae_var = getattr(self, "video_hlae_camera", None)
             if not want_track:
                 self.video_ae_camera.set(False)
                 if usd_var is not None:
                     usd_var.set(False)
-            elif not (usd_var is not None and usd_var.get()):
+                if hlae_var is not None:
+                    hlae_var.set(False)
+            elif not ((usd_var is not None and usd_var.get()) or (hlae_var is not None and hlae_var.get())):
                 self.video_ae_camera.set(True)
         for sync_name in ("_sync_depth_controls", "_sync_layer_controls"):
             sync_fn = getattr(self, sync_name, None)

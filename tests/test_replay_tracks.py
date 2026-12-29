@@ -84,6 +84,46 @@ class ReplayTracksReaderTest(unittest.TestCase):
         self.assertEqual(reader.request(Path(self.folder.name) / "gone.dem").state, "failed")
         self.assertEqual(self.calls, [])
 
+    def test_default_runner_uses_job_memory_cap_pool_and_go_env(self):
+        from dolly import process_job
+
+        captured = {}
+
+        def fake_run_in_job(args, **kwargs):
+            captured["args"] = args
+            captured["kwargs"] = kwargs
+            Path(args[2]).write_bytes(b"DLYTRK03")
+            self.done.set()
+            res = subprocess.CompletedProcess(args, 0, b"", b"")
+            res.memory_limit_exceeded = False
+            return res
+
+        reader = replay_tracks.ReplayTracksReader(self.helper)
+        with mock.patch.object(process_job, "run_in_job", side_effect=fake_run_in_job):
+            self.assertEqual(reader.request(self.replay).state, "reading")
+            self.wait(reader)
+        self.assertEqual(reader.state(self.replay).state, "ready")
+        self.assertEqual(captured["kwargs"]["memory_limit_bytes"], process_job.PARSER_MEMORY_LIMIT_BYTES)
+        self.assertEqual(captured["kwargs"]["helper_kind"], "go")
+        self.assertIs(captured["kwargs"]["pool"], process_job.HELPER_POOL)
+
+    def test_memory_limit_exceeded_surfaces_clear_user_error(self):
+        from dolly import process_job
+
+        def fake_oom(args, **kwargs):
+            self.done.set()
+            res = subprocess.CompletedProcess(args, 0xC0000017, b"", b"runtime: out of memory")
+            res.memory_limit_exceeded = True
+            return res
+
+        reader = replay_tracks.ReplayTracksReader(self.helper)
+        with mock.patch.object(process_job, "run_in_job", side_effect=fake_oom):
+            reader.request(self.replay)
+            self.wait(reader)
+        state = reader.state(self.replay)
+        self.assertEqual(state.state, "failed")
+        self.assertEqual(state.message, "The replay track reader exceeded its 2 GB memory limit.")
+
     def test_cached_helper_sha256_hits_cache_and_invalidates_on_change(self):
         from dolly import replay_catalog
         big = Path(self.folder.name) / "big_helper.exe"

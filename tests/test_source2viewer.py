@@ -33,6 +33,42 @@ class Source2ViewerSetupTests(unittest.TestCase):
         digest = hashlib.sha256(files["Source2Viewer-CLI.exe"]).hexdigest()
         return archive, digest
 
+    def test_pinned_release_metadata_is_21_2(self):
+        self.assertEqual(source2viewer.SOURCE2VIEWER_VERSION, "21.2")
+        self.assertEqual(source2viewer.SOURCE2VIEWER_SIZE, 67_735_296)
+        self.assertEqual(
+            source2viewer.SOURCE2VIEWER_SHA256,
+            "baf2c34a5d6a7b8424a9f67444823871bdf585f3a3be8d1bd1c2e92974da41ba",
+        )
+        self.assertEqual(
+            source2viewer.SOURCE2VIEWER_CLI_SHA256,
+            "13ab252b5d5ffa115a79396f077abf3cbeff6cf6712e7fad8e5953e9cd442f87",
+        )
+        self.assertEqual(source2viewer._MAX_EXTRACT_BYTES, 256 * 1024 * 1024)
+        self.assertIn("/21.2/", source2viewer.SOURCE2VIEWER_URL)
+
+    def test_candidate_paths_prefer_21_2_before_older_versions(self):
+        fake_home = Path(self.folder.name)
+        with patch.dict("os.environ", {}, clear=True), \
+                patch.object(Path, "home", return_value=fake_home):
+            candidates = [p.as_posix() for p in source2viewer._candidate_paths()]
+        idx_21_2 = next(i for i, p in enumerate(candidates) if "ValveResourceFormat-21.2/" in p)
+        idx_20_1 = next(i for i, p in enumerate(candidates) if "ValveResourceFormat-20.1/" in p)
+        idx_20_0 = next(i for i, p in enumerate(candidates) if "ValveResourceFormat-20.0/" in p)
+        self.assertLess(idx_21_2, idx_20_1)
+        self.assertLess(idx_20_1, idx_20_0)
+
+    def test_safe_extract_enforces_256_mib_ceiling(self):
+        archive = Path(self.folder.name) / "oversize.zip"
+        with zipfile.ZipFile(archive, "w") as bundle:
+            bundle.writestr("Source2Viewer-CLI.exe", b"fake-cli")
+
+        fake_info = zipfile.ZipInfo("Source2Viewer-CLI.exe")
+        fake_info.file_size = 256 * 1024 * 1024 + 1
+        with patch.object(zipfile.ZipFile, "infolist", return_value=[fake_info]):
+            with self.assertRaisesRegex(RuntimeError, "invalid file"):
+                source2viewer._safe_extract(archive, self.root)
+
     def test_configured_viewer_takes_precedence(self):
         configured = Path(self.folder.name) / "Source2Viewer-CLI.exe"
         configured.write_bytes(b"exe")

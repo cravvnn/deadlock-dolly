@@ -25,6 +25,7 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <wrl/client.h>
+#include "dolly_dx11_device_sentinel.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -333,10 +334,16 @@ bool EnvRendererDX11::initialize(ID3D11Device* device, std::string* out_error) {
             *out_error = "null D3D11 device";
         return false;
     }
+    if (!dx11::device_sentinel().check_alive(device, "env_init")) {
+        if (out_error)
+            *out_error = "GPU device removed";
+        return false;
+    }
     impl_->device = device;
 
     std::string error;
     const auto fail = [&](const std::string& what) {
+        dx11::device_sentinel().check_alive(device, "env_init");
         if (out_error)
             *out_error = what;
         shutdown();
@@ -516,6 +523,8 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
         camera.width == 0 || camera.height == 0 || !fluid.has_grid() || !fluid.fluid_srv()) {
         return false;
     }
+    if (!dx11::device_sentinel().check_alive(impl_->device.Get(), "env_render"))
+        return false;
 
     const FluidGridInfo mg = fluid.map_grid_info();
     EnvConstants cb{};
@@ -682,8 +691,10 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
                 FAILED(device->CreateRenderTargetView(impl_->half_tex.Get(), nullptr,
                                                       &impl_->half_rtv)) ||
                 FAILED(device->CreateShaderResourceView(impl_->half_tex.Get(), nullptr,
-                                                        &impl_->half_srv)))
+                                                        &impl_->half_srv))) {
+                dx11::device_sentinel().check_alive(device.Get(), "env_half_target");
                 return false;
+            }
             impl_->half_w = hw;
             impl_->half_h = hh;
         }
@@ -1042,6 +1053,8 @@ bool EnvRendererDX11::set_hero_trails(const TrailSegment* segments, uint32_t cou
     impl_->steps.clear();
     if (!impl_->initialized || !impl_->device || count > kMaxTrailSegments)
         return count == 0;
+    if (!dx11::device_sentinel().check_alive(impl_->device.Get(), "env_trails"))
+        return false;
     static_assert(sizeof(TrailSegment) == 48, "TrailSeg layout in the shader");
     const uint32_t capacity =
         std::min(kMaxTrailSegments, std::max(4096u, count + count / 2 + 1024u));
@@ -1109,6 +1122,8 @@ bool EnvRendererDX11::set_wall_reach(uint32_t width, uint32_t height, const uint
     if (!impl_->initialized || !impl_->device || !mask || width < 8 || height < 8 ||
         width > 8192 || height > 8192)
         return false;
+    if (!dx11::device_sentinel().check_alive(impl_->device.Get(), "env_wall_reach"))
+        return false;
     std::vector<uint8_t> texels(std::size_t(width) * height);
     for (std::size_t i = 0; i < texels.size(); ++i)
         texels[i] = mask[i] ? 255u : 0u;
@@ -1136,6 +1151,8 @@ bool EnvRendererDX11::set_drift_map(uint32_t n, const float* values) {
     impl_->drift_tex.Reset();
     impl_->drift_srv.Reset();
     if (!impl_->initialized || !impl_->device || !values || n < 8 || n > 4096)
+        return false;
+    if (!dx11::device_sentinel().check_alive(impl_->device.Get(), "env_drift_map"))
         return false;
     std::vector<uint16_t> texels(std::size_t(n) * n);
     for (std::size_t i = 0; i < texels.size(); ++i)

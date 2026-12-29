@@ -242,6 +242,98 @@ class SaltResolverChainTests(unittest.TestCase):
         with self.assertRaises(replay_fetch.ReplayUnavailableError):
             resolver._parse_payload(51541762, {"result": replay_fetch.GC_RESULT_MATCH_IN_FLIGHT})
 
+    def test_gc_helper_uses_parser_memory_limit_and_handles_oom_exit(self):
+        from unittest.mock import patch
+        from dolly.process_job import PARSER_MEMORY_LIMIT_BYTES
+
+        with tempfile.TemporaryDirectory() as tmp:
+            helper = Path(tmp) / "fake_gc.exe"
+            helper.write_bytes(b"stub")
+
+            fake_proc = MagicMock()
+            fake_proc.poll.return_value = 0xC0000017
+            fake_proc.returncode = 0xC0000017
+            fake_proc.communicate.return_value = ("", "")
+
+            job_kwargs = {}
+
+            class _FakeJob:
+                def __init__(self, proc, **kwargs):
+                    job_kwargs.update(kwargs)
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_exc):
+                    return False
+
+                def peak_memory_bytes(self):
+                    return PARSER_MEMORY_LIMIT_BYTES
+
+                def terminate(self, _code=1):
+                    pass
+
+            resolver = replay_fetch.SteamGCHelperSaltResolver(helper_path=helper)
+            with patch.object(replay_fetch.subprocess, "Popen", return_value=fake_proc), \
+                    patch.object(replay_fetch, "ProcessJob", _FakeJob), \
+                    self.assertLogs("dolly", level="WARNING") as logs:
+                result = resolver.resolve(51541762)
+            self.assertIsNone(result)
+            self.assertEqual(job_kwargs.get("memory_limit_bytes"), PARSER_MEMORY_LIMIT_BYTES)
+            self.assertTrue(any("2 GB memory limit" in msg for msg in logs.output))
+
+    def test_zstd_helper_uses_go_env_and_surfaces_oom_error(self):
+        import io
+        from unittest.mock import patch
+        from dolly import replay_stream
+        from dolly.process_job import PARSER_MEMORY_LIMIT_BYTES
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_exe = root / "DollyReplayServer.exe"
+            fake_exe.write_bytes(b"stub")
+            archive = root / "in.dem.bz2"
+            archive.write_bytes(replay_fetch.ZSTD_MAGIC + b"\x00" * 16)
+            dest = root / "out.dem.tmp"
+
+            fake_proc = MagicMock()
+            fake_proc.stdout = io.BytesIO(b"")
+            fake_proc.stderr = io.BytesIO(b"")
+            fake_proc.wait.return_value = 0xC0000017
+            fake_proc.poll.return_value = 0xC0000017
+
+            popen_kwargs = {}
+            job_kwargs = {}
+
+            def fake_popen(_cmd, **kwargs):
+                popen_kwargs.update(kwargs)
+                return fake_proc
+
+            class _FakeJob:
+                def __init__(self, proc, **kwargs):
+                    job_kwargs.update(kwargs)
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_exc):
+                    return False
+
+                def peak_memory_bytes(self):
+                    return PARSER_MEMORY_LIMIT_BYTES
+
+                def terminate(self, _code=1):
+                    pass
+
+            with patch.object(replay_stream, "helper_path", return_value=fake_exe), \
+                    patch.object(replay_fetch.subprocess, "Popen", side_effect=fake_popen), \
+                    patch.object(replay_fetch, "ProcessJob", _FakeJob):
+                with self.assertRaises(replay_fetch.CorruptReplayError) as ctx:
+                    replay_fetch._decompress_zstd_via_replay_server(archive, dest)
+            self.assertIn("2 GB memory limit", str(ctx.exception))
+            self.assertEqual(job_kwargs.get("memory_limit_bytes"), PARSER_MEMORY_LIMIT_BYTES)
+            self.assertEqual((popen_kwargs.get("env") or {}).get("GOMEMLIMIT"), "1700MiB")
+
 
 class DeadlockAPISaltResolverTests(unittest.TestCase):
     def test_api_resolves_replay_salt_and_sends_user_agent(self):
