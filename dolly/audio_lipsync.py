@@ -177,7 +177,47 @@ def _decode_with_ffmpeg(path: Path, ffmpeg: "str | Path | None") -> tuple[list[f
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
-def _pcm_to_mono(raw: bytes, width: int, channels: int) -> list[float]:
+def _as_float32_array(samples):
+    import numpy as np
+    if isinstance(samples, np.ndarray):
+        return samples.astype(np.float32, copy=False)
+    if isinstance(samples, array) and samples.typecode == "f":
+        native_f4 = "<f4" if sys.byteorder == "little" else ">f4"
+        return np.frombuffer(samples, dtype=native_f4)
+    return np.asarray(samples, dtype=np.float32)
+
+
+def _pcm_to_mono(raw: bytes, width: int, channels: int):
+    try:
+        import numpy as np
+    except ImportError:
+        np = None
+    if np is not None:
+        if width == 1:
+            arr = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - np.float32(128.0)) * np.float32(1.0 / 128.0)
+        elif width == 2:
+            usable = len(raw) - len(raw) % 2
+            arr = np.frombuffer(raw[:usable], dtype="<i2").astype(np.float32) * np.float32(1.0 / 32768.0)
+        elif width == 3:
+            usable = len(raw) - len(raw) % 3
+            b = np.frombuffer(raw[:usable], dtype=np.uint8).reshape(-1, 3)
+            vals = (b[:, 0].astype(np.int32)
+                    | (b[:, 1].astype(np.int32) << 8)
+                    | (b[:, 2].astype(np.int32) << 16))
+            vals = np.where(vals >= 0x800000, vals - 0x1000000, vals)
+            arr = vals.astype(np.float32) * np.float32(1.0 / 8388608.0)
+        elif width == 4:
+            usable = len(raw) - len(raw) % 4
+            arr = np.frombuffer(raw[:usable], dtype="<i4").astype(np.float32) * np.float32(1.0 / 2147483648.0)
+        else:
+            raise _WavFormatError(f"Unsupported WAV sample width: {width * 8}-bit.")
+        if channels > 1:
+            frames = arr.size // channels
+            arr = arr[:frames * channels].reshape(frames, channels).mean(axis=1, dtype=np.float32)
+        native_f4 = "<f4" if sys.byteorder == "little" else ">f4"
+        out = array("f")
+        out.frombytes(np.ascontiguousarray(arr, dtype=native_f4).tobytes())
+        return out
     if width == 1:
         values = [(b - 128) / 128.0 for b in raw]
     elif width == 2:
@@ -252,9 +292,21 @@ def load_audio_mono(path: "str | Path", *, ffmpeg: "str | Path | None" = None) -
     return _decode_with_ffmpeg(p, ffmpeg)
 
 
-def _downsample(samples: list[float], rate: int) -> tuple[list[float], int]:
+def _downsample(samples, rate: int):
     """Box-filter decimation toward ~16 kHz (enough for the 6 kHz top band)."""
     factor = int(round(rate / ANALYSIS_RATE))
+    try:
+        import numpy as np
+    except ImportError:
+        np = None
+    if np is not None:
+        arr = _as_float32_array(samples)
+        if factor <= 1:
+            return arr, rate
+        n = arr.size // factor
+        if n <= 0:
+            return np.empty(0, dtype=np.float32), rate // factor
+        return arr[:n * factor].reshape(n, factor).mean(axis=1, dtype=np.float32), rate // factor
     if factor <= 1:
         return samples, rate
     inv = 1.0 / factor
@@ -275,17 +327,43 @@ def _bandpass_coeffs(band: tuple[float, float], rate: int) -> tuple[float, float
     return (alpha / a0, -alpha / a0, -2.0 * math.cos(w0) / a0, (1.0 - alpha) / a0, 1.0)
 
 
-def _band_energies(data: list[float], bounds: list[int], coeffs) -> list[float]:
-    out = [0.0] * (len(bounds) - 1)
-    if coeffs is None:
-        return out
+def _band_energies(data, bounds: list[int], coeffs) -> list[float]:
+    n_frames = len(bounds) - 1
+    if coeffs is None or n_frames <= 0:
+        return [0.0] * max(0, n_frames)
     b0, b2, a1, a2, _ = coeffs
+    try:
+        import numpy as np
+        from scipy.signal import lfilter
+    except ImportError:
+        lfilter = None
+        np = None
+    if lfilter is not None and np is not None:
+        arr = np.asarray(data, dtype=np.float64)
+        if arr.size == 0:
+            return [0.0] * n_frames
+        y = lfilter(
+            np.array([b0, 0.0, b2], dtype=np.float64),
+            np.array([1.0, a1, a2], dtype=np.float64),
+            arr,
+        )
+        np.multiply(y, y, out=y)
+        cs = np.empty(y.size + 1, dtype=np.float64)
+        cs[0] = 0.0
+        np.cumsum(y, out=cs[1:])
+        b_arr = np.asarray(bounds, dtype=np.int64)
+        starts = b_arr[:-1]
+        ends = b_arr[1:]
+        counts = np.maximum(1, ends - starts)
+        return ((cs[ends] - cs[starts]) / counts).tolist()
+    seq = data.tolist() if hasattr(data, "tolist") else data
+    out = [0.0] * n_frames
     x1 = x2 = y1 = y2 = 0.0
-    for f in range(len(bounds) - 1):
+    for f in range(n_frames):
         a, z = bounds[f], bounds[f + 1]
         acc = 0.0
         for i in range(a, z):
-            x = data[i]
+            x = seq[i]
             y = b0 * x + b2 * x2 - a1 * y1 - a2 * y2
             x2, x1 = x1, x
             y2, y1 = y1, y
@@ -306,10 +384,27 @@ def _clamp(v: float, lo: float, hi: float) -> float:
     return lo if v < lo else hi if v > hi else v
 
 
-def waveform_peaks(samples: list[float], bars: int = WAVEFORM_BARS) -> tuple[float, ...]:
+def waveform_peaks(samples, bars: int = WAVEFORM_BARS) -> tuple[float, ...]:
     n = len(samples)
     if n == 0 or bars <= 0:
         return tuple(0.0 for _ in range(max(0, bars)))
+    try:
+        import numpy as np
+    except ImportError:
+        np = None
+    if np is not None:
+        arr = _as_float32_array(samples)
+        starts = (np.arange(bars, dtype=np.int64) * n) // bars
+        abs_arr = np.abs(arr)
+        if n >= bars:
+            peaks_arr = np.maximum.reduceat(abs_arr, starts)
+        else:
+            peaks_arr = abs_arr[np.minimum(starts, n - 1)]
+        top = float(peaks_arr.max())
+        if top <= 1e-6:
+            return tuple(0.0 for _ in range(bars))
+        norm = np.clip(peaks_arr / np.float32(top), 0.0, 1.0)
+        return tuple(round(float(p), 4) for p in norm.tolist())
     peaks = []
     for b in range(bars):
         a = b * n // bars
@@ -383,33 +478,77 @@ def analyze_samples(
 
     data, rate = _downsample(samples, sample_rate)
     n = len(data)
-    frame_count = int(math.floor(duration * fps)) + 1 if samples else 0
+    frame_count = int(math.floor(duration * fps)) + 1 if len(samples) > 0 else 0
     bounds = [max(0, min(n, int(round((f - 0.5) / fps * rate)))) for f in range(frame_count + 1)]
 
     bands = [_band_energies(data, bounds, _bandpass_coeffs(band, rate))
              for band in (_LOW_BAND, _MID_BAND, _HIGH_BAND)]
     rms_db: list[float] = []
     feats: list[tuple[float, float, float, float]] = []
-    for f in range(frame_count):
-        a, z = bounds[f], bounds[f + 1]
-        count = z - a
-        if count <= 1:
-            rms_db.append(-120.0)
-            feats.append((0.0, 0.0, 0.0, 0.0))
-            continue
-        chunk = data[a:z]
-        mean = sum(chunk) / count
-        energy = sum((v - mean) * (v - mean) for v in chunk) / count
-        rms = math.sqrt(energy)
-        rms_db.append(20.0 * math.log10(max(rms, 1e-6)))
-        crossings = sum(1 for i in range(1, count) if (chunk[i - 1] < mean) != (chunk[i] < mean))
-        zcr = crossings / float(count - 1)
-        lo_p, mid_p, hi_p = bands[0][f], bands[1][f], bands[2][f]
-        total = lo_p + mid_p + hi_p
-        if rms < 1e-5 or total <= 1e-12:
-            feats.append((0.0, 0.0, 0.0, zcr))
-        else:
-            feats.append((lo_p / total, mid_p / total, hi_p / total, zcr))
+    try:
+        import numpy as np
+    except ImportError:
+        np = None
+    if np is not None and isinstance(data, np.ndarray) and frame_count > 0:
+        data_f64 = data.astype(np.float64, copy=False)
+        cs_x = np.empty(n + 1, dtype=np.float64)
+        cs_x[0] = 0.0
+        np.cumsum(data_f64, out=cs_x[1:])
+        cs_x2 = np.empty(n + 1, dtype=np.float64)
+        cs_x2[0] = 0.0
+        np.cumsum(data_f64 * data_f64, out=cs_x2[1:])
+        b_arr = np.asarray(bounds, dtype=np.int64)
+        starts = b_arr[:-1]
+        ends = b_arr[1:]
+        counts = ends - starts
+        safe_counts = np.maximum(1, counts)
+        means = (cs_x[ends] - cs_x[starts]) / safe_counts
+        variances = np.maximum(0.0, (cs_x2[ends] - cs_x2[starts]) / safe_counts - means * means)
+        rms_arr = np.sqrt(variances)
+        b0, b1, b2 = bands[0], bands[1], bands[2]
+        means_list = means.tolist()
+        rms_list = rms_arr.tolist()
+        for f in range(frame_count):
+            a = int(bounds[f])
+            z = int(bounds[f + 1])
+            count = z - a
+            if count <= 1:
+                rms_db.append(-120.0)
+                feats.append((0.0, 0.0, 0.0, 0.0))
+                continue
+            rms = rms_list[f]
+            rms_db.append(20.0 * math.log10(max(rms, 1e-6)))
+            chunk = data_f64[a:z]
+            below = chunk < means_list[f]
+            crossings = int(np.count_nonzero(below[:-1] != below[1:]))
+            zcr = crossings / float(count - 1)
+            lo_p, mid_p, hi_p = b0[f], b1[f], b2[f]
+            total = lo_p + mid_p + hi_p
+            if rms < 1e-5 or total <= 1e-12:
+                feats.append((0.0, 0.0, 0.0, zcr))
+            else:
+                feats.append((lo_p / total, mid_p / total, hi_p / total, zcr))
+    else:
+        for f in range(frame_count):
+            a, z = bounds[f], bounds[f + 1]
+            count = z - a
+            if count <= 1:
+                rms_db.append(-120.0)
+                feats.append((0.0, 0.0, 0.0, 0.0))
+                continue
+            chunk = data[a:z]
+            mean = sum(chunk) / count
+            energy = sum((v - mean) * (v - mean) for v in chunk) / count
+            rms = math.sqrt(energy)
+            rms_db.append(20.0 * math.log10(max(rms, 1e-6)))
+            crossings = sum(1 for i in range(1, count) if (chunk[i - 1] < mean) != (chunk[i] < mean))
+            zcr = crossings / float(count - 1)
+            lo_p, mid_p, hi_p = bands[0][f], bands[1][f], bands[2][f]
+            total = lo_p + mid_p + hi_p
+            if rms < 1e-5 or total <= 1e-12:
+                feats.append((0.0, 0.0, 0.0, zcr))
+            else:
+                feats.append((lo_p / total, mid_p / total, hi_p / total, zcr))
 
     floor_db = max(-80.0, _percentile(rms_db, 0.10))
     loud_db = _percentile(rms_db, 0.95)
@@ -590,15 +729,24 @@ def parse_rhubarb_json(raw_text: str) -> tuple[float, tuple[VisemeCue, ...]]:
     return round(duration_s, 4), tuple(cues)
 
 
-def _write_pcm16_wav(path: Path, samples: list[float], rate: int) -> None:
-    pcm = array("h", (int(round(_clamp(s, -1.0, 1.0) * 32767.0)) for s in samples))
-    if sys.byteorder != "little":
-        pcm.byteswap()
+def _write_pcm16_wav(path: Path, samples, rate: int) -> None:
+    try:
+        import numpy as np
+    except ImportError:
+        np = None
+    if np is not None:
+        arr = _as_float32_array(samples)
+        pcm_bytes = np.clip(np.rint(np.clip(arr, -1.0, 1.0) * 32767.0), -32768.0, 32767.0).astype("<i2").tobytes()
+    else:
+        pcm = array("h", (int(round(_clamp(s, -1.0, 1.0) * 32767.0)) for s in samples))
+        if sys.byteorder != "little":
+            pcm.byteswap()
+        pcm_bytes = pcm.tobytes()
     with wave.open(str(path), "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
         wf.setframerate(int(rate))
-        wf.writeframes(pcm.tobytes())
+        wf.writeframes(pcm_bytes)
 
 
 def run_rhubarb_cues(
@@ -781,7 +929,7 @@ def analyze_audio_lipsync(
     if mode not in BACKENDS:
         raise AudioLipSyncError(f"Unsupported lip-sync backend: {backend!r}")
     samples, rate = load_audio_mono(path, ffmpeg=ffmpeg)
-    if not samples:
+    if len(samples) == 0:
         raise AudioLipSyncError(f"“{Path(path).name}” contains no audio samples.")
     if mode == "rhubarb":
         duration_s, cues = run_rhubarb_cues(

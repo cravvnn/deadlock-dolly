@@ -46,6 +46,11 @@ def build_video_options_for_spec(
     bitrate = int(ov.get("bitrate", 20_000_000))
     speed = float(ov.get("speed", 1.0))
     fixed_step = bool(ov.get("fixed_step", True))
+    game_audio = bool(getattr(spec, "game_audio", False) or ov.get("game_audio", False))
+    reconstructed_audio = bool(
+        getattr(spec, "reconstructed_audio", False) or ov.get("reconstructed_audio", False)
+    )
+    shutter_samples = int(spec.shutter_samples or 1) if fixed_step else 1
     container = str(ov.get("container", spec.output_path.suffix.lstrip(".") or "mp4")).lower()
     if container not in ("mp4", "mkv", "mov"):
         container = "mp4"
@@ -61,9 +66,9 @@ def build_video_options_for_spec(
         depth_exr=depth_exr and ("depth_exr" not in done),
         layers=remaining_layers,
         camera_track=cam_track and ("camera_track" not in done),
-        bundle_audio=audio and ("audio" not in done),
+        bundle_audio=(audio or game_audio or reconstructed_audio) and ("audio" not in done),
         container=container,
-        shutter_samples=int(spec.shutter_samples or 1),
+        shutter_samples=shutter_samples,
         shutter_angle=int(spec.shutter_angle or 180),
         write_timing_sidecar=bool(ov.get("write_timing_sidecar", False)),
         save_project_copy=bool(ov.get("save_project_copy", False)),
@@ -79,14 +84,85 @@ class RecordingSession:
         video_export: VideoExport,
         *,
         ffmpeg_path: str | Path | None = None,
+        game_path: str | Path | None = None,
         poll_interval_s: float = 0.05,
         take_timeout_s: float = 7200.0,
     ) -> None:
         self.controller = controller
         self.video_export = video_export
         self.ffmpeg_path = ffmpeg_path
+        self.game_path = Path(game_path) if game_path else None
         self.poll_interval_s = max(0.01, float(poll_interval_s))
         self.take_timeout_s = max(5.0, float(take_timeout_s))
+
+    def _resolve_game_executable(self, spec: QueueItemSpec) -> Path | None:
+        raw = self.game_path or (spec.overrides or {}).get("game_path")
+        if not raw:
+            raw = getattr(self.controller, "_game", None)
+        if not raw:
+            session = getattr(self.controller, "_session", None)
+            raw = getattr(session, "executable", None) if session is not None else None
+        if not raw:
+            return None
+        candidate = Path(raw)
+        if candidate.is_file():
+            return candidate
+        try:
+            from .install import validate_game
+            return validate_game(candidate).executable
+        except Exception:
+            return candidate
+
+    def _create_audio_capture(
+        self,
+        spec: QueueItemSpec,
+        options: VideoOptions,
+        project: Project,
+        *,
+        game_audio: bool,
+        reconstructed: bool,
+    ):
+        if not (game_audio or reconstructed):
+            return None
+        bridge_fn = getattr(self.controller, "_native_bridge", None)
+        bridge = bridge_fn() if callable(bridge_fn) else None
+        if bridge is None:
+            return None
+        game_exe = self._resolve_game_executable(spec)
+        if game_exe is None:
+            return None
+        pid_fn = getattr(self.controller, "game_pid", None)
+        game_pid = int(pid_fn() or 0) if callable(pid_fn) else 0
+        if not options.fixed_step and game_pid <= 0:
+            return None
+        from .clip_audio import ClipAudioCapture
+        use_folder = bool(
+            options.depth or options.layers or options.bundle_audio
+            or (options.aov_profile.any_enabled() and not options.aov_pass)
+        )
+        color_video = (
+            options.path.with_suffix("") / options.path.name
+            if use_folder else options.path
+        )
+        take_start = float(spec.trim_in_s) if spec.trim_in_s is not None else 0.0
+        start_engine_seconds = (
+            float(project.start_tick) / float(project.tick_rate) + take_start
+            if getattr(project, "tick_rate", 0) else None
+        )
+        shutter_plan = options.shutter_plan
+        return ClipAudioCapture(
+            color_video,
+            game_audio=game_audio,
+            reconstructed=reconstructed,
+            bridge=bridge,
+            game=game_exe,
+            game_pid=game_pid,
+            controller=self.controller,
+            movie_fps=options.fps * shutter_plan.sub_steps,
+            fixed_step=options.fixed_step,
+            speed=options.speed if options.fixed_step else 1.0,
+            start_engine_seconds=start_engine_seconds,
+        )
 
     def _execute_film_stitch(
         self,
@@ -210,8 +286,43 @@ class RecordingSession:
                 )
 
         started = time.monotonic()
+        audio_capture = None
+        ov = spec.overrides or {}
+        want_game_audio = bool(getattr(spec, "game_audio", False) or ov.get("game_audio", False))
+        want_reconstructed = bool(
+            getattr(spec, "reconstructed_audio", False) or ov.get("reconstructed_audio", False)
+        )
+        if getattr(self.controller, "_stage_map", None):
+            want_reconstructed = False
+        if (want_game_audio or want_reconstructed) and "audio" not in done_passes:
+            audio_capture = self._create_audio_capture(
+                spec, options, project,
+                game_audio=want_game_audio,
+                reconstructed=want_reconstructed,
+            )
+        def _stop_video_and_audio() -> None:
+            nonlocal audio_capture
+            try:
+                self.video_export.stop(cancel=True)
+            finally:
+                if audio_capture is not None:
+                    ac, audio_capture = audio_capture, None
+                    try:
+                        ac.cancel()
+                    except Exception as exc:
+                        LOG.warning("Queue audio cancel skipped: %s", exc)
+
         try:
-            self.video_export.start(options, project=project, frozen=False)
+            if audio_capture is not None:
+                audio_capture.start()
+            start_kwargs: dict[str, Any] = {"project": project, "frozen": False}
+            if audio_capture is not None:
+                start_kwargs["before_record"] = audio_capture.start_movie
+            try:
+                self.video_export.start(options, **start_kwargs)
+            except TypeError:
+                start_kwargs.pop("before_record", None)
+                self.video_export.start(options, **start_kwargs)
             play_window = None
             if spec.trim_in_s is not None and spec.trim_out_s is not None:
                 play_window = (float(spec.trim_in_s), float(spec.trim_out_s))
@@ -228,7 +339,7 @@ class RecordingSession:
             while True:
                 if cancel_event is not None and cancel_event.is_set():
                     recover_export_failure(
-                        lambda: self.video_export.stop(cancel=True),
+                        _stop_video_and_audio,
                         self.controller.stop,
                         lambda: getattr(self.controller, "reset_layer_modes", lambda: None)(),
                     )
@@ -257,6 +368,17 @@ class RecordingSession:
                     final = self.video_export.stop(cancel=False) or st
                     if str(final.get("state") or "") in ("failed", "cancelled"):
                         raise RuntimeError(str(final.get("error") or f"Take ended with state={final.get('state')}"))
+                    if audio_capture is not None:
+                        folder = audio_capture.finish(final)
+                        finished_video = getattr(audio_capture, "video", None)
+                        audio_capture = None
+                        if folder:
+                            final = {**final, "reconstructed_folder": str(folder)}
+                        mux_bundled = getattr(self.video_export, "mux_bundled_anim_audio", None)
+                        if callable(mux_bundled):
+                            final = mux_bundled(final, finished_video)
+                        if on_pass_done is not None:
+                            on_pass_done("audio")
                     try:
                         from .video_export import finalize_take_sidecar
                         take_folder = getattr(self.video_export, "_layer_folder", None)
@@ -307,7 +429,7 @@ class RecordingSession:
             }
         except Exception:
             recover_export_failure(
-                lambda: self.video_export.stop(cancel=True),
+                _stop_video_and_audio,
                 self.controller.stop,
                 lambda: getattr(self.controller, "reset_layer_modes", lambda: None)(),
             )

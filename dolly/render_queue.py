@@ -144,6 +144,10 @@ def compute_item_spec_sha256(item: Mapping[str, Any]) -> str:
         "overrides": item.get("overrides") or {},
         "enabled": bool(item.get("enabled", True)),
     }
+    if item.get("game_audio"):
+        canonical["game_audio"] = True
+    if item.get("reconstructed_audio"):
+        canonical["reconstructed_audio"] = True
     blob = json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(blob).hexdigest()
 
@@ -337,9 +341,11 @@ class QueueItemSpec:
     trim_out_s: float | None = None
     overrides: dict[str, Any] = field(default_factory=dict)
     enabled: bool = True
+    game_audio: bool = False
+    reconstructed_audio: bool = False
 
     def spec_sha256(self) -> str:
-        return compute_item_spec_sha256({
+        payload: dict[str, Any] = {
             "item_id": self.item_id,
             "kind": self.kind,
             "shot": str(self.shot_path) if self.shot_path else "",
@@ -357,7 +363,12 @@ class QueueItemSpec:
             "trim_out_s": self.trim_out_s,
             "overrides": self.overrides,
             "enabled": self.enabled,
-        })
+        }
+        if self.game_audio:
+            payload["game_audio"] = True
+        if self.reconstructed_audio:
+            payload["reconstructed_audio"] = True
+        return compute_item_spec_sha256(payload)
 
     def short_summary(self) -> str:
         parts = [f"{self.fps}fps", self.codec]

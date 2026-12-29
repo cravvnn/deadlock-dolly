@@ -30,6 +30,7 @@ from __future__ import annotations
 
 from array import array
 import atexit
+from bisect import bisect_left
 import ctypes
 import math
 from pathlib import Path
@@ -303,10 +304,27 @@ def _decimate_stride(rate: int) -> int:
 
 def energy_envelope(samples, sample_rate: int, hop_s: float = HOP_S) -> list[float]:
     """Per-hop RMS energy (default 10 ms hops)."""
-    if sample_rate <= 0 or not samples:
+    if sample_rate <= 0 or samples is None or len(samples) == 0:
         return []
     stride = _decimate_stride(sample_rate)
     hop = max(1, int(round(sample_rate * hop_s)))
+    try:
+        import numpy as np
+    except ImportError:
+        np = None
+    if np is not None:
+        arr = np.asarray(samples, dtype=np.float32)
+        n = arr.size
+        if n < hop:
+            chunk = arr[::stride].astype(np.float64, copy=False)
+            return [float(math.sqrt(float(np.dot(chunk, chunk)) / chunk.size))] if chunk.size else []
+        count = n // hop
+        blocks = arr[:count * hop].reshape(count, hop)[:, ::stride]
+        if blocks.shape[1] == 0:
+            return []
+        sq = blocks.astype(np.float64)
+        np.multiply(sq, sq, out=sq)
+        return np.sqrt(sq.mean(axis=1)).tolist()
     out = []
     n = len(samples)
     for a in range(0, n - hop + 1 if n >= hop else 1, hop):
@@ -378,16 +396,35 @@ def _tempo_lag(novelty: list[float], hop_s: float) -> float:
         high = n // 2
     if high <= low + 2:
         return 0.0
-    mean = sum(novelty) / n
-    centered = [v - mean for v in novelty]
-    energy = sum(v * v for v in centered)
-    if energy <= 1e-12:
-        return 0.0
-
-    def ac(lag: int) -> float:
-        if lag <= 0 or lag >= n:
+    try:
+        import numpy as np
+    except ImportError:
+        np = None
+    if np is not None:
+        c = np.asarray(novelty, dtype=np.float64)
+        c = c - float(c.mean())
+        energy = float(np.dot(c, c))
+        if energy <= 1e-12:
             return 0.0
-        return sum(centered[i] * centered[i + lag] for i in range(n - lag)) / (n - lag)
+        n_fft = 1 << (2 * n - 1).bit_length()
+        spec = np.fft.rfft(c, n=n_fft)
+        acf_full = np.fft.irfft(spec * np.conj(spec), n=n_fft)[:n]
+
+        def ac(lag: int) -> float:
+            if lag <= 0 or lag >= n:
+                return 0.0
+            return float(acf_full[lag]) / (n - lag)
+    else:
+        mean = sum(novelty) / n
+        centered = [v - mean for v in novelty]
+        energy = sum(v * v for v in centered)
+        if energy <= 1e-12:
+            return 0.0
+
+        def ac(lag: int) -> float:
+            if lag <= 0 or lag >= n:
+                return 0.0
+            return sum(centered[i] * centered[i + lag] for i in range(n - lag)) / (n - lag)
 
     raw = {lag: ac(lag) for lag in range(max(1, low - 1), high + 2)}
     best_lag, best_score = 0, 0.0
@@ -608,35 +645,46 @@ def compute_waveform_profile(pcm_or_samples, *, channels: int = 1,
         np = None
     if np is not None:
         if is_int16:
-            arr = np.frombuffer(pcm_or_samples, dtype="<i2").astype(np.float32) * (1.0 / 32768.0)
+            raw = np.frombuffer(pcm_or_samples, dtype="<i2")
+            total = raw.size // channels
+            if total <= 0:
+                return [0.0] * num_bins, [0.0] * num_bins
+            if channels == 1:
+                mono = raw[:total].astype(np.float32) * np.float32(1.0 / 32768.0)
+            elif channels == 2:
+                raw2d = raw[:total * 2].reshape(total, 2)
+                mono = (raw2d[:, 0].astype(np.float32) + raw2d[:, 1].astype(np.float32)) * np.float32(0.5 / 32768.0)
+            else:
+                mono = raw[:total * channels].reshape(total, channels).mean(axis=1, dtype=np.float32) * np.float32(1.0 / 32768.0)
         else:
             arr = np.asarray(pcm_or_samples, dtype=np.float32)
-        total = arr.size // channels
-        if total <= 0:
-            return [0.0] * num_bins, [0.0] * num_bins
-        if channels > 1:
-            mono = arr[:total * channels].reshape(total, channels).mean(axis=1)
-        else:
-            mono = arr[:total]
+            total = arr.size // channels
+            if total <= 0:
+                return [0.0] * num_bins, [0.0] * num_bins
+            if channels > 1:
+                mono = arr[:total * channels].reshape(total, channels).mean(axis=1)
+            else:
+                mono = arr[:total]
         edges = np.linspace(0, total, num_bins + 1, dtype=np.int64)
-        peaks = np.zeros(num_bins, dtype=np.float32)
-        rms = np.zeros(num_bins, dtype=np.float32)
+        starts = edges[:-1]
+        stops = edges[1:]
         abs_mono = np.abs(mono)
-        sq_mono = mono * mono
-        for i in range(num_bins):
-            a = int(edges[i])
-            b = int(edges[i + 1])
-            if b <= a:
-                b = min(total, a + 1)
-            if a >= total:
-                break
-            peaks[i] = float(abs_mono[a:b].max())
-            rms[i] = math.sqrt(float(sq_mono[a:b].mean()))
+        if total >= num_bins:
+            peaks = np.maximum.reduceat(abs_mono, starts)
+            np.multiply(mono, mono, out=abs_mono)
+            counts = np.maximum(1, stops - starts).astype(np.float64)
+            rms = np.sqrt(np.add.reduceat(abs_mono, starts, dtype=np.float64) / counts).astype(np.float32)
+        else:
+            valid = starts < total
+            safe_starts = np.minimum(starts, total - 1)
+            peaks = np.where(valid, abs_mono[safe_starts], 0.0).astype(np.float32)
+            rms = peaks.copy()
         top = float(peaks.max())
         if top > 1e-6:
-            peaks = np.clip(peaks / top, 0.0, 1.0)
-            rms = np.clip(rms / top, 0.0, 1.0)
-        return [round(float(v), 4) for v in peaks], [round(float(v), 4) for v in rms]
+            inv_top = np.float32(1.0 / top)
+            peaks = np.clip(peaks * inv_top, 0.0, 1.0)
+            rms = np.clip(rms * inv_top, 0.0, 1.0)
+        return [round(float(v), 4) for v in peaks.tolist()], [round(float(v), 4) for v in rms.tolist()]
     scale = (1.0 / 32768.0) if is_int16 else 1.0
     total = len(pcm_or_samples) // channels
     if total <= 0:
@@ -670,7 +718,7 @@ def compute_waveform_profile(pcm_or_samples, *, channels: int = 1,
 
 
 def _pcm_to_analysis_mono(pcm: array, rate: int, channels: int,
-                          analysis_rate: int = 16000) -> tuple[list[float], int]:
+                          analysis_rate: int = 16000):
     """Fast mono downmix (at ~16 kHz) solely for beat detection."""
     channels = max(1, int(channels))
     try:
@@ -678,16 +726,21 @@ def _pcm_to_analysis_mono(pcm: array, rate: int, channels: int,
     except ImportError:
         np = None
     if np is not None:
-        arr = np.frombuffer(pcm, dtype="<i2").astype(np.float32) * (1.0 / 32768.0)
-        total = arr.size // channels
+        raw = np.frombuffer(pcm, dtype="<i2")
+        total = raw.size // channels
         if total <= 0:
-            return [], max(1, rate)
-        mono = arr[:total * channels].reshape(total, channels).mean(axis=1) if channels > 1 else arr[:total]
+            return np.empty(0, dtype=np.float32), max(1, rate)
         stride = max(1, int(rate // analysis_rate)) if rate > analysis_rate else 1
+        if channels == 1:
+            mono = raw[:total:stride].astype(np.float32) * np.float32(1.0 / 32768.0)
+        elif channels == 2:
+            raw2d = raw[:total * 2].reshape(total, 2)[::stride]
+            mono = (raw2d[:, 0].astype(np.float32) + raw2d[:, 1].astype(np.float32)) * np.float32(0.5 / 32768.0)
+        else:
+            mono = raw[:total * channels].reshape(total, channels)[::stride].mean(axis=1, dtype=np.float32) * np.float32(1.0 / 32768.0)
         if stride > 1:
-            mono = mono[::stride]
             rate = max(1, int(round(rate / stride)))
-        return mono.tolist(), rate
+        return np.ascontiguousarray(mono, dtype=np.float32), rate
     total = len(pcm) // channels
     stride = max(1, int(rate // analysis_rate)) if rate > analysis_rate else 1
     out_rate = max(1, int(round(rate / stride))) if stride > 1 else rate
@@ -735,7 +788,7 @@ def load_track_studio(track, path, *, ffmpeg=None, num_bars: int = MAX_PEAKS,
 def analyze_samples(samples, sample_rate: int, *, num_bars: int = MAX_PEAKS) -> dict:
     num_bars = max(1, min(MAX_PEAKS, int(num_bars)))
     duration = len(samples) / sample_rate if sample_rate > 0 else 0.0
-    peaks = [round(p, 3) for p in audio_lipsync.waveform_peaks(list(samples), num_bars)]
+    peaks = [round(p, 3) for p in audio_lipsync.waveform_peaks(samples, num_bars)]
     bpm, beats = detect_beats(samples, sample_rate)
     return {"duration_s": round(min(DURATION_MAX, duration), 4), "bpm": bpm, "beats": beats,
             "waveform_peaks": peaks}
@@ -1087,15 +1140,17 @@ def compute_face_activity_bars(anim_timeline, uid: int, duration_s: float,
     if not keys or duration <= 0.0:
         return [0.0] * num_bars, []
 
+    key_times = [k[0] for k in keys]
+
     def at(t: float) -> float:
-        if t <= keys[0][0]:
+        if t <= key_times[0]:
             return keys[0][1]
-        if t >= keys[-1][0]:
+        if t >= key_times[-1]:
             return keys[-1][1]
-        for (t0, v0), (t1, v1) in zip(keys, keys[1:]):
-            if t0 <= t <= t1:
-                return v0 if t1 - t0 <= 1e-9 else v0 + (v1 - v0) * (t - t0) / (t1 - t0)
-        return 0.0
+        idx = bisect_left(key_times, t)
+        t0, v0 = keys[idx - 1]
+        t1, v1 = keys[idx]
+        return v0 if t1 - t0 <= 1e-9 else v0 + (v1 - v0) * (t - t0) / (t1 - t0)
 
     width = duration / num_bars
     bars = [round(max(at(i * width), at((i + 0.5) * width), at(min(duration, (i + 1) * width))), 3)
@@ -1296,24 +1351,45 @@ def _cached_clip_pcm(path: str, *, ffmpeg=None, clip_cache: dict | None = None) 
 
 def _to_stereo_48k_float(pcm: array, rate: int, channels: int):
     import numpy as np
-    arr = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
+    raw = np.frombuffer(pcm, dtype="<i2")
     ch = max(1, int(channels))
-    frames = len(arr) // ch
+    frames = raw.size // ch
     if frames <= 0:
         return np.zeros((0, 2), dtype=np.float32)
-    arr = arr[:frames * ch].reshape(frames, ch)
-    if ch == 1:
-        stereo = np.repeat(arr, 2, axis=1)
-    else:
-        stereo = arr[:, :2]
-    if rate != PLAYBACK_TARGET_RATE and rate > 0:
-        out_frames = max(1, int(round(frames * PLAYBACK_TARGET_RATE / float(rate))))
-        xs = np.linspace(0.0, frames - 1, out_frames, dtype=np.float32)
-        idx = np.arange(frames, dtype=np.float32)
-        left = np.interp(xs, idx, stereo[:, 0]).astype(np.float32)
-        right = np.interp(xs, idx, stereo[:, 1]).astype(np.float32)
-        stereo = np.stack((left, right), axis=1)
-    return stereo
+    raw2d = raw[:frames * ch].reshape(frames, ch)
+    if rate == PLAYBACK_TARGET_RATE or rate <= 0:
+        if ch == 1:
+            out = np.empty((frames, 2), dtype=np.float32)
+            out[:, 0] = raw2d[:, 0]
+            out[:, 1] = out[:, 0]
+            return out
+        return np.ascontiguousarray(raw2d[:, :2], dtype=np.float32)
+    out_frames = max(1, int(round(frames * PLAYBACK_TARGET_RATE / float(rate))))
+    out = np.empty((out_frames, 2), dtype=np.float32)
+    if frames == 1:
+        out[:, 0] = float(raw2d[0, 0])
+        out[:, 1] = float(raw2d[0, 1 if ch > 1 else 0])
+        return out
+    scale = (frames - 1) / float(max(1, out_frames - 1)) if out_frames > 1 else 0.0
+    block = 65536
+    for start in range(0, out_frames, block):
+        stop = min(out_frames, start + block)
+        pos = np.arange(start, stop, dtype=np.float64) * scale
+        base = np.minimum(frames - 1, pos.astype(np.int64))
+        nxt = np.minimum(frames - 1, base + 1)
+        frac = (pos - base).astype(np.float32)
+        s0 = int(base[0])
+        s1 = int(nxt[-1]) + 1
+        b_rel = base - s0
+        n_rel = nxt - s0
+        l_src = raw2d[s0:s1, 0].astype(np.float32)
+        out[start:stop, 0] = l_src[b_rel] + (l_src[n_rel] - l_src[b_rel]) * frac
+        if ch == 1:
+            out[start:stop, 1] = out[start:stop, 0]
+        else:
+            r_src = raw2d[s0:s1, 1].astype(np.float32)
+            out[start:stop, 1] = r_src[b_rel] + (r_src[n_rel] - r_src[b_rel]) * frac
+    return out
 
 
 def mix_track_playback(

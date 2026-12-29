@@ -16,6 +16,50 @@ import numpy as np
 import soundfile as sf
 
 
+def _next_fast_len(n: int) -> int:
+    """Smallest 5-smooth length >= n for fast pocketfft RFFT (pure NumPy, no external FFT deps)."""
+    if n <= 2:
+        return max(1, int(n))
+    best = 1 << (n - 1).bit_length()
+    p5 = 1
+    while p5 < best:
+        p35 = p5
+        while p35 < best:
+            rem = (n + p35 - 1) // p35
+            p2 = 1 << (rem - 1).bit_length() if rem > 1 else 1
+            cand = p35 * p2
+            if cand < best:
+                best = cand
+            p35 *= 3
+        p5 *= 5
+    return best
+
+
+def _pearson_correlation(a: np.ndarray, b: np.ndarray) -> float:
+    """Chunked Pearson correlation avoiding full 2xN temporary copies."""
+    af = a.ravel()
+    bf = b.ravel()
+    n = af.size
+    if n == 0:
+        return 0.0
+    mean_a = float(af.mean(dtype=np.float64))
+    mean_b = float(bf.mean(dtype=np.float64))
+    sum_aa = 0.0
+    sum_bb = 0.0
+    sum_ab = 0.0
+    chunk = 262144
+    for start in range(0, n, chunk):
+        stop = min(n, start + chunk)
+        da = af[start:stop].astype(np.float64, copy=False) - mean_a
+        db = bf[start:stop].astype(np.float64, copy=False) - mean_b
+        sum_aa += float(np.dot(da, da))
+        sum_bb += float(np.dot(db, db))
+        sum_ab += float(np.dot(da, db))
+    if sum_aa <= 0.0 or sum_bb <= 0.0:
+        return 0.0
+    return max(-1.0, min(1.0, sum_ab / math.sqrt(sum_aa * sum_bb)))
+
+
 def _fft_correlate_valid(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """Exact valid-mode cross-correlation via real FFT (pure NumPy)."""
     a = np.asarray(a, dtype=np.float64)
@@ -24,7 +68,7 @@ def _fft_correlate_valid(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     if n_b == 0 or n_a < n_b:
         return np.empty(0, dtype=np.float64)
     n_out = n_a - n_b + 1
-    n_fft = 1 << max(1, n_a - 1).bit_length()
+    n_fft = _next_fast_len(n_a)
     prod = np.fft.rfft(a, n=n_fft) * np.conj(np.fft.rfft(b, n=n_fft))
     return np.fft.irfft(prod, n=n_fft)[:n_out]
 
@@ -113,9 +157,14 @@ def fit(args):
     with (args.source_dir / "audio_usage.csv").open(newline="", encoding="utf-8") as stream:
         usage = list(csv.DictReader(stream))
     for row in usage:
-        asset = row["source_wav"]
+        asset = (row.get("source_wav") or "").strip()
+        if not asset:
+            continue
+        asset_path = args.source_dir / asset
         if asset not in cache:
-            wave, source_rate = sf.read(args.source_dir / asset, always_2d=True, dtype="float32")
+            if not asset_path.is_file():
+                continue
+            wave, source_rate = sf.read(asset_path, always_2d=True, dtype="float32")
             if source_rate != sr:
                 wave = resample_poly(wave, sr, source_rate, axis=0)
             if wave.shape[1] == 1:
@@ -163,11 +212,19 @@ def fit(args):
         energy = np.sum(wave.astype(np.float64) ** 2, axis=0)
         if np.sum(energy) < 1e-9:
             continue
-        voices.append({"row": row, "lo": lo, "hi": hi, "wave": wave,
+        hi_bound = min(hi, len(reference) - n)
+        if hi_bound <= lo:
+            continue
+        section_len = (hi_bound + n) - lo
+        n_fft = _next_fast_len(section_len)
+        wave_fft_conj = np.conj(np.fft.rfft(wave, n=n_fft, axis=0)).astype(np.complex64, copy=False)
+        voices.append({"row": row, "lo": lo, "hi": hi_bound, "wave": wave,
+                       "n_fft": n_fft, "wave_fft_conj": wave_fft_conj,
                        "energy": energy, "place": None, "gain": np.zeros(2),
                        "rate": rate, "source_offset": source_offset})
 
     residual = reference.copy()
+    max_gain = float(getattr(args, "max_gain", 1.0))
     progress = []
     for iteration in range(args.passes):
         for voice in voices:
@@ -177,24 +234,22 @@ def fit(args):
                 at = voice["place"]
                 residual[at:at + n] += wave * voice["gain"]
             lo = voice["lo"]
-            hi = min(voice["hi"], len(reference) - n)
-            if hi <= lo:
-                continue
-            section = residual[lo:hi + n]
-            cov = np.column_stack([
-                _fft_correlate_valid(section[:, channel], wave[:, channel])
-                for channel in range(2)
-            ])
+            hi = voice["hi"]
+            section = residual[lo:hi + n].astype(np.float32, copy=False)
+            n_fft = voice["n_fft"]
+            n_out = hi - lo + 1
+            sec_fft = np.fft.rfft(section, n=n_fft, axis=0).astype(np.complex64, copy=False)
+            cov = np.fft.irfft(sec_fft * voice["wave_fft_conj"], n=n_fft, axis=0)[:n_out].astype(np.float64, copy=False)
             gains = np.clip(np.divide(cov, voice["energy"], out=np.zeros_like(cov),
-                                      where=voice["energy"] > 0), 0, getattr(args, "max_gain", 1.0))
-            score = np.sum(2 * gains * cov - gains * gains * voice["energy"], axis=1)
+                                      where=voice["energy"] > 0), 0.0, max_gain)
+            score = np.sum(2.0 * gains * cov - gains * gains * voice["energy"], axis=1)
             index = int(np.argmax(score))
             voice["place"] = lo + index
             voice["gain"] = gains[index]
             at = voice["place"]
             residual[at:at + n] -= wave * voice["gain"]
         assembled = reference - residual
-        correlation = float(np.corrcoef(reference.ravel(), assembled.ravel())[0, 1])
+        correlation = _pearson_correlation(reference, assembled)
         progress.append(correlation)
         print(f"pass {iteration + 1}: correlation={correlation:.6f}", flush=True)
 
@@ -248,11 +303,13 @@ def fit(args):
         writer = csv.DictWriter(stream, fieldnames=columns)
         writer.writeheader()
         writer.writerows(rows)
-    correlation = float(np.corrcoef(clip_reference.ravel(), clip_assembled.ravel())[0, 1])
+    correlation = _pearson_correlation(clip_reference, clip_assembled)
+    ref_energy = float(np.mean(clip_reference ** 2))
+    explained = 1.0 - float(np.mean(clip_residual ** 2) / ref_energy) if ref_energy > 0.0 else 0.0
     report = {
         "measurement": "Pearson waveform correlation of interleaved stereo samples",
         "correlation": correlation,
-        "explained_reference_energy": 1 - float(np.mean(clip_residual ** 2) / np.mean(clip_reference ** 2)),
+        "explained_reference_energy": explained,
         "reference_rms": float(np.sqrt(np.mean(clip_reference ** 2))),
         "difference_rms": float(np.sqrt(np.mean(clip_residual ** 2))),
         "sample_rate": sr,

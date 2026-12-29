@@ -6,11 +6,19 @@ import secrets
 import threading
 from tkinter import filedialog
 
-from . import cli_render, editor_publication
+from . import cli_render, editor_publication, shutter
 from .recording_session import ControllerQueueRunner, RecordingSession
 from .render_queue import QueueItemSpec, RenderQueueEngine, default_desktop_queue_dir
 from .ui.render_queue_ui import RenderQueueUiActions
-from .video_export import bundled_ffmpeg_path, resolve_ffmpeg, safe_stem
+from .video_export import (
+    CODEC_BY_KEY,
+    CODEC_LABEL_TO_KEY,
+    DEFAULT_CODEC_KEY,
+    bundled_ffmpeg_path,
+    resolve_container,
+    resolve_ffmpeg,
+    safe_stem,
+)
 
 
 def _desktop_manifest_path() -> Path:
@@ -18,6 +26,7 @@ def _desktop_manifest_path() -> Path:
 
 
 def _spec_from_cli_item(item) -> QueueItemSpec:
+    ov = dict(item.overrides or {})
     return QueueItemSpec(
         item_id=item.item_id,
         shot_path=item.shot_path,
@@ -36,9 +45,11 @@ def _spec_from_cli_item(item) -> QueueItemSpec:
         max_retries=item.max_retries,
         trim_in_s=item.trim_in_s,
         trim_out_s=item.trim_out_s,
-        overrides=dict(item.overrides or {}),
+        overrides=ov,
         enabled=item.enabled,
         film_path=item.film_path,
+        game_audio=bool(ov.get("game_audio", False)),
+        reconstructed_audio=bool(ov.get("reconstructed_audio", False)),
     )
 
 
@@ -114,9 +125,59 @@ def build_render_queue_actions(app) -> RenderQueueUiActions:
         name = (getattr(proj, "name", "") or "Untitled shot") if proj is not None else "Untitled shot"
         out_raw = app.video_path.get().strip() if hasattr(app, "video_path") else ""
         out_dir = Path(out_raw).parent if out_raw else qdir
-        out_path = out_dir / f"{safe_stem(name)}_{item_id}.mp4"
         fps = int(app.video_fps.get()) if hasattr(app, "video_fps") else 60
         mode = "stage" if getattr(getattr(app, "controller", None), "_stage_map", None) else "replay"
+        fixed_step = (
+            bool(app.video_fixed_step.get())
+            if getattr(app, "video_fixed_step", None) is not None else True
+        )
+        raw_speed = (
+            app.video_export_speed.get()
+            if getattr(app, "video_export_speed", None) is not None else 1.0
+        )
+        try:
+            speed = float(raw_speed)
+            if not (0.05 <= speed <= 4.0):
+                speed = 1.0
+        except (TypeError, ValueError):
+            speed = 1.0
+        raw_shutter = (
+            app.video_shutter_samples.get()
+            if getattr(app, "video_shutter_samples", None) is not None else 1
+        )
+        raw_angle = (
+            app.video_shutter_angle.get()
+            if getattr(app, "video_shutter_angle", None) is not None else 180
+        )
+        shutter_samples = shutter.parse_samples(raw_shutter) if fixed_step else 1
+        shutter_angle = shutter.parse_angle(raw_angle)
+        codec = DEFAULT_CODEC_KEY
+        if getattr(app, "video_codec", None) is not None:
+            raw_codec = str(app.video_codec.get() or "").strip()
+            codec = CODEC_LABEL_TO_KEY.get(
+                raw_codec, raw_codec if raw_codec in CODEC_BY_KEY else DEFAULT_CODEC_KEY
+            )
+        raw_container = (
+            str(app.video_container.get() or "").strip().lower()
+            if getattr(app, "video_container", None) is not None else None
+        )
+        configured_ffmpeg = (
+            (app.ffmpeg_path.get().strip() or None)
+            if getattr(app, "ffmpeg_path", None) is not None else None
+        )
+        has_ffmpeg = bool(resolve_ffmpeg(configured_ffmpeg) or bundled_ffmpeg_path())
+        resolved_container = resolve_container(codec, raw_container, ffmpeg_available=has_ffmpeg)
+        out_path = out_dir / f"{safe_stem(name)}_{item_id}.{resolved_container}"
+        game_audio = bool(
+            getattr(app, "video_game_audio", None) and app.video_game_audio.get()
+        )
+        reconstructed_audio = (
+            False if mode == "stage"
+            else bool(
+                getattr(app, "video_reconstructed_audio", None)
+                and app.video_reconstructed_audio.get()
+            )
+        )
         passes: list[str] = ["color"]
         if getattr(app, "video_depth", None) and app.video_depth.get():
             passes.append("depth")
@@ -130,6 +191,8 @@ def build_render_queue_actions(app) -> RenderQueueUiActions:
             passes.append("effects")
         if getattr(app, "video_layer_sky", None) and app.video_layer_sky.get():
             passes.append("sky")
+        if game_audio or reconstructed_audio:
+            passes.append("audio")
         overrides = {
             "write_timing_sidecar": bool(
                 getattr(app, "video_timing_sidecar", None) and app.video_timing_sidecar.get()
@@ -137,6 +200,11 @@ def build_render_queue_actions(app) -> RenderQueueUiActions:
             "save_project_copy": bool(
                 getattr(app, "video_save_project", None) and app.video_save_project.get()
             ),
+            "fixed_step": fixed_step,
+            "speed": speed,
+            "container": resolved_container,
+            "game_audio": game_audio,
+            "reconstructed_audio": reconstructed_audio,
         }
         spec = QueueItemSpec(
             item_id=item_id,
@@ -145,9 +213,14 @@ def build_render_queue_actions(app) -> RenderQueueUiActions:
             shot_name=name,
             kind="shot",
             mode=mode,
+            codec=codec,
             fps=fps,
+            shutter_samples=shutter_samples,
+            shutter_angle=shutter_angle,
             passes=tuple(passes),
             overrides=overrides,
+            game_audio=game_audio,
+            reconstructed_audio=reconstructed_audio,
         )
         engine.add_item(spec)
         _persist_desktop_specs(engine)
@@ -205,6 +278,8 @@ def build_render_queue_actions(app) -> RenderQueueUiActions:
             app.status_text.set("Render queue is empty; add a shot first.")
             return
         ffmpeg = resolve_ffmpeg(app.ffmpeg_path.get().strip() or None) or bundled_ffmpeg_path()
+        raw_game = app.game_path.get().strip() if hasattr(app, "game_path") else ""
+        game_path = Path(raw_game) if raw_game else None
 
         def _post_sync() -> None:
             try:
@@ -218,6 +293,7 @@ def build_render_queue_actions(app) -> RenderQueueUiActions:
                 app.controller,
                 app.video_export,
                 ffmpeg_path=Path(ffmpeg) if ffmpeg else None,
+                game_path=game_path,
             )
             runner = ControllerQueueRunner(
                 engine,

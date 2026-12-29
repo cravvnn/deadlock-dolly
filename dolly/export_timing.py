@@ -144,15 +144,30 @@ class ExportTimingMixin:
         if not console_connected(self._console) or not self._alive():
             raise RuntimeError("Connect to the game before fixed-step export.")
         stage = _stage_session(self)
-        names = ("host_framerate", "r_wait_on_present") + (("snd_mute_losefocus",) if stage else ())
-        snapshot = {name: float(read_cvar_value(name, self._request(name))) for name in names}
+        snapshot = {
+            name: float(read_cvar_value(name, self._request(name)))
+            for name in ("host_framerate", "r_wait_on_present")
+        }
+        try:
+            snapshot["snd_mute_losefocus"] = float(
+                read_cvar_value("snd_mute_losefocus", self._request("snd_mute_losefocus"))
+            )
+        except ValueError:
+            if stage:
+                raise
         with timing_lock(self):
             self._export_timing = {"fps": fps, "speed": speed, "rate_speed": effective_speed,
                                    "sub_steps": sub_steps, "restore": snapshot, "pending": True}
         try:
-            self._request(
-                f"host_framerate {numeric(engine_fps)}; r_wait_on_present 1; "
-                + ("snd_mute_losefocus 0" if stage else f"demo_timescale {numeric(speed)}"))
+            commands = [
+                f"host_framerate {numeric(engine_fps)}",
+                "r_wait_on_present 1",
+            ]
+            if "snd_mute_losefocus" in snapshot:
+                commands.append("snd_mute_losefocus 0")
+            if not stage:
+                commands.append(f"demo_timescale {numeric(speed)}")
+            self._request("; ".join(commands))
             actual = read_cvar_value("host_framerate", self._request("host_framerate"))
             synchronized = read_cvar_value("r_wait_on_present", self._request("r_wait_on_present"))
             if not math.isclose(actual, engine_fps, rel_tol=1e-6) or synchronized != 1:

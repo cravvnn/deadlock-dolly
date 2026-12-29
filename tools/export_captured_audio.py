@@ -7,9 +7,11 @@ manifest instead of being described as exact cutoffs.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import csv
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -22,8 +24,61 @@ if not __package__:
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
+def _try_direct_vpk_convert(asset: str, destination: Path, *, archive, ffmpeg: Path) -> bool:
+    """Decode a stock .vsnd_c directly from VPK bytes + piped FFmpeg, skipping Source2Viewer."""
+    if archive is None:
+        return False
+    from dolly import source2_assets
+    from dolly.runtime import external_program_environment
+    source_name = asset[:-5] + ".vsnd_c"
+    try:
+        payload = archive.read(source_name)
+        audio = source2_assets.trailing_payload(payload)
+    except (OSError, ValueError):
+        return False
+    if not audio:
+        return False
+    has_container = (
+        audio[:4] in (b"RIFF", b"OggS")
+        or audio[:3] == b"ID3"
+        or (len(audio) > 1 and audio[0] == 0xFF and (audio[1] & 0xE0) == 0xE0)
+    )
+    if not has_container:
+        header = source2_assets.kv3_block(payload, "CTRL", 0)
+        sound = header.get("m_vSound") if isinstance(header, dict) else None
+        if isinstance(sound, dict) and sound.get("m_nFormat") == "PCM16":
+            rate = sound.get("m_nRate")
+            channels = sound.get("m_nChannels")
+            if isinstance(rate, int) and isinstance(channels, int) and rate > 0 and channels in (1, 2):
+                usable = len(audio) - (len(audio) % (2 * channels))
+                if usable > 0:
+                    with wave.open(str(destination), "wb") as out_wav:
+                        out_wav.setnchannels(channels)
+                        out_wav.setsampwidth(2)
+                        out_wav.setframerate(rate)
+                        out_wav.writeframes(audio[:usable])
+                    return True
+        return False
+    with external_program_environment() as environment:
+        result = subprocess.run(
+            [str(ffmpeg), "-hide_banner", "-loglevel", "error", "-y",
+             "-i", "pipe:0", "-map", "0:a:0", "-c:a", "pcm_s16le", str(destination)],
+            input=audio, capture_output=True, env=environment,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+    if result.returncode == 0 and destination.is_file() and destination.stat().st_size > 0:
+        return True
+    try:
+        destination.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return False
+
+
 def _convert_asset(asset: str, destination: Path, *, vpk: Path, viewer: Path,
-                   ffmpeg: Path, temporary: Path) -> None:
+                   ffmpeg: Path, temporary: Path, archive=None) -> None:
+    if archive is not None and _try_direct_vpk_convert(asset, destination, archive=archive, ffmpeg=ffmpeg):
+        return
     source_name = asset[:-5] + ".vsnd_c"
     raw = temporary / (hashlib.sha256(asset.encode()).hexdigest()[:16] + ".audio")
     from dolly.runtime import external_program_environment
@@ -124,17 +179,47 @@ def export(log: Path, output: Path, *, vpk: Path, viewer: Path, ffmpeg: Path) ->
     extracted = {}
     wave_hashes = {}
     failed = {}
+    from dolly import source2_assets
+    archive = source2_assets.open_archive(vpk)
     with tempfile.TemporaryDirectory(prefix="deadlock-selected-") as folder:
         temporary = Path(folder)
+        valid_jobs: list[tuple[str, Path]] = []
         for asset in assets:
             if not asset.lower().startswith("sounds/") or not asset.lower().endswith(".vsnd"):
                 failed[asset] = "Voice path is not a game sounds/*.vsnd asset"
                 continue
             digest = hashlib.sha256(asset.lower().encode()).hexdigest()[:10]
             wav = wave_dir / f"{Path(asset).stem}_{digest}.wav"
+            valid_jobs.append((asset, wav))
+
+        convert_errors: dict[str, str] = {}
+
+        def _run_one(item: tuple[str, Path]) -> tuple[str, Path, str | None]:
+            asset_name, wav_path = item
             try:
-                _convert_asset(asset, wav, vpk=vpk, viewer=viewer, ffmpeg=ffmpeg,
-                               temporary=temporary)
+                _convert_asset(asset_name, wav_path, vpk=vpk, viewer=viewer, ffmpeg=ffmpeg,
+                               temporary=temporary, archive=archive)
+                return asset_name, wav_path, None
+            except (OSError, RuntimeError, ValueError, wave.Error, subprocess.CalledProcessError) as exc:
+                try:
+                    wav_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                return asset_name, wav_path, str(exc)
+
+        if len(valid_jobs) > 1:
+            workers = min(8, max(1, os.cpu_count() or 4), len(valid_jobs))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                results = list(pool.map(_run_one, valid_jobs))
+        else:
+            results = [_run_one(job) for job in valid_jobs]
+
+        for asset, wav, err in results:
+            if err is not None:
+                convert_errors[asset] = err
+                failed[asset] = err
+                continue
+            try:
                 with wave.open(str(wav), "rb") as audio:
                     duration = audio.getnframes() / audio.getframerate()
                 digest_state = hashlib.sha256()
@@ -150,7 +235,7 @@ def export(log: Path, output: Path, *, vpk: Path, viewer: Path, ffmpeg: Path) ->
                     wave_hashes[content_hash] = existing
                 extracted[asset] = {"path": existing,
                                     "source_duration_seconds": duration}
-            except (OSError, RuntimeError, ValueError, wave.Error, subprocess.CalledProcessError) as exc:
+            except (OSError, RuntimeError, ValueError, wave.Error) as exc:
                 try:
                     wav.unlink(missing_ok=True)
                 except OSError:

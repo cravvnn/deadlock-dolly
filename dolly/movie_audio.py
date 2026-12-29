@@ -85,19 +85,43 @@ def _movie_sample_windows(video: Path, status: dict, name: str) -> tuple[int, li
         raise RuntimeError(error) from exc
 
 
+def _coalesce_windows(windows: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Merge contiguous (first, end) sample windows into streaming runs."""
+    if not windows:
+        return []
+    merged: list[tuple[int, int]] = []
+    cur_first, cur_end = windows[0]
+    for first, end in windows[1:]:
+        if first == cur_end:
+            cur_end = end
+        else:
+            merged.append((cur_first, cur_end))
+            cur_first, cur_end = first, end
+    merged.append((cur_first, cur_end))
+    return merged
+
+
 def _align_movie_samples(source: Path, target: Path, rate: int,
                          windows: list[tuple[int, int]]) -> None:
     import soundfile as sf
+    if not windows:
+        raise RuntimeError('Movie audio does not cover the captured frames; source WAV was kept.')
+    merged = _coalesce_windows(windows)
+    chunk_frames = 262144
     with sf.SoundFile(source) as wav:
-        if wav.samplerate != rate or wav.channels != 2 or windows[-1][1] > wav.frames:
+        if wav.samplerate != rate or wav.channels != 2 or merged[-1][1] > wav.frames:
             raise RuntimeError('Movie audio does not cover the captured frames; source WAV was kept.')
         with sf.SoundFile(target, 'w', samplerate=rate, channels=2, subtype='FLOAT') as aligned:
-            for first, end in windows:
+            for first, end in merged:
                 wav.seek(first)
-                block = wav.read(end - first, dtype='float32', always_2d=True)
-                if len(block) != end - first:
-                    raise RuntimeError('Movie audio ended before the captured frame; source WAV was kept.')
-                aligned.write(block)
+                remaining = end - first
+                while remaining > 0:
+                    take = min(remaining, chunk_frames)
+                    block = wav.read(take, dtype='float32', always_2d=True)
+                    if len(block) != take:
+                        raise RuntimeError('Movie audio ended before the captured frame; source WAV was kept.')
+                    aligned.write(block)
+                    remaining -= take
 
 
 def _run_ffmpeg(command: list[str], environment, duration: float, timeout_message: str):

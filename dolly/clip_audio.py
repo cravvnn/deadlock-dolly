@@ -216,28 +216,37 @@ class ClipAudioCapture:
             game_clip = self.video.with_name(self.video.stem + "_game_audio.wav")
             sf.write(game_clip, audio[start:start + frames], 48000, subtype="FLOAT")
             tracks.append(game_clip)
+        if tracks:
+            _mux(self.video, tracks, self.ffmpeg, duration)
         if self.reconstructed:
-            from tools.export_captured_audio import export
-            from tools.filter_captured_audio_window import filter_window
-            from tools.fit_reference_voices import fit
+            try:
+                from tools.export_captured_audio import export
+                from tools.filter_captured_audio_window import filter_window
+                from tools.fit_reference_voices import fit
 
-            filtered = self.work / "window_voices.csv"
-            filter_window(self.voice_log, self.reference, filtered)
-            sources = self.work / "sources"
-            export(filtered, sources, vpk=self.vpk, viewer=self.viewer, ffmpeg=self.ffmpeg)
-            state = Path(str(self.voice_log) + ".state.csv")
-            if not state.is_file():
-                raise RuntimeError("The native voice-state sidecar is missing")
-            fitted = self.work / "fitted"
-            fit(SimpleNamespace(source_dir=sources, reference_wav=self.reference,
-                                reference_json=self.reference.with_suffix(".json"),
-                                state_csv=state, output=fitted,
-                                clip_offset=offset, clip_duration=duration, passes=8))
-            self.folder.mkdir(parents=True)
-            shutil.move(str(fitted / "sounds"), str(self.folder / "sounds"))
-            shutil.move(str(fitted / "reconstructed.wav"), str(self.folder / "reconstructed.wav"))
-            shutil.move(str(fitted / "fitted_usage.csv"), str(self.folder / "usage.csv"))
-        _mux(self.video, tracks, self.ffmpeg, duration)
+                filtered = self.work / "window_voices.csv"
+                filter_window(self.voice_log, self.reference, filtered)
+                sources = self.work / "sources"
+                export(filtered, sources, vpk=self.vpk, viewer=self.viewer, ffmpeg=self.ffmpeg)
+                state = Path(str(self.voice_log) + ".state.csv")
+                if not state.is_file():
+                    raise RuntimeError("The native voice-state sidecar is missing")
+                fitted = self.work / "fitted"
+                fit(SimpleNamespace(source_dir=sources, reference_wav=self.reference,
+                                    reference_json=self.reference.with_suffix(".json"),
+                                    state_csv=state, output=fitted,
+                                    clip_offset=offset, clip_duration=duration, passes=8))
+                self.folder.mkdir(parents=True)
+                shutil.move(str(fitted / "sounds"), str(self.folder / "sounds"))
+                shutil.move(str(fitted / "reconstructed.wav"), str(self.folder / "reconstructed.wav"))
+                shutil.move(str(fitted / "fitted_usage.csv"), str(self.folder / "usage.csv"))
+            except Exception as exc:
+                self._cleanup_work()
+                if tracks:
+                    raise RuntimeError(
+                        f"Reconstructed audio failed ({exc}); game audio was kept in {self.video.name}."
+                    ) from exc
+                raise
         self._cleanup_work()
         return self.folder if self.reconstructed else None
 
@@ -263,25 +272,34 @@ class ClipAudioCapture:
             game_clip = self.video.with_name(self.video.stem + "_game_audio.wav")
             shutil.copy2(self.reference, game_clip)
             tracks.append(game_clip)
+        if tracks:
+            _mux(self.video, tracks, self.ffmpeg, duration)
         if self.reconstructed:
-            from tools.export_captured_audio import export
-            from tools.fit_reference_voices import fit
+            try:
+                from tools.export_captured_audio import export
+                from tools.fit_reference_voices import fit
 
-            sources = self.work / "sources"
-            export(self.voice_log, sources, vpk=self.vpk, viewer=self.viewer, ffmpeg=self.ffmpeg)
-            state = Path(str(self.voice_log) + ".state.csv")
-            if not state.is_file():
-                raise RuntimeError("The native voice-state sidecar is missing")
-            fitted = self.work / "fitted"
-            fit(SimpleNamespace(source_dir=sources, reference_wav=self.reference,
-                                reference_json=None, state_csv=state, output=fitted,
-                                clip_offset=0.0, clip_duration=duration, passes=8,
-                                engine_start=start_engine, speed=self.speed))
-            self.folder.mkdir(parents=True)
-            shutil.move(str(fitted / "sounds"), str(self.folder / "sounds"))
-            shutil.move(str(fitted / "reconstructed.wav"), str(self.folder / "reconstructed.wav"))
-            shutil.move(str(fitted / "fitted_usage.csv"), str(self.folder / "usage.csv"))
-        _mux(self.video, tracks, self.ffmpeg, duration)
+                sources = self.work / "sources"
+                export(self.voice_log, sources, vpk=self.vpk, viewer=self.viewer, ffmpeg=self.ffmpeg)
+                state = Path(str(self.voice_log) + ".state.csv")
+                if not state.is_file():
+                    raise RuntimeError("The native voice-state sidecar is missing")
+                fitted = self.work / "fitted"
+                fit(SimpleNamespace(source_dir=sources, reference_wav=self.reference,
+                                    reference_json=None, state_csv=state, output=fitted,
+                                    clip_offset=0.0, clip_duration=duration, passes=8,
+                                    engine_start=start_engine, speed=self.speed))
+                self.folder.mkdir(parents=True)
+                shutil.move(str(fitted / "sounds"), str(self.folder / "sounds"))
+                shutil.move(str(fitted / "reconstructed.wav"), str(self.folder / "reconstructed.wav"))
+                shutil.move(str(fitted / "fitted_usage.csv"), str(self.folder / "usage.csv"))
+            except Exception as exc:
+                self._cleanup_work()
+                if tracks:
+                    raise RuntimeError(
+                        f"Reconstructed audio failed ({exc}); game audio was kept in {self.video.name}."
+                    ) from exc
+                raise
         self._cleanup_work()
         return self.folder if self.reconstructed else None
 

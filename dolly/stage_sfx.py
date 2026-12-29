@@ -327,6 +327,52 @@ def _resample(samples: array, rate: int, channels: int) -> array:
     if channels not in (1, 2) or rate <= 0:
         raise ValueError("Unsupported PCM layout")
     frames = len(samples) // channels
+    if frames <= 0:
+        return array("h")
+    try:
+        import numpy as np
+    except ImportError:
+        np = None
+    if np is not None:
+        native_i2 = "<i2" if sys.byteorder == "little" else ">i2"
+        if isinstance(samples, array) and samples.typecode == "h":
+            arr = np.frombuffer(samples, dtype=native_i2)
+        else:
+            arr = np.asarray(samples, dtype=np.int16)
+        if channels == 1:
+            left = arr[:frames]
+            right = left
+        else:
+            stereo = arr[:frames * channels].reshape(frames, channels)
+            left = stereo[:, 0]
+            right = stereo[:, 1]
+        if rate == SAMPLE_RATE:
+            interleaved = np.empty((frames, 2), dtype=native_i2)
+            interleaved[:, 0] = left
+            interleaved[:, 1] = right
+            out = array("h")
+            out.frombytes(interleaved.tobytes())
+            return out
+        count = int(frames * SAMPLE_RATE / rate)
+        if count <= 0:
+            return array("h")
+        pos = np.arange(count, dtype=np.float64) * (rate / SAMPLE_RATE)
+        base = pos.astype(np.int64)
+        frac = pos - base
+        nxt = np.minimum(base + 1, frames - 1)
+        l_f = left.astype(np.float64)
+        out_l = (l_f[base] + (l_f[nxt] - l_f[base]) * frac).astype(native_i2)
+        if channels == 1:
+            out_r = out_l
+        else:
+            r_f = right.astype(np.float64)
+            out_r = (r_f[base] + (r_f[nxt] - r_f[base]) * frac).astype(native_i2)
+        interleaved = np.empty((count, 2), dtype=native_i2)
+        interleaved[:, 0] = out_l
+        interleaved[:, 1] = out_r
+        out = array("h")
+        out.frombytes(interleaved.tobytes())
+        return out
     left = samples[0::channels][:frames]
     right = samples[1::channels][:frames] if channels == 2 else left
     if rate == SAMPLE_RATE:
@@ -418,7 +464,44 @@ def mix(placed, duration_s: float) -> tuple[array, float]:
     raw_duration = float(duration_s)
     duration_s = min(MAX_SECONDS, max(0.0, raw_duration)) if math.isfinite(raw_duration) else 0.0
     frames = int(round(duration_s * SAMPLE_RATE))
-    buffer = array("f", [0.0]) * (CHANNELS * frames)
+    total = CHANNELS * frames
+    if total == 0:
+        return array("h"), 1.0
+    try:
+        import numpy as np
+    except ImportError:
+        np = None
+    if np is not None:
+        native_i2 = "<i2" if sys.byteorder == "little" else ">i2"
+        buf = np.zeros(total, dtype=np.float32)
+        for time_s, samples, gain in placed:
+            t = float(time_s)
+            g = float(gain)
+            if not (math.isfinite(t) and math.isfinite(g)) or t < 0.0:
+                continue
+            start = int(round(t * SAMPLE_RATE)) * CHANNELS
+            if start >= total:
+                continue
+            if isinstance(samples, array) and samples.typecode == "h":
+                src = np.frombuffer(samples, dtype=native_i2)
+            else:
+                src = np.asarray(samples, dtype=np.int16)
+            count = min(src.size, total - start)
+            if count <= 0:
+                continue
+            scale = np.float32(g / 32768.0)
+            buf[start:start + count] += src[:count].astype(np.float32) * scale
+        peak = float(np.abs(buf).max())
+        applied = PEAK / peak if peak > 0.0 else 1.0
+        out = array("h")
+        if peak > 0.0:
+            factor = np.float32(applied * 32767.0)
+            quant = np.clip(np.rint(buf * factor), -32768.0, 32767.0).astype(native_i2)
+            out.frombytes(quant.tobytes())
+        else:
+            out.frombytes(bytes(2 * total))
+        return out, applied
+    buffer = array("f", [0.0]) * total
     for time_s, samples, gain in placed:
         t = float(time_s)
         g = float(gain)

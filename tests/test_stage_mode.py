@@ -457,9 +457,10 @@ class StageControllerTests(unittest.TestCase):
         console.values.update(host_framerate=90, r_wait_on_present=0)
         controller.set_export_timing(60, .5)
         self.assertEqual(console.values["demo_timescale"], .5)
-        self.assertEqual(console.values["snd_mute_losefocus"], 1)
+        self.assertEqual(console.values["snd_mute_losefocus"], 0)
         controller.clear_export_timing()
-        self.assertEqual((console.values["host_framerate"], console.values["r_wait_on_present"]), (90, 0))
+        self.assertEqual((console.values["host_framerate"], console.values["r_wait_on_present"],
+                          console.values["snd_mute_losefocus"]), (90, 0, 1))
 
     def test_stage_probe_needs_no_replay_controls(self):
         bridge = FakeBridge()
