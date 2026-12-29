@@ -15,7 +15,16 @@ import (
 	"dolly/replay_server/internal/bitio"
 )
 
-var readerPoolSmall = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, 64<<10) }}
+var (
+	readerPoolSmall = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, 64<<10) }}
+	readerPoolLarge = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, 1<<20) }}
+)
+
+const (
+	poolNone  uint8 = 0
+	poolSmall uint8 = 1
+	poolLarge uint8 = 2
+)
 
 // Magic is the PBDEMS2 signature.
 const Magic = "PBDEMS2\x00"
@@ -66,21 +75,36 @@ type Record struct {
 }
 
 type Reader struct {
-	r      *bufio.Reader
-	pooled bool
-	f      *os.File
-	off    int64
-	Header Header
-	Raw    bool
+	r        *bufio.Reader
+	poolKind uint8
+	f        *os.File
+	off      int64
+	Header   Header
+	Raw      bool
 }
 
-func getBufReader(src io.Reader, hint int64) (*bufio.Reader, bool) {
+func getBufReader(src io.Reader, hint int64) (*bufio.Reader, uint8) {
 	if hint > 0 && hint <= 64<<10 {
 		br := readerPoolSmall.Get().(*bufio.Reader)
 		br.Reset(src)
-		return br, true
+		return br, poolSmall
 	}
-	return bufio.NewReaderSize(src, 1<<20), false
+	br := readerPoolLarge.Get().(*bufio.Reader)
+	br.Reset(src)
+	return br, poolLarge
+}
+
+func putBufReader(br *bufio.Reader, kind uint8) {
+	if br == nil {
+		return
+	}
+	br.Reset(nil)
+	switch kind {
+	case poolSmall:
+		readerPoolSmall.Put(br)
+	case poolLarge:
+		readerPoolLarge.Put(br)
+	}
 }
 
 func Open(path string) (*Reader, error) {
@@ -98,15 +122,16 @@ func Open(path string) (*Reader, error) {
 }
 
 func NewReader(src io.Reader) (*Reader, error) {
-	br, pooled := getBufReader(src, 0)
+	br, kind := getBufReader(src, 0)
 	var h [HeaderSize]byte
 	if _, err := io.ReadFull(br, h[:]); err != nil || string(h[:8]) != Magic {
+		putBufReader(br, kind)
 		return nil, ErrBadMagic
 	}
 	return &Reader{
-		r:      br,
-		pooled: pooled,
-		off:    HeaderSize,
+		r:        br,
+		poolKind: kind,
+		off:      HeaderSize,
 		Header: Header{
 			FileInfoOffset:    binary.LittleEndian.Uint32(h[8:]),
 			SpawnGroupsOffset: binary.LittleEndian.Uint32(h[12:]),
@@ -116,22 +141,21 @@ func NewReader(src io.Reader) (*Reader, error) {
 
 // NewSectionReader reads records from src, which starts at file offset base, without a header.
 func NewSectionReader(src io.Reader, base int64) *Reader {
-	br, pooled := getBufReader(src, 0)
-	return &Reader{r: br, pooled: pooled, off: base}
+	br, kind := getBufReader(src, 0)
+	return &Reader{r: br, poolKind: kind, off: base}
 }
 
 // NewSectionReaderSize reads records from src with a pooled 64 KiB buffer when hint fits.
 func NewSectionReaderSize(src io.Reader, base, hint int64) *Reader {
-	br, pooled := getBufReader(src, hint)
-	return &Reader{r: br, pooled: pooled, off: base}
+	br, kind := getBufReader(src, hint)
+	return &Reader{r: br, poolKind: kind, off: base}
 }
 
 func (r *Reader) Close() error {
-	if r.r != nil && r.pooled {
-		r.r.Reset(nil)
-		readerPoolSmall.Put(r.r)
+	if r.r != nil {
+		putBufReader(r.r, r.poolKind)
 		r.r = nil
-		r.pooled = false
+		r.poolKind = poolNone
 	}
 	if r.f != nil {
 		f := r.f
@@ -168,6 +192,70 @@ func (r *Reader) Next() (Record, error) {
 
 func (r *Reader) NextHeader() (Record, error) {
 	return r.next(false)
+}
+
+// NextReuse reads the next record into rec, reusing rawBuf for the wire payload and decBuf
+// for Snappy decompression. rec.Payload aliases *rawBuf or *decBuf until the next call.
+func (r *Reader) NextReuse(rec *Record, rawBuf, decBuf *[]byte) error {
+	*rec = Record{Offset: r.off}
+	cmd, err := r.uvarint()
+	if err != nil {
+		return err
+	}
+	tick, err := r.uvarint()
+	if err != nil {
+		return ErrTruncated
+	}
+	size, err := r.uvarint()
+	if err != nil || size > 1<<30 {
+		return ErrTruncated
+	}
+	rec.Kind = int32(cmd) &^ Compressed
+	rec.Compressed = int32(cmd)&Compressed != 0
+	rec.Tick = uint32(tick)
+	rec.Size = int(size)
+	n := int(size)
+	var buf []byte
+	if rawBuf != nil {
+		if cap(*rawBuf) < n {
+			*rawBuf = make([]byte, n)
+		} else {
+			*rawBuf = (*rawBuf)[:n]
+		}
+		buf = *rawBuf
+	} else {
+		buf = make([]byte, n)
+	}
+	if _, err := io.ReadFull(r.r, buf); err != nil {
+		return ErrTruncated
+	}
+	r.off += int64(n)
+	if rec.Compressed && !r.Raw {
+		dl, err := snappy.DecodedLen(buf)
+		if err != nil {
+			return fmt.Errorf("demofile: record at %d: %w", rec.Offset, err)
+		}
+		var dst []byte
+		if decBuf != nil {
+			if cap(*decBuf) < dl {
+				*decBuf = make([]byte, dl)
+			} else {
+				*decBuf = (*decBuf)[:dl]
+			}
+			dst = *decBuf
+		}
+		out, err := snappy.Decode(dst, buf)
+		if err != nil {
+			return fmt.Errorf("demofile: record at %d: %w", rec.Offset, err)
+		}
+		if decBuf != nil {
+			*decBuf = out
+		}
+		rec.Payload = out
+		return nil
+	}
+	rec.Payload = buf
+	return nil
 }
 
 func (r *Reader) next(payload bool) (Record, error) {
@@ -286,8 +374,54 @@ type Message struct {
 	Data []byte
 }
 
+var ErrBadPacket = errors.New("demofile: malformed CDemoPacket")
+
+// PacketData extracts CDemoPacket.data (field 3, wire type 2) without copying.
+func PacketData(payload []byte) ([]byte, error) {
+	var data []byte
+	b := payload
+	for len(b) > 0 {
+		tag, n := binary.Uvarint(b)
+		if n <= 0 {
+			return nil, ErrBadPacket
+		}
+		b = b[n:]
+		switch tag & 7 {
+		case 0:
+			_, m := binary.Uvarint(b)
+			if m <= 0 {
+				return nil, ErrBadPacket
+			}
+			b = b[m:]
+		case 1:
+			if len(b) < 8 {
+				return nil, ErrBadPacket
+			}
+			b = b[8:]
+		case 5:
+			if len(b) < 4 {
+				return nil, ErrBadPacket
+			}
+			b = b[4:]
+		case 2:
+			l, m := binary.Uvarint(b)
+			if m <= 0 || l > uint64(len(b)-m) {
+				return nil, ErrBadPacket
+			}
+			if tag>>3 == 3 {
+				data = b[m : m+int(l)]
+			}
+			b = b[m+int(l):]
+		default:
+			return nil, ErrBadPacket
+		}
+	}
+	return data, nil
+}
+
 func Messages(data []byte, dst []Message) ([]Message, error) {
-	r := bitio.NewReader(data)
+	var r bitio.Reader
+	r.Reset(data)
 	dst = dst[:0]
 	for r.Remaining() > 8 {
 		kind, err := r.ReadUBitVar()
@@ -305,6 +439,54 @@ func Messages(data []byte, dst []Message) ([]Message, error) {
 		dst = append(dst, Message{Kind: int32(kind), Data: b})
 	}
 	return dst, nil
+}
+
+// ForEachMessage streams messages out of a packet payload. Unwanted kinds are skipped in O(1)
+// without copying; wanted payloads alias data when byte-aligned or reuse scratch when unaligned.
+func ForEachMessage(data []byte, want func(kind int32) bool, scratch *[]byte, fn func(kind int32, payload []byte) error) error {
+	var r bitio.Reader
+	r.Reset(data)
+	for r.Remaining() > 8 {
+		kind, err := r.ReadUBitVar()
+		if err != nil {
+			return err
+		}
+		size, err := r.ReadUvarint32()
+		if err != nil {
+			return err
+		}
+		k := int32(kind)
+		sz := int(size)
+		if want != nil && !want(k) {
+			if err := r.Skip(sz * 8); err != nil {
+				return err
+			}
+			continue
+		}
+		var b []byte
+		if r.Pos()&7 == 0 {
+			b, err = r.ReadBytes(sz)
+			if err != nil {
+				return err
+			}
+		} else {
+			var dst []byte
+			if scratch != nil {
+				dst = *scratch
+			}
+			b, err = r.ReadBytesInto(dst, sz)
+			if err != nil {
+				return err
+			}
+			if scratch != nil {
+				*scratch = b
+			}
+		}
+		if err := fn(k, b); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type PacketWriter struct {

@@ -3,6 +3,7 @@ package entity
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 
 	"dolly/replay_server/internal/bitio"
@@ -38,11 +39,19 @@ func (e *Entity) Load() error {
 	if e.Fields != nil {
 		return nil
 	}
+	var d Decoder
+	return e.LoadWith(&d)
+}
+
+func (e *Entity) LoadWith(d *Decoder) error {
+	if e.Fields != nil {
+		return nil
+	}
 	if e.Ref == nil {
 		e.Fields = &Fields{}
 		return nil
 	}
-	f, err := DecodeFields(nil, e.Class, e.Ref.Bytes())
+	f, err := DecodeFieldsWith(d, e.Class, e.Ref.Bytes())
 	if err != nil {
 		return err
 	}
@@ -67,10 +76,10 @@ func (e *Entity) Hash() uint64 {
 }
 
 type Change struct {
-	Path  s2.Path
 	Value s2.Value
-	Role  s2.Role
 	Leaf  *s2.Field
+	Path  s2.Path
+	Role  s2.Role
 }
 
 type Op struct {
@@ -147,13 +156,18 @@ func (e *DecodeError) Error() string {
 
 func (e *DecodeError) Unwrap() error { return e.Err }
 
+type opSpan struct{ op, lo, hi int }
+
 type Decoder struct {
-	paths   []s2.Path
-	changes []Change
-	ops     []Op
-	r       bitio.Reader
-	OpLog *[]uint8
-	Sizes []uint32
+	paths     []s2.Path
+	changes   []Change
+	ops       []Op
+	spans     []opSpan
+	r         bitio.Reader
+	loadPaths []s2.Path
+	loadR     bitio.Reader
+	OpLog     *[]uint8
+	Sizes     []uint32
 }
 
 func (d *Decoder) ReadFields(r *bitio.Reader, c *s2.Class, index int32, dst []Change) ([]Change, error) {
@@ -165,6 +179,7 @@ func (d *Decoder) ReadFields(r *bitio.Reader, c *s2.Class, index int32, dst []Ch
 	if c.Serializer == nil {
 		return dst, &DecodeError{Index: index, Class: c.Name, Err: ErrUnknownClass}
 	}
+	dst = slices.Grow(dst, len(paths))
 	for _, p := range paths {
 		leaf, ok := c.Serializer.Resolve(p)
 		if !ok || leaf.Dec == nil {
@@ -184,9 +199,14 @@ func (d *Decoder) Parse(s *State, data []byte, n int) ([]Op, error) {
 	r := &d.r
 	d.ops = d.ops[:0]
 	d.changes = d.changes[:0]
+	d.spans = d.spans[:0]
 	d.Sizes = d.Sizes[:0]
-	type span struct{ op, lo, hi int }
-	spans := make([]span, 0, n)
+	if cap(d.spans) < n {
+		d.spans = make([]opSpan, 0, n)
+	}
+	if cap(d.ops) < n {
+		d.ops = make([]Op, 0, n)
+	}
 	index := int32(-1)
 	for ; n > 0; n-- {
 		off, err := r.ReadUBitVar()
@@ -236,16 +256,21 @@ func (d *Decoder) Parse(s *State, data []byte, n int) ([]Op, error) {
 			}
 			d.Sizes = append(d.Sizes, uint32(r.Pos()-pos))
 		}
-		spans = append(spans, span{len(d.ops), lo, len(d.changes)})
+		d.spans = append(d.spans, opSpan{len(d.ops), lo, len(d.changes)})
 		d.ops = append(d.ops, op)
 	}
-	for _, sp := range spans {
+	for _, sp := range d.spans {
 		d.ops[sp.op].Changes = d.changes[sp.lo:sp.hi:sp.hi]
 	}
 	return d.ops, nil
 }
 
 func (s *State) Apply(ops []Op, touched func(int32)) error {
+	var d Decoder
+	return s.ApplyWith(&d, ops, touched)
+}
+
+func (s *State) ApplyWith(d *Decoder, ops []Op, touched func(int32)) error {
 	for i := range ops {
 		op := &ops[i]
 		switch op.Cmd {
@@ -267,7 +292,7 @@ func (s *State) Apply(ops []Op, touched func(int32)) error {
 			if e == nil {
 				return &DecodeError{Index: op.Index, Err: ErrUnknownEntity}
 			}
-			if err := e.Load(); err != nil {
+			if err := e.LoadWith(d); err != nil {
 				return err
 			}
 			e.Active = true
@@ -294,7 +319,18 @@ func applyChanges(f *Fields, changes []Change) {
 }
 
 func (s *State) ApplyFullFrame(ops []Op, touched func(int32)) error {
-	keep := make([]bool, len(s.Ents))
+	var d Decoder
+	return s.ApplyFullFrameWith(&d, ops, touched)
+}
+
+func (s *State) ApplyFullFrameWith(d *Decoder, ops []Op, touched func(int32)) error {
+	var keepArr [MaxEntities]bool
+	var keep []bool
+	if len(s.Ents) <= len(keepArr) {
+		keep = keepArr[:len(s.Ents)]
+	} else {
+		keep = make([]bool, len(s.Ents))
+	}
 	for i := range ops {
 		if ops[i].Cmd == CmdCreate || ops[i].Cmd == CmdUpdate {
 			keep[ops[i].Index] = true
@@ -308,17 +344,35 @@ func (s *State) ApplyFullFrame(ops []Op, touched func(int32)) error {
 			}
 		}
 	}
-	return s.Apply(ops, touched)
+	return s.ApplyWith(d, ops, touched)
 }
 
 func DecodeFields(schema *s2.Schema, c *s2.Class, data []byte) (*Fields, error) {
 	var d Decoder
-	r := bitio.NewReader(data)
-	changes, err := d.ReadFields(r, c, -1, nil)
+	return DecodeFieldsWith(&d, c, data)
+}
+
+func DecodeFieldsWith(d *Decoder, c *s2.Class, data []byte) (*Fields, error) {
+	d.loadR.Reset(data)
+	paths, err := s2.ReadPaths(&d.loadR, d.loadPaths, nil)
 	if err != nil {
-		return nil, err
+		return nil, &DecodeError{Index: -1, Class: c.Name, Err: err}
+	}
+	d.loadPaths = paths
+	if c.Serializer == nil {
+		return nil, &DecodeError{Index: -1, Class: c.Name, Err: ErrUnknownClass}
 	}
 	f := &Fields{}
-	applyChanges(f, changes)
+	for _, p := range paths {
+		leaf, ok := c.Serializer.Resolve(p)
+		if !ok || leaf.Dec == nil {
+			return nil, &DecodeError{Index: -1, Class: c.Name, Path: p, Err: s2.ErrBadFieldPath}
+		}
+		v, err := s2.ReadValue(&d.loadR, leaf.Dec)
+		if err != nil {
+			return nil, &DecodeError{Index: -1, Class: c.Name, Path: p, Err: err}
+		}
+		f.Set(p, v, leaf.Role)
+	}
 	return f, nil
 }

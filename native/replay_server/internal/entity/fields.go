@@ -163,6 +163,9 @@ func (f *Fields) Hash() uint64 {
 		h = mix(h, k)
 		h = mix(h, uint64(v.N))
 		h = mix(h, v.W)
+		if v.N > 64 && v.N <= 128 {
+			h = mix(h, v.W1)
+		}
 		for i := 0; i+8 <= len(v.X); i += 8 {
 			h = mix(h, le64(v.X[i:]))
 		}

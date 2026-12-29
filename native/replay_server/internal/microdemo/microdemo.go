@@ -66,12 +66,15 @@ type writer struct {
 	parts      *particles.Client
 	sounds *sounds.Client
 	snapHeld *entity.SnapHeld
-	dormant dormantSet
-	gone       goneSet
-	seekServer uint32
-	sought     bool
-	peek       entity.Decoder
-	keep       func(*entity.Entity) bool
+	dormant          dormantSet
+	gone             goneSet
+	seekServer       uint32
+	sought           bool
+	prePE            *protocol.CSVCMsg_PacketEntities
+	preOps           []entity.Op
+	preScratch       []byte
+	msgScratch       []byte
+	keep             func(*entity.Entity) bool
 	// hide is the mask of classes the client must not see; clientHide is the mask the
 	// client's current entities were sent under, which differs after a filter change.
 	hide, clientHide index.Mask
@@ -84,16 +87,19 @@ type writer struct {
 	rep              Report
 	pending          [][]byte
 	pk               demofile.PacketWriter
-	tmpl *protocol.CSVCMsg_PacketEntities
+	tmpl             *protocol.CSVCMsg_PacketEntities
 	// sgSent mirrors which index.SpawnGroupMsgs entries the client has already received;
 	// sgProtected names dynamic spawn-group handles whose manifests must stay loaded across
 	// backward seeks; sgPreloadedLoads holds post-opening loads mirrored into DEM_SpawnGroups.
 	sgSent           []bool
+	sgSentShared     bool
 	sgProtected      map[uint32]bool
 	sgPreloadedLoads [][]byte
-	held int32
-	err  error
+	held             int32
+	err              error
 }
+
+var errNeedFlush = errors.New("microdemo: recreate flush")
 
 type recordWriter interface {
 	Write(kind int32, tick uint32, payload []byte) (int64, error)
@@ -106,19 +112,6 @@ func (w *writer) setHide(m index.Mask) {
 		ix := w.ix
 		w.keep = func(e *entity.Entity) bool { return !ix.Masks.Hidden(e.Class.ID, m) }
 	}
-}
-
-func (w *writer) filtered(st *entity.State, m index.Mask) *entity.State {
-	if m == 0 {
-		return st
-	}
-	out := &entity.State{Schema: st.Schema, Baselines: st.Baselines, Ents: make([]*entity.Entity, len(st.Ents))}
-	for i, e := range st.Ents {
-		if e != nil && !w.ix.Masks.Hidden(e.Class.ID, m) {
-			out.Ents[i] = e
-		}
-	}
-	return out
 }
 
 func (w *writer) clientKeep() func(*entity.Entity) bool {
@@ -277,6 +270,7 @@ func (w *writer) initClient() {
 	w.snapHeld = &entity.SnapHeld{}
 	w.dormant = dormantSet{}
 	w.sgSent = nil
+	w.sgSentShared = false
 	w.sgProtected = nil
 	w.sgPreloadedLoads = nil
 	w.client = tables.Restore(ix.Signon.Tables)
@@ -381,23 +375,30 @@ func templateAt(ix *index.Index, r uint32) (*protocol.CSVCMsg_PacketEntities, er
 	if err != nil {
 		return nil, err
 	}
-	var msgs []demofile.Message
+	var scratch []byte
+	var tmpl *protocol.CSVCMsg_PacketEntities
+	onlyPE := func(kind int32) bool { return kind == index.MsgPacketEntities }
 	for _, rec := range recs {
-		pkt := &protocol.CDemoPacket{}
-		if err := pkt.UnmarshalVT(rec.Payload); err != nil {
+		data, err := demofile.PacketData(rec.Payload)
+		if err != nil {
 			return nil, err
 		}
-		if msgs, err = demofile.Messages(pkt.GetData(), msgs); err != nil {
-			return nil, err
-		}
-		for _, m := range msgs {
-			if m.Kind == index.MsgPacketEntities {
-				pe := &protocol.CSVCMsg_PacketEntities{}
-				if err := pe.UnmarshalVT(m.Data); err != nil {
-					return nil, err
-				}
-				return templateOf(pe), nil
+		err = demofile.ForEachMessage(data, onlyPE, &scratch, func(kind int32, payload []byte) error {
+			if tmpl != nil {
+				return nil
 			}
+			pe := &protocol.CSVCMsg_PacketEntities{}
+			if err := pe.UnmarshalVT(payload); err != nil {
+				return err
+			}
+			tmpl = templateOf(pe)
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		if tmpl != nil {
+			return tmpl, nil
 		}
 	}
 	return nil, nil
@@ -519,7 +520,10 @@ func (w *writer) addTableUpdates(ups []tables.Update, snap *tables.Snapshot, sh 
 			}
 		}
 		b, _ := u.Message(t).MarshalVT()
-		w.add(index.MsgUpdateStringTable, b)
+		w.pk.Add(index.MsgUpdateStringTable, b)
+		if w.err == nil {
+			w.err = w.client.ApplyItems(int(u.TableID), u.Items)
+		}
 	}
 	return nil
 }
@@ -606,10 +610,61 @@ func (w *writer) tick(t, r uint32, src *source) error {
 	if err != nil {
 		return err
 	}
-	return w.tickRecords(t, r, recs)
+	return w.tickRecords(t, r, recs, false)
 }
 
-func (w *writer) tickRecords(t, r uint32, recs []demofile.Record) error {
+func onlyPacketEntities(kind int32) bool { return kind == index.MsgPacketEntities }
+
+func (w *writer) checkGoneAndPreParse(recs []demofile.Record) (*protocol.CSVCMsg_PacketEntities, []entity.Op, error) {
+	var prePE *protocol.CSVCMsg_PacketEntities
+	var preOps []entity.Op
+	peCount := 0
+	for _, rec := range recs {
+		data, err := demofile.PacketData(rec.Payload)
+		if err != nil {
+			return nil, nil, errNeedFlush
+		}
+		err = demofile.ForEachMessage(data, onlyPacketEntities, &w.preScratch, func(kind int32, payload []byte) error {
+			pe := &protocol.CSVCMsg_PacketEntities{}
+			if err := pe.UnmarshalVT(payload); err != nil {
+				return errNeedFlush
+			}
+			ops, err := w.dec.Parse(w.state, pe.GetEntityData(), int(pe.GetUpdatedEntries()))
+			if err != nil {
+				return errNeedFlush
+			}
+			for i := range ops {
+				if ops[i].Cmd != entity.CmdCreate {
+					continue
+				}
+				if _, ok := w.gone.m[handle{ops[i].Index, ops[i].Serial}]; ok {
+					return errNeedFlush
+				}
+			}
+			peCount++
+			if peCount == 1 {
+				prePE, preOps = pe, ops
+			} else {
+				prePE, preOps = nil, nil
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	return prePE, preOps, nil
+}
+
+func (w *writer) tickRecords(t, r uint32, recs []demofile.Record, checkGone bool) error {
+	if checkGone {
+		prePE, preOps, err := w.checkGoneAndPreParse(recs)
+		if err != nil {
+			return err
+		}
+		w.prePE, w.preOps = prePE, preOps
+		defer func() { w.prePE, w.preOps = nil, nil }()
+	}
 	sh := w.shift(t, r)
 	resync := sh.Ticks != w.held
 	w.pk.Reset()
@@ -623,20 +678,20 @@ func (w *writer) tickRecords(t, r uint32, recs []demofile.Record) error {
 			return err
 		}
 	}
-	var msgs []demofile.Message
-	var err error
+	var want func(int32) bool
+	if len(w.stripMsgs) > 0 {
+		want = func(kind int32) bool { return !w.stripMsgs[kind] }
+	}
 	for _, rec := range recs {
-		pkt := &protocol.CDemoPacket{}
-		if err := pkt.UnmarshalVT(rec.Payload); err != nil {
+		data, err := demofile.PacketData(rec.Payload)
+		if err != nil {
 			return err
 		}
-		if msgs, err = demofile.Messages(pkt.GetData(), msgs); err != nil {
+		err = demofile.ForEachMessage(data, want, &w.msgScratch, func(kind int32, payload []byte) error {
+			return w.message(t, r, sh, demofile.Message{Kind: kind, Data: payload})
+		})
+		if err != nil {
 			return err
-		}
-		for _, m := range msgs {
-			if err := w.message(t, r, sh, m); err != nil {
-				return err
-			}
 		}
 	}
 	if len(recs) == 0 {
@@ -699,19 +754,29 @@ func (w *writer) message(t, r uint32, sh rebase.Shift, m demofile.Message) error
 			}
 			ut.StringData = t.Encode(items)
 			b, _ := ut.MarshalVT()
-			w.add(m.Kind, b)
+			w.pk.Add(m.Kind, b)
+			if w.err == nil {
+				w.err = w.client.ApplyItems(id, items)
+			}
 			return nil
 		}
-		w.add(m.Kind, m.Data)
+		w.pk.Add(m.Kind, m.Data)
+		if w.err == nil {
+			w.err = w.client.ApplyItems(id, items)
+		}
 	case index.MsgCreateStringTable:
 		ct := &protocol.CSVCMsg_CreateStringTable{}
 		if err := ct.UnmarshalVT(m.Data); err != nil {
 			return err
 		}
-		if _, err := w.tables.ApplyCreate(ct); err != nil {
+		_, items, err := w.tables.ApplyCreateParsed(ct)
+		if err != nil {
 			return err
 		}
-		w.add(m.Kind, m.Data)
+		w.pk.Add(m.Kind, m.Data)
+		if w.err == nil {
+			w.client.ApplyCreateWithItems(ct, items)
+		}
 	case particles.Kind:
 		b, err := w.parts.TranslateFiltered(m.Data, w.fx)
 		if err != nil {
@@ -743,17 +808,28 @@ func (w *writer) message(t, r uint32, sh rebase.Shift, m demofile.Message) error
 }
 
 func (w *writer) entities(t uint32, sh rebase.Shift, data []byte) error {
-	pe := &protocol.CSVCMsg_PacketEntities{}
-	if err := pe.UnmarshalVT(data); err != nil {
-		return err
-	}
-	raw := pe.GetEntityData()
-	if !pe.GetLegacyIsDelta() {
-		return errors.New("microdemo: unexpected full frame inside the window")
-	}
-	ops, err := w.dec.Parse(w.state, raw, int(pe.GetUpdatedEntries()))
-	if err != nil {
-		return err
+	var pe *protocol.CSVCMsg_PacketEntities
+	var ops []entity.Op
+	var err error
+	if w.prePE != nil {
+		pe, ops = w.prePE, w.preOps
+		w.prePE, w.preOps = nil, nil
+		if !pe.GetLegacyIsDelta() {
+			return errors.New("microdemo: unexpected full frame inside the window")
+		}
+	} else {
+		pe = &protocol.CSVCMsg_PacketEntities{}
+		if err = pe.UnmarshalVT(data); err != nil {
+			return err
+		}
+		raw := pe.GetEntityData()
+		if !pe.GetLegacyIsDelta() {
+			return errors.New("microdemo: unexpected full frame inside the window")
+		}
+		ops, err = w.dec.Parse(w.state, raw, int(pe.GetUpdatedEntries()))
+		if err != nil {
+			return err
+		}
 	}
 	w.snapHeld.Observe(ops, false)
 	w.setTemplate(pe)
@@ -791,7 +867,7 @@ func (w *writer) entities(t uint32, sh rebase.Shift, data []byte) error {
 			w.forget(op.Index, cur.Serial, at)
 		}
 	}
-	if err := w.state.Apply(ops, nil); err != nil {
+	if err := w.state.ApplyWith(&w.dec, ops, nil); err != nil {
 		return err
 	}
 	if !w.opt.OmitNonTransmitted {
@@ -995,7 +1071,7 @@ func (w *writer) jumpTo(t uint32, p *PreparedSeek, snapJump, full bool) error {
 		index  int32
 		serial uint32
 	}
-	for i, d := range prevDormant {
+	for i, d := range prevDormant.m {
 		if d.class != noDormantEntity {
 			oldDormant = append(oldDormant, struct {
 				index  int32
@@ -1049,7 +1125,10 @@ func (w *writer) jumpTo(t uint32, p *PreparedSeek, snapJump, full bool) error {
 		}
 	} else {
 		dopt := entity.DiffOptions{
-			Snap:      snapJump,
+			Keep:        w.keep,
+			KeepFrom:    clientKeep,
+			UseKeepFrom: true,
+			Snap:        snapJump,
 			Pose:      w.poseShift(sh),
 			PoseForce: sh.Ticks != w.held,
 			Held:      w.snapHeld,
@@ -1062,13 +1141,13 @@ func (w *writer) jumpTo(t uint32, p *PreparedSeek, snapJump, full bool) error {
 		if dopt.Pose == nil && dopt.PoseForce {
 			dopt.Pose = func(u uint64) uint64 { return u }
 		}
-		from, to := w.filtered(w.state, w.clientHide), w.filtered(w.view(tg.State), w.hide)
-		ops, err = entity.Diff(from, to, dopt)
+		toView := w.view(tg.State)
+		ops, err = entity.Diff(w.state, toView, dopt)
 		if err != nil {
 			return err
 		}
 		w.snapHeld.Observe(ops, snapJump)
-		nt = w.dormant.seek(ops, from, to)
+		nt = w.dormant.seek(ops, w.state, toView, w.keep)
 	}
 	w.held = sh.Ticks
 	w.clientHide = w.hide
@@ -1082,7 +1161,7 @@ func (w *writer) jumpTo(t uint32, p *PreparedSeek, snapJump, full bool) error {
 				}
 			}
 		}
-		if d, ok := w.dormant[idx]; ok && d.class != noDormantEntity && d.serial == serial {
+		if d, ok := w.dormant.m[idx]; ok && d.class != noDormantEntity && d.serial == serial {
 			return true
 		}
 		return false

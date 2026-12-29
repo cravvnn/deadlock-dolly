@@ -68,9 +68,14 @@ func chooseOp(prev *fpState, q Path) opChoice {
 			d := qv(last) - prev.p[last]
 			switch {
 			case d >= 1 && d <= 4:
-				better(&best, opChoice{op: OpPlusOne + int(d) - 1, cost: codeLen(OpPlusOne + int(d) - 1)})
+				op := OpPlusOne + int(d) - 1
+				return opChoice{op: op, cost: codeLen(op)}
 			case d >= 5:
-				better(&best, opChoice{op: OpPlusN, cost: codeLen(OpPlusN) + bitio.UBitVarFPBits(int(d-5)), a: d - 5})
+				c := opChoice{op: OpPlusN, cost: codeLen(OpPlusN) + bitio.UBitVarFPBits(int(d-5)), a: d - 5}
+				if d <= 1028 {
+					return c
+				}
+				better(&best, c)
 			}
 		}
 		if a >= 2 && prefixEq(a-2) && qv(a-2) == prev.p[a-2]+1 && qv(a-1) == prev.p[a-1] {
@@ -145,21 +150,18 @@ func chooseOp(prev *fpState, q Path) opChoice {
 				}
 				packCost := 5 * count
 				canPack := pushed(a)
-				var lead []int
-				var leadCost int
+				var op, leadCost int
 				switch {
 				case d == 0:
-					lead, leadCost = []int{base}, 0
+					op, leadCost = base, 0
 				case d == 1:
-					lead, leadCost = []int{base + 4}, 0
-				case d >= 2:
-					lead, leadCost = []int{base + 8}, bitio.UBitVarBits(uint32(d-2))
+					op, leadCost = base+4, 0
+				default:
+					op, leadCost = base+8, bitio.UBitVarBits(uint32(d-2))
 				}
-				for _, op := range lead {
-					better(&best, opChoice{op: op, cost: codeLen(op) + leadCost + fpCost, a: d})
-					if canPack {
-						better(&best, opChoice{op: op + 1, cost: codeLen(op+1) + leadCost + packCost, a: d})
-					}
+				better(&best, opChoice{op: op, cost: codeLen(op) + leadCost + fpCost, a: d})
+				if canPack {
+					better(&best, opChoice{op: op + 1, cost: codeLen(op+1) + leadCost + packCost, a: d})
 				}
 			}
 			cost := codeLen(OpPushN) + bitio.UBitVarBits(uint32(b-a)) + bitio.UBitVarBits(uint32(d))

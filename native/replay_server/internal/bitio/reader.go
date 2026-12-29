@@ -117,11 +117,59 @@ func (r *Reader) ReadBytes(n int) ([]byte, error) {
 		return b, nil
 	}
 	b := make([]byte, n)
-	for i := range b {
-		b[i] = byte(Bits64(r.buf, r.pos, 8))
-		r.pos += 8
-	}
+	r.readBytesUnaligned(b, n)
 	return b, nil
+}
+
+// ReadBytesInto reads n whole bytes into dst (growing dst if needed) and returns the n-byte
+// slice. It always writes into dst so callers can safely reuse dst across calls.
+func (r *Reader) ReadBytesInto(dst []byte, n int) ([]byte, error) {
+	if n < 0 || n*8 > r.end-r.pos {
+		return nil, ErrOverflow
+	}
+	if n == 0 {
+		return dst[:0], nil
+	}
+	if cap(dst) < n {
+		dst = make([]byte, n)
+	} else {
+		dst = dst[:n]
+	}
+	if r.pos&7 == 0 {
+		copy(dst, r.buf[r.pos>>3:r.pos>>3+n])
+		r.pos += n * 8
+		return dst, nil
+	}
+	r.readBytesUnaligned(dst, n)
+	return dst, nil
+}
+
+func (r *Reader) readBytesUnaligned(b []byte, n int) {
+	sh := uint(r.pos & 7)
+	rsh := 64 - sh
+	idx := r.pos >> 3
+	i := 0
+	if n >= 8 {
+		lo := binary.LittleEndian.Uint64(r.buf[idx:])
+		for i+16 <= n {
+			hi := binary.LittleEndian.Uint64(r.buf[idx+8:])
+			binary.LittleEndian.PutUint64(b[i:], (lo>>sh)|(hi<<rsh))
+			lo = hi
+			idx += 8
+			i += 8
+		}
+		if i+8 <= n {
+			binary.LittleEndian.PutUint64(b[i:], (lo>>sh)|(uint64(r.buf[idx+8])<<rsh))
+			idx += 8
+			i += 8
+		}
+	}
+	for i < n {
+		b[i] = byte((uint16(r.buf[idx]) | uint16(r.buf[idx+1])<<8) >> sh)
+		idx++
+		i++
+	}
+	r.pos += n * 8
 }
 
 func (r *Reader) ReadBitsAsBytes(n int) ([]byte, error) {
@@ -135,15 +183,37 @@ func (r *Reader) ReadBitsAsBytes(n int) ([]byte, error) {
 
 // CopyBits appends the n bits of src starting at bit pos to dst as a zero-aligned bit string.
 func CopyBits(dst []byte, src []byte, pos, n int) []byte {
+	need := (n + 7) / 8
+	if need == 0 {
+		return dst
+	}
+	start := len(dst)
+	if cap(dst)-start < need {
+		out := make([]byte, start+need)
+		copy(out, dst)
+		dst = out
+	} else {
+		dst = dst[:start+need]
+	}
+	out := dst[start:]
+	if pos&7 == 0 {
+		copy(out, src[pos>>3:pos>>3+need])
+		if rem := uint(n & 7); rem != 0 {
+			out[need-1] &= byte(1<<rem - 1)
+		}
+		return dst
+	}
+	k := 0
 	for n >= 64 {
-		dst = binary.LittleEndian.AppendUint64(dst, peek64(src, pos))
+		binary.LittleEndian.PutUint64(out[k:], peek64(src, pos))
 		pos += 64
+		k += 8
 		n -= 64
 	}
 	if n > 0 {
 		v := Bits64(src, pos, n)
-		for k := 0; k < (n+7)/8; k++ {
-			dst = append(dst, byte(v>>(8*uint(k))))
+		for j := 0; j < (n+7)/8; j++ {
+			out[k+j] = byte(v >> (8 * uint(j)))
 		}
 	}
 	return dst

@@ -58,6 +58,7 @@ type Serializer struct {
 	Name    string
 	Version int32
 	Fields  []*Field
+	depth1  []Leaf
 }
 
 type Class struct {
@@ -210,6 +211,7 @@ func (s *Schema) ApplySendTables(data []byte) error {
 			}
 			ser.Fields = append(ser.Fields, f)
 		}
+		ser.compile()
 		s.Serializers[ser.Name] = ser
 		if c := s.ClassesByNam[ser.Name]; c != nil {
 			c.Serializer, c.paths = ser, nil

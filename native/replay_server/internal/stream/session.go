@@ -248,17 +248,25 @@ func (s *Session) tryAttach() error {
 }
 
 func (s *Session) Pump() (int, error) {
+	n, _, _, err := s.PumpStep()
+	return n, err
+}
+
+// PumpStep advances the ring lead and reports whether the stream is actively playing/stepping
+// and attached so the caller can choose an adaptive wake interval.
+func (s *Session) PumpStep() (wrote int, active bool, attached bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	defer s.endSeeking()
 	if err := s.tryAttach(); err != nil {
 		s.lastErr = err.Error()
-		return 0, err
+		return 0, false, false, err
 	}
 	if !s.attached {
-		return 0, nil
+		return 0, false, false, nil
 	}
-	return s.fillLeadLocked()
+	n, err := s.fillLeadLocked()
+	return n, s.playing || s.stepQueue > 0, true, err
 }
 
 // fillLeadLocked collects claimed records and writes records until the lead is full:
@@ -439,6 +447,9 @@ func (s *Session) fresh(req *ipc.Request) bool {
 }
 
 func (s *Session) Handle(req *ipc.Request, info any) *ipc.Reply {
+	if req.Op == ipc.OpFxList || req.Op == ipc.OpLiftFxSpan {
+		return s.handleReadOnlyFx(req)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	defer s.endSeeking()
@@ -580,31 +591,6 @@ func (s *Session) Handle(req *ipc.Request, info any) *ipc.Reply {
 			rep.Seek = res
 			refill = true
 		}
-	case ipc.OpFxList:
-		tick := s.handedReplay()
-		if req.ReplayTick != nil {
-			tick = min(*req.ReplayTick, s.ix.LastTick)
-		}
-		rep.Fx = s.fxListLocked(tick)
-	case ipc.OpLiftFxSpan:
-		startTick := s.handedReplay()
-		if req.StartTick != nil {
-			startTick = min(*req.StartTick, s.ix.LastTick)
-		}
-		endTick := min(startTick+192, s.ix.LastTick)
-		if req.EndTick != nil {
-			endTick = min(*req.EndTick, s.ix.LastTick)
-		}
-		tickRate := 64.0
-		if s.ix.Signon != nil && s.ix.Signon.Schema != nil && s.ix.Signon.Schema.TickInterval > 0 {
-			tickRate = 1.0 / float64(s.ix.Signon.Schema.TickInterval)
-		}
-		rep.LiftFx = s.ix.Particles.LiftSpan(
-			startTick, endTick,
-			s.names, s.live.FxFilter(),
-			s.ix.FireBullets, tickRate,
-			int(req.MaxParticles), int(req.MaxTracers),
-		)
 	case ipc.OpSetExport:
 		enabled := req.Enabled != nil && *req.Enabled
 		s.export = enabled
@@ -627,6 +613,68 @@ func (s *Session) Handle(req *ipc.Request, info any) *ipc.Reply {
 		}
 	}
 	rep.Status = s.statusLocked()
+	return rep
+}
+
+func (s *Session) handleReadOnlyFx(req *ipc.Request) *ipc.Reply {
+	rep := &ipc.Reply{OK: true, Op: req.Op, Seq: req.Seq}
+	s.mu.Lock()
+	if err := s.tryAttach(); err != nil {
+		rep.OK, rep.Error = false, err.Error()
+		s.lastErr = rep.Error
+		s.endSeeking()
+		s.mu.Unlock()
+		return rep
+	}
+	if s.attached {
+		s.collect()
+	}
+	handed := s.handedReplay()
+	names := s.names
+	fx := s.live.FxFilter()
+	s.endSeeking()
+	s.mu.Unlock()
+
+	switch req.Op {
+	case ipc.OpFxList:
+		tick := handed
+		if req.ReplayTick != nil {
+			tick = min(*req.ReplayTick, s.ix.LastTick)
+		}
+		rep.Fx = &FxList{
+			Tick:    tick,
+			HideAll: fx.HideAll,
+			Solo:    fx.Solo,
+			Hidden:  fx.HiddenList(),
+			Items:   s.ix.Particles.Catalog(tick, particles.Linger, names, fx),
+		}
+	case ipc.OpLiftFxSpan:
+		startTick := handed
+		if req.StartTick != nil {
+			startTick = min(*req.StartTick, s.ix.LastTick)
+		}
+		endTick := min(startTick+192, s.ix.LastTick)
+		if req.EndTick != nil {
+			endTick = min(*req.EndTick, s.ix.LastTick)
+		}
+		tickRate := 64.0
+		if s.ix.Signon != nil && s.ix.Signon.Schema != nil && s.ix.Signon.Schema.TickInterval > 0 {
+			tickRate = 1.0 / float64(s.ix.Signon.Schema.TickInterval)
+		}
+		rep.LiftFx = s.ix.Particles.LiftSpan(
+			startTick, endTick,
+			names, fx,
+			s.ix.FireBullets, tickRate,
+			int(req.MaxParticles), int(req.MaxTracers),
+		)
+	}
+
+	s.mu.Lock()
+	if s.attached {
+		s.collect()
+	}
+	rep.Status = s.statusLocked()
+	s.mu.Unlock()
 	return rep
 }
 

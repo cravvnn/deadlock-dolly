@@ -256,12 +256,12 @@ func (ix *Index) LiftSpan(
 			if !ok || isExcludedLiftPath(path) {
 				continue
 			}
-			lp := extractLiftParticle(r, path, startTick, endTick, ix.Lifetime)
+			lp := extractLiftParticle(ix, r, path, startTick, endTick, ix.Lifetime)
 			info := Classify(path)
 			inSpan := r.Create >= startTick && r.Create <= endTick
 			hasInSpan := inSpan
 			if !hasInSpan {
-				for _, ev := range r.Events {
+				for _, ev := range ix.recEvents(r) {
 					if ev.Tick >= startTick && ev.Tick <= endTick {
 						hasInSpan = true
 						break
@@ -371,6 +371,7 @@ func (ix *Index) LiftSpan(
 }
 
 func extractLiftParticle(
+	ix *Index,
 	r *Rec,
 	path string,
 	startTick, endTick uint32,
@@ -424,9 +425,9 @@ func extractLiftParticle(
 		inSpan[cp] = append(list, CpSample{Tick: tick, CP: cp, Pos: pos})
 	}
 
-	if len(r.CreateMsg) > 0 {
+	if r.createLen > 0 {
 		cm := &protocol.CUserMsg_ParticleManager{}
-		if err := cm.UnmarshalVT(r.CreateMsg); err == nil {
+		if err := cm.UnmarshalVT(ix.msgBytes(r.createOff, r.createLen)); err == nil {
 			if c := cm.GetCreateParticle(); c != nil {
 				lp.AttachType = c.GetAttachType()
 				if validHandle(c.GetEntityHandle()) {
@@ -446,12 +447,12 @@ func extractLiftParticle(
 	}
 
 	m := &protocol.CUserMsg_ParticleManager{}
-	for _, ev := range r.Events {
+	for _, ev := range ix.recEvents(r) {
 		if ev.Tick > endTick {
 			break
 		}
 		m.Reset()
-		if err := m.UnmarshalVT(ev.Msg); err != nil {
+		if err := m.UnmarshalVT(ix.msgBytes(ev.MsgOff, ev.MsgLen)); err != nil {
 			continue
 		}
 		switch protocol.PARTICLE_MESSAGE(ev.Type) {

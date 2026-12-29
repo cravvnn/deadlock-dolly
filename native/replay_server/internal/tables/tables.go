@@ -119,6 +119,11 @@ func (s *Snapshot) ByName(name string) *Table {
 }
 
 func (ts *Tables) ApplyCreate(msg *protocol.CSVCMsg_CreateStringTable) (int, error) {
+	i, _, err := ts.ApplyCreateParsed(msg)
+	return i, err
+}
+
+func (ts *Tables) ApplyCreateParsed(msg *protocol.CSVCMsg_CreateStringTable) (int, []Item, error) {
 	i := ts.getOrCreate(msg.GetName())
 	t := ts.mutable(i)
 	t.Flags = msg.GetFlags()
@@ -129,18 +134,29 @@ func (ts *Tables) ApplyCreate(msg *protocol.CSVCMsg_CreateStringTable) (int, err
 	if msg.GetDataCompressed() {
 		n, err := snappy.DecodedLen(buf)
 		if err != nil || n > maxTableData {
-			return i, ErrBadData
+			return i, nil, ErrBadData
 		}
 		if buf, err = snappy.Decode(nil, buf); err != nil {
-			return i, err
+			return i, nil, err
 		}
 	}
 	items, err := t.Parse(buf, int(msg.GetNumEntries()))
 	if err != nil {
-		return i, err
+		return i, nil, err
 	}
 	t.merge(items)
-	return i, nil
+	return i, items, nil
+}
+
+func (ts *Tables) ApplyCreateWithItems(msg *protocol.CSVCMsg_CreateStringTable, items []Item) int {
+	i := ts.getOrCreate(msg.GetName())
+	t := ts.mutable(i)
+	t.Flags = msg.GetFlags()
+	t.UserDataFixed = msg.GetUserDataFixedSize()
+	t.UserDataBits = msg.GetUserDataSizeBits()
+	t.VarintBitCounts = msg.GetUsingVarintBitcounts()
+	t.merge(items)
+	return i
 }
 
 func (ts *Tables) ApplyUpdate(msg *protocol.CSVCMsg_UpdateStringTable) (int, []Item, error) {
@@ -154,6 +170,14 @@ func (ts *Tables) ApplyUpdate(msg *protocol.CSVCMsg_UpdateStringTable) (int, []I
 	}
 	ts.mutable(i).merge(items)
 	return i, items, nil
+}
+
+func (ts *Tables) ApplyItems(tableID int, items []Item) error {
+	if tableID < 0 || tableID >= len(ts.List) {
+		return ErrUnknownTable
+	}
+	ts.mutable(tableID).merge(items)
+	return nil
 }
 
 func (ts *Tables) ApplyDemo(msg *protocol.CDemoStringTables) {

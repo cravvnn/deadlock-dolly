@@ -1,6 +1,7 @@
 package s2
 
 import (
+	"encoding/binary"
 	"errors"
 	"math"
 
@@ -185,21 +186,23 @@ func (d *Decoder) Skip(r *bitio.Reader) error {
 	return ErrBadValue
 }
 
-// Value is one field's raw wire bits. Values of up to 64 bits live in W; longer values keep
-// their zero-aligned bit string in X. N == 0 means "not set".
+// Value is one field's raw wire bits. Values of up to 128 bits live inline in W (low 64
+// bits) and W1 (high 64 bits); longer values keep their zero-aligned bit string in X.
+// N == 0 means "not set".
 type Value struct {
-	W uint64
-	X []byte
-	N uint32
+	W  uint64
+	W1 uint64
+	X  []byte
+	N  uint32
 }
 
 func (v Value) IsSet() bool { return v.N != 0 }
 
 func (v Value) Equal(o Value) bool {
-	if v.N != o.N || v.W != o.W {
+	if v.N != o.N || v.W != o.W || v.W1 != o.W1 {
 		return false
 	}
-	if v.N <= 64 {
+	if v.N <= 128 {
 		return true
 	}
 	return string(v.X) == string(o.X)
@@ -217,6 +220,13 @@ func Span(buf []byte, pos, n int) Value {
 	if n <= 64 {
 		return Value{W: bitio.Bits64(buf, pos, n), N: uint32(n)}
 	}
+	if n <= 128 {
+		return Value{
+			W:  bitio.Bits64(buf, pos, 64),
+			W1: bitio.Bits64(buf, pos+64, n-64),
+			N:  uint32(n),
+		}
+	}
 	return Value{X: bitio.CopyBits(nil, buf, pos, n), N: uint32(n)}
 }
 
@@ -225,17 +235,25 @@ func (v Value) Write(w *bitio.Writer) {
 		w.WriteBits64(v.W, int(v.N))
 		return
 	}
+	if v.N <= 128 {
+		w.WriteBits64(v.W, 64)
+		w.WriteBits64(v.W1, int(v.N-64))
+		return
+	}
 	w.WriteBitString(v.X, int(v.N))
 }
 
 func (v Value) Reader() *bitio.Reader {
 	if v.N <= 64 {
 		var b [8]byte
-		for i := range b {
-			b[i] = byte(v.W >> (8 * uint(i)))
-		}
-		r := bitio.NewReader(b[:(v.N+7)/8])
-		return r
+		binary.LittleEndian.PutUint64(b[:], v.W)
+		return bitio.NewReader(b[:(v.N+7)/8])
+	}
+	if v.N <= 128 {
+		var b [16]byte
+		binary.LittleEndian.PutUint64(b[:8], v.W)
+		binary.LittleEndian.PutUint64(b[8:], v.W1)
+		return bitio.NewReader(b[:(v.N+7)/8])
 	}
 	return bitio.NewReader(v.X)
 }
@@ -252,12 +270,58 @@ func (v Value) Float32() float32 { return math.Float32frombits(uint32(v.W)) }
 func FloatValue(f float32) Value { return Value{W: uint64(math.Float32bits(f)), N: 32} }
 
 func (v Value) Uvarint() (uint64, bool) {
+	nbytes := int((v.N + 7) / 8)
+	if nbytes == 0 {
+		return 0, false
+	}
+	if v.N <= 128 {
+		var x uint64
+		var s uint
+		limit := nbytes
+		if limit > 10 {
+			limit = 10
+		}
+		for i := 0; i < limit; i++ {
+			var b byte
+			if i < 8 {
+				b = byte(v.W >> (8 * uint(i)))
+			} else {
+				b = byte(v.W1 >> (8 * uint(i-8)))
+			}
+			if b < 0x80 {
+				if i == 9 && b > 1 {
+					return 0, false
+				}
+				return x | uint64(b)<<s, true
+			}
+			x |= uint64(b&0x7f) << s
+			s += 7
+		}
+		return 0, false
+	}
 	x, err := v.Reader().ReadUvarint64()
 	return x, err == nil
 }
 
 func UvarintValue(x uint64) Value {
-	return Encode(func(w *bitio.Writer) { w.WriteUvarint64(x) })
+	var w0, w1 uint64
+	var i uint
+	for x >= 0x80 {
+		b := uint64((x & 0x7f) | 0x80)
+		if i < 8 {
+			w0 |= b << (8 * i)
+		} else {
+			w1 |= b << (8 * (i - 8))
+		}
+		x >>= 7
+		i++
+	}
+	if i < 8 {
+		w0 |= x << (8 * i)
+	} else {
+		w1 |= x << (8 * (i - 8))
+	}
+	return Value{W: w0, W1: w1, N: uint32((i + 1) * 8)}
 }
 
 // Bits interprets a value of up to 64 bits as an unsigned integer.

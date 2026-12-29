@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"sync"
+	"sync/atomic"
 
 	"github.com/paralin/s2replay/protocol"
 
@@ -33,10 +34,9 @@ type Baselines struct {
 	Schema *s2.Schema
 	Tables *tables.Tables
 	Shared *SharedBaselines
+	view   atomic.Pointer[baselineView]
 	mu     sync.Mutex
-	cache  map[int32]baseline
-	keys   map[string]int
-	keysOf *tables.Table
+	dec    entity.Decoder
 }
 
 type baseline struct {
@@ -45,29 +45,94 @@ type baseline struct {
 	flat   entity.Flat
 }
 
+type baselineView struct {
+	ibIdx   int
+	tbl     *tables.Table
+	ver     uint64
+	entries []*tables.Entry
+	slots   []atomic.Pointer[baseline]
+}
+
+var emptyBaseline baseline
+
+func (b *Baselines) ResetView() { b.view.Store(nil) }
+
 func (b *Baselines) lookup(classID int32) (baseline, error) {
+	if classID < 0 || b.Tables == nil {
+		return baseline{}, nil
+	}
+	if v := b.view.Load(); v != nil && v.ibIdx < len(b.Tables.List) && b.Tables.List[v.ibIdx] == v.tbl && b.Tables.Version[v.ibIdx] == v.ver {
+		if int(classID) < len(v.slots) {
+			if bl := v.slots[classID].Load(); bl != nil {
+				return *bl, nil
+			}
+		}
+	}
+	return b.lookupSlow(classID)
+}
+
+func (b *Baselines) lookupSlow(classID int32) (baseline, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	t := b.Tables.ByName("instancebaseline")
 	if t == nil {
 		return baseline{}, nil
 	}
-	if b.keysOf != t || len(b.keys) != len(t.Entries) {
-		b.keys = make(map[string]int, len(t.Entries))
-		for i, e := range t.Entries {
-			if e != nil {
-				b.keys[e.Key] = i
+	ibIdx := int(t.ID)
+	ver := b.Tables.Version[ibIdx]
+	v := b.view.Load()
+	if v == nil || v.ibIdx != ibIdx || v.tbl != t || v.ver != ver {
+		n := int(b.Schema.MaxClasses) + 1
+		if n < len(b.Schema.Classes)+1 {
+			n = len(b.Schema.Classes) + 1
+		}
+		if int(classID)+1 > n {
+			n = int(classID) + 1
+		}
+		entries := make([]*tables.Entry, n)
+		for _, e := range t.Entries {
+			if e == nil {
+				continue
+			}
+			cid, err := strconv.Atoi(e.Key)
+			if err != nil || cid < 0 {
+				continue
+			}
+			if cid >= len(entries) {
+				grown := make([]*tables.Entry, cid+1)
+				copy(grown, entries)
+				entries = grown
+			}
+			entries[cid] = e
+		}
+		nv := &baselineView{
+			ibIdx:   ibIdx,
+			tbl:     t,
+			ver:     ver,
+			entries: entries,
+			slots:   make([]atomic.Pointer[baseline], len(entries)),
+		}
+		if v != nil {
+			limit := min(len(v.slots), len(nv.slots))
+			for cid := 0; cid < limit; cid++ {
+				if old := v.slots[cid].Load(); old != nil && old.entry == nv.entries[cid] {
+					nv.slots[cid].Store(old)
+				}
 			}
 		}
-		b.keysOf = t
+		b.view.Store(nv)
+		v = nv
 	}
-	i, ok := b.keys[strconv.Itoa(int(classID))]
-	if !ok {
+	if int(classID) >= len(v.entries) {
 		return baseline{}, nil
 	}
-	e := t.Entries[i]
-	if c, ok := b.cache[classID]; ok && c.entry == e {
-		return c, nil
+	if bl := v.slots[classID].Load(); bl != nil {
+		return *bl, nil
+	}
+	e := v.entries[classID]
+	if e == nil {
+		v.slots[classID].Store(&emptyBaseline)
+		return baseline{}, nil
 	}
 	class := b.Schema.Classes[classID]
 	if class == nil {
@@ -75,31 +140,24 @@ func (b *Baselines) lookup(classID int32) (baseline, error) {
 	}
 	var f *entity.Fields
 	var fl entity.Flat
+	var hit bool
 	if b.Shared != nil {
-		b.Shared.mu.Lock()
-		if cached, ok := b.Shared.cache[e]; ok {
-			f, fl = cached.fields, cached.flat
-		}
-		b.Shared.mu.Unlock()
+		f, fl, hit = b.Shared.get(classID, e.Value)
 	}
-	if f == nil {
+	if !hit {
 		var err error
-		if f, err = entity.DecodeFields(b.Schema, class, e.Value); err != nil {
+		if f, err = entity.DecodeFieldsWith(&b.dec, class, e.Value); err != nil {
 			return baseline{}, fmt.Errorf("baseline of %s: %w", class.Name, err)
 		}
-		f.Walk(func(p s2.Path, v s2.Value) { fl = append(fl, entity.KV{Path: p, Value: v}) })
+		fl = make(entity.Flat, 0, f.Count())
+		f.Walk(func(p s2.Path, val s2.Value) { fl = append(fl, entity.KV{Path: p, Value: val}) })
 		if b.Shared != nil {
-			b.Shared.mu.Lock()
-			b.Shared.cache[e] = sharedBaseline{fields: f, flat: fl}
-			b.Shared.mu.Unlock()
+			f, fl = b.Shared.put(classID, e.Value, f, fl)
 		}
 	}
-	if b.cache == nil {
-		b.cache = map[int32]baseline{}
-	}
-	res := baseline{entry: e, fields: f, flat: fl}
-	b.cache[classID] = res
-	return res, nil
+	res := &baseline{entry: e, fields: f, flat: fl}
+	v.slots[classID].Store(res)
+	return *res, nil
 }
 
 func (b *Baselines) Baseline(classID int32) (*entity.Fields, error) {

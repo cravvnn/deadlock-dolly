@@ -1,6 +1,8 @@
 package sounds
 
 import (
+	"encoding/binary"
+	"errors"
 	"slices"
 
 	"github.com/paralin/s2replay/protocol"
@@ -135,44 +137,132 @@ func (c *Client) remove(guid int32) {
 	}
 }
 
+var errWire = errors.New("sounds: malformed protobuf")
+
+func scanVarintField1(b []byte) (int32, error) {
+	var guid int32
+	for len(b) > 0 {
+		tag, n := binary.Uvarint(b)
+		if n <= 0 {
+			return 0, errWire
+		}
+		b = b[n:]
+		switch tag & 7 {
+		case 0:
+			v, m := binary.Uvarint(b)
+			if m <= 0 {
+				return 0, errWire
+			}
+			if tag>>3 == 1 {
+				guid = int32(v)
+			}
+			b = b[m:]
+		case 1:
+			if len(b) < 8 {
+				return 0, errWire
+			}
+			b = b[8:]
+		case 5:
+			if len(b) < 4 {
+				return 0, errWire
+			}
+			b = b[4:]
+		case 2:
+			l, m := binary.Uvarint(b)
+			if m <= 0 || l > uint64(len(b)-m) {
+				return 0, errWire
+			}
+			b = b[m+int(l):]
+		default:
+			return 0, errWire
+		}
+	}
+	return guid, nil
+}
+
+func scanParticipantGUID(b []byte) (int32, error) {
+	var guid int32
+	for len(b) > 0 {
+		tag, n := binary.Uvarint(b)
+		if n <= 0 {
+			return 0, errWire
+		}
+		b = b[n:]
+		switch tag & 7 {
+		case 0:
+			_, m := binary.Uvarint(b)
+			if m <= 0 {
+				return 0, errWire
+			}
+			b = b[m:]
+		case 1:
+			if len(b) < 8 {
+				return 0, errWire
+			}
+			b = b[8:]
+		case 5:
+			if len(b) < 4 {
+				return 0, errWire
+			}
+			b = b[4:]
+		case 2:
+			l, m := binary.Uvarint(b)
+			if m <= 0 || l > uint64(len(b)-m) {
+				return 0, errWire
+			}
+			if tag>>3 == 1 {
+				g, err := scanVarintField1(b[m : m+int(l)])
+				if err != nil {
+					return 0, err
+				}
+				guid = g
+			}
+			b = b[m+int(l):]
+		default:
+			return 0, errWire
+		}
+	}
+	return guid, nil
+}
+
 func (c *Client) Translate(kind int32, data []byte) (out []byte, keep bool, err error) {
 	switch kind {
 	case KindStart:
-		m := &protocol.CMsgSosStartSoundEvent{}
-		if err := m.UnmarshalVT(data); err != nil {
+		guid, err := scanVarintField1(data)
+		if err != nil {
 			return nil, false, err
 		}
-		c.start(m.GetSoundeventGuid())
+		c.start(guid)
 	case KindParticipantStart:
-		m := &protocol.CCitadelUserMsg_ParticipantStartSoundEvent{}
-		if err := m.UnmarshalVT(data); err != nil {
+		guid, err := scanParticipantGUID(data)
+		if err != nil {
 			return nil, false, err
 		}
-		c.start(m.GetEvent().GetSoundeventGuid())
+		c.start(guid)
 	case KindStop:
-		m := &protocol.CMsgSosStopSoundEvent{}
-		if err := m.UnmarshalVT(data); err != nil {
+		guid, err := scanVarintField1(data)
+		if err != nil {
 			return nil, false, err
 		}
-		return c.stop(m.GetSoundeventGuid(), data)
+		return c.stop(guid, data)
 	case KindParticipantStop:
-		m := &protocol.CCitadelUserMsg_ParticipantStopSoundEvent{}
-		if err := m.UnmarshalVT(data); err != nil {
+		guid, err := scanParticipantGUID(data)
+		if err != nil {
 			return nil, false, err
 		}
-		return c.stop(m.GetEvent().GetSoundeventGuid(), data)
+		return c.stop(guid, data)
 	case KindSetParams:
-		m := &protocol.CMsgSosSetSoundEventParams{}
-		if err := m.UnmarshalVT(data); err != nil {
+		guid, err := scanVarintField1(data)
+		if err != nil {
 			return nil, false, err
 		}
-		return c.update(m.GetSoundeventGuid(), data)
+		return c.update(guid, data)
 	case KindParticipantParams:
-		m := &protocol.CCitadelUserMsg_ParticipantSetSoundEventParams{}
-		if err := m.UnmarshalVT(data); err != nil {
+		guid, err := scanParticipantGUID(data)
+		if err != nil {
 			return nil, false, err
 		}
-		return c.update(m.GetEvent().GetSoundeventGuid(), data)
+		return c.update(guid, data)
 	}
 	return data, true, nil
 }
@@ -199,7 +289,6 @@ func (c *Client) update(guid int32, data []byte) ([]byte, bool, error) {
 }
 
 func (c *Client) Teardown() [][]byte {
-	c.cow()
 	c.started = false
 	if len(c.order) == 0 {
 		return nil
@@ -209,8 +298,14 @@ func (c *Client) Teardown() [][]byte {
 		b, _ := (&protocol.CMsgSosStopSoundEvent{SoundeventGuid: ptr(g)}).MarshalVT()
 		out = append(out, b)
 	}
-	c.order = nil
-	clear(c.live)
+	if c.shared {
+		c.order = nil
+		c.live = map[int32]struct{}{}
+		c.shared = false
+	} else {
+		c.order = nil
+		clear(c.live)
+	}
 	return out
 }
 

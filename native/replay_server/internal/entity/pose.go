@@ -124,6 +124,14 @@ func ShiftPoseTick(u uint32, shift TickShift) uint32 {
 }
 
 func RebasePose(c *s2.Class, get Getter, changes []Change, shift TickShift, force bool) []Change {
+	return rebasePose(c, get, changes, shift, force, true)
+}
+
+func rebasePoseInPlace(c *s2.Class, get Getter, changes []Change, shift TickShift, force bool) []Change {
+	return rebasePose(c, get, changes, shift, force, false)
+}
+
+func rebasePose(c *s2.Class, get Getter, changes []Change, shift TickShift, force, copySlice bool) []Change {
 	pp := PoseRecipePaths(c)
 	if pp == nil || shift == nil {
 		return changes
@@ -145,8 +153,11 @@ func RebasePose(c *s2.Class, get Getter, changes []Change, shift TickShift, forc
 		return changes
 	}
 	s := ShiftPoseTick(u, shift)
-	out := make([]Change, len(changes), len(changes)+PoseTickBytes)
-	copy(out, changes)
+	out := changes
+	if copySlice {
+		out = make([]Change, len(changes), len(changes)+PoseTickBytes)
+		copy(out, changes)
+	}
 	for i := range pp.Elem {
 		out = upsert(c, out, pp.Elem[i], s2.Value{W: uint64(s>>(8*i)) & 0xff, N: 8})
 	}

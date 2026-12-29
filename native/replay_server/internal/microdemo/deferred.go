@@ -4,11 +4,7 @@ import (
 	"maps"
 	"math"
 
-	"github.com/paralin/s2replay/protocol"
-
-	"dolly/replay_server/internal/demofile"
 	"dolly/replay_server/internal/entity"
-	"dolly/replay_server/internal/index"
 )
 
 // flushHorizon bounds the deferred destroy delay in seconds. The delay is the sum of the
@@ -20,32 +16,70 @@ type handle struct {
 	serial uint32
 }
 
-type goneSet map[handle]uint32
+type goneSet struct {
+	m      map[handle]uint32
+	shared bool
+}
 
-func (g goneSet) clone() goneSet { return maps.Clone(g) }
+func (g *goneSet) snapshot() goneSet {
+	g.shared = true
+	return goneSet{m: g.m, shared: true}
+}
+
+func (g *goneSet) cow() {
+	if !g.shared {
+		return
+	}
+	if len(g.m) > 0 {
+		g.m = maps.Clone(g.m)
+	} else {
+		g.m = nil
+	}
+	g.shared = false
+}
+
+func (g *goneSet) len() int { return len(g.m) }
 
 func (w *writer) flushTicks() uint32 {
 	return uint32(math.Ceil(flushHorizon / float64(w.ix.Signon.Schema.TickInterval)))
 }
 
 func (w *writer) forget(index int32, serial uint32, at uint32) {
-	if w.gone == nil {
-		w.gone = goneSet{}
+	w.gone.cow()
+	if w.gone.m == nil {
+		w.gone.m = map[handle]uint32{}
 	}
-	w.gone[handle{index, serial}] = at
+	w.gone.m[handle{index, serial}] = at
 }
 
 func (w *writer) prune(now uint32) {
+	if len(w.gone.m) == 0 {
+		return
+	}
 	ft := w.flushTicks()
-	for h, at := range w.gone {
+	expired := false
+	for _, at := range w.gone.m {
 		if now-at >= ft {
-			delete(w.gone, h)
+			expired = true
+			break
 		}
+	}
+	if !expired {
+		return
+	}
+	w.gone.cow()
+	for h, at := range w.gone.m {
+		if now-at >= ft {
+			delete(w.gone.m, h)
+		}
+	}
+	if len(w.gone.m) == 0 {
+		w.gone.m = nil
 	}
 }
 
 func (w *writer) recreates(st *entity.State) bool {
-	for h := range w.gone {
+	for h := range w.gone.m {
 		if int(h.index) >= len(st.Ents) {
 			continue
 		}
@@ -57,43 +91,7 @@ func (w *writer) recreates(st *entity.State) bool {
 }
 
 func (w *writer) watching(now uint32) bool {
-	return len(w.gone) > 0 && w.sought && now-w.seekServer < w.flushTicks()
-}
-
-func (w *writer) recreatesIn(recs []demofile.Record) bool {
-	var msgs []demofile.Message
-	for _, rec := range recs {
-		pkt := &protocol.CDemoPacket{}
-		if err := pkt.UnmarshalVT(rec.Payload); err != nil {
-			return true
-		}
-		var err error
-		if msgs, err = demofile.Messages(pkt.GetData(), msgs); err != nil {
-			return true
-		}
-		for _, m := range msgs {
-			if m.Kind != index.MsgPacketEntities {
-				continue
-			}
-			pe := &protocol.CSVCMsg_PacketEntities{}
-			if err := pe.UnmarshalVT(m.Data); err != nil {
-				return true
-			}
-			ops, err := w.peek.Parse(w.state, pe.GetEntityData(), int(pe.GetUpdatedEntries()))
-			if err != nil {
-				return true
-			}
-			for _, op := range ops {
-				if op.Cmd != entity.CmdCreate {
-					continue
-				}
-				if _, ok := w.gone[handle{op.Index, op.Serial}]; ok {
-					return true
-				}
-			}
-		}
-	}
-	return false
+	return w.gone.len() > 0 && w.sought && now-w.seekServer < w.flushTicks()
 }
 
 func (w *writer) clientHandles(st *entity.State, keep func(*entity.Entity) bool) map[int32]uint32 {
@@ -103,7 +101,7 @@ func (w *writer) clientHandles(st *entity.State, keep func(*entity.Entity) bool)
 			out[e.Index] = e.Serial
 		}
 	}
-	for i, d := range w.dormant {
+	for i, d := range w.dormant.m {
 		if d.class != noDormantEntity {
 			out[i] = d.serial
 		}

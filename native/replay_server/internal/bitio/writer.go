@@ -1,6 +1,9 @@
 package bitio
 
-import "math"
+import (
+	"encoding/binary"
+	"math"
+)
 
 type Writer struct {
 	buf []byte
@@ -28,6 +31,14 @@ func (w *Writer) Bytes() []byte {
 	return w.buf
 }
 
+func (w *Writer) flushBytes() {
+	for w.n >= 8 {
+		w.buf = append(w.buf, byte(w.acc))
+		w.acc >>= 8
+		w.n -= 8
+	}
+}
+
 func (w *Writer) WriteBits64(v uint64, n int) {
 	if n == 0 {
 		return
@@ -35,29 +46,22 @@ func (w *Writer) WriteBits64(v uint64, n int) {
 	if n < 64 {
 		v &= 1<<uint(n) - 1
 	}
-	for n > 0 {
-		take := 64 - int(w.n)
-		if take > n {
-			take = n
-		}
-		chunk := v
-		if take < 64 {
-			chunk &= 1<<uint(take) - 1
-		}
-		w.acc |= chunk << w.n
-		w.n += uint(take)
-		if take < 64 {
-			v >>= uint(take)
-		} else {
-			v = 0
-		}
-		n -= take
-		for w.n >= 8 {
-			w.buf = append(w.buf, byte(w.acc))
-			w.acc >>= 8
-			w.n -= 8
-		}
+	un := uint(n)
+	if w.n+un < 64 {
+		w.acc |= v << w.n
+		w.n += un
+		return
 	}
+	w.acc |= v << w.n
+	w.buf = binary.LittleEndian.AppendUint64(w.buf, w.acc)
+	consumed := 64 - w.n
+	rem := un - consumed
+	if rem > 0 {
+		w.acc = v >> consumed
+	} else {
+		w.acc = 0
+	}
+	w.n = rem
 }
 
 func (w *Writer) WriteBits(v uint32, n int) { w.WriteBits64(uint64(v), n) }
@@ -76,19 +80,26 @@ func (w *Writer) WriteByte(b byte) error {
 }
 
 func (w *Writer) WriteBytes(b []byte) {
-	if w.n == 0 {
+	if w.n&7 == 0 {
+		w.flushBytes()
 		w.buf = append(w.buf, b...)
 		return
 	}
-	for _, c := range b {
-		w.WriteBits64(uint64(c), 8)
+	i := 0
+	for i+8 <= len(b) {
+		w.WriteBits64(binary.LittleEndian.Uint64(b[i:]), 64)
+		i += 8
+	}
+	for ; i < len(b); i++ {
+		w.WriteBits64(uint64(b[i]), 8)
 	}
 }
 
 // WriteBitString writes the first n bits of a zero-aligned bit string such as one produced
 // by CopyBits.
 func (w *Writer) WriteBitString(b []byte, n int) {
-	if w.n == 0 && n&7 == 0 {
+	if w.n&7 == 0 && n&7 == 0 {
+		w.flushBytes()
 		w.buf = append(w.buf, b[:n/8]...)
 		return
 	}
@@ -205,7 +216,8 @@ func UvarintBits(v uint64) int {
 }
 
 func (w *Writer) WriteString(s string) {
-	if w.n == 0 {
+	if w.n&7 == 0 {
+		w.flushBytes()
 		w.buf = append(w.buf, s...)
 		w.buf = append(w.buf, 0)
 		return

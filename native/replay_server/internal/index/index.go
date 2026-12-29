@@ -56,43 +56,114 @@ func (ix *Index) BlobBytes(id uint32) []byte {
 	return raw[b.Off : b.Off+b.N : b.Off+b.N]
 }
 
+type chunkEntry struct {
+	chunk uint32
+	raw   []byte
+	prev  *chunkEntry
+	next  *chunkEntry
+}
+
+type chunkCall struct {
+	done chan struct{}
+	raw  []byte
+}
+
 type chunkCache struct {
-	mu     sync.Mutex
-	budget int
-	used   int
-	m      map[uint32][]byte
-	order  []uint32
+	mu       sync.Mutex
+	budget   int
+	used     int
+	m        map[uint32]*chunkEntry
+	inflight map[uint32]*chunkCall
+	head     *chunkEntry
+	tail     *chunkEntry
 }
 
 func newChunkCache(budget int) *chunkCache {
-	return &chunkCache{budget: budget, m: map[uint32][]byte{}}
+	return &chunkCache{
+		budget:   budget,
+		m:        map[uint32]*chunkEntry{},
+		inflight: map[uint32]*chunkCall{},
+	}
+}
+
+func (cc *chunkCache) unlink(e *chunkEntry) {
+	if e.prev != nil {
+		e.prev.next = e.next
+	} else {
+		cc.head = e.next
+	}
+	if e.next != nil {
+		e.next.prev = e.prev
+	} else {
+		cc.tail = e.prev
+	}
+	e.prev, e.next = nil, nil
+}
+
+func (cc *chunkCache) pushFront(e *chunkEntry) {
+	e.prev = nil
+	e.next = cc.head
+	if cc.head != nil {
+		cc.head.prev = e
+	} else {
+		cc.tail = e
+	}
+	cc.head = e
 }
 
 func (cc *chunkCache) get(ix *Index, c uint32) []byte {
 	cc.mu.Lock()
-	if raw, ok := cc.m[c]; ok {
+	if e, ok := cc.m[c]; ok {
+		if cc.head != e {
+			cc.unlink(e)
+			cc.pushFront(e)
+		}
+		raw := e.raw
 		cc.mu.Unlock()
 		return raw
 	}
+	if call, ok := cc.inflight[c]; ok {
+		cc.mu.Unlock()
+		<-call.done
+		return call.raw
+	}
+	call := &chunkCall{done: make(chan struct{})}
+	cc.inflight[c] = call
 	cc.mu.Unlock()
-	raw, err := s2c.Decode(nil, ix.Chunks[c])
+
+	src := ix.Chunks[c]
+	var dst []byte
+	if dl, err := s2c.DecodedLen(src); err == nil && dl > 0 {
+		dst = make([]byte, dl)
+	}
+	raw, err := s2c.Decode(dst, src)
 	if err != nil {
+		cc.mu.Lock()
+		delete(cc.inflight, c)
+		close(call.done)
+		cc.mu.Unlock()
 		panic(fmt.Sprintf("index: corrupt keyframe chunk %d: %v", c, err))
 	}
+
 	cc.mu.Lock()
-	defer cc.mu.Unlock()
-	if have, ok := cc.m[c]; ok {
-		return have
+	call.raw = raw
+	delete(cc.inflight, c)
+	close(call.done)
+	if e, ok := cc.m[c]; ok {
+		cc.mu.Unlock()
+		return e.raw
 	}
-	cc.m[c] = raw
-	cc.order = append(cc.order, c)
+	e := &chunkEntry{chunk: c, raw: raw}
+	cc.m[c] = e
+	cc.pushFront(e)
 	cc.used += len(raw)
-	for cc.used > cc.budget && len(cc.order) > 1 {
-		old := cc.order[0]
-		cc.order = cc.order[1:]
-		cc.used -= len(cc.m[old])
-		delete(cc.m, old)
+	for cc.used > cc.budget && len(cc.m) > 1 && cc.tail != nil {
+		old := cc.tail
+		cc.unlink(old)
+		cc.used -= len(old.raw)
+		delete(cc.m, old.chunk)
 	}
+	cc.mu.Unlock()
 	return raw
 }
 
@@ -159,14 +230,59 @@ func (ix *Index) Close() error {
 	return nil
 }
 
+type baselineKey struct {
+	classID int32
+	hash    uint64
+	length  int
+}
+
 type sharedBaseline struct {
+	raw    []byte
 	fields *entity.Fields
 	flat   entity.Flat
 }
 
 type SharedBaselines struct {
-	mu    sync.Mutex
-	cache map[*tables.Entry]sharedBaseline
+	mu    sync.RWMutex
+	cache map[baselineKey][]sharedBaseline
+}
+
+func fnv64a(b []byte) uint64 {
+	var h uint64 = 14695981039346656037
+	for _, c := range b {
+		h ^= uint64(c)
+		h *= 1099511628211
+	}
+	return h
+}
+
+func (sb *SharedBaselines) get(classID int32, raw []byte) (*entity.Fields, entity.Flat, bool) {
+	key := baselineKey{classID: classID, hash: fnv64a(raw), length: len(raw)}
+	sb.mu.RLock()
+	list := sb.cache[key]
+	for i := range list {
+		if bytes.Equal(list[i].raw, raw) {
+			f, fl := list[i].fields, list[i].flat
+			sb.mu.RUnlock()
+			return f, fl, true
+		}
+	}
+	sb.mu.RUnlock()
+	return nil, nil, false
+}
+
+func (sb *SharedBaselines) put(classID int32, raw []byte, f *entity.Fields, fl entity.Flat) (*entity.Fields, entity.Flat) {
+	key := baselineKey{classID: classID, hash: fnv64a(raw), length: len(raw)}
+	sb.mu.Lock()
+	defer sb.mu.Unlock()
+	list := sb.cache[key]
+	for i := range list {
+		if bytes.Equal(list[i].raw, raw) {
+			return list[i].fields, list[i].flat
+		}
+	}
+	sb.cache[key] = append(list, sharedBaseline{raw: raw, fields: f, flat: fl})
+	return f, fl
 }
 
 func Build(path string, opt Options) (*Index, error) {
@@ -190,7 +306,7 @@ func Build(path string, opt Options) (*Index, error) {
 		opt.ChunkCache = 32 << 20
 	}
 	ix := &Index{Path: path, Signon: sg, Stride: opt.Stride, Masks: NewMasks(sg.Schema),
-		baseline: &SharedBaselines{cache: map[*tables.Entry]sharedBaseline{}},
+		baseline: &SharedBaselines{cache: map[baselineKey][]sharedBaseline{}},
 		chunks:   newChunkCache(opt.ChunkCache), inMemory: opt.DeltasInMemory}
 
 	segs := []Segment{{Start: sg.End}}
@@ -257,8 +373,6 @@ func Build(path string, opt Options) (*Index, error) {
 	ix.Blocks = make([][]byte, nk)
 	results := make([]*segResult, len(segs))
 	errs := make([]error, len(segs))
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, opt.Workers)
 	order := make([]int, len(segs))
 	for i := range order {
 		order[i] = i
@@ -267,18 +381,31 @@ func Build(path string, opt Options) (*Index, error) {
 		sa, sb := segs[order[a]], segs[order[b]]
 		return sa.End-sa.Start > sb.End-sb.Start
 	})
+	jobs := make(chan int, len(order))
 	for _, i := range order {
+		jobs <- i
+	}
+	close(jobs)
+	nWorkers := min(opt.Workers, len(segs))
+	var wg sync.WaitGroup
+	for w := 0; w < nWorkers; w++ {
 		wg.Add(1)
-		sem <- struct{}{}
-		go func(i int) {
+		go func() {
 			defer wg.Done()
-			defer func() { <-sem }()
-			next := uint32(1<<32 - 1)
-			if i+1 < len(segs) {
-				next = segs[i+1].Tick
+			ws := &segWorker{
+				pl:    NewPlayer(ix.Signon),
+				dirty: make([]bool, entity.MaxEntities),
+				prev:  make([]uint32, entity.MaxEntities),
 			}
-			results[i], errs[i] = ix.indexSegment(segs[i], next, seeds[i])
-		}(i)
+			ws.pl.Baselines.Shared = ix.baseline
+			for i := range jobs {
+				next := uint32(1<<32 - 1)
+				if i+1 < len(segs) {
+					next = segs[i+1].Tick
+				}
+				results[i], errs[i] = ix.indexSegment(ws, segs[i], next, seeds[i])
+			}
+		}()
 	}
 	wg.Wait()
 	for i, err := range errs {
@@ -286,6 +413,16 @@ func Build(path string, opt Options) (*Index, error) {
 			return nil, fmt.Errorf("segment %d: %w", i, err)
 		}
 	}
+	totalBlobs, totalChunks := 0, 0
+	var totalChunkBytes int64
+	for _, res := range results {
+		totalBlobs += len(res.blobs)
+		totalChunks += len(res.chunkLens)
+		totalChunkBytes += res.chunkBytes
+	}
+	ix.Blobs = make([]Blob, 0, totalBlobs)
+	ix.Chunks = make([][]byte, 0, totalChunks)
+	chunkArena := make([]byte, 0, totalChunkBytes)
 	pb := particles.NewBuilder()
 	for _, res := range results {
 		blobBase, chunkBase := uint32(len(ix.Blobs)), uint32(len(ix.Chunks))
@@ -293,7 +430,14 @@ func Build(path string, opt Options) (*Index, error) {
 			b.Chunk += chunkBase
 			ix.Blobs = append(ix.Blobs, b)
 		}
-		ix.Chunks = append(ix.Chunks, res.chunks...)
+		segBase := len(chunkArena)
+		chunkArena = append(chunkArena, res.chunkArena...)
+		pos := segBase
+		for _, clen := range res.chunkLens {
+			end := pos + int(clen)
+			ix.Chunks = append(ix.Chunks, chunkArena[pos:end:end])
+			pos = end
+		}
 		for _, ikf := range res.keyframes {
 			for i := range ikf.kf.Ents {
 				ikf.kf.Ents[i] += blobBase
@@ -305,7 +449,7 @@ func Build(path string, opt Options) (*Index, error) {
 			ix.Stats.DeltaBytes += int64(len(b))
 		}
 		for _, pm := range res.particles {
-			if err := pb.Add(pm.tick, pm.data, false); err != nil {
+			if err := pb.Add(pm.tick, res.partArena[pm.off:pm.off+pm.length], false); err != nil {
 				return nil, err
 			}
 		}
@@ -373,8 +517,9 @@ func (ix *Index) stopRecord(path string, off int64) (demofile.Record, error) {
 }
 
 type particleMsg struct {
-	tick uint32
-	data []byte
+	tick   uint32
+	off    uint32
+	length uint32
 }
 
 type indexedKeyframe struct {
@@ -383,11 +528,13 @@ type indexedKeyframe struct {
 }
 
 type segResult struct {
-	keyframes []indexedKeyframe
-	blobs     []Blob
-	chunks    [][]byte
+	keyframes       []indexedKeyframe
+	blobs           []Blob
+	chunkArena      []byte
+	chunkLens       []uint32
 	blocks          map[int][]byte
 	particles       []particleMsg
+	partArena       []byte
 	bullets         []particles.BulletEvent
 	spawnGroups     []SpawnGroupMsg
 	spawnGroupLoads int
@@ -504,7 +651,18 @@ func (ix *Index) segmentTables(segs []Segment) ([]*tables.Snapshot, error) {
 	return out, nil
 }
 
-func (ix *Index) indexSegment(seg Segment, next uint32, seed *tables.Snapshot) (*segResult, error) {
+type segWorker struct {
+	pl     *Player
+	dirty  []bool
+	prev   []uint32
+	packer entity.Packer
+	arena  []byte
+	zbuf   []byte
+	rawBuf []byte
+	decBuf []byte
+}
+
+func (ix *Index) indexSegment(ws *segWorker, seg Segment, next uint32, seed *tables.Snapshot) (*segResult, error) {
 	r, f, err := OpenSegment(ix.Path, seg)
 	if err != nil {
 		return nil, err
@@ -512,11 +670,15 @@ func (ix *Index) indexSegment(seg Segment, next uint32, seed *tables.Snapshot) (
 	defer r.Close()
 	defer f.Close()
 	res := &segResult{blocks: map[int][]byte{}}
-	pl := NewPlayer(ix.Signon)
+	pl := ws.pl
+	pl.State.Reset()
+	pl.ServerTick = 0
+	pl.Tick = 0
 	pl.Tables = tables.Restore(seed)
 	pl.Baselines.Tables = pl.Tables
-	pl.Baselines.Shared = ix.baseline
-	dirty := make([]bool, entity.MaxEntities)
+	pl.Baselines.ResetView()
+	dirty := ws.dirty
+	clear(dirty)
 	pl.Touched = func(i int32) { dirty[i] = true }
 	S := ix.Stride
 	var bw blockWriter
@@ -529,10 +691,8 @@ func (ix *Index) indexSegment(seg Segment, next uint32, seed *tables.Snapshot) (
 	}
 	cur := uint32(0)
 	have := false
-	var packer entity.Packer
-	var arena, zbuf []byte
 	const none = ^uint32(0)
-	prev := make([]uint32, entity.MaxEntities)
+	prev := ws.prev
 	for i := range prev {
 		prev[i] = none
 	}
@@ -550,8 +710,8 @@ func (ix *Index) indexSegment(seg Segment, next uint32, seed *tables.Snapshot) (
 	emitKeyframe := func(slot int, t uint32) {
 		kf := &Keyframe{Tick: t, ServerTick: pl.ServerTick, Tables: pl.Tables.Snapshot()}
 		kf.Ents = make([]uint32, 0, pl.State.Count())
-		chunkID := uint32(len(res.chunks))
-		arena = arena[:0]
+		chunkID := uint32(len(res.chunkLens))
+		ws.arena = ws.arena[:0]
 		for i, e := range pl.State.Ents {
 			if e == nil {
 				prev[i] = none
@@ -559,23 +719,24 @@ func (ix *Index) indexSegment(seg Segment, next uint32, seed *tables.Snapshot) (
 			}
 			id := prev[i]
 			if id == none || dirty[i] || res.blobs[id].Class != e.Class.ID || res.blobs[id].Serial != e.Serial || res.blobs[id].Active != e.Active {
-				off := len(arena)
-				arena = packer.Pack(arena, e.Fields)
+				off := len(ws.arena)
+				ws.arena = ws.packer.Pack(ws.arena, e.Fields)
 				id = uint32(len(res.blobs))
 				res.blobs = append(res.blobs, Blob{Index: int32(i), Class: e.Class.ID, Serial: e.Serial, Extra: e.Extra,
-					Active: e.Active, Chunk: chunkID, Off: uint32(off), N: uint32(len(arena) - off)})
+					Active: e.Active, Chunk: chunkID, Off: uint32(off), N: uint32(len(ws.arena) - off)})
 				res.uniqueBlobs++
-				res.blobBytes += int64(len(arena) - off)
+				res.blobBytes += int64(len(ws.arena) - off)
 				prev[i] = id
 			}
 			dirty[i] = false
 			kf.Ents = append(kf.Ents, id)
 		}
-		if n := s2c.MaxEncodedLen(len(arena)); cap(zbuf) < n {
-			zbuf = make([]byte, n)
+		if n := s2c.MaxEncodedLen(len(ws.arena)); cap(ws.zbuf) < n {
+			ws.zbuf = make([]byte, n)
 		}
-		z := bytes.Clone(s2c.EncodeSnappy(zbuf[:cap(zbuf)], arena))
-		res.chunks = append(res.chunks, z)
+		z := s2c.EncodeSnappy(ws.zbuf[:cap(ws.zbuf)], ws.arena)
+		res.chunkArena = append(res.chunkArena, z...)
+		res.chunkLens = append(res.chunkLens, uint32(len(z)))
 		res.chunkBytes += int64(len(z))
 		kf.Ents = slices.Clip(kf.Ents)
 		res.keyframes = append(res.keyframes, indexedKeyframe{slot: slot, kf: kf})
@@ -590,8 +751,17 @@ func (ix *Index) indexSegment(seg Segment, next uint32, seed *tables.Snapshot) (
 			nextK++
 		}
 	}
-	pl.OnMessage = func(rec *demofile.Record, m demofile.Message, full bool) error {
+	pl.WantMessage = func(kind int32) bool {
 		res.messages++
+		switch kind {
+		case MsgCreateStringTable, MsgUpdateStringTable, MsgPacketEntities,
+			MsgSpawnGroupLoad, MsgSpawnGroupManifestUpdate, MsgSpawnGroupSetCreation,
+			MsgParticleManager, MsgFireBullets:
+			return true
+		}
+		return false
+	}
+	pl.OnMessage = func(rec *demofile.Record, m demofile.Message, full bool) error {
 		if full {
 			return nil
 		}
@@ -610,7 +780,9 @@ func (ix *Index) indexSegment(seg Segment, next uint32, seed *tables.Snapshot) (
 			}
 			res.spawnGroups = append(res.spawnGroups, SpawnGroupMsg{tick, m.Kind, append([]byte(nil), m.Data...)})
 		case MsgParticleManager:
-			res.particles = append(res.particles, particleMsg{rec.Tick, append([]byte(nil), m.Data...)})
+			off := uint32(len(res.partArena))
+			res.partArena = append(res.partArena, m.Data...)
+			res.particles = append(res.particles, particleMsg{tick: rec.Tick, off: off, length: uint32(len(m.Data))})
 		case MsgFireBullets:
 			if ev, err := particles.DecodeFireBullets(rec.Tick, m.Data); err == nil {
 				res.bullets = append(res.bullets, ev)
@@ -631,8 +803,9 @@ func (ix *Index) indexSegment(seg Segment, next uint32, seed *tables.Snapshot) (
 		}
 		return nil
 	}
+	var rec demofile.Record
 	for {
-		rec, err := r.Next()
+		err := r.NextReuse(&rec, &ws.rawBuf, &ws.decBuf)
 		if err == io.EOF {
 			break
 		}
@@ -747,9 +920,13 @@ func (ix *Index) replayFile(tg *Target, dec *entity.Decoder, from, to uint32) er
 	if c != nil {
 		defer c.Close()
 	}
-	var msgs []demofile.Message
+	var rec demofile.Record
+	var rawBuf, decBuf, msgScratch []byte
+	want := func(kind int32) bool {
+		return kind == MsgPacketEntities || kind == MsgUpdateStringTable || kind == MsgCreateStringTable
+	}
 	for {
-		rec, err := r.Next()
+		err := r.NextReuse(&rec, &rawBuf, &decBuf)
 		if err == io.EOF {
 			return nil
 		}
@@ -759,21 +936,22 @@ func (ix *Index) replayFile(tg *Target, dec *entity.Decoder, from, to uint32) er
 		if rec.Tick > to || rec.Kind != demofile.Packet {
 			continue
 		}
-		pk := &protocol.CDemoPacket{}
-		if err := pk.UnmarshalVT(rec.Payload); err != nil {
+		data, err := demofile.PacketData(rec.Payload)
+		if err != nil {
 			return err
 		}
-		if msgs, err = demofile.Messages(pk.GetData(), msgs); err != nil {
-			return err
-		}
-		for _, m := range msgs {
+		err = demofile.ForEachMessage(data, want, &msgScratch, func(kind int32, payload []byte) error {
 			var tmpl **protocol.CSVCMsg_PacketEntities
 			if rec.Tick == to && tg.Template == nil {
 				tmpl = &tg.Template
 			}
-			if err := applyMessageTemplate(tg.State, tg.Tables, dec, m, &tg.ServerTick, tmpl); err != nil {
+			if err := applyMessageTemplate(tg.State, tg.Tables, dec, demofile.Message{Kind: kind, Data: payload}, &tg.ServerTick, tmpl); err != nil {
 				return fmt.Errorf("tick %d: %w", rec.Tick, err)
 			}
+			return nil
+		})
+		if err != nil {
+			return err
 		}
 	}
 }

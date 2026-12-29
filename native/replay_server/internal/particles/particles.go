@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
+	"slices"
 	"sort"
 
 	"github.com/paralin/s2replay/protocol"
@@ -37,10 +38,11 @@ var cumulative = map[int32]bool{
 }
 
 type Event struct {
-	Tick uint32
-	Type int32
-	Key uint64
-	Msg []byte
+	Tick   uint32
+	Type   int32
+	Key    uint64
+	MsgOff uint32
+	MsgLen uint32
 }
 
 type Rec struct {
@@ -48,12 +50,14 @@ type Rec struct {
 	Create    uint32
 	Release   uint32
 	Destroy   uint32
-	Immediate bool
 	NameHash  uint64
 	Entity    uint32
+	createOff uint32
+	createLen uint32
+	evStart   uint32
+	evEnd     uint32
+	Immediate bool
 	Signon    bool
-	CreateMsg []byte
-	Events    []Event
 }
 
 func (r *Rec) End(lifetime func(uint64) uint32) uint32 {
@@ -78,87 +82,178 @@ func (r *Rec) Controlled(t uint32) bool { return r.Create <= t && r.Release > t 
 const bucketTicks = 1024
 
 type Index struct {
-	Recs []*Rec
-	buckets [][]int32
+	Recs     []*Rec
+	recs     []Rec
+	events   []Event
+	arena    []byte
+	buckets  [][]int32
 	Lifetime func(nameHash uint64) uint32
-	Orphans int
+	Orphans  int
+}
+
+func (ix *Index) msgBytes(off, length uint32) []byte {
+	return ix.arena[off : off+length : off+length]
+}
+
+func (ix *Index) recEvents(r *Rec) []Event {
+	return ix.events[r.evStart:r.evEnd]
+}
+
+type builderRec struct {
+	rec    Rec
+	events []Event
 }
 
 type Builder struct {
-	live  map[uint32]*Rec
-	recs  []*Rec
-	byEnt map[uint32][]*Rec
+	live  map[uint32]*builderRec
+	recs  []*builderRec
+	byEnt map[uint32][]*builderRec
+	arena []byte
+	tmp   protocol.CUserMsg_ParticleManager
 	ix    *Index
 }
 
 func NewBuilder() *Builder {
-	return &Builder{live: map[uint32]*Rec{}, byEnt: map[uint32][]*Rec{}, ix: &Index{}}
+	return &Builder{live: map[uint32]*builderRec{}, byEnt: map[uint32][]*builderRec{}, ix: &Index{}}
+}
+
+func (b *Builder) appendArena(data []byte) (uint32, uint32) {
+	off := uint32(len(b.arena))
+	b.arena = append(b.arena, data...)
+	return off, uint32(len(data))
+}
+
+func parseTypeIndex(b []byte) (typ int32, idx uint32, ok bool) {
+	for len(b) > 0 {
+		tag, n := binary.Uvarint(b)
+		if n <= 0 {
+			return 0, 0, false
+		}
+		b = b[n:]
+		switch tag & 7 {
+		case 0:
+			v, m := binary.Uvarint(b)
+			if m <= 0 {
+				return 0, 0, false
+			}
+			switch tag >> 3 {
+			case 1:
+				typ = int32(v)
+			case 2:
+				idx = uint32(v)
+			}
+			b = b[m:]
+		case 1:
+			if len(b) < 8 {
+				return 0, 0, false
+			}
+			b = b[8:]
+		case 5:
+			if len(b) < 4 {
+				return 0, 0, false
+			}
+			b = b[4:]
+		case 2:
+			l, m := binary.Uvarint(b)
+			if m <= 0 || l > uint64(len(b)-m) {
+				return 0, 0, false
+			}
+			b = b[m+int(l):]
+		default:
+			return 0, 0, false
+		}
+	}
+	return typ, idx, true
 }
 
 func (b *Builder) Add(tick uint32, data []byte, signon bool) error {
-	m := &protocol.CUserMsg_ParticleManager{}
-	if err := m.UnmarshalVT(data); err != nil {
-		return err
+	typ, idx, ok := parseTypeIndex(data)
+	if !ok {
+		b.tmp.Reset()
+		if err := b.tmp.UnmarshalVT(data); err != nil {
+			return err
+		}
+		typ = int32(b.tmp.GetType())
+		idx = b.tmp.GetIndex()
 	}
-	typ := int32(m.GetType())
-	idx := m.GetIndex()
 	switch typ {
 	case Create:
-		if old := b.live[idx]; old != nil && old.Destroy == Never {
-			old.Destroy = tick
+		b.tmp.Reset()
+		if err := b.tmp.UnmarshalVT(data); err != nil {
+			return err
 		}
-		c := m.GetCreateParticle()
-		r := &Rec{
-			Index: idx, Create: tick, Release: Never, Destroy: Never, Signon: signon,
-			NameHash: c.GetParticleNameIndex(), Entity: c.GetEntityHandle(),
-			CreateMsg: append([]byte(nil), data...),
+		if old := b.live[idx]; old != nil && old.rec.Destroy == Never {
+			old.rec.Destroy = tick
 		}
-		b.live[idx] = r
-		b.recs = append(b.recs, r)
-		if r.Entity != 0xffffff {
-			b.byEnt[r.Entity] = append(b.byEnt[r.Entity], r)
+		c := b.tmp.GetCreateParticle()
+		off, length := b.appendArena(data)
+		br := &builderRec{
+			rec: Rec{
+				Index: idx, Create: tick, Release: Never, Destroy: Never, Signon: signon,
+				NameHash: c.GetParticleNameIndex(), Entity: c.GetEntityHandle(),
+				createOff: off, createLen: length,
+			},
+		}
+		b.live[idx] = br
+		b.recs = append(b.recs, br)
+		if br.rec.Entity != 0xffffff {
+			b.byEnt[br.rec.Entity] = append(b.byEnt[br.rec.Entity], br)
 		}
 		return nil
 	case DestroyInvolve:
-		h := m.GetDestroyParticleInvolving().GetEntityHandle()
-		for _, r := range b.byEnt[h] {
-			if r.Destroy == Never && r.Create <= tick {
-				r.Destroy = tick
-				r.Immediate = m.GetDestroyParticleInvolving().GetDestroyImmediately()
+		b.tmp.Reset()
+		if err := b.tmp.UnmarshalVT(data); err != nil {
+			return err
+		}
+		h := b.tmp.GetDestroyParticleInvolving().GetEntityHandle()
+		imm := b.tmp.GetDestroyParticleInvolving().GetDestroyImmediately()
+		for _, br := range b.byEnt[h] {
+			if br.rec.Destroy == Never && br.rec.Create <= tick {
+				br.rec.Destroy = tick
+				br.rec.Immediate = imm
 			}
 		}
 		delete(b.byEnt, h)
 		return nil
 	case DestroyNamed:
-		dn := m.GetDestroyParticleNamed()
-		for _, r := range b.byEnt[dn.GetEntityHandle()] {
-			if r.Destroy == Never && r.NameHash == dn.GetParticleNameIndex() {
-				r.Destroy = tick
-				r.Immediate = dn.GetDestroyImmediately()
+		b.tmp.Reset()
+		if err := b.tmp.UnmarshalVT(data); err != nil {
+			return err
+		}
+		dn := b.tmp.GetDestroyParticleNamed()
+		for _, br := range b.byEnt[dn.GetEntityHandle()] {
+			if br.rec.Destroy == Never && br.rec.NameHash == dn.GetParticleNameIndex() {
+				br.rec.Destroy = tick
+				br.rec.Immediate = dn.GetDestroyImmediately()
 			}
 		}
 		return nil
 	case FreezeInvolving:
 		return nil
 	}
-	r := b.live[idx]
-	if r == nil {
+	br := b.live[idx]
+	if br == nil {
 		b.ix.Orphans++
 		return nil
 	}
 	switch typ {
 	case Destroy:
-		if r.Destroy == Never {
-			r.Destroy = tick
-			r.Immediate = m.GetDestroyParticle().GetDestroyImmediately()
+		if br.rec.Destroy == Never {
+			b.tmp.Reset()
+			if err := b.tmp.UnmarshalVT(data); err != nil {
+				return err
+			}
+			br.rec.Destroy = tick
+			br.rec.Immediate = b.tmp.GetDestroyParticle().GetDestroyImmediately()
 		}
 	case Release:
-		if r.Release == Never {
-			r.Release = tick
+		if br.rec.Release == Never {
+			br.rec.Release = tick
 		}
 		delete(b.live, idx)
 	default:
-		r.Events = append(r.Events, Event{Tick: tick, Type: typ, Key: eventKey(typ, data), Msg: append([]byte(nil), data...)})
+		off, length := b.appendArena(data)
+		br.events = append(br.events, Event{Tick: tick, Type: typ, Key: eventKey(typ, data), MsgOff: off, MsgLen: length})
 	}
 	return nil
 }
@@ -179,10 +274,23 @@ func eventKey(typ int32, data []byte) uint64 {
 
 func (b *Builder) Build() *Index {
 	ix := b.ix
-	ix.Recs = b.recs
-	sort.SliceStable(ix.Recs, func(i, j int) bool { return ix.Recs[i].Create < ix.Recs[j].Create })
+	sort.SliceStable(b.recs, func(i, j int) bool { return b.recs[i].rec.Create < b.recs[j].rec.Create })
+	totalEvents := 0
+	for _, br := range b.recs {
+		totalEvents += len(br.events)
+	}
+	ix.recs = make([]Rec, len(b.recs))
+	ix.Recs = make([]*Rec, len(b.recs))
+	ix.events = make([]Event, 0, totalEvents)
+	ix.arena = slices.Clip(b.arena)
 	var top uint32
-	for _, r := range ix.Recs {
+	for i, br := range b.recs {
+		r := br.rec
+		r.evStart = uint32(len(ix.events))
+		ix.events = append(ix.events, br.events...)
+		r.evEnd = uint32(len(ix.events))
+		ix.recs[i] = r
+		ix.Recs[i] = &ix.recs[i]
 		top = max(top, r.Create)
 		if end := r.End(ix.Lifetime); end != Never {
 			top = max(top, end)

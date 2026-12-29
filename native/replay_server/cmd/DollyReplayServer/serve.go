@@ -239,22 +239,54 @@ func serve(a *serveArgs) error {
 		done <- "parent exited"
 	}()
 	stopPump := make(chan struct{})
+	wakePump := make(chan struct{}, 1)
 	pumpDone := make(chan struct{})
 	go func() {
 		defer close(pumpDone)
-		tick := time.NewTicker(time.Millisecond)
-		defer tick.Stop()
+		interval := 8 * time.Millisecond
+		timer := time.NewTimer(interval)
+		defer timer.Stop()
+		nextInterval := func(wrote int, active, attached bool, cur time.Duration) time.Duration {
+			if wrote > 0 {
+				return 2 * time.Millisecond
+			}
+			if !attached {
+				return 8 * time.Millisecond
+			}
+			if active {
+				return 4 * time.Millisecond
+			}
+			if cur < 8*time.Millisecond {
+				return 8 * time.Millisecond
+			}
+			if cur < 32*time.Millisecond {
+				return min(cur*2, 32*time.Millisecond)
+			}
+			return 32 * time.Millisecond
+		}
 		for {
 			select {
 			case <-stopPump:
 				return
-			case <-tick.C:
-				sess.Pump()
+			case <-wakePump:
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				wrote, active, attached, _ := sess.PumpStep()
+				interval = nextInterval(wrote, active, attached, 2*time.Millisecond)
+				timer.Reset(interval)
+			case <-timer.C:
+				wrote, active, attached, _ := sess.PumpStep()
+				interval = nextInterval(wrote, active, attached, interval)
+				timer.Reset(interval)
 			}
 		}
 	}()
 	go func() {
-		done <- servePipe(pipe, sess, info, d.sum)
+		done <- servePipe(pipe, sess, info, d.sum, wakePump)
 	}()
 	reason := <-done
 	close(stopPump)
@@ -274,7 +306,7 @@ func loadNames(path string) (particles.Names, error) {
 	return particles.ReadNames(f)
 }
 
-func servePipe(pipe *ipc.Pipe, sess *stream.Session, info map[string]any, sum string) string {
+func servePipe(pipe *ipc.Pipe, sess *stream.Session, info map[string]any, sum string, wakePump chan<- struct{}) string {
 	if err := pipe.Accept(); err != nil {
 		return "pipe: " + err.Error()
 	}
@@ -293,6 +325,12 @@ func servePipe(pipe *ipc.Pipe, sess *stream.Session, info map[string]any, sum st
 			rep = &ipc.Reply{OK: false, Op: req.Op, Seq: req.Seq, Error: "replay_sha256 does not match the served replay"}
 		} else {
 			rep = sess.Handle(req, info)
+			if wakePump != nil {
+				select {
+				case wakePump <- struct{}{}:
+				default:
+				}
+			}
 		}
 		if err := conn.WriteReply(rep); err != nil {
 			return "pipe: " + err.Error()

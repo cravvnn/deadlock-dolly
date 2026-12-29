@@ -8,7 +8,7 @@ using System.Text.Json;
 try
 {
     if (args.Length != 1) throw new ArgumentException("Expected one completed .dem replay.");
-    using var stream = File.OpenRead(args[0]);
+    using var stream = new FileStream(args[0], FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, FileOptions.SequentialScan);
     var demo = new DeadlockDemoParser();
     demo.DemoEvents.DemoClassInfo = null;
     demo.DemoEvents.DemoSendTables = null;
@@ -27,11 +27,12 @@ try
         var clean = CleanName(info.Name);
         if (userinfo.TryGetValue(controllerId, out var existing))
         {
-            userinfo[controllerId] = new UserInfoEntry(
-                !string.IsNullOrEmpty(clean) ? clean : existing.Name,
-                info.Steamid != 0 ? info.Steamid : existing.SteamId,
-                info.Fakeplayer,
-                info.Ishltv);
+            var nextName = !string.IsNullOrEmpty(clean) ? clean : existing.Name;
+            var nextSteam = info.Steamid != 0 ? info.Steamid : existing.SteamId;
+            if (existing.Name == nextName && existing.SteamId == nextSteam &&
+                existing.Fake == info.Fakeplayer && existing.Hltv == info.Ishltv)
+                return;
+            userinfo[controllerId] = new UserInfoEntry(nextName, nextSteam, info.Fakeplayer, info.Ishltv);
         }
         else
         {
@@ -106,7 +107,11 @@ try
         if (kills.Count >= 3500) throw new InvalidDataException("Replay exceeds 3500 kill events.");
         Remember(names, killer, e.Attackername);
         Remember(names, victim, e.Victimname);
-        SnapshotLiveUserInfo();
+        if (!userinfo.TryGetValue(victim, out var vInfo) || string.IsNullOrEmpty(vInfo.Name) ||
+            (killer != 0 && (!userinfo.TryGetValue(killer, out var kInfo) || string.IsNullOrEmpty(kInfo.Name))))
+        {
+            SnapshotLiveUserInfo();
+        }
         kills.Add(new Kill(demo.CurrentDemoTick.Value, killer, victim));
     };
     var reader = DemoFileReader.Create(demo, stream);

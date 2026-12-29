@@ -8,38 +8,48 @@ import (
 )
 
 type Client struct {
-	next        uint32
-	byReplay    map[uint32]uint32
-	live        map[uint32]uint32
-	hash        map[uint32]uint64
-	fading      map[uint32]uint64
-	fadingOrder []uint32
-	shared      bool
+	next         uint32
+	byReplay     map[uint32]uint32
+	live         map[uint32]uint32
+	hash         map[uint32]uint64
+	fading       map[uint32]uint64
+	fadingOrder  []uint32
+	liveShared   bool
+	fadingShared bool
 }
 
-func (c *Client) cow() {
-	if !c.shared {
+func (c *Client) cowLive() {
+	if !c.liveShared {
 		return
 	}
 	c.byReplay = maps.Clone(c.byReplay)
 	c.live = maps.Clone(c.live)
 	c.hash = maps.Clone(c.hash)
+	c.liveShared = false
+}
+
+func (c *Client) cowFading() {
+	if !c.fadingShared {
+		return
+	}
 	c.fading = maps.Clone(c.fading)
 	c.fadingOrder = slices.Clone(c.fadingOrder)
-	c.shared = false
+	c.fadingShared = false
 }
 
 // Snapshot returns a copy-on-write handle sharing maps until either side mutates.
 func (c *Client) Snapshot() *Client {
-	c.shared = true
+	c.liveShared = true
+	c.fadingShared = true
 	return &Client{
-		next:        c.next,
-		byReplay:    c.byReplay,
-		live:        c.live,
-		hash:        c.hash,
-		fading:      c.fading,
-		fadingOrder: c.fadingOrder,
-		shared:      true,
+		next:         c.next,
+		byReplay:     c.byReplay,
+		live:         c.live,
+		hash:         c.hash,
+		fading:       c.fading,
+		fadingOrder:  c.fadingOrder,
+		liveShared:   true,
+		fadingShared: true,
 	}
 }
 
@@ -53,7 +63,7 @@ func NewClient(first uint32) *Client {
 }
 
 func (c *Client) Adopt(replay uint32) {
-	c.cow()
+	c.cowLive()
 	c.byReplay[replay] = replay
 	c.live[replay] = replay
 	if replay >= c.next {
@@ -69,7 +79,7 @@ func (c *Client) AdoptHash(replay uint32, hash uint64) {
 func (c *Client) Alloc(replay uint32) uint32 { return c.AllocHash(replay, 0) }
 
 func (c *Client) AllocHash(replay uint32, hash uint64) uint32 {
-	c.cow()
+	c.cowLive()
 	ci := c.next
 	c.next++
 	if old, ok := c.byReplay[replay]; ok {
@@ -89,7 +99,7 @@ func (c *Client) Lookup(replay uint32) (uint32, bool) {
 
 func (c *Client) Released(replay uint32) {
 	if ci, ok := c.byReplay[replay]; ok {
-		c.cow()
+		c.cowLive()
 		delete(c.live, ci)
 		delete(c.byReplay, replay)
 		if h, ok := c.hash[ci]; ok {
@@ -100,6 +110,7 @@ func (c *Client) Released(replay uint32) {
 }
 
 func (c *Client) fade(ci uint32, hash uint64) {
+	c.cowFading()
 	if _, exists := c.fading[ci]; !exists {
 		c.fadingOrder = append(c.fadingOrder, ci)
 	}
@@ -124,7 +135,7 @@ func (c *Client) Purge(f Filter) [][]byte {
 	if len(ids) == 0 {
 		return nil
 	}
-	c.cow()
+	c.cowFading()
 	slices.Sort(ids)
 	out := make([][]byte, 0, len(ids))
 	for _, ci := range ids {
@@ -163,7 +174,7 @@ func (c *Client) TranslateFiltered(msg []byte, f Filter) ([]byte, error) {
 		}
 		if f.Suppressed(h) {
 			if old, ok := c.byReplay[idx]; ok {
-				c.cow()
+				c.cowLive()
 				delete(c.live, old)
 				delete(c.hash, old)
 				delete(c.byReplay, idx)
@@ -222,12 +233,24 @@ func (c *Client) PlanSeekFiltered(ix *Index, t uint32, tickRate float32, f Filte
 			p.Teardown = append(p.Teardown, DestroyMsg(ci, true))
 		}
 	}
-	c.cow()
-	clear(c.live)
-	clear(c.byReplay)
-	clear(c.hash)
-	clear(c.fading)
-	c.fadingOrder = c.fadingOrder[:0]
+	if c.liveShared {
+		c.live = make(map[uint32]uint32)
+		c.byReplay = make(map[uint32]uint32)
+		c.hash = make(map[uint32]uint64)
+		c.liveShared = false
+	} else {
+		clear(c.live)
+		clear(c.byReplay)
+		clear(c.hash)
+	}
+	if c.fadingShared {
+		c.fading = make(map[uint32]uint64)
+		c.fadingOrder = nil
+		c.fadingShared = false
+	} else {
+		clear(c.fading)
+		c.fadingOrder = c.fadingOrder[:0]
+	}
 	var active []*Rec
 	for _, r := range ix.Active(t) {
 		if !f.Suppressed(r.NameHash) {
@@ -239,7 +262,7 @@ func (c *Client) PlanSeekFiltered(ix *Index, t uint32, tickRate float32, f Filte
 		if r.Controlled(t) {
 			continue
 		}
-		msgs, err := c.recreate(r, t)
+		msgs, err := c.recreate(ix, r, t)
 		if err != nil {
 			return nil, err
 		}
@@ -253,7 +276,7 @@ func (c *Client) PlanSeekFiltered(ix *Index, t uint32, tickRate float32, f Filte
 		if !r.Controlled(t) {
 			continue
 		}
-		msgs, err := c.recreate(r, t)
+		msgs, err := c.recreate(ix, r, t)
 		if err != nil {
 			return nil, err
 		}
@@ -268,15 +291,16 @@ func (c *Client) PlanSeekFiltered(ix *Index, t uint32, tickRate float32, f Filte
 	return p, nil
 }
 
-func (c *Client) recreate(r *Rec, t uint32) ([][]byte, error) {
+func (c *Client) recreate(ix *Index, r *Rec, t uint32) ([][]byte, error) {
 	ci := c.AllocHash(r.Index, r.NameHash)
-	create, err := WithIndex(r.CreateMsg, ci)
+	create, err := WithIndex(ix.msgBytes(r.createOff, r.createLen), ci)
 	if err != nil {
 		return nil, err
 	}
 	out := [][]byte{create}
+	events := ix.recEvents(r)
 	latest := map[uint64]int{}
-	for i, e := range r.Events {
+	for i, e := range events {
 		if e.Tick > t {
 			break
 		}
@@ -284,14 +308,14 @@ func (c *Client) recreate(r *Rec, t uint32) ([][]byte, error) {
 			latest[e.Key] = i
 		}
 	}
-	for i, e := range r.Events {
+	for i, e := range events {
 		if e.Tick > t {
 			break
 		}
 		if !cumulative[e.Type] && latest[e.Key] != i {
 			continue
 		}
-		m, err := WithIndex(e.Msg, ci)
+		m, err := WithIndex(ix.msgBytes(e.MsgOff, e.MsgLen), ci)
 		if err != nil {
 			return nil, err
 		}

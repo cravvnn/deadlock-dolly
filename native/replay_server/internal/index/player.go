@@ -19,18 +19,20 @@ type Entities struct {
 }
 
 type Player struct {
-	Schema    *s2.Schema
-	Tables    *tables.Tables
-	State     *entity.State
-	Baselines *Baselines
-	Dec       entity.Decoder
-	msgs      []demofile.Message
-	Tick uint32
-	ServerTick uint32
-	OnEntities func(rec *demofile.Record, e *Entities) error
-	OnMessage func(rec *demofile.Record, m demofile.Message, full bool) error
-	OnTables func(rec *demofile.Record, msg *protocol.CDemoStringTables) error
-	Touched func(int32)
+	Schema      *s2.Schema
+	Tables      *tables.Tables
+	State       *entity.State
+	Baselines   *Baselines
+	Dec         entity.Decoder
+	msgScratch  []byte
+	pe          protocol.CSVCMsg_PacketEntities
+	Tick        uint32
+	ServerTick  uint32
+	WantMessage func(kind int32) bool
+	OnEntities  func(rec *demofile.Record, e *Entities) error
+	OnMessage   func(rec *demofile.Record, m demofile.Message, full bool) error
+	OnTables    func(rec *demofile.Record, msg *protocol.CDemoStringTables) error
+	Touched     func(int32)
 }
 
 func NewPlayer(sg *Signon) *Player {
@@ -45,11 +47,11 @@ func (p *Player) Apply(rec *demofile.Record) error {
 	}
 	switch rec.Kind {
 	case demofile.Packet, demofile.SignonPacket:
-		m := &protocol.CDemoPacket{}
-		if err := m.UnmarshalVT(rec.Payload); err != nil {
+		data, err := demofile.PacketData(rec.Payload)
+		if err != nil {
 			return err
 		}
-		return p.packet(rec, m.GetData(), false)
+		return p.packet(rec, data, false)
 	case demofile.FullPacket:
 		m := &protocol.CDemoFullPacket{}
 		if err := m.UnmarshalVT(rec.Payload); err != nil {
@@ -70,22 +72,28 @@ func (p *Player) Apply(rec *demofile.Record) error {
 	return nil
 }
 
+func isCorePlayerMsg(kind int32) bool {
+	return kind == MsgPacketEntities || kind == MsgUpdateStringTable || kind == MsgCreateStringTable
+}
+
 func (p *Player) packet(rec *demofile.Record, data []byte, full bool) error {
-	msgs, err := demofile.Messages(data, p.msgs[:0])
-	if err != nil {
-		return err
+	var want func(int32) bool
+	switch {
+	case p.WantMessage != nil:
+		want = p.WantMessage
+	case p.OnMessage == nil:
+		want = isCorePlayerMsg
 	}
-	p.msgs = msgs
-	for _, m := range msgs {
+	return demofile.ForEachMessage(data, want, &p.msgScratch, func(kind int32, payload []byte) error {
 		if p.OnMessage != nil {
-			if err := p.OnMessage(rec, m, full); err != nil {
+			if err := p.OnMessage(rec, demofile.Message{Kind: kind, Data: payload}, full); err != nil {
 				return err
 			}
 		}
-		switch m.Kind {
+		switch kind {
 		case MsgCreateStringTable:
 			ct := &protocol.CSVCMsg_CreateStringTable{}
-			if err := ct.UnmarshalVT(m.Data); err != nil {
+			if err := ct.UnmarshalVT(payload); err != nil {
 				return err
 			}
 			if _, err := p.Tables.ApplyCreate(ct); err != nil {
@@ -93,23 +101,29 @@ func (p *Player) packet(rec *demofile.Record, data []byte, full bool) error {
 			}
 		case MsgUpdateStringTable:
 			ut := &protocol.CSVCMsg_UpdateStringTable{}
-			if err := ut.UnmarshalVT(m.Data); err != nil {
+			if err := ut.UnmarshalVT(payload); err != nil {
 				return err
 			}
 			if _, _, err := p.Tables.ApplyUpdate(ut); err != nil {
 				return err
 			}
 		case MsgPacketEntities:
-			pe := &protocol.CSVCMsg_PacketEntities{}
-			if err := pe.UnmarshalVT(m.Data); err != nil {
+			var pe *protocol.CSVCMsg_PacketEntities
+			if p.OnEntities == nil {
+				p.pe.Reset()
+				pe = &p.pe
+			} else {
+				pe = &protocol.CSVCMsg_PacketEntities{}
+			}
+			if err := pe.UnmarshalVT(payload); err != nil {
 				return err
 			}
 			if err := p.entities(rec, pe, full); err != nil {
 				return fmt.Errorf("tick %d: %w", rec.Tick, err)
 			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 func (p *Player) entities(rec *demofile.Record, pe *protocol.CSVCMsg_PacketEntities, inFull bool) error {
@@ -134,9 +148,9 @@ func (p *Player) entities(rec *demofile.Record, pe *protocol.CSVCMsg_PacketEntit
 	}
 	p.ServerTick = pe.GetServerTick()
 	if isFull {
-		return p.State.ApplyFullFrame(ops, p.Touched)
+		return p.State.ApplyFullFrameWith(&p.Dec, ops, p.Touched)
 	}
-	return p.State.Apply(ops, p.Touched)
+	return p.State.ApplyWith(&p.Dec, ops, p.Touched)
 }
 
 func ApplyMessage(st *entity.State, ts *tables.Tables, dec *entity.Decoder, m demofile.Message, serverTick *uint32) error {
@@ -191,9 +205,9 @@ func applyMessageTemplate(st *entity.State, ts *tables.Tables, dec *entity.Decod
 			*serverTick = pe.GetServerTick()
 		}
 		if full {
-			return st.ApplyFullFrame(ops, nil)
+			return st.ApplyFullFrameWith(dec, ops, nil)
 		}
-		return st.Apply(ops, nil)
+		return st.ApplyWith(dec, ops, nil)
 	}
 	return nil
 }

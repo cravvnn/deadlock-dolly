@@ -127,16 +127,21 @@ func createChanges(c *s2.Class, f, base *Fields) []Change {
 }
 
 func (s *State) createOp(e *Entity, d *Decoder, flat Flat, resend Resend, rootResend RootResend, pose TickShift) (Op, error) {
+	op, _, err := s.createOpInto(e, d, flat, resend, rootResend, pose, nil)
+	return op, err
+}
+
+func (s *State) createOpInto(e *Entity, d *Decoder, flat Flat, resend Resend, rootResend RootResend, pose TickShift, chBuf []Change) (Op, []Change, error) {
 	var baseFlat Flat
 	var base *Fields
 	var err error
 	if fb, ok := s.Baselines.(FlatBaselines); ok {
 		if baseFlat, err = fb.BaselineFlat(e.Class.ID); err != nil {
-			return Op{}, err
+			return Op{}, chBuf, err
 		}
 	} else {
 		if base, err = s.Baselines.Baseline(e.Class.ID); err != nil {
-			return Op{}, err
+			return Op{}, chBuf, err
 		}
 		if base != nil {
 			base.Walk(func(p s2.Path, v s2.Value) { baseFlat = append(baseFlat, KV{p, v}) })
@@ -144,15 +149,17 @@ func (s *State) createOp(e *Entity, d *Decoder, flat Flat, resend Resend, rootRe
 	}
 	if flat == nil {
 		if flat, err = Flatten(e, nil, d); err != nil {
-			return Op{}, err
+			return Op{}, chBuf, err
 		}
 	}
-	changes := createChangesFlat(e.Class, flat, baseFlat, resend, rootResend)
+	lo := len(chBuf)
+	chBuf = appendCreateChangesFlat(chBuf, e.Class, flat, baseFlat, resend, rootResend)
 	if pose != nil {
-		changes = RebasePose(e.Class, flat.Get, changes, pose, true)
+		sub := rebasePoseInPlace(e.Class, flat.Get, chBuf[lo:], pose, true)
+		chBuf = append(chBuf[:lo], sub...)
 	}
 	return Op{Index: e.Index, Cmd: CmdCreate, Class: e.Class, Serial: e.Serial, Extra: e.Extra,
-		Changes: changes}, nil
+		Changes: chBuf[lo:len(chBuf):len(chBuf)]}, chBuf, nil
 }
 
 // CreateOp returns a create record that rebuilds e from its class baseline. Values equal to
@@ -190,6 +197,8 @@ func (s *State) FullFrame(keep func(*Entity) bool, resend Resend, pose TickShift
 
 type DiffOptions struct {
 	Keep             func(*Entity) bool
+	KeepFrom         func(*Entity) bool
+	UseKeepFrom      bool
 	Snap             bool
 	Resend           Resend
 	ClassNeedsResend ClassResend
@@ -244,11 +253,15 @@ func diff(from, to *State, opt DiffOptions, mirror bool) ([]Op, *State, error) {
 		}(c)
 	}
 	wg.Wait()
-	var ops []Op
+	totalOps := 0
 	for c := range parts {
 		if errs[c] != nil {
 			return nil, nil, errs[c]
 		}
+		totalOps += len(parts[c])
+	}
+	ops := make([]Op, 0, totalOps)
+	for c := range parts {
 		ops = append(ops, parts[c]...)
 	}
 	return ops, next, nil
@@ -256,18 +269,28 @@ func diff(from, to *State, opt DiffOptions, mirror bool) ([]Op, *State, error) {
 
 func diffRange(from, to, next *State, opt DiffOptions, lo, hi int) ([]Op, error) {
 	var ops []Op
+	var chBuf []Change
+	var chSpans []opSpan
 	var d Decoder
 	var fa, fb Flat
 	var err error
+	keepFrom := opt.Keep
+	if opt.UseKeepFrom {
+		keepFrom = opt.KeepFrom
+	}
 	for i := lo; i < hi; i++ {
 		a, b := from.Ents[i], to.Ents[i]
-		if a != nil && (!a.Active || opt.Keep != nil && !opt.Keep(a)) {
+		if a != nil && (!a.Active || keepFrom != nil && !keepFrom(a)) {
 			a = nil
 		}
 		dormant := false
-		if b != nil && (!b.Active || opt.Keep != nil && !opt.Keep(b)) {
-			dormant = !b.Active
-			b = nil
+		if b != nil {
+			if opt.Keep != nil && !opt.Keep(b) {
+				b = nil
+			} else if !b.Active {
+				dormant = true
+				b = nil
+			}
 		}
 		keep := b
 		switch {
@@ -285,9 +308,14 @@ func diffRange(from, to, next *State, opt DiffOptions, lo, hi int) ([]Op, error)
 			if cr != nil && opt.ClassNeedsResend != nil && !opt.ClassNeedsResend(b.Class) {
 				cr, rr = nil, nil
 			}
-			op, err := to.createOp(b, &d, fb, cr, rr, opt.Pose)
+			chLo := len(chBuf)
+			var op Op
+			op, chBuf, err = to.createOpInto(b, &d, fb, cr, rr, opt.Pose, chBuf)
 			if err != nil {
 				return nil, err
+			}
+			if len(chBuf) > chLo {
+				chSpans = append(chSpans, opSpan{len(ops), chLo, len(chBuf)})
 			}
 			ops = append(ops, op)
 		default:
@@ -301,15 +329,17 @@ func diffRange(from, to, next *State, opt DiffOptions, lo, hi int) ([]Op, error)
 				if fb, err = Flatten(b, fb, &d); err != nil {
 					return nil, err
 				}
-				var changes []Change
+				chLo := len(chBuf)
 				if needResend {
-					changes = resendFlat(b.Class, fb, opt.Resend, opt.RootNeedsResend)
+					chBuf = appendResendFlat(chBuf, b.Class, fb, opt.Resend, opt.RootNeedsResend)
 				}
 				if opt.Pose != nil {
-					changes = RebasePose(b.Class, fb.Get, changes, opt.Pose, opt.PoseForce)
+					sub := rebasePoseInPlace(b.Class, fb.Get, chBuf[chLo:], opt.Pose, opt.PoseForce)
+					chBuf = append(chBuf[:chLo], sub...)
 				}
-				if len(changes) > 0 {
-					ops = append(ops, Op{Index: int32(i), Cmd: CmdUpdate, Class: b.Class, Changes: changes})
+				if len(chBuf) > chLo {
+					chSpans = append(chSpans, opSpan{len(ops), chLo, len(chBuf)})
+					ops = append(ops, Op{Index: int32(i), Cmd: CmdUpdate, Class: b.Class})
 				}
 				break
 			}
@@ -324,19 +354,22 @@ func diffRange(from, to, next *State, opt DiffOptions, lo, hi int) ([]Op, error)
 			if needResend {
 				cr, rr = opt.Resend, opt.RootNeedsResend
 			}
-			changes := DiffFlat(b.Class, fa, fb, cr, rr)
+			chLo := len(chBuf)
+			chBuf = appendDiffFlat(chBuf, b.Class, fa, fb, cr, rr)
 			if opt.Pose != nil {
-				changes = RebasePose(b.Class, fb.Get, changes, opt.Pose, opt.PoseForce)
+				sub := rebasePoseInPlace(b.Class, fb.Get, chBuf[chLo:], opt.Pose, opt.PoseForce)
+				chBuf = append(chBuf[:chLo], sub...)
 			}
 			if opt.Snap {
 				var held func(s2.Path) (uint64, bool)
 				if opt.Held != nil {
 					held = func(p s2.Path) (uint64, bool) { return opt.Held.Get(int32(i), p) }
 				}
-				var bumped []Change
-				if changes, bumped = snapFlat(b.Class, fa, fb, changes, held); len(bumped) > 0 && next != nil {
+				sub, bumped := snapFlat(b.Class, fa, fb, chBuf[chLo:], held)
+				chBuf = append(chBuf[:chLo], sub...)
+				if len(bumped) > 0 && next != nil {
 					keep = b.Clone()
-					if err := keep.Load(); err != nil {
+					if err := keep.LoadWith(&d); err != nil {
 						return nil, err
 					}
 					for _, ch := range bumped {
@@ -344,8 +377,9 @@ func diffRange(from, to, next *State, opt DiffOptions, lo, hi int) ([]Op, error)
 					}
 				}
 			}
-			if len(changes) > 0 {
-				ops = append(ops, Op{Index: int32(i), Cmd: CmdUpdate, Class: b.Class, Changes: changes})
+			if len(chBuf) > chLo {
+				chSpans = append(chSpans, opSpan{len(ops), chLo, len(chBuf)})
+				ops = append(ops, Op{Index: int32(i), Cmd: CmdUpdate, Class: b.Class})
 			}
 		}
 		if next != nil && keep != nil {
@@ -354,6 +388,9 @@ func diffRange(from, to, next *State, opt DiffOptions, lo, hi int) ([]Op, error)
 			}
 			next.Ents[i] = keep
 		}
+	}
+	for _, sp := range chSpans {
+		ops[sp.op].Changes = chBuf[sp.lo:sp.hi:sp.hi]
 	}
 	return ops, nil
 }

@@ -1619,6 +1619,7 @@ tests/test_anim_timeline.py
 tests/test_assert_watcher.py
 tests/test_atmosphere.py
 tests/test_audio_boundaries.py
+tests/test_audio_fixes.py
 tests/test_audio_inventory.py
 tests/test_audio_lipsync.py
 tests/test_audio_stems.py
@@ -1743,6 +1744,7 @@ tests/test_stage_usd_export.py
 tests/test_stage_weather.py
 tests/test_startup_audit_boundaries.py
 tests/test_tls.py
+tests/test_track2_perf_and_contracts.py
 tests/test_track_path.py
 tests/test_ui_scaling_and_search.py
 tests/test_update_handoff_process.py

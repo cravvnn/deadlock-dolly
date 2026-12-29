@@ -69,7 +69,26 @@ type Leaf struct {
 	Role  Role
 }
 
+func (s *Serializer) compile() {
+	s.depth1 = make([]Leaf, len(s.Fields))
+	for i, f := range s.Fields {
+		p := Path{N: 1}
+		p.P[0] = uint16(i)
+		s.depth1[i], _ = f.resolve(p, 1)
+	}
+}
+
 func (s *Serializer) Resolve(p Path) (Leaf, bool) {
+	if p.N == 1 {
+		idx := int(p.P[0])
+		if idx < len(s.depth1) {
+			return s.depth1[idx], true
+		}
+		if idx < len(s.Fields) {
+			return s.Fields[idx].resolve(p, 1)
+		}
+		return Leaf{}, false
+	}
 	return s.resolve(p, 0)
 }
 

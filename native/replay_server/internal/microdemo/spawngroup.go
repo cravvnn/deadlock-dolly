@@ -2,12 +2,24 @@ package microdemo
 
 import (
 	"bytes"
+	"slices"
 
 	"github.com/paralin/s2replay/protocol"
 
 	"dolly/replay_server/internal/demofile"
 	"dolly/replay_server/internal/index"
 )
+
+func (w *writer) markSgSent(i int) {
+	if i >= len(w.sgSent) || w.sgSent[i] {
+		return
+	}
+	if w.sgSentShared {
+		w.sgSent = slices.Clone(w.sgSent)
+		w.sgSentShared = false
+	}
+	w.sgSent[i] = true
+}
 
 func (w *writer) spawnGroupPayload(t uint32, kind int32, data []byte) []byte {
 	now := int32(w.emitted(t))
@@ -43,6 +55,7 @@ func (w *writer) spawnGroupPayload(t uint32, kind int32, data []byte) []byte {
 func (w *writer) emitOpeningSpawnGroups(r uint32) {
 	msgs := w.ix.SpawnGroupMsgs
 	w.sgSent = make([]bool, len(msgs))
+	w.sgSentShared = false
 	w.sgProtected = nil
 	w.sgPreloadedLoads = nil
 	if len(msgs) == 0 {
@@ -128,9 +141,7 @@ func (w *writer) emitSpawnGroupsThrough(t, to uint32) {
 			continue
 		}
 		w.add(sg.Kind, w.spawnGroupPayload(t, sg.Kind, sg.Data))
-		if i < len(w.sgSent) {
-			w.sgSent[i] = true
-		}
+		w.markSgSent(i)
 	}
 }
 
@@ -149,9 +160,7 @@ func (w *writer) handleLiveSpawnGroup(t, r uint32, m demofile.Message) {
 			continue
 		}
 		w.add(m.Kind, w.spawnGroupPayload(t, m.Kind, m.Data))
-		if i < len(w.sgSent) {
-			w.sgSent[i] = true
-		}
+		w.markSgSent(i)
 		return
 	}
 	if !matchedAny {

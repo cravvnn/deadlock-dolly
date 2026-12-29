@@ -1,10 +1,10 @@
 package entity
 
 import (
+	"slices"
 	"sort"
 	"sync"
 
-	"dolly/replay_server/internal/bitio"
 	"dolly/replay_server/internal/s2"
 )
 
@@ -32,12 +32,14 @@ func Flatten(e *Entity, dst Flat, scratch *Decoder) (Flat, error) {
 	if e.Ref == nil {
 		return dst, nil
 	}
-	r := bitio.NewReader(e.Ref.Bytes())
+	scratch.loadR.Reset(e.Ref.Bytes())
+	r := &scratch.loadR
 	paths, err := s2.ReadPaths(r, scratch.paths, nil)
 	if err != nil {
 		return nil, err
 	}
 	scratch.paths = paths
+	dst = slices.Grow(dst, len(paths))
 	ser := e.Class.Serializer
 	for _, p := range paths {
 		leaf, ok := ser.Resolve(p)
@@ -53,11 +55,10 @@ func Flatten(e *Entity, dst Flat, scratch *Decoder) (Flat, error) {
 	return dst, nil
 }
 
-func resendFlat(c *s2.Class, b Flat, resend Resend, rootResend RootResend) []Change {
-	var out []Change
+func appendResendFlat(out []Change, c *s2.Class, b Flat, resend Resend, rootResend RootResend) []Change {
 	ser := c.Serializer
 	if ser == nil {
-		return nil
+		return out
 	}
 	for j := range b {
 		p := b[j].Path
@@ -72,13 +73,17 @@ func resendFlat(c *s2.Class, b Flat, resend Resend, rootResend RootResend) []Cha
 }
 
 func DiffFlat(c *s2.Class, a, b Flat, resend Resend, rootResend RootResend) []Change {
-	var out []Change
+	return appendDiffFlat(nil, c, a, b, resend, rootResend)
+}
+
+func appendDiffFlat(out []Change, c *s2.Class, a, b Flat, resend Resend, rootResend RootResend) []Change {
+	base := len(out)
 	ser := c.Serializer
 	i, j := 0, 0
 	for i < len(a) || j < len(b) {
 		switch {
 		case j == len(b) || i < len(a) && a[i].Path.Less(b[j].Path):
-			if ch, ok := zeroChangeFlat(c, b, a[i].Path); ok && !(len(out) > 0 && out[len(out)-1].Path == ch.Path) {
+			if ch, ok := zeroChangeFlat(c, b, a[i].Path); ok && !(len(out) > base && out[len(out)-1].Path == ch.Path) {
 				out = append(out, ch)
 			}
 			i++
@@ -362,8 +367,9 @@ func snapFlat(c *s2.Class, a, b Flat, changes []Change, held func(s2.Path) (uint
 	return changes, bumped
 }
 
-func createChangesFlat(c *s2.Class, b Flat, bf Flat, resend Resend, rootResend RootResend) []Change {
-	out := make([]Change, 0, len(b)/4)
+func appendCreateChangesFlat(out []Change, c *s2.Class, b Flat, bf Flat, resend Resend, rootResend RootResend) []Change {
+	base := len(out)
+	out = slices.Grow(out, len(b)/4)
 	ser := c.Serializer
 	i, j := 0, 0
 	for i < len(b) || j < len(bf) {
@@ -372,7 +378,7 @@ func createChangesFlat(c *s2.Class, b Flat, bf Flat, resend Resend, rootResend R
 			out = append(out, change(c, b[i].Path, b[i].Value))
 			i++
 		case i == len(b) || bf[j].Path.Less(b[i].Path):
-			if ch, ok := zeroChangeFlat(c, b, bf[j].Path); ok && !(len(out) > 0 && out[len(out)-1].Path == ch.Path) {
+			if ch, ok := zeroChangeFlat(c, b, bf[j].Path); ok && !(len(out) > base && out[len(out)-1].Path == ch.Path) {
 				if v, _ := bf.Get(ch.Path); !ch.Value.Equal(v) {
 					out = append(out, ch)
 				}

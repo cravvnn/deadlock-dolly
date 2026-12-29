@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"dolly/replay_server/tracks"
 )
 
 func TestPieceSlotUniqueAcrossSerials(t *testing.T) {
@@ -21,12 +23,12 @@ func TestCellsOfInterpolationAndDelay(t *testing.T) {
 	// Move from x=0 at tick 61 to x=640 at tick 125 (1.0 s).
 	// With drawDelayTicks=3, drawn times are t0=64/64=1.0s and t1=128/64=2.0s.
 	// Grid cells in (1.0, 2.0] are g=16..30 (15 cells).
-	entities := map[uint32][]sample{
+	entities := map[uint32][]tracks.Sample{
 		pieceSlot(3064, 338): {
-			{tick: 61, serial: 338, alive: true, pos: [3]float32{0, 10, 650}},
-			{tick: 125, serial: 338, alive: true, pos: [3]float32{640, 10, 650}},
+			{Tick: 61, Serial: 338, Alive: true, Pos: [3]float32{0, 10, 650}},
+			{Tick: 125, Serial: 338, Alive: true, Pos: [3]float32{640, 10, 650}},
 			// Dead end sample must not produce cells after tick 125.
-			{tick: 189, serial: 338, alive: false, pos: [3]float32{900, 10, 650}},
+			{Tick: 189, Serial: 338, Alive: false, Pos: [3]float32{900, 10, 650}},
 		},
 	}
 	cells := cellsOf(entities)

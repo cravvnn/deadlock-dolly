@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"slices"
 
 	"github.com/paralin/s2replay/protocol"
 
@@ -351,19 +350,20 @@ func (l *Live) Next() (Record, bool, error) {
 			return Record{}, false, fmt.Errorf("replay tick %d: %w", l.replay+1, err)
 		}
 	}
-	if !l.noFlush && w.watching(next) && w.recreatesIn(recs) {
-		l.pendingRecs = recs
-		l.pendingRecsTick = l.replay + 1
-		r, err := l.flush()
-		return r, err == nil, err
+	checkGone := !l.noFlush && w.watching(next)
+	if err := w.tickRecords(l.t+1, l.replay+1, recs, checkGone); err != nil {
+		if errors.Is(err, errNeedFlush) {
+			l.pendingRecs = recs
+			l.pendingRecsTick = l.replay + 1
+			r, err := l.flush()
+			return r, err == nil, err
+		}
+		return Record{}, false, fmt.Errorf("replay tick %d: %w", l.replay+1, err)
 	}
 	l.t++
 	l.replay++
 	l.needSync = false
 	l.postFlushSync = false
-	if err := w.tickRecords(l.t, l.replay, recs); err != nil {
-		return Record{}, false, fmt.Errorf("replay tick %d: %w", l.replay, err)
-	}
 	r, err := l.take()
 	return r, err == nil, err
 }
@@ -378,7 +378,7 @@ func (l *Live) flush() (Record, error) {
 	if err := w.idle(l.t, l.replay, false); err != nil {
 		return Record{}, err
 	}
-	w.gone = nil
+	w.gone = goneSet{}
 	l.needSync = true
 	l.flushes++
 	r, err := l.take()
@@ -401,7 +401,7 @@ func (l *Live) SeekFlush(p *PreparedSeek) (Record, bool, error) {
 }
 
 func (l *Live) PostSeekFlush(prevReplay uint32) (Record, bool, error) {
-	if l.noFlush || l.replay >= prevReplay || len(l.w.gone) == 0 {
+	if l.noFlush || l.replay >= prevReplay || l.w.gone.len() == 0 {
 		return Record{}, false, nil
 	}
 	r, err := l.flush()
@@ -486,12 +486,13 @@ func (l *Live) FxFilter() particles.Filter { return l.w.fx }
 
 func (l *Live) Snapshot() *LiveSnapshot {
 	w := l.w
+	w.sgSentShared = true
 	return &LiveSnapshot{T: l.t, Replay: l.replay, lastServer: w.lastServer, held: w.held,
 		client: w.client.Snapshot(), parts: w.parts.Snapshot(), sounds: w.sounds.Snapshot(),
-		snapHeld: w.snapHeld.Snapshot(), dormant: w.dormant.clone(), gone: w.gone.clone(),
+		snapHeld: w.snapHeld.Snapshot(), dormant: w.dormant.snapshot(), gone: w.gone.snapshot(),
 		seekServer: w.seekServer,
-		sought: w.sought, tmpl: w.tmpl, sgSent: slices.Clone(w.sgSent), clientHide: w.clientHide,
-		pending: slices.Clone(w.pending), needSync: l.needSync, attachSync: l.attachSync,
+		sought: w.sought, tmpl: w.tmpl, sgSent: w.sgSent, clientHide: w.clientHide,
+		pending: w.pending, needSync: l.needSync, attachSync: l.attachSync,
 		postFlushSync: l.postFlushSync, lineage: l.lineage}
 }
 
@@ -538,15 +539,16 @@ func (l *Live) RewindFrom(s *LiveSnapshot, base *RewindBase) error {
 	w.parts = s.parts.Snapshot()
 	w.sounds = s.sounds.Snapshot()
 	w.snapHeld = s.snapHeld.Snapshot()
-	w.dormant = s.dormant.clone()
-	w.gone = s.gone.clone()
+	w.dormant = s.dormant.snapshot()
+	w.gone = s.gone.snapshot()
 	w.seekServer, w.sought = s.seekServer, s.sought
 	l.syncPrep = nil
 	l.pendingRecs = nil
 	l.pendingRecsTick = 0
 	w.lastServer, w.held, w.tmpl, w.clientHide = s.lastServer, s.held, s.tmpl, s.clientHide
-	w.sgSent = slices.Clone(s.sgSent)
-	w.pending = slices.Clone(s.pending)
+	w.sgSent = s.sgSent
+	w.sgSentShared = true
+	w.pending = s.pending
 	l.t, l.replay, l.needSync, l.attachSync, l.postFlushSync, l.lineage = s.T, s.Replay, s.needSync, s.attachSync, s.postFlushSync, s.lineage
 	src, err := w.source(l.replay + 1)
 	if err != nil {
@@ -566,24 +568,28 @@ func advanceTarget(ix *index.Index, tg *index.Target, to uint32) error {
 	}
 	defer src.close()
 	var dec entity.Decoder
-	var msgs []demofile.Message
+	var scratch []byte
+	want := func(kind int32) bool {
+		return kind == index.MsgPacketEntities || kind == index.MsgUpdateStringTable || kind == index.MsgCreateStringTable
+	}
 	for r := tg.Tick + 1; r <= to; r++ {
 		recs, err := src.records(r)
 		if err != nil {
 			return err
 		}
 		for _, rec := range recs {
-			pkt := &protocol.CDemoPacket{}
-			if err := pkt.UnmarshalVT(rec.Payload); err != nil {
+			data, err := demofile.PacketData(rec.Payload)
+			if err != nil {
 				return err
 			}
-			if msgs, err = demofile.Messages(pkt.GetData(), msgs); err != nil {
-				return err
-			}
-			for _, m := range msgs {
-				if err := index.ApplyMessage(tg.State, tg.Tables, &dec, m, &tg.ServerTick); err != nil {
+			err = demofile.ForEachMessage(data, want, &scratch, func(kind int32, payload []byte) error {
+				if err := index.ApplyMessage(tg.State, tg.Tables, &dec, demofile.Message{Kind: kind, Data: payload}, &tg.ServerTick); err != nil {
 					return fmt.Errorf("tick %d: %w", r, err)
 				}
+				return nil
+			})
+			if err != nil {
+				return err
 			}
 		}
 	}

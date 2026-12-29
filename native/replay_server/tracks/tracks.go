@@ -4,6 +4,7 @@
 package tracks
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -324,6 +325,247 @@ func (bc *baselineCache) setPiece(raw []byte, b *targetBinding) {
 	}
 }
 
+type segSeed struct {
+	heroRaw  []byte
+	pieceRaw []byte
+}
+
+var errBadWire = errors.New("tracks: malformed protobuf")
+
+func skipWireField(b []byte, wire uint64) ([]byte, error) {
+	switch wire {
+	case 0:
+		_, m := binary.Uvarint(b)
+		if m <= 0 {
+			return nil, errBadWire
+		}
+		return b[m:], nil
+	case 1:
+		if len(b) < 8 {
+			return nil, errBadWire
+		}
+		return b[8:], nil
+	case 5:
+		if len(b) < 4 {
+			return nil, errBadWire
+		}
+		return b[4:], nil
+	case 2:
+		l, m := binary.Uvarint(b)
+		if m <= 0 || l > uint64(len(b)-m) {
+			return nil, errBadWire
+		}
+		return b[m+int(l):], nil
+	}
+	return nil, errBadWire
+}
+
+func scanStringTableItem(b []byte) (key, val []byte, hasVal bool, err error) {
+	for len(b) > 0 {
+		tag, n := binary.Uvarint(b)
+		if n <= 0 {
+			return nil, nil, false, errBadWire
+		}
+		b = b[n:]
+		wire := tag & 7
+		if wire == 2 {
+			l, m := binary.Uvarint(b)
+			if m <= 0 || l > uint64(len(b)-m) {
+				return nil, nil, false, errBadWire
+			}
+			body := b[m : m+int(l)]
+			switch tag >> 3 {
+			case 1:
+				key = body
+			case 2:
+				val = body
+				hasVal = true
+			}
+			b = b[m+int(l):]
+			continue
+		}
+		if b, err = skipWireField(b, wire); err != nil {
+			return nil, nil, false, err
+		}
+	}
+	return key, val, hasVal, nil
+}
+
+// scanStringTableForBaselines inspects one CDemoStringTablesTableT without unmarshaling
+// unrelated tables, returning raw baseline bytes for heroKey and pieceKey if present.
+func scanStringTableForBaselines(b []byte, heroKey, pieceKey string) (heroRaw, pieceRaw []byte, hasHero, hasPiece bool, err error) {
+	// First locate table_name (field 1); in practice it is always the very first field.
+	var name []byte
+	var itemsStart []byte
+	scan := b
+	for len(scan) > 0 {
+		tag, n := binary.Uvarint(scan)
+		if n <= 0 {
+			return nil, nil, false, false, errBadWire
+		}
+		field, wire := tag>>3, tag&7
+		if field == 1 && wire == 2 {
+			l, m := binary.Uvarint(scan[n:])
+			if m <= 0 || l > uint64(len(scan)-n-m) {
+				return nil, nil, false, false, errBadWire
+			}
+			name = scan[n+m : n+m+int(l)]
+			if string(name) != "instancebaseline" {
+				return nil, nil, false, false, nil
+			}
+			if itemsStart == nil {
+				itemsStart = scan[n+m+int(l):]
+			}
+			break
+		}
+		if field == 2 && wire == 2 && itemsStart == nil {
+			itemsStart = scan
+		}
+		rest, err := skipWireField(scan[n:], wire)
+		if err != nil {
+			return nil, nil, false, false, err
+		}
+		scan = rest
+	}
+	if string(name) != "instancebaseline" {
+		return nil, nil, false, false, nil
+	}
+	for len(itemsStart) > 0 {
+		tag, n := binary.Uvarint(itemsStart)
+		if n <= 0 {
+			return nil, nil, false, false, errBadWire
+		}
+		itemsStart = itemsStart[n:]
+		wire := tag & 7
+		if tag>>3 == 2 && wire == 2 {
+			l, m := binary.Uvarint(itemsStart)
+			if m <= 0 || l > uint64(len(itemsStart)-m) {
+				return nil, nil, false, false, errBadWire
+			}
+			k, v, hv, err := scanStringTableItem(itemsStart[m : m+int(l)])
+			if err != nil {
+				return nil, nil, false, false, err
+			}
+			if heroKey != "" && len(k) == len(heroKey) && string(k) == heroKey {
+				if hv {
+					heroRaw = v
+				} else {
+					heroRaw = nil
+				}
+				hasHero = true
+			} else if pieceKey != "" && len(k) == len(pieceKey) && string(k) == pieceKey {
+				if hv {
+					pieceRaw = v
+				} else {
+					pieceRaw = nil
+				}
+				hasPiece = true
+			}
+			itemsStart = itemsStart[m+int(l):]
+			continue
+		}
+		if itemsStart, err = skipWireField(itemsStart, wire); err != nil {
+			return nil, nil, false, false, err
+		}
+	}
+	return heroRaw, pieceRaw, hasHero, hasPiece, nil
+}
+
+// extractFullPacket scans a CDemoFullPacket in raw wire bytes, pulling only heroKey/pieceKey
+// from "instancebaseline" (skipping all other string tables) and slicing CDemoPacket.data.
+func extractFullPacket(payload []byte, heroKey, pieceKey string, wantPacket bool) (heroRaw, pieceRaw, pktData []byte, hasHero, hasPiece bool, err error) {
+	b := payload
+	for len(b) > 0 {
+		tag, n := binary.Uvarint(b)
+		if n <= 0 {
+			return nil, nil, nil, false, false, errBadWire
+		}
+		b = b[n:]
+		wire := tag & 7
+		if wire == 2 {
+			l, m := binary.Uvarint(b)
+			if m <= 0 || l > uint64(len(b)-m) {
+				return nil, nil, nil, false, false, errBadWire
+			}
+			body := b[m : m+int(l)]
+			switch tag >> 3 {
+			case 1: // string_table (CDemoStringTables)
+				st := body
+				for len(st) > 0 {
+					stag, sn := binary.Uvarint(st)
+					if sn <= 0 {
+						return nil, nil, nil, false, false, errBadWire
+					}
+					st = st[sn:]
+					swire := stag & 7
+					if stag>>3 == 1 && swire == 2 {
+						sl, sm := binary.Uvarint(st)
+						if sm <= 0 || sl > uint64(len(st)-sm) {
+							return nil, nil, nil, false, false, errBadWire
+						}
+						hr, pr, hh, hp, err := scanStringTableForBaselines(st[sm:sm+int(sl)], heroKey, pieceKey)
+						if err != nil {
+							return nil, nil, nil, false, false, err
+						}
+						if hh {
+							heroRaw, hasHero = hr, true
+						}
+						if hp {
+							pieceRaw, hasPiece = pr, true
+						}
+						st = st[sm+int(sl):]
+						continue
+					}
+					if st, err = skipWireField(st, swire); err != nil {
+						return nil, nil, nil, false, false, err
+					}
+				}
+			case 2: // packet (CDemoPacket)
+				if wantPacket {
+					pd, err := demofile.PacketData(body)
+					if err != nil {
+						return nil, nil, nil, false, false, err
+					}
+					pktData = pd
+				}
+			}
+			b = b[m+int(l):]
+			continue
+		}
+		if b, err = skipWireField(b, wire); err != nil {
+			return nil, nil, nil, false, false, err
+		}
+	}
+	return heroRaw, pieceRaw, pktData, hasHero, hasPiece, nil
+}
+
+func updateTableID(b []byte) (int32, bool) {
+	for len(b) > 0 {
+		tag, n := binary.Uvarint(b)
+		if n <= 0 {
+			return 0, false
+		}
+		b = b[n:]
+		wire := tag & 7
+		if tag>>3 == 1 && wire == 0 {
+			v, m := binary.Uvarint(b)
+			if m <= 0 {
+				return 0, false
+			}
+			return int32(v), true
+		}
+		var err error
+		if b, err = skipWireField(b, wire); err != nil {
+			return 0, false
+		}
+	}
+	return 0, true
+}
+
+func isTrackMessage(kind int32) bool {
+	return kind == index.MsgPacketEntities || kind == index.MsgUpdateStringTable || kind == index.MsgCreateStringTable
+}
+
 type segOut struct {
 	heroes map[uint32][]Sample
 	pieces map[uint32][]Sample
@@ -396,8 +638,22 @@ func Read(path, heroClass, chessPieceClass string, maxReplayTicks uint32) (map[u
 		return map[uint32][]Sample{}, map[uint32][]Sample{}, 0, nil
 	}
 
-	// Build segment baseline seeds from Signon + each DEM_FullPacket stringtable in parallel.
-	snaps := make([]*protocol.CDemoStringTables, len(segs))
+	var heroKey, pieceKey string
+	if heroBind != nil {
+		heroKey = strconv.Itoa(int(heroBind.classID))
+	}
+	if pieceBind != nil {
+		pieceKey = strconv.Itoa(int(pieceBind.classID))
+	}
+
+	// Scan only "instancebaseline" for heroKey/pieceKey from each DEM_FullPacket in parallel.
+	type snapDelta struct {
+		heroRaw  []byte
+		pieceRaw []byte
+		hasHero  bool
+		hasPiece bool
+	}
+	deltas := make([]snapDelta, len(segs))
 	snapErrs := make([]error, len(segs))
 	var swg sync.WaitGroup
 	for i := 1; i < len(segs); i++ {
@@ -411,32 +667,57 @@ func Read(path, heroClass, chessPieceClass string, maxReplayTicks uint32) (map[u
 			}
 			defer sr.Close()
 			defer sf.Close()
-			rec, err := sr.Next()
+			var rec demofile.Record
+			var rawBuf, decBuf []byte
+			if err := sr.NextReuse(&rec, &rawBuf, &decBuf); err != nil {
+				snapErrs[i] = err
+				return
+			}
+			hr, pr, _, hh, hp, err := extractFullPacket(rec.Payload, heroKey, pieceKey, false)
 			if err != nil {
 				snapErrs[i] = err
 				return
 			}
-			fp := &protocol.CDemoFullPacket{}
-			if err := fp.UnmarshalVT(rec.Payload); err != nil {
-				snapErrs[i] = err
-				return
+			if hh {
+				deltas[i].heroRaw = bytes.Clone(hr)
+				deltas[i].hasHero = true
 			}
-			snaps[i] = fp.GetStringTable()
+			if hp {
+				deltas[i].pieceRaw = bytes.Clone(pr)
+				deltas[i].hasPiece = true
+			}
 		}(i)
 	}
 	swg.Wait()
 
-	seeds := make([]*tables.Snapshot, len(segs))
-	ts := tables.Restore(sg.Tables)
-	seeds[0] = ts.Snapshot()
+	seeds := make([]segSeed, len(segs))
+	var curHero, curPiece []byte
+	var signonIB *tables.Table
+	if ib := sg.Tables.ByName("instancebaseline"); ib != nil {
+		signonIB = ib
+		for _, e := range ib.Entries {
+			if e == nil {
+				continue
+			}
+			if heroKey != "" && e.Key == heroKey {
+				curHero = e.Value
+			} else if pieceKey != "" && e.Key == pieceKey {
+				curPiece = e.Value
+			}
+		}
+	}
+	seeds[0] = segSeed{heroRaw: curHero, pieceRaw: curPiece}
 	for i := 1; i < len(segs); i++ {
 		if snapErrs[i] != nil {
 			return nil, nil, 0, fmt.Errorf("segment %d snapshot: %w", i, snapErrs[i])
 		}
-		if snaps[i] != nil {
-			ts.ApplyDemo(snaps[i])
+		if deltas[i].hasHero {
+			curHero = deltas[i].heroRaw
 		}
-		seeds[i] = ts.Snapshot()
+		if deltas[i].hasPiece {
+			curPiece = deltas[i].pieceRaw
+		}
+		seeds[i] = segSeed{heroRaw: curHero, pieceRaw: curPiece}
 	}
 
 	// Process all segments in parallel (longest segments first for load balance).
@@ -463,7 +744,7 @@ func Read(path, heroClass, chessPieceClass string, maxReplayTicks uint32) (map[u
 		go func(i int) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			outs[i], errs[i] = readSegment(path, segs[i], sg.Schema, seeds[i], heroBind, pieceBind, maxCoord, maxReplayTicks)
+			outs[i], errs[i] = readSegment(path, segs[i], sg.Schema, sg.Tables, signonIB, seeds[i], heroBind, pieceBind, maxCoord, maxReplayTicks)
 		}(i)
 	}
 	wg.Wait()
@@ -474,22 +755,50 @@ func Read(path, heroClass, chessPieceClass string, maxReplayTicks uint32) (map[u
 		}
 	}
 
-	heroes := map[uint32][]Sample{}
-	pieces := map[uint32][]Sample{}
+	heroCounts := map[uint32]int{}
+	pieceCounts := map[uint32]int{}
 	var last uint32
 	for _, o := range outs {
 		if o.last > last {
 			last = o.last
 		}
 		for slot, list := range o.heroes {
-			for _, s := range list {
-				appendSample(heroes, slot, s)
-			}
+			heroCounts[slot] += len(list)
 		}
 		for slot, list := range o.pieces {
+			pieceCounts[slot] += len(list)
+		}
+	}
+	heroes := make(map[uint32][]Sample, len(heroCounts))
+	for slot, n := range heroCounts {
+		heroes[slot] = make([]Sample, 0, n)
+	}
+	pieces := make(map[uint32][]Sample, len(pieceCounts))
+	for slot, n := range pieceCounts {
+		pieces[slot] = make([]Sample, 0, n)
+	}
+	for _, o := range outs {
+		for slot, list := range o.heroes {
+			dst := heroes[slot]
 			for _, s := range list {
-				appendSample(pieces, slot, s)
+				if n := len(dst); n > 0 && dst[n-1].Tick == s.Tick {
+					dst[n-1] = s
+				} else {
+					dst = append(dst, s)
+				}
 			}
+			heroes[slot] = dst
+		}
+		for slot, list := range o.pieces {
+			dst := pieces[slot]
+			for _, s := range list {
+				if n := len(dst); n > 0 && dst[n-1].Tick == s.Tick {
+					dst[n-1] = s
+				} else {
+					dst = append(dst, s)
+				}
+			}
+			pieces[slot] = dst
 		}
 	}
 	return heroes, pieces, last, nil
@@ -499,7 +808,9 @@ func readSegment(
 	path string,
 	seg index.Segment,
 	schema *s2.Schema,
-	seed *tables.Snapshot,
+	signonTables *tables.Snapshot,
+	signonIB *tables.Table,
+	seed segSeed,
 	heroBind, pieceBind *targetBinding,
 	maxCoord float32,
 	maxReplayTicks uint32,
@@ -516,15 +827,39 @@ func readSegment(
 		pieces: map[uint32][]Sample{},
 	}
 
-	ts := tables.Restore(seed)
+	tableIDs := map[string]int32{}
+	var nextTableID int32
+	if signonTables != nil {
+		for _, t := range signonTables.Tables {
+			if t != nil {
+				tableIDs[t.Name] = t.ID
+			}
+		}
+		nextTableID = int32(len(signonTables.Tables))
+	}
+	var ibTable *tables.Table
+	ibTableID := int32(-1)
+	if signonIB != nil {
+		cp := *signonIB
+		cp.Entries = nil
+		cp.Clientside = nil
+		ibTable = &cp
+		ibTableID = signonIB.ID
+	}
+
 	var bc baselineCache
 	if heroBind != nil {
 		bc.heroKey = strconv.Itoa(int(heroBind.classID))
+		if len(seed.heroRaw) > 0 {
+			bc.setHero(seed.heroRaw, heroBind)
+		}
 	}
 	if pieceBind != nil {
 		bc.pieceKey = strconv.Itoa(int(pieceBind.classID))
+		if len(seed.pieceRaw) > 0 {
+			bc.setPiece(seed.pieceRaw, pieceBind)
+		}
 	}
-	bc.applyTable(ts.ByName("instancebaseline"), heroBind, pieceBind)
 
 	heroID := int32(-1)
 	if heroBind != nil {
@@ -538,8 +873,10 @@ func readSegment(
 	ents := make([]trackEnt, entity.MaxEntities)
 	activePieces := map[int32]struct{}{}
 	var pathsBuf []s2.Path
-	var msgs []demofile.Message
+	var msgScratch []byte
+	var pe protocol.CSVCMsg_PacketEntities
 	var br bitio.Reader
+	var fullKeep [entity.MaxEntities]bool
 
 	var lastPieceTick uint32
 	havePieceTick := false
@@ -600,9 +937,8 @@ func readSegment(
 		}
 
 		// For full frames, prepare a clean slate; existing entries not updated will be cleared.
-		var fullKeep []bool
 		if isFull {
-			fullKeep = make([]bool, entity.MaxEntities)
+			clear(fullKeep[:])
 		}
 
 		br.Reset(data)
@@ -788,31 +1124,48 @@ func readSegment(
 	}
 
 	applyPacket := func(tick uint32, data []byte) error {
-		var err error
-		msgs, err = demofile.Messages(data, msgs[:0])
-		if err != nil {
-			return err
-		}
-		for _, m := range msgs {
-			switch m.Kind {
+		return demofile.ForEachMessage(data, isTrackMessage, &msgScratch, func(kind int32, payload []byte) error {
+			switch kind {
 			case index.MsgCreateStringTable:
 				ct := &protocol.CSVCMsg_CreateStringTable{}
-				if err := ct.UnmarshalVT(m.Data); err != nil {
+				if err := ct.UnmarshalVT(payload); err != nil {
 					return err
 				}
-				if id, err := ts.ApplyCreate(ct); err == nil && ts.List[id].Name == "instancebaseline" {
-					bc.applyTable(ts.List[id], heroBind, pieceBind)
+				name := ct.GetName()
+				id, existed := tableIDs[name]
+				if !existed {
+					id = nextTableID
+					nextTableID++
+					tableIDs[name] = id
+				}
+				if name == "instancebaseline" {
+					ts := tables.New()
+					if localID, err := ts.ApplyCreate(ct); err == nil {
+						t := ts.List[localID]
+						bc.applyTable(t, heroBind, pieceBind)
+						cp := *t
+						cp.ID = id
+						cp.Entries = nil
+						cp.Clientside = nil
+						ibTable = &cp
+						ibTableID = id
+					}
 				}
 			case index.MsgUpdateStringTable:
+				if ibTable == nil {
+					return nil
+				}
+				if tid, ok := updateTableID(payload); ok && tid != ibTableID {
+					return nil
+				}
 				ut := &protocol.CSVCMsg_UpdateStringTable{}
-				if err := ut.UnmarshalVT(m.Data); err != nil {
+				if err := ut.UnmarshalVT(payload); err != nil {
 					return err
 				}
-				tid := int(ut.GetTableId())
-				if tid < 0 || tid >= len(ts.List) || ts.List[tid].Name != "instancebaseline" {
-					continue
+				if ut.GetTableId() != ibTableID {
+					return nil
 				}
-				if id, items, err := ts.ApplyUpdate(ut); err == nil && ts.List[id].Name == "instancebaseline" {
+				if items, err := ibTable.Parse(ut.GetStringData(), int(ut.GetNumChangedEntries())); err == nil {
 					for _, it := range items {
 						if heroBind != nil && it.Key == bc.heroKey && it.HasValue {
 							bc.setHero(it.Value, heroBind)
@@ -822,20 +1175,22 @@ func readSegment(
 					}
 				}
 			case index.MsgPacketEntities:
-				pe := &protocol.CSVCMsg_PacketEntities{}
-				if err := pe.UnmarshalVT(m.Data); err != nil {
+				pe.Reset()
+				if err := pe.UnmarshalVT(payload); err != nil {
 					return err
 				}
-				if err := applyPacketEntities(tick, pe); err != nil {
+				if err := applyPacketEntities(tick, &pe); err != nil {
 					return fmt.Errorf("tick %d: %w", tick, err)
 				}
 			}
-		}
-		return nil
+			return nil
+		})
 	}
 
+	var rec demofile.Record
+	var rawBuf, decBuf []byte
 	for {
-		rec, err := r.Next()
+		err := r.NextReuse(&rec, &rawBuf, &decBuf)
 		if err == io.EOF {
 			break
 		}
@@ -848,24 +1203,26 @@ func readSegment(
 		}
 		switch rec.Kind {
 		case demofile.Packet, demofile.SignonPacket:
-			m := &protocol.CDemoPacket{}
-			if err := m.UnmarshalVT(rec.Payload); err != nil {
+			data, err := demofile.PacketData(rec.Payload)
+			if err != nil {
 				return segOut{}, err
 			}
-			if err := applyPacket(tick, m.GetData()); err != nil {
+			if err := applyPacket(tick, data); err != nil {
 				return segOut{}, err
 			}
 		case demofile.FullPacket:
-			m := &protocol.CDemoFullPacket{}
-			if err := m.UnmarshalVT(rec.Payload); err != nil {
+			hr, pr, pktData, hh, hp, err := extractFullPacket(rec.Payload, bc.heroKey, bc.pieceKey, true)
+			if err != nil {
 				return segOut{}, err
 			}
-			if st := m.GetStringTable(); st != nil {
-				ts.ApplyDemo(st)
-				bc.applyTable(ts.ByName("instancebaseline"), heroBind, pieceBind)
+			if hh && heroBind != nil {
+				bc.setHero(hr, heroBind)
 			}
-			if pk := m.GetPacket(); pk != nil {
-				if err := applyPacket(tick, pk.GetData()); err != nil {
+			if hp && pieceBind != nil {
+				bc.setPiece(pr, pieceBind)
+			}
+			if len(pktData) > 0 {
+				if err := applyPacket(tick, pktData); err != nil {
 					return segOut{}, err
 				}
 			}

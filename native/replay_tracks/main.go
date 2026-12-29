@@ -35,13 +35,6 @@ const (
 	maxReplayTicks  = 64 * 60 * 60 * 3
 )
 
-type sample struct {
-	tick   uint32
-	serial int32
-	alive  bool
-	pos    [3]float32
-}
-
 type cell struct {
 	grid int32
 	slot uint32
@@ -81,50 +74,48 @@ func pieceSlot(entity, serial int32) uint32 {
 	return tracks.PieceSlot(entity, serial)
 }
 
-func convertSamples(in map[uint32][]tracks.Sample) map[uint32][]sample {
-	out := make(map[uint32][]sample, len(in))
-	for slot, list := range in {
-		dst := make([]sample, len(list))
-		for i, s := range list {
-			dst[i] = sample{tick: s.Tick, serial: s.Serial, alive: s.Alive, pos: s.Pos}
-		}
-		out[slot] = dst
-	}
-	return out
+func read(path string) (map[uint32][]tracks.Sample, map[uint32][]tracks.Sample, uint32, error) {
+	return tracks.Read(path, heroClass, chessPieceClass, maxReplayTicks)
 }
 
-func read(path string) (map[uint32][]sample, map[uint32][]sample, uint32, error) {
-	heroes, pieces, last, err := tracks.Read(path, heroClass, chessPieceClass, maxReplayTicks)
-	if err != nil {
-		return nil, nil, 0, err
-	}
-	return convertSamples(heroes), convertSamples(pieces), last, nil
-}
-
-func cellsOf(entities map[uint32][]sample) []cell {
+func cellsOf(entities map[uint32][]tracks.Sample) []cell {
 	slots := make([]uint32, 0, len(entities))
-	for slot := range entities {
+	totalCells := 0
+	for slot, list := range entities {
 		slots = append(slots, slot)
-	}
-	sort.Slice(slots, func(i, j int) bool { return slots[i] < slots[j] })
-	var out []cell
-	for _, slot := range slots {
-		list := entities[slot]
-		sort.SliceStable(list, func(i, j int) bool { return list[i].tick < list[j].tick })
+		sort.SliceStable(list, func(i, j int) bool { return list[i].Tick < list[j].Tick })
 		for i := 1; i < len(list); i++ {
 			a, b := list[i-1], list[i]
-			if a.serial != b.serial || !a.alive || !b.alive || b.tick <= a.tick {
+			if a.Serial != b.Serial || !a.Alive || !b.Alive || b.Tick <= a.Tick {
 				continue
 			}
-			t0 := (float64(a.tick) + drawDelayTicks) / tickRate
-			t1 := (float64(b.tick) + drawDelayTicks) / tickRate
+			t0 := (float64(a.Tick) + drawDelayTicks) / tickRate
+			t1 := (float64(b.Tick) + drawDelayTicks) / tickRate
+			first := int64(math.Floor(t0/step)) + 1
+			last := int64(math.Floor(t1 / step))
+			if last >= first {
+				totalCells += int(last - first + 1)
+			}
+		}
+	}
+	sort.Slice(slots, func(i, j int) bool { return slots[i] < slots[j] })
+	out := make([]cell, 0, totalCells)
+	for _, slot := range slots {
+		list := entities[slot]
+		for i := 1; i < len(list); i++ {
+			a, b := list[i-1], list[i]
+			if a.Serial != b.Serial || !a.Alive || !b.Alive || b.Tick <= a.Tick {
+				continue
+			}
+			t0 := (float64(a.Tick) + drawDelayTicks) / tickRate
+			t1 := (float64(b.Tick) + drawDelayTicks) / tickRate
 			first := int64(math.Floor(t0/step)) + 1
 			last := int64(math.Floor(t1 / step))
 			for g := first; g <= last; g++ {
 				f := float32((float64(g)*step - t0) / (t1 - t0))
 				var pos [3]float32
 				for k := 0; k < 3; k++ {
-					pos[k] = a.pos[k] + (b.pos[k]-a.pos[k])*f
+					pos[k] = a.Pos[k] + (b.Pos[k]-a.Pos[k])*f
 				}
 				out = append(out, cell{grid: int32(g), slot: slot, pos: pos})
 			}
