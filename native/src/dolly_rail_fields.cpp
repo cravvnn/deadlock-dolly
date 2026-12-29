@@ -75,6 +75,12 @@ void FormatValue(char (&out)[32], const char* fmt, float v) {
 
 std::unordered_map<ImGuiID, ReadoutRects>& Readouts() {
     static std::unordered_map<ImGuiID, ReadoutRects> map;
+    static int last_frame = -1;
+    const int frame = ImGui::GetCurrentContext() ? ImGui::GetFrameCount() : -1;
+    if (frame != last_frame) {
+        map.clear();
+        last_frame = frame;
+    }
     return map;
 }
 
@@ -292,16 +298,30 @@ void PaintReadout(const ImRect& r, const char* text, const ImVec4& col, bool hov
                    C(hovered ? theme::text_primary : col));
 }
 
-void DrawSlider(const ImRect& r, float t, bool hideFill = false) {
+void DrawSlider(const ImRect& r, float t, bool hideFill = false, float zeroT = -1.0f) {
     const float s = S();
-    const float thumbX = r.Min.x + std::round(t * (r.GetWidth() / s - 12.0f)) * s;
+    const float span = std::max(1.0f, r.GetWidth() / s - 12.0f);
+    const float thumbX = r.Min.x + std::round(t * span) * s;
+    const float thumbCx = thumbX + 6.0f * s;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 a(r.Min.x, r.Min.y + 4.0f * s), b(r.Max.x, r.Min.y + 8.0f * s);
     dl->AddRectFilled(a, b, C(theme::button_default), 2.0f * s);
-    if (!hideFill && thumbX + 6.0f * s > a.x)
-        dl->AddRectFilled(a, ImVec2(thumbX + 6.0f * s, b.y), C(theme::accent_default), 2.0f * s,
-                          ImDrawFlags_RoundCornersLeft);
-    dl->AddCircleFilled(ImVec2(thumbX + 6.0f * s, r.Min.y + 6.0f * s), 6.0f * s,
+    if (!hideFill) {
+        if (zeroT >= 0.0f && zeroT <= 1.0f) {
+            const float zeroX = r.Min.x + 6.0f * s + std::round(zeroT * span) * s;
+            dl->AddLine(ImVec2(zeroX, a.y - 2.5f * s), ImVec2(zeroX, b.y + 2.5f * s),
+                        C(theme::check_rim), std::max(1.0f, s));
+            if (std::abs(thumbCx - zeroX) > 1.5f * s) {
+                dl->AddRectFilled(ImVec2(std::min(zeroX, thumbCx), a.y),
+                                  ImVec2(std::max(zeroX, thumbCx), b.y),
+                                  C(theme::accent_default), 1.5f * s);
+            }
+        } else if (thumbCx > a.x + 1.5f * s && t > 1e-4f) {
+            dl->AddRectFilled(a, ImVec2(thumbCx, b.y), C(theme::accent_default), 2.0f * s,
+                              ImDrawFlags_RoundCornersLeft);
+        }
+    }
+    dl->AddCircleFilled(ImVec2(thumbCx, r.Min.y + 6.0f * s), 6.0f * s,
                         C(theme::text_primary), 32);
 }
 
@@ -453,7 +473,10 @@ Edit SliderAt(const ImRect& r, const ImRect& typeBox, ImGuiID id, const char* la
     }
     if (track_visible) {
         AlphaScope dim(o.disabled);
-        DrawSlider(r, scrub::ToT(*v, vmin, vmax, o.map), o.hideFill);
+        const float zeroT = (vmin < 0.0f && vmax > 0.0f && o.map == scrub::Map::Linear)
+                                ? scrub::ToT(0.0f, vmin, vmax, o.map)
+                                : -1.0f;
+        DrawSlider(r, scrub::ToT(*v, vmin, vmax, o.map), o.hideFill, zeroT);
     }
     return e;
 }

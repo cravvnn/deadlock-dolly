@@ -4181,12 +4181,33 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     float face_pin_left_px[2]{1.0f, 0.0f};
     float face_pin_up_px[2]{0.0f, -1.0f};
     int face_pin_hover = -1;
+    unsigned face_pin_owner_idx = ~0u;
+    if (sandbox.selected < scene_count && scene.items[sandbox.selected].rig()) {
+        face_pin_owner_idx = sandbox.selected;
+    } else if (rig_mode) {
+        unsigned first_char = ~0u;
+        for (unsigned ci = 0; ci < scene_count; ++ci) {
+            if (!scene.items[ci].rig())
+                continue;
+            if (first_char == ~0u)
+                first_char = ci;
+            if (d.rig_last_char_uid != 0 && scene.items[ci].uid == d.rig_last_char_uid) {
+                face_pin_owner_idx = ci;
+                break;
+            }
+        }
+        if (face_pin_owner_idx == ~0u)
+            face_pin_owner_idx = first_char;
+    }
+    const bool want_face_pins =
+        sandbox.rig_show_face_pins ||
+        (rig_mode && sandbox.rig_page == 0 && sandbox.pose_section == 2 &&
+         !sandbox.rig_face_pins_auto_suppressed);
     std::shared_ptr<const scene_sandbox_runtime::RigInfo> face_pin_info;
-    if ((rig_mode || sandbox.rig_show_face_pins) &&
-        (sandbox.rig_show_face_pins || sandbox.pose_section == 2) &&
-        sandbox.selected < scene_count && scene.items[sandbox.selected].rig()) {
-        const ss::Item& owner = scene.items[sandbox.selected];
-        face_pin_info = rig_live ? rig_live : scene_sandbox_runtime::rig_info(owner.uid);
+    if (want_face_pins && face_pin_owner_idx < scene_count) {
+        const ss::Item& owner = scene.items[face_pin_owner_idx];
+        face_pin_info =
+            (rig_live && rig_live->uid == owner.uid) ? rig_live : scene_sandbox_runtime::rig_info(owner.uid);
         if (face_pin_info && face_pin_info->preset != rig::Preset::Bind &&
             face_pin_info->face_pins.valid) {
             const auto& ff = face_pin_info->face_pins;
@@ -4668,9 +4689,10 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
 
     // Click priority: FacePin > IkEndEffector > IkPoleDiamond > Ring > Bone > Gizmo > Object
     if (in_scene && ImGui::IsMouseClicked(0) && !modal_click && face_pin_hover >= 0 &&
-        face_pin_info && !sandbox.busy() && may_move(sandbox.selected)) {
+        face_pin_info && face_pin_owner_idx < scene_count && !sandbox.busy() &&
+        may_move(face_pin_owner_idx)) {
         sandbox_pointer_consumed_ = true;
-        const ss::Item& owner = scene.items[sandbox.selected];
+        const ss::Item& owner = scene.items[face_pin_owner_idx];
         rig::Pose keyed_pose;
         const rig::Pose* pose =
             rig_shown_pose(sandbox, owner.uid, rig_poses.get(), now, keyed_pose);
@@ -4693,8 +4715,12 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                     CameraPose cp{};
                     for (int i = 0; i < 7; ++i)
                         cp[i] = packed[i];
-                    if (d.send(EditorAction::SceneSandboxRigFacePins, double(sandbox.selected),
+                    if (d.send(EditorAction::SceneSandboxRigFacePins, double(face_pin_owner_idx),
                                &cp)) {
+                        if (sandbox.detail_edit.uid == owner.uid) {
+                            sandbox.detail_edit.value = reset_details;
+                            sandbox.detail_edit.until = now + 1.0;
+                        }
                         fp_drag.uid = owner.uid;
                         fp_drag.live_details = reset_details;
                         fp_drag.override_until = now + .35;

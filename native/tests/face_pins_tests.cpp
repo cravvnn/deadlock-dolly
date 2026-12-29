@@ -91,8 +91,9 @@ void test_pack_unpack_action() {
 }
 
 void test_auto_fade_and_scale() {
-    check(face_pin_span_alpha(20.0f, 1.0f) == 0.0f, "Span < 28px hides pins");
-    check(face_pin_span_alpha(64.0f, 1.0f) == 1.0f, "Span >= 56px shows pins full alpha");
+    check(face_pin_span_alpha(6.0f, 1.0f) == 0.0f, "Span < 7px hides pins");
+    check(face_pin_span_alpha(10.0f, 1.0f) > 0.15f, "Span 10px shows pins at medium shot distance");
+    check(face_pin_span_alpha(20.0f, 1.0f) == 1.0f, "Span >= 18px shows pins full alpha");
     const float fwd[3]{1.0f, 0.0f, 0.0f};
     const float head[3]{0.0f, 0.0f, 60.0f};
     const double cam_front[3]{100.0, 0.0, 60.0};

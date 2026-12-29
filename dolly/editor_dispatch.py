@@ -4275,8 +4275,9 @@ _COLLAB_LOCKED_ACTIONS = frozenset({
     "scene_sandbox_set_radius", "scene_sandbox_set_softness",
     "scene_sandbox_set_mesh_look",
     "scene_sandbox_rig_bone", "scene_sandbox_rig_clip", "scene_sandbox_rig_cloth",
-    "scene_sandbox_rig_control", "scene_sandbox_rig_detail", "scene_sandbox_rig_freeze",
-    "scene_sandbox_rig_ik", "scene_sandbox_rig_mesh_groups", "scene_sandbox_rig_mirror",
+    "scene_sandbox_rig_control", "scene_sandbox_rig_detail", "scene_sandbox_rig_face_pins",
+    "scene_sandbox_rig_freeze", "scene_sandbox_rig_ik", "scene_sandbox_rig_ik_space",
+    "scene_sandbox_rig_mesh_groups", "scene_sandbox_rig_mirror",
     "scene_sandbox_rig_pose_lib", "scene_sandbox_rig_preset", "scene_sandbox_rig_prop",
     "scene_sandbox_rig_reset", "object_transform", "object_delete",
 })

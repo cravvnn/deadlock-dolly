@@ -1046,6 +1046,10 @@ constexpr bool editor_action_accepts_pose(EditorAction a) noexcept {
     case A::SceneSandboxPlaceMesh:
     case A::SceneSandboxSetMeshLook:
     case A::FilmStripAction:
+    case A::SceneSandboxRigFacePins:
+    case A::SceneSandboxRigIkSpace:
+    case A::SceneAnimLayer:
+    case A::SceneCurveSculpt:
         return true;
     default:
         return false;
@@ -1055,7 +1059,11 @@ static_assert(editor_action_accepts_pose(EditorAction::SetCameraEase) &&
                   editor_action_accepts_pose(EditorAction::SceneAnimClipboard) &&
                   editor_action_accepts_pose(EditorAction::SetPostFxOptics) &&
                   editor_action_accepts_pose(EditorAction::SetAttachDeadEyes) &&
-                  editor_action_accepts_pose(EditorAction::ViewportPickCommit),
+                  editor_action_accepts_pose(EditorAction::ViewportPickCommit) &&
+                  editor_action_accepts_pose(EditorAction::SceneSandboxRigFacePins) &&
+                  editor_action_accepts_pose(EditorAction::SceneSandboxRigIkSpace) &&
+                  editor_action_accepts_pose(EditorAction::SceneAnimLayer) &&
+                  editor_action_accepts_pose(EditorAction::SceneCurveSculpt),
               "Pose-carrying editor actions must be accepted by editor_enqueue");
 constexpr std::uint32_t kThreePointRigPresets = 3;
 constexpr std::uint32_t kPoseLibOps = 3;

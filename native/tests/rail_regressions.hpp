@@ -3558,18 +3558,17 @@ static void rail_ui_fix_regressions(const char* output) {
                     !panel.rail_scene_drawer_open(),
                 "Rail UI fixes: the Rig drawer did not open");
         {
-            // Pose | Clips | Cloth (Kara UnderlineTabs) and Kara's (i) fit the
-            // 360 px header at every scale; the Cloth page's (i) and sliders stay inside too.
+            // Option A1 Rig header: Pose | Clips | Cloth (Kara UnderlineTabs) + Key diamond
+            // fit the 360 px header with zero (i) icons; Cloth key diamond & sliders stay inside too.
             const ImVec4 header = panel.rail_rig_header_rect();
             const auto inside = [&](ImVec4 r) {
                 return !empty(r) && r.x >= header.x - .5f && r.z <= header.z + .5f;
             };
-            const ImVec4 tabs_bar = panel.sandbox_rig_rect(0), info = panel.sandbox_rig_rect(3);
+            const ImVec4 tabs_bar = panel.sandbox_rig_rect(0), hdr_key = panel.sandbox_rig_rect(28);
             require(inside(tabs_bar),
                     "Rail UI fixes: Pose | Clips | Cloth tab bar does not fit the header");
-            require(inside(info) && std::abs((info.z - info.x) - 16.0f * s) <= 1.0f &&
-                        std::abs((info.w - info.y) - 16.0f * s) <= 1.0f,
-                    "Rail UI fixes: the Rig header (i) is not a 16 px button in the header");
+            require(empty(panel.sandbox_rig_rect(3)) && inside(hdr_key),
+                    "Rail UI fixes: Rig header (i) should be removed and header key diamond inside");
             auto pick_rig_tab = [&](int idx) {
                 auto* rwin = find("##rail-tab7");
                 require(rwin != nullptr, "Rail UI fixes: Rig drawer window missing");
@@ -3580,20 +3579,19 @@ static void rail_ui_fix_regressions(const char* output) {
             };
             pick_rig_tab(2);
             require(panel.sandbox_rig_page() == 2, "Rail UI fixes: the Cloth tab did not open");
-            const ImVec4 cloth_info = panel.sandbox_rig_rect(4), last = panel.sandbox_rig_rect(5);
-            require(inside(cloth_info) && inside(last),
-                    "Rail UI fixes: the Cloth page spills out of the column");
+            const ImVec4 last = panel.sandbox_rig_rect(5);
+            require(empty(panel.sandbox_rig_rect(4)) && inside(last),
+                    "Rail UI fixes: the Cloth page (i) should be removed and sliders fit column");
             const ImVec4 cloth_key = panel.sandbox_rig_rect(27);
-            require(inside(cloth_key) && !overlap(cloth_key, cloth_info) &&
-                        cloth_key.z <= cloth_info.x &&
+            require(inside(cloth_key) &&
                         std::abs((cloth_key.z - cloth_key.x) - 14.0f * s) <= 1.0f,
-                    "Rail UI fixes: the Cloth key diamond is missing, spills or overlaps the (i)");
+                    "Rail UI fixes: the Cloth key diamond is missing or spills");
             capture("cloth_page");
             pick_rig_tab(0);
         }
         {
-            // Appearance fits the 378 px column at every scale: a hero with
-            // Bebop's bodygroups shows its pills, Reset and (i) inside.
+            // Appearance fits the 360 px column at every scale: a hero with
+            // Bebop's bodygroups shows its segmented choices and Reset inside (no (i)).
             auto rig = std::const_pointer_cast<dolly::scene_sandbox_runtime::RigInfo>(
                 dolly::scene_sandbox_runtime::rig_info_stub);
             require(rig != nullptr, "Rail UI fixes: the Rig stub is missing");
@@ -3614,16 +3612,15 @@ static void rail_ui_fix_regressions(const char* output) {
                 return !empty(r) && r.x >= header.x - .5f && r.z <= header.z + .5f;
             };
             require(inside(panel.sandbox_rig_rect(21)) && inside(panel.sandbox_rig_rect(22)) &&
-                        inside(panel.sandbox_rig_rect(23)) && inside(panel.sandbox_rig_rect(25)),
-                    "Rail UI fixes: Appearance spills out of 378 px");
+                        inside(panel.sandbox_rig_rect(23)) && empty(panel.sandbox_rig_rect(25)),
+                    "Rail UI fixes: Appearance spills out of column or still shows (i)");
             capture("rig_appearance_open");
             rig->mesh_loaded = false;
             rig->mesh_groups.clear();
             panel.set_sandbox_pose_section(4);
             settle(6);
         }
-        // The Pose page opens on Selected bone; Quick pose is its own
-        // section (opening it closes Selected bone).
+        // The Pose page opens on Selected bone; Quick pose switches cleanly via the Pose bar.
         require(panel.sandbox_pose_section() == 4,
                 "Rail UI fixes: the Pose page did not open on Selected bone");
         ctx->NavNextActivateId = drawer()->GetID("Quick pose##rig-section-quick");
@@ -3631,24 +3628,18 @@ static void rail_ui_fix_regressions(const char* output) {
         settle(6);
         require(panel.sandbox_pose_section() == 0, "Rail UI fixes: Quick pose did not open");
         {
-            // Section key diamonds: inside the 378 px column, 14 px, right of
-            // their header's label and clear of one another.
+            // Unified header pose key diamond + single-row Pose category bar stay inside column.
             const ImVec4 header = panel.rail_rig_header_rect();
-            const unsigned headers[6]{6, 7, 8, 9, 10, 14};
-            for (unsigned at = 0; at < 6; ++at) {
-                const ImVec4 key = panel.sandbox_rig_rect(28 + at);
-                const ImVec4 label = panel.sandbox_rig_rect(headers[at]);
-                if (empty(label))
+            const ImVec4 key = panel.sandbox_rig_rect(28);
+            require(!empty(key) && key.x >= header.x - .5f && key.z <= header.z + .5f,
+                    "Rail UI fixes: header pose key diamond is missing or spills");
+            const unsigned cats[5]{6, 14, 7, 8, 10};
+            for (unsigned at = 0; at < 5; ++at) {
+                const ImVec4 cell = panel.sandbox_rig_rect(cats[at]);
+                if (empty(cell))
                     continue;
-                require(!empty(key) && key.x >= header.x - .5f && key.z <= header.z + .5f,
-                        "Rail UI fixes: a section key diamond is missing or spills");
-                require(std::abs((key.z - key.x) - 14.0f * s) <= 1.0f,
-                        "Rail UI fixes: a section key diamond is not 14 px");
-                require(key.y >= label.y - .5f && key.w <= label.w + 6.0f * s,
-                        "Rail UI fixes: a section key diamond leaves its header row");
-                for (unsigned other = at + 1; other < 6; ++other)
-                    require(!overlap(key, panel.sandbox_rig_rect(28 + other)),
-                            "Rail UI fixes: two section key diamonds overlap");
+                require(cell.x >= header.x - .5f && cell.z <= header.z + .5f,
+                        "Rail UI fixes: Pose category tab spills past column");
             }
         }
         ctx->NavNextActivateId = drawer()->GetID("Arms##rig-quick-1");
@@ -4099,27 +4090,33 @@ static void rig_tab_regressions(const char* output) {
         require(!error, "Rig tab: the pose library fixture folder could not be created");
         SetEnvironmentVariableA("DOLLY_POSE_LIBRARY_DIR", library.u8string().c_str());
         auto* host = drawer();
-        const ImVec4 mirror = panel.sandbox_rig_rect(34), poses = panel.sandbox_rig_rect(35);
-        require(!empty(mirror) && !empty(poses), "Rig tab: Mirror / Poses did not draw");
-        require(std::abs((mirror.w - mirror.y) - 18.0f * s) <= 1.0f &&
-                    std::abs((poses.w - poses.y) - 18.0f * s) <= 1.0f &&
-                    std::abs(mirror.y - poses.y) <= .5f,
-                "Rig tab: Mirror / Poses are not on one 18 px row");
-        require(poses.x >= mirror.z + 4.0f * s && poses.z <= host->InnerRect.Max.x + .5f &&
-                    mirror.x >= host->InnerRect.Min.x,
-                "Rig tab: Mirror / Poses leave the drawer or overlap");
+        const ImVec4 more_btn = panel.sandbox_rig_rect(34), poses = panel.sandbox_rig_rect(35);
+        require(!empty(more_btn) && !empty(poses), "Rig tab: Poses / Overflow did not draw");
+        require(std::abs((more_btn.w - more_btn.y) - 20.0f * s) <= 1.5f &&
+                    std::abs((poses.w - poses.y) - 20.0f * s) <= 1.5f &&
+                    std::abs(more_btn.y - poses.y) <= .5f,
+                "Rig tab: Poses / Overflow are not on one 20 px baseline row");
+        require(more_btn.x >= poses.z + 4.0f * s && more_btn.z <= host->InnerRect.Max.x + .5f &&
+                    poses.x >= host->InnerRect.Min.x,
+                "Rig tab: Poses / Overflow leave the drawer or overlap");
+        // Click "..." overflow menu -> "Flip L/R pose" sends action 186.
         observed_actions.clear();
-        io.AddMousePosEvent((mirror.x + mirror.z) * .5f, (mirror.y + mirror.w) * .5f);
+        io.AddMousePosEvent((more_btn.x + more_btn.z) * .5f, (more_btn.y + more_btn.w) * .5f);
         frame();
         io.AddMouseButtonEvent(0, true);
         frame();
         io.AddMouseButtonEvent(0, false);
+        settle(3);
+        require(!ctx->OpenPopupStack.empty(), "Rig tab: Overflow did not open Pose actions menu");
+        ctx->NavNextActivateId =
+            ctx->OpenPopupStack.back().Window->GetID("Flip L/R pose##rig-pose-mirror");
         frame();
+        settle(3);
         bool mirrored = false;
         for (const auto& event : observed_actions)
             mirrored |= event.action == dolly::EditorAction::SceneSandboxRigMirror &&
                         event.value == 1.0 && event.pose[0] == 0.0 && event.pose[6] == 0.0;
-        require(mirrored, "Rig tab: Mirror did not send action 186 for the character");
+        require(mirrored, "Rig tab: Flip L/R pose did not send action 186 for the character");
         auto pose_popup = [&]() -> ImGuiWindow* {
             return ctx->OpenPopupStack.empty() ? nullptr : ctx->OpenPopupStack.back().Window;
         };
@@ -5420,24 +5417,13 @@ static void rig_tab_regressions(const char* output) {
         require(panel.sandbox_rig_page() == 2, "Cloth: the tab did not open the page");
         {
             const ImVec4 header = panel.rail_rig_header_rect();
-            const ImVec4 tab = panel.sandbox_rig_rect(2), about = panel.sandbox_rig_rect(4),
-                         last = panel.sandbox_rig_rect(5), head_info = panel.sandbox_rig_rect(3);
-            require(!empty(tab) && tab.z <= header.z + .5f && !empty(head_info) &&
-                        head_info.z <= header.z + .5f,
-                    "Cloth: the tab or the header (i) leaves the header");
-            require(!empty(about) && !empty(last) && last.z <= header.z + .5f &&
-                        std::abs((about.z - about.x) - 16.0f * s) <= 1.0f,
-                    "Cloth: the page (i) or its sliders are missing or spill");
+            const ImVec4 tab = panel.sandbox_rig_rect(2), last = panel.sandbox_rig_rect(5);
+            require(!empty(tab) && tab.z <= header.z + .5f && empty(panel.sandbox_rig_rect(3)),
+                    "Cloth: tab leaves header or removed header (i) still present");
+            require(empty(panel.sandbox_rig_rect(4)) && !empty(last) && last.z <= header.z + .5f,
+                    "Cloth: sliders missing/spill or removed page (i) still present");
         }
-        {
-            // The (i) tooltip names what drapes.
-            const ImVec4 about = panel.sandbox_rig_rect(4);
-            io.AddMousePosEvent((about.x + about.z) * .5f, (about.y + about.w) * .5f);
-            settle(4);
-            capture("cloth_ui");
-            io.AddMousePosEvent(-100, -100);
-            settle(2);
-        }
+        capture("cloth_ui");
         observed_actions.clear();
         ctx->NavNextActivateId = drawer()->GetID("Simulate cloth##sandbox-cloth-on");
         frame();
@@ -5556,11 +5542,10 @@ static void rig_tab_regressions(const char* output) {
 
         open_section("Face##rig-section-face", 2);
         {
-            const ImVec4 header = panel.rail_rig_header_rect(), about = panel.sandbox_rig_rect(12);
-            require(!empty(about) && about.z <= header.z + .5f &&
-                        std::abs((about.z - about.x) - 16.0f * s) <= 1.0f,
-                    "Face: the (i) is missing or spills");
-            // The expression pills: two rows of four inside the drawer.
+            const ImVec4 header = panel.rail_rig_header_rect();
+            require(empty(panel.sandbox_rig_rect(12)),
+                    "Face: removed (i) icon should not be present");
+            // The expression tray: recessed 2x4 hairline grid inside the drawer.
             const ImVec4 last = panel.sandbox_rig_rect(13);
             require(!empty(last) && last.z <= header.z + .5f && last.x >= header.x - .5f,
                     "Face: the expression presets are missing or spill");
@@ -5744,26 +5729,23 @@ static void rig_tab_regressions(const char* output) {
         {
             const ImVec4 quick = panel.sandbox_rig_rect(6), section = panel.sandbox_rig_rect(14),
                          hands = panel.sandbox_rig_rect(7);
-            require(!empty(section) && section.y > quick.w && (empty(hands) || section.w < hands.y),
-                    "Limb IK: the section is not right under Quick pose");
-            const ImVec4 about = panel.sandbox_rig_rect(18), pin = panel.sandbox_rig_rect(16),
-                         pelvis = panel.sandbox_rig_rect(17), pills = panel.sandbox_rig_rect(15);
-            require(!empty(about) && about.z <= header.z + .5f &&
-                        std::abs((about.z - about.x) - 16.0f * s) <= 1.0f,
-                    "Limb IK: the (i) is missing or spills");
+            require(!empty(section) && section.x >= quick.z - 1.5f &&
+                        (empty(hands) || section.z <= hands.x + 1.5f) &&
+                        std::abs(section.y - quick.y) <= 1.5f,
+                    "Limb IK: the IK tab is not right after Body on the Pose category bar");
+            const ImVec4 pin = panel.sandbox_rig_rect(16), pelvis = panel.sandbox_rig_rect(17),
+                         pills = panel.sandbox_rig_rect(15);
+            require(empty(panel.sandbox_rig_rect(18)),
+                    "Limb IK: removed (i) icon should not be present");
             require(!empty(pin) && !empty(pelvis) && pelvis.z <= header.z + .5f,
                     "Limb IK: Pin feet or Pelvis height is missing");
-            const float row = 4.0f * 72.0f + 3.0f * 4.0f;
-            require(!empty(pills) && std::abs((pills.z - pills.x) - row * s) <= 2.0f &&
-                        pills.z <= header.z + .5f,
-                    "Limb IK: the four limb pills are missing or spill");
-            // Centred in the section's content width: Pin feet starts at its
-            // left edge, the section Reset ends flush right.
+            // Full-width recessed limb tray aligns flush with Pin feet left & Reset right.
             const ImVec4 reset = panel.sandbox_rig_rect(20);
             require(!empty(reset) && reset.z <= header.z + .5f,
                     "Limb IK: the section Reset is missing or spills");
-            require(std::abs((pills.x + pills.z) * .5f - (pin.x + reset.z) * .5f) <= 1.5f,
-                    "Limb IK: the limb pills are not centred");
+            require(!empty(pills) && pills.x >= header.x - .5f && pills.z <= header.z + .5f &&
+                        std::abs((pills.x + pills.z) * .5f - (pin.x + reset.z) * .5f) <= 2.0f,
+                    "Limb IK: the limb tray is missing, spills, or is not aligned");
             require(empty(panel.sandbox_rig_rect(19)),
                     "Limb IK: a limb's controls show before any limb is picked");
         }
@@ -5844,7 +5826,7 @@ static void rig_tab_regressions(const char* output) {
         // Legs: Limit | Stretch, Limit by default; Stretch is one unmerged op 7.
         {
             const ImVec4 limit = panel.sandbox_rig_rect(36), stretch = panel.sandbox_rig_rect(37);
-            require(!empty(limit) && !empty(stretch) && stretch.x > limit.z &&
+            require(!empty(limit) && !empty(stretch) && stretch.x >= limit.z - .5f &&
                         stretch.z <= header.z + .5f && !panel.sandbox_ik_shown().stretch,
                     "Limb IK: the legs Limit | Stretch toggle is missing or spills");
             observed_actions.clear();
@@ -5990,7 +5972,7 @@ static void rig_tab_regressions(const char* output) {
                             {rig::bone_key("ankle_L"), {7.0f, 2.0f, 0.0f}}};
         settle(2);
         observed_actions.clear();
-        ctx->NavNextActivateId = drawer()->GetID("Off##rig-ik-off");
+        ctx->NavNextActivateId = drawer()->GetID("Disable limb##rig-ik-off");
         frame();
         settle(3);
         double off_token = -1.0;
@@ -6031,7 +6013,7 @@ static void rig_tab_regressions(const char* output) {
             settle(3);
             require(observed_actions.empty() && panel.sandbox_ik_limb() == 3,
                     "Limb IK: picking an enabled leg sent an action or did not select it");
-            ctx->NavNextActivateId = drawer()->GetID("Off##rig-ik-off");
+            ctx->NavNextActivateId = drawer()->GetID("Disable limb##rig-ik-off");
             frame();
             settle(3);
             const double lone = batch_token(1);
@@ -6193,8 +6175,9 @@ static void rig_tab_regressions(const char* output) {
         settle(6);
         {
             const ImVec4 section = panel.sandbox_rig_rect(21), bone = panel.sandbox_rig_rect(10);
-            require(!empty(section) && !empty(bone) && section.w <= bone.y,
-                    "Appearance: the section is missing or not above Selected bone");
+            require(!empty(section) && !empty(bone) && section.z <= bone.x + 1.5f &&
+                        std::abs(section.y - bone.y) <= 1.5f,
+                    "Appearance: Looks tab is missing or not before Bone on the Pose category bar");
         }
         io.AddMousePosEvent(-100, -100);
         ctx->NavNextActivateId = drawer()->GetID("Appearance##rig-section-appearance");
@@ -6206,11 +6189,8 @@ static void rig_tab_regressions(const char* output) {
             return !empty(r) && r.x >= header.x - .5f && r.z <= header.z + .5f;
         };
         require(inside(panel.sandbox_rig_rect(22)) && inside(panel.sandbox_rig_rect(23)) &&
-                    inside(panel.sandbox_rig_rect(25)) && empty(panel.sandbox_rig_rect(24)),
-                "Appearance: a control is missing or spills out of 378 px");
-        require(std::abs((panel.sandbox_rig_rect(25).z - panel.sandbox_rig_rect(25).x) -
-                         16.0f * s) <= 1.0f,
-                "Appearance: the bodygroups (i) is not Kara's 16 px button");
+                    empty(panel.sandbox_rig_rect(25)) && empty(panel.sandbox_rig_rect(24)),
+                "Appearance: a control is missing, spills out of column, or removed (i) remains");
         // Hook: bit 2 on, bit 1 off, one unmerged action 178.
         observed_actions.clear();
         ctx->NavNextActivateId = drawer()->GetID("Hook##rig-body-1-1");

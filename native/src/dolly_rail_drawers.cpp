@@ -876,6 +876,227 @@ void rig_root_group(RailDesignState& d, SandboxUiState& sandbox, const ss::Item&
     }
 }
 
+void rig_body_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
+                      unsigned selected_index, const scene_sandbox_runtime::RigInfo* info,
+                      const rig::Pose* pose) {
+    const bool bind_mode = info && info->preset == rig::Preset::Bind;
+    if (bind_mode) {
+        k::Notice("Bind pose preview hides body pose edits. Switch to Idle to see changes.");
+        k::VGap(10);
+    }
+    int active_sub = -1;
+    for (int i = 0; i < 4; ++i) {
+        if (sandbox.quick_open[i]) {
+            active_sub = i;
+            break;
+        }
+    }
+    if (active_sub < 0) {
+        active_sub = 0;
+        sandbox.quick_open[0] = true;
+    }
+
+    // Full-width 360dp Kara segmented bar: Head & Spine | Arms | Legs | Root.
+    static const char* const kSubLabels[4]{"Head & Spine", "Arms", "Legs", "Root"};
+    static const char* const kSubIds[4]{"Head & spine##rig-quick-0", "Arms##rig-quick-1",
+                                        "Legs##rig-quick-2", "Root##rig-quick-root"};
+    const std::uint32_t mask = info ? info->control_mask : ~0u;
+    bool sub_edited[4]{};
+    for (int g = 0; g < 3; ++g) {
+        for (int at = 0; at < kQuickGroups[g].count; ++at) {
+            const auto ci = std::size_t(kQuickGroups[g].controls[at]);
+            if ((mask & (1u << ci)) && pose && pose->controls[ci] != 0.0f) {
+                sub_edited[g] = true;
+                break;
+            }
+        }
+    }
+    sub_edited[3] = pose && pose->root_active();
+    {
+        const float sc = k::Scale();
+        const float full_w = k::Avail();
+        const ImRect tray = k::Place(full_w, 30.0f);
+        auto* dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(tray.Min, tray.Max, t::U32(t::bg_field), 5.0f * sc);
+        dl->AddRect(ImVec2(tray.Min.x + 0.5f, tray.Min.y + 0.5f),
+                    ImVec2(tray.Max.x - 0.5f, tray.Max.y - 0.5f), t::U32(t::border_default),
+                    5.0f * sc, 0, 1.0f);
+        const float weights[4]{1.36f, 0.88f, 0.88f, 0.88f};
+        const float inner_w = full_w - 4.0f;
+        float x_dp = 2.0f;
+        for (int si = 0; si < 4; ++si) {
+            const float cw = inner_w * (weights[si] / 4.0f);
+            const ImRect cell(ImVec2(std::round(tray.Min.x + x_dp * sc), tray.Min.y + 2.0f * sc),
+                              ImVec2(std::round(tray.Min.x + (x_dp + cw) * sc),
+                                     tray.Max.y - 2.0f * sc));
+            x_dp += cw;
+            const ImGuiID cid = ImGui::GetID(kSubIds[si]);
+            bool hov = false, held = false, clk = false;
+            if (ImGui::ItemAdd(cell, cid) && !d.measuring)
+                clk = ImGui::ButtonBehavior(cell, cid, &hov, &held);
+            if (hov)
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            const bool sel = (si == active_sub);
+            if (sel)
+                dl->AddRectFilled(cell.Min, cell.Max, t::U32(t::button_default), 3.5f * sc);
+            const float tw = k::TextWidth(kSubLabels[si], k::Role::Small) * sc;
+            const float tx = cell.Min.x + std::round((cell.GetWidth() - tw) * 0.5f) -
+                             (sub_edited[si] ? 3.0f * sc : 0.0f);
+            k::PaintText(dl, k::Role::Small, kSubLabels[si],
+                         ImVec2(tx, cell.Min.y + std::round((cell.GetHeight() - 14.0f * sc) * 0.5f)),
+                         14.0f,
+                         t::U32(sel ? t::text_primary : (hov ? t::text_hover : t::text_muted)));
+            if (sub_edited[si]) {
+                dl->AddCircleFilled(ImVec2(tx + tw + 5.0f * sc, (cell.Min.y + cell.Max.y) * 0.5f),
+                                    2.1f * sc, t::U32(t::accent_default), 10);
+            }
+            if (clk && !d.measuring) {
+                for (int k = 0; k < 4; ++k)
+                    sandbox.quick_open[k] = (k == si);
+                active_sub = si;
+            }
+        }
+    }
+
+    k::VGap(12);
+    if (active_sub < 3) {
+        const QuickGroup& meta_group = kQuickGroups[active_sub];
+        int offered = 0;
+        for (int at = 0; at < meta_group.count; ++at) {
+            const auto index = std::size_t(meta_group.controls[at]);
+            if (!(mask & (1u << index)))
+                continue;
+            ++offered;
+            const auto& meta = rig::control_info(rig::Control(index));
+            char label[96];
+            std::snprintf(label, sizeof(label), "%s###rig-%u-c%zu", meta.label, item.uid, index);
+            auto& n = d.scene_number(label, pose ? pose->controls[index] : 0.0);
+            float value = float(n.value);
+            auto e = f::SliderLine(label, &value, meta.min_deg, meta.max_deg, "%.0f\xC2\xB0", 76, 0,
+                                   rig_angle_opts());
+            n.value = value;
+            n.active = e.active;
+            const double now = ImGui::GetTime();
+            if ((e.changed || e.released) && !d.measuring &&
+                (e.released || now - n.sent_at >= 0.03)) {
+                if (d.send_pose(EditorAction::SceneSandboxRigControl, selected_index,
+                                {double(index), n.value})) {
+                    n.sent_at = now;
+                    n.streaming = true;
+                    n.pending_until = now + 0.6;
+                }
+            }
+            k::VGap(4);
+        }
+        if (offered == 0)
+            k::Text("Not available on this rig.", t::text_dim, k::Role::Small, 18.0f);
+    } else {
+        const std::array<float, 3> zero{};
+        const auto& position = pose ? pose->root_pos : zero;
+        const auto& rotation = pose ? pose->root_rot : zero;
+        const bool moved = position != zero, turned = rotation != zero;
+        struct Channel {
+            const char* label;
+            float published;
+            float limit;
+            const char* fmt;
+        };
+        const Channel channels[6]{
+            {"X", position[0], rig::kRootPositionLimit, "%.1f"},
+            {"Y", position[1], rig::kRootPositionLimit, "%.1f"},
+            {"Z", position[2], rig::kRootPositionLimit, "%.1f"},
+            {"Pitch", rotation[0], rig::kRootAngleLimit, "%.0f\xC2\xB0"},
+            {"Yaw", rotation[1], rig::kRootAngleLimit, "%.0f\xC2\xB0"},
+            {"Roll", rotation[2], rig::kRootAngleLimit, "%.0f\xC2\xB0"},
+        };
+        RailDesignState::Number* numbers[6]{};
+        bool send_now = false;
+        const double now = ImGui::GetTime();
+        for (int at = 0; at < 6; ++at) {
+            const Channel& channel = channels[at];
+            char label[96];
+            std::snprintf(label, sizeof(label), "%s###rig-%u-root%d", channel.label, item.uid, at);
+            auto& n = d.scene_number(label, double(channel.published));
+            numbers[at] = &n;
+            float value = float(n.value);
+            f::SliderOpts opt = f::Resets(0);
+            if (at >= 3)
+                opt.snapStep = 15;
+            auto e = f::SliderLine(label, &value, -channel.limit, channel.limit, channel.fmt, 76, 0,
+                                   opt);
+            n.value = value;
+            n.active = e.active;
+            if ((e.changed || e.released) && !d.measuring &&
+                (e.released || now - n.sent_at >= 0.03))
+                send_now = true;
+            k::VGap(4);
+        }
+        const bool resettable = moved || turned;
+        k::VGap(4);
+        k::BeginRow(20, 4);
+        const float rw = std::ceil(k::TextWidth("Reset Root", k::Role::Small));
+        k::Spring(rw);
+        const ImRect rr = k::Place(rw, 20.0f);
+        const ImGuiID rid = ImGui::GetID("Reset Root##rig-root-reset");
+        bool hov = false, held = false, reset_clicked = false;
+        if (ImGui::ItemAdd(rr, rid) && resettable && !d.measuring)
+            reset_clicked = ImGui::ButtonBehavior(rr, rid, &hov, &held);
+        if (hov && resettable)
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        const float sc = k::Scale();
+        k::PaintText(ImGui::GetWindowDrawList(), k::Role::Small, "Reset Root",
+                     ImVec2(std::round(rr.Min.x), std::round(rr.Min.y + 3.0f * sc)), 14.0f,
+                     t::U32(!resettable ? t::icon_disabled
+                            : (hov || held) ? t::text_primary
+                                            : t::text_muted));
+        k::EndRow();
+        if (reset_clicked && !d.measuring) {
+            for (auto* n : numbers)
+                n->value = 0.0;
+            send_now = true;
+        }
+        if (send_now) {
+            CameraPose p{};
+            p[0] = double(reset_clicked ? rig::kDetailRoot : rig::kDetailRootMerge);
+            for (int at = 0; at < 6; ++at)
+                p[std::size_t(at) + 1] = numbers[at]->value;
+            if (d.send(EditorAction::SceneSandboxRigDetail, selected_index, &p)) {
+                for (auto* n : numbers) {
+                    n->sent_at = now;
+                    n->streaming = true;
+                    n->pending_until = now + 0.6;
+                }
+            }
+        }
+    }
+
+    // Native Kara Viewport gizmos checkboxes (calm, zero glowing pill boxes).
+    k::VGap(10);
+    k::Divider();
+    k::VGap(10);
+    k::BeginRow(16, 6);
+    k::Text("Viewport gizmos", t::text_dim, k::Role::Small, 16);
+    k::EndRow();
+    k::VGap(8);
+    k::BeginRow(20, 14);
+    k::Checkbox("Bones##sandbox-rig", &sandbox.rig_show_bone);
+    k::ItemTooltip("Click a control shape or bone dot to select it; drag a ring to rotate.");
+    if (k::Checkbox("Shapes##sandbox-rig-shapes", &sandbox.rig_shape_controls)) {
+        if (sandbox.rig_shape_controls)
+            sandbox.rig_show_bone = true;
+        viewport_settings_save(sandbox);
+    }
+    k::ItemTooltip("Draw 3D control shapes around major bones for easier picking.");
+    if (info && (info->detail_features & rig::kFeatureFace) != 0) {
+        if (k::Checkbox("Face pins##sandbox-rig-face-pins", &sandbox.rig_show_face_pins)) {
+            if (sandbox.rig_show_face_pins)
+                sandbox.rig_face_pins_auto_suppressed = false;
+        }
+        k::ItemTooltip("Keep 3D facial pins visible across all Rig tabs.");
+    }
+    k::EndRow();
+}
+
 void rig_bone_card(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
                    unsigned selected_index, const scene_sandbox_runtime::RigInfo* info,
                    const rig::Pose* pose) {
@@ -2017,7 +2238,7 @@ void cloth_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& ite
                       "still.",
                       pieces, info ? info->cloth_nodes : 0u);
     }
-    k::BeginRow(30, 8);
+    k::BeginRow(20, 8);
     {
         bool on = shown.enabled;
         if (k::Checkbox("Simulate cloth##sandbox-cloth-on", &on) && !d.measuring) {
@@ -2025,16 +2246,16 @@ void cloth_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& ite
             next.enabled = on;
             commit(next, false);
         }
-        k::Spring(14 + 8 + k::kInfoButtonSize);
+        k::ItemTooltip(about);
+        k::Spring(14.0f);
         key_diamond(d, "##sandbox-cloth-key", pose_key_state(item.uid, true),
-                    EditorAction::SceneAnimPoseKey, selected_index, sandbox.rig_rects[27], 30,
+                    EditorAction::SceneAnimPoseKey, selected_index, sandbox.rig_rects[27], 20,
                     true);
-        k::InfoButton("##sandbox-cloth-info", about);
-        sandbox.rig_rects[4] = last_item_rect();
+        sandbox.rig_rects[4] = ImVec4();
     }
     k::EndRow();
-    k::VGap(6);
-    k::BeginRow(30, 8);
+    k::VGap(8);
+    k::BeginRow(20, 8);
     {
         bool frozen = shown.freeze;
         if (k::Checkbox("Freeze drape##sandbox-cloth-freeze", &frozen, !shown.enabled) &&
@@ -2046,17 +2267,28 @@ void cloth_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& ite
         k::ItemTooltip("Holds the drape exactly as it is now, for a still shot or a render.");
     }
     {
-        const float reset_width = std::ceil(k::TextWidth("Reset")) + 26;
-        k::Spring(reset_width);
-        if (k::Button("Reset##sandbox-cloth-reset", reset_width, k::Btn::Secondary) &&
-            !d.measuring) {
+        const float rw = std::ceil(k::TextWidth("Reset", k::Role::Small));
+        k::Spring(rw);
+        const ImRect r = k::Place(rw, 20.0f);
+        const ImGuiID rid = ImGui::GetID("Reset##sandbox-cloth-reset");
+        bool hov = false, held = false, clicked = false;
+        if (ImGui::ItemAdd(r, rid) && !d.measuring)
+            clicked = ImGui::ButtonBehavior(r, rid, &hov, &held);
+        if (hov) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            k::ShowTooltip("Default settings, and the drape settles from rest.", r);
+        }
+        const float sc = k::Scale();
+        k::PaintText(ImGui::GetWindowDrawList(), k::Role::Small, "Reset",
+                     ImVec2(std::round(r.Min.x), std::round(r.Min.y + 3.0f * sc)), 14.0f,
+                     t::U32(hov || held ? t::text_primary : t::text_muted));
+        if (clicked && !d.measuring) {
             if (!shown.is_default() || !published.is_default())
                 commit(rig::ClothSettings{}, false);
             else
                 edit.value = published;
             scene_sandbox_runtime::reset_cloth(item.uid);
         }
-        k::ItemTooltip("Default settings, and the drape settles from rest.");
     }
     k::EndRow();
     if (info && info->cloth_pieces[3] > 0) {
@@ -2262,10 +2494,62 @@ bool detail_slider(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& 
     return changed;
 }
 
-bool section_reset(const char* id, bool enabled) {
-    const float width = std::ceil(k::TextWidth("Reset")) + 26;
+bool quiet_text_link(const char* label, bool disabled, bool measuring, const char* tip = nullptr,
+                     ImVec4* out_rect = nullptr, bool chevron = false,
+                     ImVec4 dot_col = ImVec4(0, 0, 0, 0), bool bright_rest = false) {
+    const char* end = ImGui::FindRenderedTextEnd(label);
+    const std::string text(label, end);
+    const float sc = k::Scale();
+    const float dot_w = dot_col.w > 0.0f ? 11.0f : 0.0f;
+    const float chev_w = chevron ? 11.0f : 0.0f;
+    const float tw = std::ceil(k::TextWidth(text.c_str(), k::Role::Small));
+    const float w = dot_w + tw + chev_w;
+    const ImRect r = k::Place(w, 20.0f);
+    if (out_rect)
+        *out_rect = ImVec4(r.Min.x, r.Min.y, r.Max.x, r.Max.y);
+    const ImGuiID id = ImGui::GetID(label);
+    if (!ImGui::ItemAdd(r, id))
+        return false;
+    bool hov = false, held = false, pressed = false;
+    if (!disabled && !measuring)
+        pressed = ImGui::ButtonBehavior(r, id, &hov, &held);
+    else
+        hov = ImGui::IsMouseHoveringRect(r.Min, r.Max) && !measuring;
+    if (hov) {
+        if (!disabled)
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        if (tip)
+            k::ShowTooltip(tip, r);
+    }
+    auto* dl = ImGui::GetWindowDrawList();
+    const ImVec4 fg = disabled      ? t::icon_disabled
+                      : held        ? t::text_primary
+                      : hov         ? t::text_primary
+                      : bright_rest ? t::text_hover
+                                    : t::text_muted;
+    const float cy = std::round((r.Min.y + r.Max.y) * 0.5f);
+    float x = std::round(r.Min.x);
+    if (dot_col.w > 0.0f) {
+        dl->AddCircleFilled(ImVec2(x + 4.0f * sc, cy), 3.2f * sc, t::U32(dot_col), 12);
+        x += dot_w * sc;
+    }
+    k::PaintText(dl, k::Role::Small, text.c_str(), ImVec2(x, std::round(r.Min.y + 3.0f * sc)),
+                 14.0f, t::U32(fg));
+    if (chevron) {
+        const float cx = std::round(x + tw * sc + 6.0f * sc);
+        const float chy = std::round(r.Min.y + 10.0f * sc);
+        const ImVec2 ch[3]{ImVec2(cx - 2.5f * sc, chy - 1.2f * sc), ImVec2(cx, chy + 1.5f * sc),
+                           ImVec2(cx + 2.5f * sc, chy - 1.2f * sc)};
+        dl->AddPolyline(ch, 3, t::U32(fg), ImDrawFlags_None, 1.2f * sc);
+    }
+    return pressed;
+}
+
+bool section_reset(const char* id, bool enabled, bool measuring = false, const char* tip = nullptr,
+                   ImVec4* out_rect = nullptr) {
+    const float width = std::ceil(k::TextWidth("Reset", k::Role::Small));
     k::Spring(width);
-    return k::Button(id, width, k::Btn::Secondary, !enabled);
+    return quiet_text_link(id, !enabled, measuring, tip, out_rect);
 }
 
 bool group_edited(const std::array<std::int8_t, rig::kDetailCount>& v, rig::DetailGroup group) {
@@ -2277,54 +2561,138 @@ bool group_edited(const std::array<std::int8_t, rig::kDetailCount>& v, rig::Deta
 }
 
 void hands_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
-                   unsigned selected_index, std::uint32_t features) {
+                   unsigned selected_index, std::uint32_t features, bool bind_mode = false) {
+    if (bind_mode) {
+        k::Notice("Bind pose preview hides hand edits. Switch to Idle to see changes.");
+        k::VGap(10);
+    }
     auto& value = sandbox.detail_edit.value;
     const bool sides[2] = {(features & rig::kFeatureHandL) != 0,
                            (features & rig::kFeatureHandR) != 0};
     if (!sides[sandbox.hand_side & 1])
         sandbox.hand_side = sides[0] ? 0 : 1;
     const int side = sandbox.hand_side & 1;
-    k::BeginRow(30, 6);
-    if (sides[0] && k::Tab("Left##rig-hand-left", side == 0, 72) && !d.measuring)
-        sandbox.hand_side = 0;
-    if (sides[1] && k::Tab("Right##rig-hand-right", side == 1, 72) && !d.measuring)
-        sandbox.hand_side = 1;
-    if (section_reset("Reset##rig-hands-reset", group_edited(value, rig::DetailGroup::Hands)) &&
+    k::BeginRow(28, 8);
+    if (sides[0] && sides[1]) {
+        const float sc = k::Scale();
+        const float seg_w = 128.0f;
+        const ImRect tray = k::Place(seg_w, 28.0f);
+        auto* dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(tray.Min, tray.Max, t::U32(t::bg_field), 5.0f * sc);
+        dl->AddRect(ImVec2(tray.Min.x + 0.5f, tray.Min.y + 0.5f),
+                    ImVec2(tray.Max.x - 0.5f, tray.Max.y - 0.5f), t::U32(t::border_default),
+                    5.0f * sc, 0, 1.0f);
+        static const char* const kSideIds[2]{"Left##rig-hand-left", "Right##rig-hand-right"};
+        static const char* const kSideNames[2]{"Left", "Right"};
+        const float cw = (seg_w - 4.0f) * 0.5f;
+        for (int si = 0; si < 2; ++si) {
+            const float x0 = tray.Min.x + (2.0f + float(si) * cw) * sc;
+            const ImRect cell(ImVec2(std::round(x0), tray.Min.y + 2.0f * sc),
+                              ImVec2(std::round(x0 + cw * sc), tray.Max.y - 2.0f * sc));
+            const ImGuiID cid = ImGui::GetID(kSideIds[si]);
+            bool hov = false, held = false, clk = false;
+            if (ImGui::ItemAdd(cell, cid) && !d.measuring)
+                clk = ImGui::ButtonBehavior(cell, cid, &hov, &held);
+            if (hov)
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            const bool sel = (side == si);
+            if (sel)
+                dl->AddRectFilled(cell.Min, cell.Max, t::U32(t::button_default), 3.5f * sc);
+            const float tw = k::TextWidth(kSideNames[si], k::Role::Small) * sc;
+            k::PaintText(dl, k::Role::Small, kSideNames[si],
+                         ImVec2(cell.Min.x + std::round((cell.GetWidth() - tw) * 0.5f),
+                                cell.Min.y + std::round((cell.GetHeight() - 14.0f * sc) * 0.5f)),
+                         14.0f,
+                         t::U32(sel ? t::text_primary : (hov ? t::text_hover : t::text_muted)));
+            if (clk && !d.measuring)
+                sandbox.hand_side = si;
+        }
+    } else if (sides[0]) {
+        k::Text("Left hand", t::text_muted, k::Role::Small, 28.0f);
+    } else if (sides[1]) {
+        k::Text("Right hand", t::text_muted, k::Role::Small, 28.0f);
+    }
+    if (section_reset("Reset##rig-hands-reset", group_edited(value, rig::DetailGroup::Hands),
+                      d.measuring, "Both hands back to the base pose.") &&
         !d.measuring) {
         for (std::size_t i = 0; i < rig::kDetailGroupSize; ++i)
             value[i] = 0;
         detail_commit(d, sandbox, selected_index, rig::DetailGroup::Hands);
     }
-    k::ItemTooltip("Both hands back to the base pose.");
     k::EndRow();
-    k::VGap(8);
+    k::VGap(10);
     const int preset = value[std::size_t(rig::hand_detail(side, 0))];
     const auto current = rig::HandShape{value[std::size_t(rig::hand_detail(side, 1))],
                                         value[std::size_t(rig::hand_detail(side, 2))],
                                         value[std::size_t(rig::hand_detail(side, 3))]};
-    k::BeginRow(30, 4);
-    const float button = std::floor((k::Avail() - 4.0f * 4.0f) / 5.0f);
-    for (int id = 1; id < int(rig::HandPreset::Count); ++id) {
-        const rig::HandShape shape = rig::hand_preset_shape(rig::HandPreset(id));
-        const bool exact = preset == id && shape.curl == current.curl &&
-                           shape.spread == current.spread && shape.thumb == current.thumb;
-        char label[48];
-        std::snprintf(label, sizeof(label), "%s##rig-hand-preset-%d", rig::kHandPresetLabels[id], id);
-        if (k::Tab(label, exact, button) && !d.measuring) {
-            value[std::size_t(rig::hand_detail(side, 0))] = std::int8_t(id);
-            value[std::size_t(rig::hand_detail(side, 1))] = shape.curl;
-            value[std::size_t(rig::hand_detail(side, 2))] = shape.spread;
-            value[std::size_t(rig::hand_detail(side, 3))] = shape.thumb;
-            detail_commit(d, sandbox, selected_index, rig::DetailGroup::Hands);
+    {
+        const float sc = k::Scale();
+        const float full_w = k::Avail();
+        const ImRect tray = k::Place(full_w, 30.0f);
+        auto* dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(tray.Min, tray.Max, t::U32(t::bg_field), 5.0f * sc);
+        const float cw = full_w / 5.0f;
+        const ImU32 grid_col = t::U32(t::border_soft);
+        for (int col = 1; col < 5; ++col) {
+            const float vx = std::round(tray.Min.x + float(col) * cw * sc);
+            dl->AddLine(ImVec2(vx, tray.Min.y + 1.0f), ImVec2(vx, tray.Max.y - 1.0f), grid_col,
+                        1.0f);
         }
-        sandbox.rig_rects[13] = last_item_rect();
+        dl->AddRect(ImVec2(tray.Min.x + 0.5f, tray.Min.y + 0.5f),
+                    ImVec2(tray.Max.x - 0.5f, tray.Max.y - 0.5f), t::U32(t::border_default),
+                    5.0f * sc, 0, 1.0f);
+        for (int id = 1; id < int(rig::HandPreset::Count); ++id) {
+            const int col = id - 1;
+            const rig::HandShape shape = rig::hand_preset_shape(rig::HandPreset(id));
+            const bool exact = preset == id && shape.curl == current.curl &&
+                               shape.spread == current.spread && shape.thumb == current.thumb;
+            const ImRect cell(ImVec2(std::round(tray.Min.x + float(col) * cw * sc), tray.Min.y),
+                              ImVec2(std::round(tray.Min.x + float(col + 1) * cw * sc), tray.Max.y));
+            char label[48];
+            std::snprintf(label, sizeof(label), "%s##rig-hand-preset-%d", rig::kHandPresetLabels[id],
+                          id);
+            const ImGuiID cid = ImGui::GetID(label);
+            bool hov = false, held = false, clk = false;
+            if (ImGui::ItemAdd(cell, cid) && !d.measuring)
+                clk = ImGui::ButtonBehavior(cell, cid, &hov, &held);
+            if (hov)
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            if (exact) {
+                const ImRect hi(ImVec2(cell.Min.x + 2.0f * sc, cell.Min.y + 2.0f * sc),
+                                ImVec2(cell.Max.x - 2.0f * sc, cell.Max.y - 2.0f * sc));
+                dl->AddRectFilled(hi.Min, hi.Max,
+                                  t::U32(t::Mix(t::button_default, t::accent_default, 0.28f)),
+                                  3.5f * sc);
+                dl->AddRect(ImVec2(hi.Min.x + 0.5f, hi.Min.y + 0.5f),
+                            ImVec2(hi.Max.x - 0.5f, hi.Max.y - 0.5f),
+                            t::U32(t::Mix(t::border_default, t::accent_default, 0.70f)),
+                            3.5f * sc, 0, 1.0f);
+            } else if (hov) {
+                const ImRect hi(ImVec2(cell.Min.x + 2.0f * sc, cell.Min.y + 2.0f * sc),
+                                ImVec2(cell.Max.x - 2.0f * sc, cell.Max.y - 2.0f * sc));
+                dl->AddRectFilled(hi.Min, hi.Max, t::U32(t::bg_field_soft), 3.5f * sc);
+            }
+            const float tw = k::TextWidth(rig::kHandPresetLabels[id], k::Role::Small) * sc;
+            k::PaintText(dl, k::Role::Small, rig::kHandPresetLabels[id],
+                         ImVec2(cell.Min.x + std::round((cell.GetWidth() - tw) * 0.5f),
+                                cell.Min.y + std::round((cell.GetHeight() - 14.0f * sc) * 0.5f)),
+                         14.0f,
+                         t::U32(exact ? t::text_primary : (hov ? t::text_hover : t::text_muted)));
+            sandbox.rig_rects[13] = ImVec4(cell.Min.x, cell.Min.y, cell.Max.x, cell.Max.y);
+            if (clk && !d.measuring) {
+                value[std::size_t(rig::hand_detail(side, 0))] = std::int8_t(id);
+                value[std::size_t(rig::hand_detail(side, 1))] = shape.curl;
+                value[std::size_t(rig::hand_detail(side, 2))] = shape.spread;
+                value[std::size_t(rig::hand_detail(side, 3))] = shape.thumb;
+                detail_commit(d, sandbox, selected_index, rig::DetailGroup::Hands);
+            }
+        }
     }
-    k::EndRow();
-    k::VGap(10);
+    k::VGap(12);
     bool active = false;
     for (int which = 1; which < 4; ++which)
-        detail_slider(d, sandbox, item, selected_index, rig::hand_detail(side, which), nullptr, false,
-                      active);
+        detail_slider(d, sandbox, item, selected_index, rig::hand_detail(side, which), nullptr,
+                      false, active);
     mark_drag(sandbox.detail_edit, active);
 }
 
@@ -2431,67 +2799,61 @@ void look_target_rows(RailDesignState& d, SandboxUiState& sandbox, const ss::Ite
 }
 
 void face_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
-                  unsigned selected_index, std::uint32_t features, bool looking_live) {
+                  unsigned selected_index, std::uint32_t features, bool looking_live,
+                  bool bind_mode = false) {
+    (void)looking_live;
+    if (bind_mode) {
+        k::Notice("Bind pose preview hides facial edits. Switch to Idle to see changes.");
+        k::VGap(10);
+    }
     auto& value = sandbox.detail_edit.value;
     const bool eyes = (features & rig::kFeatureEyes) != 0;
-    k::BeginRow(30, 8);
-    if (eyes) {
-        bool look = value[std::size_t(rig::Detail::LookAt)] != 0;
-        if (k::Checkbox("Look at camera##rig-face-look", &look) && !d.measuring) {
-            value[std::size_t(rig::Detail::LookAt)] = look ? 1 : 0;
-            detail_commit(d, sandbox, selected_index, rig::DetailGroup::Face);
-        }
-        k::InfoButton("##rig-face-info",
-                      "The eyes follow the viewport camera as it moves, within this hero's "
-                      "natural limits, and ease back to rest when the camera goes behind the "
-                      "head; the eyelids follow the eyes. Head follow turns the head part of "
-                      "the way too.");
-        sandbox.rig_rects[12] = last_item_rect();
-        (void)looking_live;
-    } else {
-        const char* note =
-            (features & rig::kFeatureTongue)
-                ? "This hero's stock model exposes jaw and tongue bones only (no eyes, "
-                  "eyelids, brows or lips)."
-                : "This hero's stock model exposes jaw bones only (no eyes, eyelids, "
-                  "brows or lips).";
-        k::InfoButton("##rig-face-info", note);
-        sandbox.rig_rects[12] = last_item_rect();
-    }
     const bool face_edited = group_edited(value, rig::DetailGroup::Face);
     const bool expr_edited = group_edited(value, rig::DetailGroup::FaceExpr);
     const bool lr_edited = group_edited(value, rig::DetailGroup::FaceLR);
-    {
-        const auto audio = editor_anim_audio_snapshot();
-        const bool recording = audio && audio->face_cap_recording();
-        const bool active = audio && audio->face_cap_active();
-        const bool dot = recording || active;
-        const float reset_w = std::ceil(k::TextWidth("Reset")) + 26;
-        const float cap_w = std::ceil(k::TextWidth("Face Cap")) + 26 + (dot ? 12.0f : 0.0f);
-        k::Spring(cap_w + 8 + reset_w);
-        if (k::Button(dot ? "   Face Cap###rig-face-cap" : "Face Cap###rig-face-cap", cap_w,
-                      k::Btn::Secondary) &&
-            !d.measuring)
-            d.send(EditorAction::SceneOpenFaceCapture, 0.0);
-        const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
-        sandbox.rig_rects[36] = ImVec4(lo.x, lo.y, hi.x, hi.y);
-        if (dot) {
-            const float s = k::Scale();
-            ImGui::GetWindowDrawList()->AddCircleFilled(
-                ImVec2(lo.x + 14 * s, (lo.y + hi.y) * .5f), 3.5f * s,
-                recording ? t::U32(t::Rgb(0xE5534B)) : t::U32(t::key_gold), 12);
+    const bool any_face_edited = face_edited || expr_edited || lr_edited;
+    sandbox.rig_rects[12] = ImVec4();
+
+    // Row 1 (A1 calm inline strip): native Kara checkboxes left, quiet text actions flush right.
+    k::BeginRow(20, 12);
+    bool pins_on = sandbox.rig_show_face_pins || !sandbox.rig_face_pins_auto_suppressed;
+    if (k::Checkbox("Face pins##rig-face-pins", &pins_on) && !d.measuring) {
+        if (pins_on) {
+            sandbox.rig_face_pins_auto_suppressed = false;
+            sandbox.rig_show_face_pins = true;
+        } else {
+            sandbox.rig_show_face_pins = false;
+            sandbox.rig_face_pins_auto_suppressed = true;
         }
-        k::ItemTooltip(recording ? "Face Capture is recording onto the Anim timeline. Click "
-                                   "to bring its desktop window forward."
-                       : active  ? "Face Capture is live. Click to bring its desktop window "
-                                   "forward."
-                                 : "Face Capture: record Live Link Face or webcam facial "
-                                   "mocap onto this hero's Anim timeline (opens on the "
-                                   "desktop).");
     }
-    if (k::Button("Reset##rig-face-reset",
-                  std::ceil(k::TextWidth("Reset")) + 26, k::Btn::Secondary,
-                  !(face_edited || expr_edited || lr_edited)) && !d.measuring) {
+    k::ItemTooltip("Show 3D facial control pins on this hero's face (auto-active while Face is "
+                   "open). Drag pins to pose; double-click a pin to reset.");
+    k::Checkbox("Symmetry##rig-face-pins-mirror", &sandbox.rig_face_pins_mirror, !pins_on);
+    k::ItemTooltip("Mirror left/right 3D face pin drags symmetrically (or hold Shift while dragging).");
+
+    const auto audio = editor_anim_audio_snapshot();
+    const bool cap_rec = audio && audio->face_cap_recording();
+    const bool cap_live = audio && audio->face_cap_active();
+    const ImVec4 cap_dot = cap_rec    ? t::Rgb(0xE5534B)
+                           : cap_live ? t::key_gold
+                                      : ImVec4(0, 0, 0, 0);
+    const float cap_w =
+        std::ceil(k::TextWidth("Face Cap", k::Role::Small)) + (cap_dot.w > 0.0f ? 11.0f : 0.0f);
+    const float rst_w = std::ceil(k::TextWidth("Reset", k::Role::Small));
+    k::Spring(cap_w + 14.0f + rst_w);
+    const char* cap_tip =
+        cap_rec   ? "Face Capture is recording onto the Anim timeline. Click to bring its window forward."
+        : cap_live ? "Face Capture is live. Click to bring its window forward."
+                   : "Face Capture: record Live Link Face or webcam facial mocap onto this hero's Anim timeline.";
+    if (quiet_text_link("Face Cap###rig-face-cap", false, d.measuring, cap_tip,
+                        &sandbox.rig_rects[36], false, cap_dot, true) &&
+        !d.measuring) {
+        d.send(EditorAction::SceneOpenFaceCapture, 0.0);
+    }
+    k::HGap(2);
+    if (quiet_text_link("Reset##rig-face-reset", !any_face_edited, d.measuring,
+                        "Eyes, look and expression back to rest.") &&
+        !d.measuring) {
         const int merge = (int(face_edited) + int(expr_edited) + int(lr_edited)) > 1 ? 2 : 0;
         if (face_edited) {
             for (std::size_t i = rig::kDetailGroupSize; i < 2 * rig::kDetailGroupSize; ++i)
@@ -2509,40 +2871,48 @@ void face_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& i
             detail_commit(d, sandbox, selected_index, rig::DetailGroup::FaceLR, merge);
         }
     }
-    k::ItemTooltip("Eyes, look and expression back to rest.");
     k::EndRow();
-    // 14-Pin 3D Viewport Face Controls (C5-5, Stage + Replay)
-    k::VGap(6);
-    k::BeginRow(28, 6);
-    if (k::Tab("Face pins##rig-face-pins", sandbox.rig_show_face_pins, 92.0f) && !d.measuring)
-        sandbox.rig_show_face_pins = !sandbox.rig_show_face_pins;
-    k::ItemTooltip("Show compact 3D facial control pins on this hero's face (Stage & Replay). "
-                   "Drag pins to pose brows, lids, cheeks, nose, lips, and jaw; double-click to reset.");
-    if (sandbox.rig_show_face_pins) {
-        if (k::Tab("Mirror##rig-face-pins-mirror", sandbox.rig_face_pins_mirror, 70.0f) &&
-            !d.measuring)
-            sandbox.rig_face_pins_mirror = !sandbox.rig_face_pins_mirror;
-        k::ItemTooltip("Mirror L/R face pin edits symmetrically (or hold Shift while dragging).");
-    }
-    k::EndRow();
-    if (eyes && value[std::size_t(rig::Detail::LookAt)] != 0)
-        look_target_rows(d, sandbox, item, selected_index);
-    k::VGap(8);
+
     bool active = false;
-    const bool look_on = value[std::size_t(rig::Detail::LookAt)] != 0;
     if (eyes) {
-        detail_slider(d, sandbox, item, selected_index, rig::Detail::HeadFollow, nullptr, !look_on,
-                      active);
-        detail_slider(d, sandbox, item, selected_index, rig::Detail::EyeYaw, nullptr, false, active);
-        detail_slider(d, sandbox, item, selected_index, rig::Detail::EyePitch, nullptr, false, active);
+        k::VGap(10);
+        k::BeginRow(20, 8);
+        bool look = value[std::size_t(rig::Detail::LookAt)] != 0;
+        if (k::Checkbox("Look at camera##rig-face-look", &look) && !d.measuring) {
+            value[std::size_t(rig::Detail::LookAt)] = look ? 1 : 0;
+            detail_commit(d, sandbox, selected_index, rig::DetailGroup::Face);
+        }
+        k::ItemTooltip("Eyes follow the viewport camera or target within natural limits; eyelids "
+                       "follow the eyes, and Head follow turns the head part of the way.");
+        k::EndRow();
+        if (look) {
+            look_target_rows(d, sandbox, item, selected_index);
+            k::VGap(6);
+            detail_slider(d, sandbox, item, selected_index, rig::Detail::HeadFollow, nullptr, false,
+                          active);
+        }
     }
+
     if (rig::has_face_presets(features)) {
-        if (eyes)
-            k::VGap(4);
-        k::BeginRow(18, 6);
-        k::Text("Expression", t::text_dim, k::Role::Small, 18);
+        k::VGap(14);
+        const int cur_preset = value[std::size_t(rig::Detail::FacePreset)];
+        const bool preset_active =
+            cur_preset > 0 && cur_preset < int(rig::FacePreset::Count) &&
+            rig::face_preset_supported(rig::FacePreset(cur_preset), features);
+        k::BeginRow(16, 6);
+        k::Text("Expression", t::text_dim, k::Role::Small, 16);
+        if (preset_active) {
+            char badge[48];
+            std::snprintf(badge, sizeof(badge), "%s \xC2\xB7 %d%%",
+                          rig::kFacePresetLabels[cur_preset],
+                          int(value[std::size_t(rig::Detail::ExprStrength)]));
+            const float bw = std::ceil(k::TextWidth(badge, k::Role::Small));
+            k::Spring(bw);
+            k::Text(badge, t::accent_default, k::Role::Small, 16, bw, k::Align::Right);
+        }
         k::EndRow();
         k::VGap(6);
+
         static constexpr const char* kTips[] = {
             "",
             "A smile that reaches the eyes: corners and cheeks up, a soft squint.",
@@ -2554,57 +2924,164 @@ void face_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& i
             "Brows down, the mouth stretched wide open.",
             "The left eye closed with its cheek and corner raised.",
         };
-        const int preset = value[std::size_t(rig::Detail::FacePreset)];
+        const float sc = k::Scale();
+        const float full_w = k::Avail();
+        const float cell_h = 30.0f;
+        const ImRect tray = k::Place(full_w, cell_h * 2.0f);
+        auto* dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(tray.Min, tray.Max, t::U32(t::bg_field), 5.0f * sc);
+        const float cw = full_w * 0.25f;
+        const ImU32 grid_col = t::U32(t::border_soft);
+        dl->AddLine(ImVec2(tray.Min.x + 1.0f, std::round(tray.Min.y + cell_h * sc)),
+                    ImVec2(tray.Max.x - 1.0f, std::round(tray.Min.y + cell_h * sc)), grid_col,
+                    1.0f);
+        for (int col = 1; col < 4; ++col) {
+            const float vx = std::round(tray.Min.x + float(col) * cw * sc);
+            dl->AddLine(ImVec2(vx, tray.Min.y + 1.0f), ImVec2(vx, tray.Max.y - 1.0f), grid_col,
+                        1.0f);
+        }
+        dl->AddRect(ImVec2(tray.Min.x + 0.5f, tray.Min.y + 0.5f),
+                    ImVec2(tray.Max.x - 0.5f, tray.Max.y - 0.5f), t::U32(t::border_default),
+                    5.0f * sc, 0, 1.0f);
+
         for (int row = 0; row < 2; ++row) {
-            k::BeginRow(30, 4);
-            const float pill = std::floor((k::Avail() - 3.0f * 4.0f) / 4.0f);
-            for (int at = 0; at < 4; ++at) {
-                const int id = 1 + row * 4 + at;
+            for (int col = 0; col < 4; ++col) {
+                const int id = 1 + row * 4 + col;
                 const bool supported = rig::face_preset_supported(rig::FacePreset(id), features);
+                const bool sel = (cur_preset == id && supported);
+                const ImRect cell(
+                    ImVec2(std::round(tray.Min.x + float(col) * cw * sc),
+                           std::round(tray.Min.y + float(row) * cell_h * sc)),
+                    ImVec2(std::round(tray.Min.x + float(col + 1) * cw * sc),
+                           std::round(tray.Min.y + float(row + 1) * cell_h * sc)));
                 char label[48];
                 std::snprintf(label, sizeof(label), "%s##rig-face-preset-%d",
                               rig::kFacePresetLabels[id], id);
-                if (k::Tab(label, preset == id && supported, pill, !supported) && !d.measuring) {
-                    const bool clear = preset == id;
+                const ImGuiID cid = ImGui::GetID(label);
+                bool hov = false, held = false, clk = false;
+                if (ImGui::ItemAdd(cell, cid)) {
+                    if (supported && !d.measuring)
+                        clk = ImGui::ButtonBehavior(cell, cid, &hov, &held);
+                    else
+                        hov = ImGui::IsMouseHoveringRect(cell.Min, cell.Max) && !d.measuring;
+                }
+                if (hov) {
+                    if (supported)
+                        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                    k::ShowTooltip(supported ? kTips[id]
+                                             : "This hero's face does not support this expression.",
+                                   cell);
+                }
+                if (sel) {
+                    const ImRect hi(ImVec2(cell.Min.x + 2.0f * sc, cell.Min.y + 2.0f * sc),
+                                    ImVec2(cell.Max.x - 2.0f * sc, cell.Max.y - 2.0f * sc));
+                    dl->AddRectFilled(hi.Min, hi.Max,
+                                      t::U32(t::Mix(t::button_default, t::accent_default, 0.28f)),
+                                      3.5f * sc);
+                    dl->AddRect(ImVec2(hi.Min.x + 0.5f, hi.Min.y + 0.5f),
+                                ImVec2(hi.Max.x - 0.5f, hi.Max.y - 0.5f),
+                                t::U32(t::Mix(t::border_default, t::accent_default, 0.70f)),
+                                3.5f * sc, 0, 1.0f);
+                } else if (hov && supported) {
+                    const ImRect hi(ImVec2(cell.Min.x + 2.0f * sc, cell.Min.y + 2.0f * sc),
+                                    ImVec2(cell.Max.x - 2.0f * sc, cell.Max.y - 2.0f * sc));
+                    dl->AddRectFilled(hi.Min, hi.Max, t::U32(t::bg_field_soft), 3.5f * sc);
+                }
+                const float tw = k::TextWidth(rig::kFacePresetLabels[id], k::Role::Small) * sc;
+                const ImVec4 fg = !supported ? t::icon_disabled
+                                  : sel      ? t::text_primary
+                                  : hov      ? t::text_hover
+                                             : t::text_muted;
+                k::PaintText(dl, k::Role::Small, rig::kFacePresetLabels[id],
+                             ImVec2(cell.Min.x + std::round((cell.GetWidth() - tw) * 0.5f),
+                                    cell.Min.y + std::round((cell.GetHeight() - 14.0f * sc) * 0.5f)),
+                             14.0f, t::U32(fg));
+                sandbox.rig_rects[13] = ImVec4(cell.Min.x, cell.Min.y, cell.Max.x, cell.Max.y);
+                if (clk && supported && !d.measuring) {
+                    const bool clear = (cur_preset == id);
                     value[std::size_t(rig::Detail::FacePreset)] = std::int8_t(clear ? 0 : id);
                     value[std::size_t(rig::Detail::ExprStrength)] = std::int8_t(clear ? 0 : 100);
                     detail_commit(d, sandbox, selected_index, rig::DetailGroup::FaceExpr);
                 }
-                k::ItemTooltip(supported ? kTips[id] : "This hero's face has no bones for it.");
-                sandbox.rig_rects[13] = last_item_rect();
             }
-            k::EndRow();
-            k::VGap(4);
         }
-        k::VGap(6);
-        const int cur_preset = value[std::size_t(rig::Detail::FacePreset)];
-        const bool preset_active =
-            cur_preset > 0 && cur_preset < int(rig::FacePreset::Count) &&
-            rig::face_preset_supported(rig::FacePreset(cur_preset), features);
-        detail_slider(d, sandbox, item, selected_index, rig::Detail::ExprStrength, nullptr,
-                      !preset_active, active);
+        // Only show Strength when an expression preset is actually active (no dead 0% slider).
+        if (preset_active) {
+            k::VGap(12);
+            detail_slider(d, sandbox, item, selected_index, rig::Detail::ExprStrength, nullptr,
+                          false, active);
+        }
     }
-    const struct {
+
+    k::VGap(10);
+    k::Divider();
+    k::VGap(12);
+
+    // Core 4 facial sliders immediately accessible.
+    const struct FaceSliderSpec {
         rig::Detail detail;
         std::uint32_t feature;
-    } expressions[] = {{rig::Detail::Blink, rig::kFeatureBlink},
-                       {rig::Detail::Squint, rig::kFeatureSquint},
-                       {rig::Detail::Smile, rig::kFeatureSmile},
-                       {rig::Detail::Brows, rig::kFeatureBrows},
-                       {rig::Detail::BrowTilt, rig::kFeatureBrows},
-                       {rig::Detail::Sneer, rig::kFeatureNose},
-                       {rig::Detail::MouthPucker, rig::kFeatureLips},
-                       {rig::Detail::Jaw, rig::kFeatureJaw},
-                       {rig::Detail::JawSide, rig::kFeatureJawSide},
-                       {rig::Detail::Tongue, rig::kFeatureTongue}};
-    for (const auto& e : expressions)
+    } core_sliders[] = {
+        {rig::Detail::Blink, rig::kFeatureBlink},
+        {rig::Detail::Smile, rig::kFeatureSmile},
+        {rig::Detail::Brows, rig::kFeatureBrows},
+        {rig::Detail::Jaw, rig::kFeatureJaw},
+    };
+    for (const auto& e : core_sliders)
         if (features & e.feature)
             detail_slider(d, sandbox, item, selected_index, e.detail, nullptr, false, active);
+
+    // Secondary morphs & manual eye gaze tucked cleanly under one Fine-tune disclosure.
+    const FaceSliderSpec fine_sliders[] = {
+        {rig::Detail::Squint, rig::kFeatureSquint},
+        {rig::Detail::BrowTilt, rig::kFeatureBrows},
+        {rig::Detail::Sneer, rig::kFeatureNose},
+        {rig::Detail::MouthPucker, rig::kFeatureLips},
+        {rig::Detail::JawSide, rig::kFeatureJawSide},
+        {rig::Detail::Tongue, rig::kFeatureTongue},
+        {rig::Detail::EyeYaw, rig::kFeatureEyes},
+        {rig::Detail::EyePitch, rig::kFeatureEyes},
+    };
+    int fine_supported = 0, fine_edited = 0;
+    for (const auto& e : fine_sliders) {
+        if (features & e.feature) {
+            ++fine_supported;
+            if (value[std::size_t(e.detail)] != 0)
+                ++fine_edited;
+        }
+    }
+    if (fine_supported > 0) {
+        k::VGap(4);
+        k::BeginRow(20, 6);
+        k::Disclosure("Fine-tune##rig-face-finetune", &sandbox.rig_face_finetune_open);
+        char hint[48];
+        if (fine_edited > 0)
+            std::snprintf(hint, sizeof(hint), "%d edited", fine_edited);
+        else
+            std::snprintf(hint, sizeof(hint), "%s",
+                          eyes ? "Squint, Brow tilt, Gaze" : "Squint, Brow tilt, Lips");
+        const float hw = std::ceil(k::TextWidth(hint, k::Role::Small));
+        k::Spring(hw);
+        k::Text(hint, fine_edited > 0 ? t::accent_default : t::text_dim, k::Role::Small, 18.0f, hw,
+                k::Align::Right);
+        k::EndRow();
+        if (sandbox.rig_face_finetune_open) {
+            k::VGap(8);
+            for (const auto& e : fine_sliders)
+                if (features & e.feature)
+                    detail_slider(d, sandbox, item, selected_index, e.detail, nullptr, false,
+                                  active);
+        }
+    }
     mark_drag(sandbox.detail_edit, active);
 }
 
 void extras_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
-                    unsigned selected_index, std::uint32_t features) {
+                    unsigned selected_index, std::uint32_t features, bool bind_mode = false) {
+    if (bind_mode) {
+        k::Notice("Bind pose preview hides extra pose edits. Switch to Idle to see changes.");
+        k::VGap(10);
+    }
     auto& value = sandbox.detail_edit.value;
     const int kinds = int((features & rig::kFeatureKrill) != 0) +
                       int((features & rig::kFeatureWings) != 0) +
@@ -2612,19 +3089,19 @@ void extras_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item&
     bool active = false;
     bool first = true;
     const auto caption = [&](const char* text) {
-        k::BeginRow(18, 6);
+        k::BeginRow(20, 6);
         if (kinds > 1)
             k::Text(text, t::text_dim, k::Role::Small, 18);
         if (first) {
             if (section_reset("Reset##rig-extras-reset",
-                              group_edited(value, rig::DetailGroup::Extras)) &&
+                              group_edited(value, rig::DetailGroup::Extras), d.measuring,
+                              "Every extra back to the base pose.") &&
                 !d.measuring) {
                 for (std::size_t i = 2 * rig::kDetailGroupSize; i < 3 * rig::kDetailGroupSize;
                      ++i)
                     value[i] = 0;
                 detail_commit(d, sandbox, selected_index, rig::DetailGroup::Extras);
             }
-            k::ItemTooltip("Every extra back to the base pose.");
         }
         k::EndRow();
         k::VGap(first ? 10 : 6);
@@ -2770,7 +3247,7 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
     constexpr std::uint32_t kLegs =
         (1u << std::size_t(rig::Limb::LegL)) | (1u << std::size_t(rig::Limb::LegR));
     const auto hold = [&] { edit.until = now + 1.0; };
-    k::BeginRow(30, 8);
+    k::BeginRow(20, 12);
     if ((mask & kLegs) == kLegs) {
         bool pinned = value.limbs[std::size_t(rig::Limb::LegL)].enabled &&
                       value.limbs[std::size_t(rig::Limb::LegR)].enabled;
@@ -2811,14 +3288,15 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
         }
         if (legs_by_clip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             k::ShowTooltip("Pause or stop the playing clip to pin feet.");
+        else
+            k::ItemTooltip("Lock both ankles in place while adjusting Pelvis height.");
         sandbox.rig_rects[16] = last_item_rect();
     }
-    k::InfoButton("##rig-ik-info",
-                  "Enable a limb to drag its diamond handle in 3D. Pin feet locks both ankles "
-                  "while lowering Pelvis height (switch Legs to Stretch to lift past natural "
-                  "reach).");
-    sandbox.rig_rects[18] = last_item_rect();
-    if (section_reset("Reset##rig-ik-reset", value.active()) && live) {
+    sandbox.rig_rects[18] = ImVec4();
+    if (section_reset("Reset##rig-ik-reset", value.active(), d.measuring,
+                      "Every limb back to its pose and the pelvis to rest.",
+                      &sandbox.rig_rects[20]) &&
+        live) {
         const double zero[5]{};
         if (ik_send(d, selected_index, 5, zero, kIkStandalone)) {
             value = rig::LimbIk{};
@@ -2826,8 +3304,6 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
             hold();
         }
     }
-    sandbox.rig_rects[20] = last_item_rect();
-    k::ItemTooltip("Every limb back to its pose and the pelvis to rest.");
     k::EndRow();
     if (legs_by_clip && (mask & kLegs)) {
         k::VGap(6);
@@ -2835,9 +3311,9 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
     }
     if (bind_mode) {
         k::VGap(6);
-        k::Notice("Bind pose preview is active. Switch to Posed to see IK.");
+        k::Notice("Bind pose preview hides IK edits. Switch to Idle to see IK.");
     }
-    k::VGap(8);
+    k::VGap(12);
     const bool any_leg = value.limbs[std::size_t(rig::Limb::LegL)].enabled ||
                          value.limbs[std::size_t(rig::Limb::LegR)].enabled;
     const bool any_arm = value.limbs[std::size_t(rig::Limb::ArmL)].enabled ||
@@ -2849,8 +3325,8 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
         f::SliderOpts opts = f::Resets(0.0f, info == nullptr || pelvis_by_clip);
         opts.snapStep = 2.0f;
         opts.typeFmt = "%.1f";
-        const auto e = f::SliderLine("Pelvis height###rig-ik-pelvis", &z, -rig::kPelvisMax,
-                                     rig::kPelvisMax, "%.1f", 76, 0, opts);
+        const auto e = f::SliderLine("Pelvis###rig-ik-pelvis", &z, -rig::kPelvisMax,
+                                     rig::kPelvisMax, "%.1f", 72, 0, opts);
         sandbox.rig_rects[17] = last_item_rect();
         if (pelvis_by_clip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             k::ShowTooltip("Playing clip owns the legs and pelvis. Pause or stop it, or turn on "
@@ -2868,19 +3344,57 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
             }
         }
     }
-    // Legs: Limit | Stretch (one undo step each).
+    // Legs: recessed Kara segmented tray (Limit | Stretch), flush right to 360dp.
     if ((mask & kLegs) == kLegs) {
-        k::VGap(8);
-        k::BeginRow(30, 4);
-        k::Text("Legs", t::text_muted, k::Role::Body, 30.0f, 76.0f);
+        k::VGap(6);
+        k::BeginRow(28, 10);
+        k::Text("Legs", t::text_muted, k::Role::Body, 28.0f, 72.0f);
         static constexpr const char* kReachTip =
             "Limit clamps legs at natural length; Stretch extends up to 1.35x to stay locked on "
             "distant targets.";
+        const float sc = k::Scale();
+        const float tray_w = k::Avail();
+        const ImRect tray = k::Place(tray_w, 28.0f);
+        auto* dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(tray.Min, tray.Max, t::U32(t::bg_field), 5.0f * sc);
+        dl->AddRect(ImVec2(tray.Min.x + 0.5f, tray.Min.y + 0.5f),
+                    ImVec2(tray.Max.x - 0.5f, tray.Max.y - 0.5f), t::U32(t::border_default),
+                    5.0f * sc, 0, 1.0f);
+        const bool dis = (info == nullptr || legs_by_clip);
+        const float cw = (tray_w - 4.0f) * 0.5f;
+        static const char* const kLegIds[2]{"Limit##rig-ik-limit", "Stretch##rig-ik-stretch"};
+        static const char* const kLegNames[2]{"Limit", "Stretch"};
         for (int option = 0; option < 2; ++option) {
+            const float x0 = tray.Min.x + (2.0f + float(option) * cw) * sc;
+            const ImRect cell(ImVec2(std::round(x0), tray.Min.y + 2.0f * sc),
+                              ImVec2(std::round(x0 + cw * sc), tray.Max.y - 2.0f * sc));
+            const ImGuiID cid = ImGui::GetID(kLegIds[option]);
+            bool hov = false, held = false, clk = false;
+            if (ImGui::ItemAdd(cell, cid)) {
+                if (!dis && !d.measuring)
+                    clk = ImGui::ButtonBehavior(cell, cid, &hov, &held);
+                else
+                    hov = ImGui::IsMouseHoveringRect(cell.Min, cell.Max) && !d.measuring;
+            }
+            if (hov) {
+                if (!dis)
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                k::ShowTooltip(legs_by_clip ? kLegsByClipTip : kReachTip, cell);
+            }
             const bool on = value.stretch == (option == 1);
-            if (k::Tab(option ? "Stretch##rig-ik-stretch" : "Limit##rig-ik-limit", on, 72.0f,
-                       info == nullptr || legs_by_clip) &&
-                !on && live && !legs_by_clip) {
+            if (on)
+                dl->AddRectFilled(cell.Min, cell.Max, t::U32(t::button_default), 3.5f * sc);
+            const float tw = k::TextWidth(kLegNames[option], k::Role::Small) * sc;
+            k::PaintText(dl, k::Role::Small, kLegNames[option],
+                         ImVec2(cell.Min.x + std::round((cell.GetWidth() - tw) * 0.5f),
+                                cell.Min.y + std::round((cell.GetHeight() - 14.0f * sc) * 0.5f)),
+                         14.0f,
+                         t::U32(dis ? t::icon_disabled
+                                : on ? t::text_primary
+                                : hov ? t::text_hover
+                                      : t::text_muted));
+            sandbox.rig_rects[36 + option] = ImVec4(cell.Min.x, cell.Min.y, cell.Max.x, cell.Max.y);
+            if (clk && !on && live && !legs_by_clip) {
                 const bool stretch = option == 1;
                 const double v[5]{stretch ? 1.0 : 0.0, 0, 0, 0, 0};
                 if (ik_send(d, selected_index, 7, v, kIkStandalone)) {
@@ -2888,71 +3402,97 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
                     hold();
                 }
             }
-            sandbox.rig_rects[36 + option] = last_item_rect();
-            if (legs_by_clip) {
-                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                    k::ShowTooltip(kLegsByClipTip);
-            } else {
-                k::ItemTooltip(kReachTip);
-            }
         }
         k::EndRow();
     }
-    k::VGap(10);
+    k::VGap(12);
+    k::Divider();
+    k::VGap(12);
+    // Full-width 360dp recessed limb selector tray (L Arm | R Arm | L Leg | R Leg).
     {
-        int count = 0;
+        std::vector<std::size_t> offered_limbs;
         for (std::size_t limb = 0; limb < rig::kLimbCount; ++limb)
-            count += (mask & (1u << limb)) ? 1 : 0;
-        constexpr float kPill = 72.0f, kGap = 4.0f;
-        k::BeginRow(30, kGap);
-        const float row = float(count) * kPill + float(std::max(count - 1, 0)) * kGap;
-        const float lead = std::floor((k::Avail() - row) * 0.5f);
-        if (lead > 0.0f)
-            k::HGap(lead);
-        for (std::size_t limb = 0; limb < rig::kLimbCount; ++limb) {
-            if (!(mask & (1u << limb)))
-                continue;
-            char label[48];
-            std::snprintf(label, sizeof(label), "%s##rig-ik-limb-%zu", rig::kLimbLabels[limb],
-                          limb);
-            const bool leg = limb >= std::size_t(rig::Limb::LegL);
-            const bool leg_blocked = leg && legs_by_clip && !value.limbs[limb].enabled;
-            if (k::Tab(label, sandbox.ik_limb == int(limb), kPill, leg_blocked) && live &&
-                !leg_blocked) {
-                if (!value.limbs[limb].enabled) {
-                    const rig::LimbTarget next = ik_at_pose(*info, limb);
-                    if (ik_send_limb(d, selected_index, rig::Limb(limb), next, kIkStandalone)) {
-                        value.limbs[limb] = next;
+            if (mask & (1u << limb))
+                offered_limbs.push_back(limb);
+        if (!offered_limbs.empty()) {
+            const float sc = k::Scale();
+            const float full_w = k::Avail();
+            const ImRect tray = k::Place(full_w, 30.0f);
+            sandbox.rig_rects[15] = ImVec4(tray.Min.x, tray.Min.y, tray.Max.x, tray.Max.y);
+            auto* dl = ImGui::GetWindowDrawList();
+            dl->AddRectFilled(tray.Min, tray.Max, t::U32(t::bg_field), 5.0f * sc);
+            const float cw = (full_w - 4.0f) / float(offered_limbs.size());
+            const ImU32 grid_col = t::U32(t::border_soft);
+            for (std::size_t idx = 1; idx < offered_limbs.size(); ++idx) {
+                const float vx = std::round(tray.Min.x + (2.0f + float(idx) * cw) * sc);
+                dl->AddLine(ImVec2(vx, tray.Min.y + 3.0f * sc),
+                            ImVec2(vx, tray.Max.y - 3.0f * sc), grid_col, 1.0f);
+            }
+            dl->AddRect(ImVec2(tray.Min.x + 0.5f, tray.Min.y + 0.5f),
+                        ImVec2(tray.Max.x - 0.5f, tray.Max.y - 0.5f), t::U32(t::border_default),
+                        5.0f * sc, 0, 1.0f);
+            for (std::size_t idx = 0; idx < offered_limbs.size(); ++idx) {
+                const std::size_t limb = offered_limbs[idx];
+                const float x0 = tray.Min.x + (2.0f + float(idx) * cw) * sc;
+                const ImRect cell(ImVec2(std::round(x0), tray.Min.y + 2.0f * sc),
+                                  ImVec2(std::round(x0 + cw * sc), tray.Max.y - 2.0f * sc));
+                char label[48];
+                std::snprintf(label, sizeof(label), "%s##rig-ik-limb-%zu", rig::kLimbLabels[limb],
+                              limb);
+                const bool leg = limb >= std::size_t(rig::Limb::LegL);
+                const bool leg_blocked = leg && legs_by_clip && !value.limbs[limb].enabled;
+                const ImGuiID cid = ImGui::GetID(label);
+                bool hov = false, held = false, clk = false;
+                if (ImGui::ItemAdd(cell, cid)) {
+                    if (!leg_blocked && !d.measuring)
+                        clk = ImGui::ButtonBehavior(cell, cid, &hov, &held);
+                    else
+                        hov = ImGui::IsMouseHoveringRect(cell.Min, cell.Max) && !d.measuring;
+                }
+                if (hov) {
+                    if (!leg_blocked)
+                        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                    if (leg && legs_by_clip)
+                        k::ShowTooltip(kLegsByClipTip, cell);
+                }
+                const bool sel = (sandbox.ik_limb == int(limb));
+                const bool on = value.limbs[limb].enabled;
+                if (sel)
+                    dl->AddRectFilled(cell.Min, cell.Max, t::U32(t::button_default), 3.5f * sc);
+                const float tw = k::TextWidth(rig::kLimbLabels[limb], k::Role::Small) * sc;
+                const float tx = cell.Min.x + std::round((cell.GetWidth() - tw) * 0.5f) -
+                                 (on ? 3.5f * sc : 0.0f);
+                k::PaintText(dl, k::Role::Small, rig::kLimbLabels[limb],
+                             ImVec2(tx, cell.Min.y + std::round((cell.GetHeight() - 14.0f * sc) * 0.5f)),
+                             14.0f,
+                             t::U32(leg_blocked ? t::icon_disabled
+                                    : sel       ? t::text_primary
+                                    : hov       ? t::text_hover
+                                                : t::text_muted));
+                if (on) {
+                    dl->AddCircleFilled(ImVec2(tx + tw + 5.0f * sc, (cell.Min.y + cell.Max.y) * 0.5f),
+                                        2.1f * sc, t::U32(t::accent_default), 10);
+                }
+                if (clk && live && !leg_blocked) {
+                    if (!value.limbs[limb].enabled) {
+                        const rig::LimbTarget next = ik_at_pose(*info, limb);
+                        if (ik_send_limb(d, selected_index, rig::Limb(limb), next, kIkStandalone)) {
+                            value.limbs[limb] = next;
+                            sandbox.ik_limb = int(limb);
+                            hold();
+                        }
+                    } else {
                         sandbox.ik_limb = int(limb);
-                        hold();
                     }
-                } else {
-                    sandbox.ik_limb = int(limb);
                 }
             }
-            if (leg && legs_by_clip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                k::ShowTooltip(kLegsByClipTip);
-            const ImVec4 pill = last_item_rect();
-            ImVec4& row_rect = sandbox.rig_rects[15];
-            row_rect = row_rect.z > row_rect.x
-                           ? ImVec4(std::min(row_rect.x, pill.x), std::min(row_rect.y, pill.y),
-                                    std::max(row_rect.z, pill.z), std::max(row_rect.w, pill.w))
-                           : pill;
-            if (value.limbs[limb].enabled) {
-                const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
-                const float s = k::Scale();
-                ImGui::GetWindowDrawList()->AddCircleFilled(
-                    ImVec2(max.x - 8.0f * s, min.y + 8.0f * s), 2.5f * s,
-                    ImGui::GetColorU32(t::text_primary), 10);
-            }
         }
-        k::EndRow();
     }
     const int selected = sandbox.ik_limb;
     if (selected < 0 || !value.limbs[std::size_t(selected)].enabled) {
-        k::VGap(8);
-        k::Text("Enable a limb above to adjust IK target, 3D Pole, and Space switching.",
-                t::text_dim, k::Role::Small, 28);
+        k::VGap(10);
+        k::Text("Pick a limb above to drag its 3D target, Pole, or Space.", t::text_dim,
+                k::Role::Small, 18);
     }
     if (selected >= 0 && value.limbs[std::size_t(selected)].enabled) {
         const std::size_t at = std::size_t(selected);
@@ -2970,9 +3510,10 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
                     edit.sent_at = now;
         };
         k::VGap(10);
-        k::BeginRow(30, 6);
+        k::BeginRow(34, 6);
         const float field = std::floor((k::Avail() - 3.0f * 12.0f - 5.0f * 6.0f) / 3.0f);
         static constexpr const char* kAxes[3] = {"X", "Y", "Z"};
+        const ImVec4 ax_cols[3]{t::curve_x, t::curve_y, t::curve_z};
         const auto& drag = sandbox.ik_drag;
         const bool dragged =
             drag.active && !drag.pole_mode && drag.uid == edit.uid && drag.limb == selected;
@@ -2980,7 +3521,7 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
                                      ? rig::kIkWorldTargetLimit
                                      : rig::kIkTargetLimit;
         for (int axis = 0; axis < 3; ++axis) {
-            k::Text(kAxes[axis], t::text_muted, k::Role::Body, 18.0f, 12.0f, k::Align::Center);
+            k::Text(kAxes[axis], ax_cols[axis], k::Role::Body, 34.0f, 12.0f, k::Align::Center);
             char id[32];
             std::snprintf(id, sizeof(id), "##rig-ik-%zu-%d", at, axis);
             double v = double(dragged ? drag.live[axis] : limb.target[axis]);
@@ -3012,7 +3553,7 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
             opts.snapStep = 15.0f;
             opts.typeFmt = "%.0f";
             const auto e = f::SliderLine(label, &roll, -rig::kIkRollMax, rig::kIkRollMax,
-                                         "%.0f\xC2\xB0", 76, 0, opts);
+                                         "%.0f\xC2\xB0", 72, 0, opts);
             sandbox.rig_rects[19] = last_item_rect();
             dead_tip();
             active |= e.active && !leg_dead;
@@ -3100,93 +3641,178 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
                 return model_frame();
             };
 
-            // Pole mode row: Roll vs 3D Pole diamond
-            k::BeginRow(28, 4);
-            k::Text("Pole", t::text_muted, k::Role::Body, 28.0f, 52.0f);
-            const bool pos_pole = limb.pole_mode == rig::PoleMode::Position;
-            if (k::Tab("Roll##rig-ik-pole-roll", !pos_pole, 64.0f, info == nullptr || leg_dead) &&
-                pos_pole && live && !leg_dead) {
-                const float rpt[3]{limb.roll, 0.0f, 0.0f};
-                if (send_ik_space_action(1u, rig::IkSpace::Model, rpt, 0u, 0u)) {
-                    limb.pole_mode = rig::PoleMode::Roll;
-                    limb.pole_space = rig::IkSpace::Model;
-                    limb.pole_space_uid = 0;
-                    limb.pole_space_bone = 0;
-                    hold();
-                }
-            }
-            if (k::Tab("3D Pole##rig-ik-pole-pos", pos_pole, 76.0f, info == nullptr || leg_dead) &&
-                !pos_pole && live && !leg_dead) {
-                float pole_pt[3]{};
-                rig::promote_roll_to_pole(info->ik_elbow[at], info->ik_pole_dir[at],
-                                          info->ik_limb_length[at], pole_pt);
-                if (send_ik_space_action(0u, rig::IkSpace::Model, pole_pt, 0u, 0u)) {
-                    limb.pole_mode = rig::PoleMode::Position;
-                    for (int a = 0; a < 3; ++a)
-                        limb.pole[a] = pole_pt[a];
-                    hold();
-                }
-            }
-            k::ItemTooltip("Switch between Roll angle (+-120 deg) and a draggable 3D hollow pole "
-                           "diamond (+-180 deg full bend plane).");
-            k::EndRow();
-
-            // Target space row: Model | World | Pelvis | Object+Bone (zero-pop!)
-            k::VGap(6);
-            k::BeginRow(28, 4);
-            k::Text("Space", t::text_muted, k::Role::Body, 28.0f, 52.0f);
-            const float sp_w = std::floor((k::Avail() - 3.0f * 4.0f) / 4.0f);
-            for (int si = 0; si < 4; ++si) {
-                const auto sp = rig::IkSpace(si);
-                char sid[48];
-                std::snprintf(sid, sizeof(sid), "%s##rig-ik-sp-%zu-%d", rig::kIkSpaceLabels[si],
-                              at, si);
-                const bool on = limb.target_space == sp;
-                if (k::Tab(sid, on, sp_w, info == nullptr) && live) {
-                    if (sp == rig::IkSpace::Object) {
-                        if (const auto scn = editor_scene_sandbox_snapshot()) {
-                            const unsigned n =
-                                std::min<unsigned>(scn->count, unsigned(ss::kMaxItems));
-                            unsigned candidates = 0;
-                            unsigned only_oi = n;
-                            for (unsigned oi = 0; oi < n; ++oi) {
-                                if (scn->items[oi].uid != edit.uid && !scn->items[oi].is_light) {
-                                    ++candidates;
-                                    only_oi = oi;
-                                }
+            // Pole mode row: recessed Kara segmented tray (Roll angle | 3D Pole), flush right.
+            k::BeginRow(28, 10);
+            k::Text("Pole", t::text_muted, k::Role::Body, 28.0f, 72.0f);
+            {
+                const float sc = k::Scale();
+                const float tray_w = k::Avail();
+                const ImRect tray = k::Place(tray_w, 28.0f);
+                auto* dl = ImGui::GetWindowDrawList();
+                dl->AddRectFilled(tray.Min, tray.Max, t::U32(t::bg_field), 5.0f * sc);
+                dl->AddRect(ImVec2(tray.Min.x + 0.5f, tray.Min.y + 0.5f),
+                            ImVec2(tray.Max.x - 0.5f, tray.Max.y - 0.5f),
+                            t::U32(t::border_default), 5.0f * sc, 0, 1.0f);
+                const bool pos_pole = limb.pole_mode == rig::PoleMode::Position;
+                const bool dis = (info == nullptr || leg_dead);
+                const float cw = (tray_w - 4.0f) * 0.5f;
+                static const char* const kPoleIds[2]{"Roll##rig-ik-pole-roll",
+                                                     "3D Pole##rig-ik-pole-pos"};
+                static const char* const kPoleNames[2]{"Roll angle", "3D Pole"};
+                for (int pi = 0; pi < 2; ++pi) {
+                    const float x0 = tray.Min.x + (2.0f + float(pi) * cw) * sc;
+                    const ImRect cell(ImVec2(std::round(x0), tray.Min.y + 2.0f * sc),
+                                      ImVec2(std::round(x0 + cw * sc), tray.Max.y - 2.0f * sc));
+                    const ImGuiID cid = ImGui::GetID(kPoleIds[pi]);
+                    bool hov = false, held = false, clk = false;
+                    if (ImGui::ItemAdd(cell, cid)) {
+                        if (!dis && !d.measuring)
+                            clk = ImGui::ButtonBehavior(cell, cid, &hov, &held);
+                        else
+                            hov = ImGui::IsMouseHoveringRect(cell.Min, cell.Max) && !d.measuring;
+                    }
+                    if (hov) {
+                        if (!dis)
+                            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                        k::ShowTooltip("Switch between Roll angle (+-120 deg) and a draggable 3D "
+                                       "hollow pole diamond (+-180 deg full bend plane).",
+                                       cell);
+                    }
+                    const bool on = (pi == 1) ? pos_pole : !pos_pole;
+                    if (on)
+                        dl->AddRectFilled(cell.Min, cell.Max, t::U32(t::button_default), 3.5f * sc);
+                    const float tw = k::TextWidth(kPoleNames[pi], k::Role::Small) * sc;
+                    k::PaintText(
+                        dl, k::Role::Small, kPoleNames[pi],
+                        ImVec2(cell.Min.x + std::round((cell.GetWidth() - tw) * 0.5f),
+                               cell.Min.y + std::round((cell.GetHeight() - 14.0f * sc) * 0.5f)),
+                        14.0f,
+                        t::U32(dis ? t::icon_disabled
+                               : on ? t::text_primary
+                               : hov ? t::text_hover
+                                     : t::text_muted));
+                    if (clk && !on && live && !leg_dead) {
+                        if (pi == 0) {
+                            const float rpt[3]{limb.roll, 0.0f, 0.0f};
+                            if (send_ik_space_action(1u, rig::IkSpace::Model, rpt, 0u, 0u)) {
+                                limb.pole_mode = rig::PoleMode::Roll;
+                                limb.pole_space = rig::IkSpace::Model;
+                                limb.pole_space_uid = 0;
+                                limb.pole_space_bone = 0;
+                                hold();
                             }
-                            if (candidates == 1 && only_oi < n && scn->items[only_oi].rig()) {
-                                auto& bp = sandbox.bone_picker;
-                                bp.mode = SandboxUiState::BonePickerMode::IkSpaceBone;
-                                bp.target_uid = scn->items[only_oi].uid;
-                                bp.target_scene_idx = only_oi;
-                                bp.slave_scene_idx = selected_index;
-                                bp.ik_limb = int(at);
-                                bp.ik_for_pole = false;
-                                bp.opened_frame = ImGui::GetFrameCount();
-                                bp.anchor_screen = ImGui::GetItemRectMin();
-                            } else if (candidates >= 1) {
-                                ImGui::OpenPopup("##rig-ik-obj-pick");
+                        } else {
+                            float pole_pt[3]{};
+                            rig::promote_roll_to_pole(info->ik_elbow[at], info->ik_pole_dir[at],
+                                                      info->ik_limb_length[at], pole_pt);
+                            if (send_ik_space_action(0u, rig::IkSpace::Model, pole_pt, 0u, 0u)) {
+                                limb.pole_mode = rig::PoleMode::Position;
+                                for (int a = 0; a < 3; ++a)
+                                    limb.pole[a] = pole_pt[a];
+                                hold();
                             }
-                        }
-                    } else if (!on) {
-                        const auto src_f = space_frame_of(limb.target_space, limb.target_space_uid,
-                                                          limb.target_space_bone);
-                        const auto dst_f = space_frame_of(sp, 0u, 0u);
-                        float converted[3]{};
-                        if (rig::ik_space_convert_point(src_f, dst_f, limb.target, converted) &&
-                            send_ik_space_action(2u, sp, converted, 0u, 0u)) {
-                            limb.target_space = sp;
-                            limb.target_space_uid = 0;
-                            limb.target_space_bone = 0;
-                            for (int a = 0; a < 3; ++a)
-                                limb.target[a] = converted[a];
-                            hold();
                         }
                     }
                 }
-                k::ItemTooltip("Zero-pop coordinate space for this limb target. World locks feet "
-                               "even over a playing clip; Object locks onto another actor's bone.");
+            }
+            k::EndRow();
+
+            // Target space row: recessed Kara segmented tray (Model | World | Pelvis | Object).
+            k::VGap(8);
+            k::BeginRow(28, 10);
+            k::Text("Space", t::text_muted, k::Role::Body, 28.0f, 72.0f);
+            {
+                const float sc = k::Scale();
+                const float tray_w = k::Avail();
+                const ImRect tray = k::Place(tray_w, 28.0f);
+                auto* dl = ImGui::GetWindowDrawList();
+                dl->AddRectFilled(tray.Min, tray.Max, t::U32(t::bg_field), 5.0f * sc);
+                dl->AddRect(ImVec2(tray.Min.x + 0.5f, tray.Min.y + 0.5f),
+                            ImVec2(tray.Max.x - 0.5f, tray.Max.y - 0.5f),
+                            t::U32(t::border_default), 5.0f * sc, 0, 1.0f);
+                const bool dis = (info == nullptr);
+                const float cw = (tray_w - 4.0f) * 0.25f;
+                for (int si = 0; si < 4; ++si) {
+                    const auto sp = rig::IkSpace(si);
+                    const float x0 = tray.Min.x + (2.0f + float(si) * cw) * sc;
+                    const ImRect cell(ImVec2(std::round(x0), tray.Min.y + 2.0f * sc),
+                                      ImVec2(std::round(x0 + cw * sc), tray.Max.y - 2.0f * sc));
+                    char sid[48];
+                    std::snprintf(sid, sizeof(sid), "%s##rig-ik-sp-%zu-%d",
+                                  rig::kIkSpaceLabels[si], at, si);
+                    const ImGuiID cid = ImGui::GetID(sid);
+                    bool hov = false, held = false, clk = false;
+                    if (ImGui::ItemAdd(cell, cid)) {
+                        if (!dis && !d.measuring)
+                            clk = ImGui::ButtonBehavior(cell, cid, &hov, &held);
+                        else
+                            hov = ImGui::IsMouseHoveringRect(cell.Min, cell.Max) && !d.measuring;
+                    }
+                    if (hov) {
+                        if (!dis)
+                            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                        k::ShowTooltip(
+                            "Zero-pop coordinate space for this limb target. World locks feet "
+                            "even over a playing clip; Object locks onto another actor's bone.",
+                            cell);
+                    }
+                    const bool on = limb.target_space == sp;
+                    if (on)
+                        dl->AddRectFilled(cell.Min, cell.Max, t::U32(t::button_default), 3.5f * sc);
+                    const float tw = k::TextWidth(rig::kIkSpaceLabels[si], k::Role::Small) * sc;
+                    k::PaintText(
+                        dl, k::Role::Small, rig::kIkSpaceLabels[si],
+                        ImVec2(cell.Min.x + std::round((cell.GetWidth() - tw) * 0.5f),
+                               cell.Min.y + std::round((cell.GetHeight() - 14.0f * sc) * 0.5f)),
+                        14.0f,
+                        t::U32(dis ? t::icon_disabled
+                               : on ? t::text_primary
+                               : hov ? t::text_hover
+                                     : t::text_muted));
+                    if (clk && live) {
+                        if (sp == rig::IkSpace::Object) {
+                            if (const auto scn = editor_scene_sandbox_snapshot()) {
+                                const unsigned n =
+                                    std::min<unsigned>(scn->count, unsigned(ss::kMaxItems));
+                                unsigned candidates = 0;
+                                unsigned only_oi = n;
+                                for (unsigned oi = 0; oi < n; ++oi) {
+                                    if (scn->items[oi].uid != edit.uid && !scn->items[oi].is_light) {
+                                        ++candidates;
+                                        only_oi = oi;
+                                    }
+                                }
+                                if (candidates == 1 && only_oi < n && scn->items[only_oi].rig()) {
+                                    auto& bp = sandbox.bone_picker;
+                                    bp.mode = SandboxUiState::BonePickerMode::IkSpaceBone;
+                                    bp.target_uid = scn->items[only_oi].uid;
+                                    bp.target_scene_idx = only_oi;
+                                    bp.slave_scene_idx = selected_index;
+                                    bp.ik_limb = int(at);
+                                    bp.ik_for_pole = false;
+                                    bp.opened_frame = ImGui::GetFrameCount();
+                                    bp.anchor_screen = cell.Min;
+                                } else if (candidates >= 1) {
+                                    ImGui::OpenPopup("##rig-ik-obj-pick");
+                                }
+                            }
+                        } else if (!on) {
+                            const auto src_f = space_frame_of(
+                                limb.target_space, limb.target_space_uid, limb.target_space_bone);
+                            const auto dst_f = space_frame_of(sp, 0u, 0u);
+                            float converted[3]{};
+                            if (rig::ik_space_convert_point(src_f, dst_f, limb.target, converted) &&
+                                send_ik_space_action(2u, sp, converted, 0u, 0u)) {
+                                limb.target_space = sp;
+                                limb.target_space_uid = 0;
+                                limb.target_space_bone = 0;
+                                for (int a = 0; a < 3; ++a)
+                                    limb.target[a] = converted[a];
+                                hold();
+                            }
+                        }
+                    }
+                }
             }
             if (ImGui::BeginPopup("##rig-ik-obj-pick")) {
                 if (const auto scn = editor_scene_sandbox_snapshot()) {
@@ -3235,8 +3861,8 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
                 ImGui::EndPopup();
             }
             k::EndRow();
-            k::VGap(8);
-            k::BeginRow(30, 6);
+            k::VGap(12);
+            k::BeginRow(28, 6);
             const float half = std::floor((k::Avail() - 6.0f) * 0.5f);
             if (k::Button("Snap to pose##rig-ik-snap", half, k::Btn::Secondary,
                           info == nullptr || leg_dead) &&
@@ -3269,10 +3895,11 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
                 dead_tip();
             else
                 k::ItemTooltip("Move the target back to where the pose holds the limb.");
-            // Off is one undo step: its bakes and the limb off share one fresh
+            // Disable limb is one undo step: its bakes and the limb off share one fresh
             // batch token, and the click is queued whole or not at all.
-            if (k::Button("Off##rig-ik-off", half, k::Btn::Secondary, info == nullptr) && live &&
-                editor_event_ring_free() >= count_limb_off_events(info, pose, at) &&
+            if (k::Button("Disable limb##rig-ik-off", k::Avail(), k::Btn::Secondary,
+                          info == nullptr) &&
+                live && editor_event_ring_free() >= count_limb_off_events(info, pose, at) &&
                 ik_limb_off(d, selected_index, info, pose, at, next_ik_batch_token())) {
                 limb = rig::LimbTarget{};
                 sandbox.ik_limb = -1;
@@ -3359,21 +3986,15 @@ void appearance_section(RailDesignState& d, SandboxUiState& sandbox, const ss::I
             a.mask_until = now + 1.0;
             mesh_send(d, selected_index, next, false);
         };
-        k::BeginRow(18, 8);
+        k::BeginRow(20, 8);
         k::Text("Bodygroups", t::text_dim, k::Role::Small, 18);
-        k::InfoButton("##rig-appearance-info",
-                      usable ? "Show or hide parts of the hero's model: a held weapon, an "
-                               "alternate hand, a head. Reset returns to the model default. "
-                               "Some heroes' weapons are baked into the body mesh and have "
-                               "no separate toggle."
-                             : "Bodygroups are not available on this game build.");
-        sandbox.rig_rects[25] = last_item_rect();
-        if (section_reset("Reset##rig-appearance-reset", picked && usable) && live) {
+        sandbox.rig_rects[25] = ImVec4();
+        if (section_reset("Reset##rig-appearance-reset", picked && usable, d.measuring,
+                          "Every part back to the model default.", &sandbox.rig_rects[23]) &&
+            live) {
             a.mask_until = -1;
             mesh_send(d, selected_index, 0, true);
         }
-        sandbox.rig_rects[23] = last_item_rect();
-        k::ItemTooltip("Every part back to the model default.");
         k::EndRow();
         k::VGap(8);
         f::Greyed grey(!usable);
@@ -3390,7 +4011,7 @@ void appearance_section(RailDesignState& d, SandboxUiState& sandbox, const ss::I
             if (n == 1) {
                 bool on = (shown >> body.groups[0]) & 1u;
                 std::snprintf(id, sizeof(id), "%s##rig-body-%zu", body.choices[0].c_str(), b);
-                k::BeginRow(18, 8);
+                k::BeginRow(20, 8);
                 if (k::Checkbox(id, &on, !usable))
                     commit(rig::with_mesh_group(shown, body.groups[0], on));
                 mark();
@@ -3398,18 +4019,50 @@ void appearance_section(RailDesignState& d, SandboxUiState& sandbox, const ss::I
                 k::VGap(8);
                 continue;
             }
-            k::BeginRow(30, 6);
-            k::Label(sandbox_fit(body.label, 76, k::Role::Body).c_str(), 76);
+            k::BeginRow(28, 8);
+            k::Label(sandbox_fit(body.label, 72, k::Role::Body).c_str(), 72);
             if (n <= 3) {
-                const float width = std::floor((k::Avail() - 6.0f * float(n - 1)) / float(n));
+                const float sc = k::Scale();
+                const float tray_w = k::Avail();
+                const ImRect tray = k::Place(tray_w, 28.0f);
+                if (first) {
+                    sandbox.rig_rects[22] = ImVec4(tray.Min.x, tray.Min.y, tray.Max.x, tray.Max.y);
+                    first = false;
+                }
+                auto* dl = ImGui::GetWindowDrawList();
+                dl->AddRectFilled(tray.Min, tray.Max, t::U32(t::bg_field), 5.0f * sc);
+                dl->AddRect(ImVec2(tray.Min.x + 0.5f, tray.Min.y + 0.5f),
+                            ImVec2(tray.Max.x - 0.5f, tray.Max.y - 0.5f),
+                            t::U32(t::border_default), 5.0f * sc, 0, 1.0f);
+                const float cw = (tray_w - 4.0f) / float(n);
                 const int current = rig::bodygroup_current(shown, body);
                 for (std::size_t c = 0; c < n; ++c) {
                     const bool on = int(c) == current;
-                    const std::string text = sandbox_fit(body.choices[c], width - 16, k::Role::Body);
+                    const float x0 = tray.Min.x + (2.0f + float(c) * cw) * sc;
+                    const ImRect cell(ImVec2(std::round(x0), tray.Min.y + 2.0f * sc),
+                                      ImVec2(std::round(x0 + cw * sc), tray.Max.y - 2.0f * sc));
+                    const std::string text = sandbox_fit(body.choices[c], cw - 12.0f, k::Role::Small);
                     std::snprintf(id, sizeof(id), "%s##rig-body-%zu-%zu", text.c_str(), b, c);
-                    if (k::Tab(id, on, width))
+                    const ImGuiID cid = ImGui::GetID(id);
+                    bool hov = false, held = false, clk = false;
+                    if (ImGui::ItemAdd(cell, cid) && usable && !d.measuring)
+                        clk = ImGui::ButtonBehavior(cell, cid, &hov, &held);
+                    if (hov && usable)
+                        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                    if (on)
+                        dl->AddRectFilled(cell.Min, cell.Max, t::U32(t::button_default), 3.5f * sc);
+                    const float tw = k::TextWidth(text.c_str(), k::Role::Small) * sc;
+                    k::PaintText(
+                        dl, k::Role::Small, text.c_str(),
+                        ImVec2(cell.Min.x + std::round((cell.GetWidth() - tw) * 0.5f),
+                               cell.Min.y + std::round((cell.GetHeight() - 14.0f * sc) * 0.5f)),
+                        14.0f,
+                        t::U32(!usable ? t::icon_disabled
+                               : on    ? t::text_primary
+                               : hov   ? t::text_hover
+                                       : t::text_muted));
+                    if (clk)
                         commit(rig::with_bodygroup_choice(shown, body, c));
-                    mark();
                 }
             } else {
                 std::vector<const char*> items;
@@ -4148,6 +4801,8 @@ void rig_pose_section_body(RailDesignState& d, SandboxUiState& sandbox, const ss
                            const rig::Pose* pose, int pose_sec) {
     const std::uint32_t features = rig_info ? rig_info->detail_features : 0u;
     const std::uint32_t ik_mask = rig_info ? rig_info->ik_mask : 0u;
+    const bool bind_mode = rig_info && rig_info->preset == rig::Preset::Bind;
+    detail_shown(sandbox, item, pose);
     switch (pose_sec) {
     case kSectionQuick: {
         const auto rt = scene_sandbox_runtime::status();
@@ -4155,41 +4810,44 @@ void rig_pose_section_body(RailDesignState& d, SandboxUiState& sandbox, const ss
         if (boneless_live) {
             k::Notice("This model has no posable skeleton.");
         } else {
-            k::VGap(10);
-            rig_root_group(d, sandbox, item, selected_index, pose);
-            for (int group = 0; group < 3; ++group) {
-                k::VGap(10);
-                rig_quick_group(d, sandbox, item, selected_index, rig_info, pose, group);
-            }
+            k::VGap(12);
+            rig_body_section(d, sandbox, item, selected_index, rig_info, pose);
         }
         break;
     }
     case kSectionIk:
-        k::VGap(10);
+        k::VGap(12);
         ik_section(d, sandbox, selected_index, rig_info, pose, ik_mask);
         break;
     case kSectionHands:
-        k::VGap(10);
-        hands_section(d, sandbox, item, selected_index, features);
+        k::VGap(12);
+        hands_section(d, sandbox, item, selected_index, features, bind_mode);
         break;
     case kSectionFace:
-        k::VGap(10);
-        face_section(d, sandbox, item, selected_index, features, rig_info && rig_info->looking);
+        k::VGap(12);
+        face_section(d, sandbox, item, selected_index, features, rig_info && rig_info->looking,
+                     bind_mode);
         break;
     case kSectionExtras:
-        k::VGap(10);
-        extras_section(d, sandbox, item, selected_index, features);
+        k::VGap(12);
+        extras_section(d, sandbox, item, selected_index, features, bind_mode);
         break;
     case kSectionAppearance:
-        k::VGap(10);
+        k::VGap(12);
         appearance_section(d, sandbox, item, selected_index, rig_info, pose);
         break;
     case kSectionBone:
-        k::VGap(10);
+        k::VGap(12);
         rig_bone_card(d, sandbox, item, selected_index, rig_info, pose);
         k::VGap(12);
-        k::BeginRow(18, 12);
-        k::Checkbox("Show bones##sandbox-rig", &sandbox.rig_show_bone);
+        k::Divider();
+        k::VGap(10);
+        k::BeginRow(16, 6);
+        k::Text("Viewport gizmos", t::text_dim, k::Role::Small, 16);
+        k::EndRow();
+        k::VGap(8);
+        k::BeginRow(20, 14);
+        k::Checkbox("Bones##sandbox-rig", &sandbox.rig_show_bone);
         k::ItemTooltip("Click a control shape or bone dot to select it, drag a ring to turn it "
                        "(Ctrl fine, Shift fast, Alt 15\xC2\xB0 steps, Esc cancels).");
         if (k::Checkbox("Shapes##sandbox-rig-shapes", &sandbox.rig_shape_controls)) {
@@ -4200,14 +4858,130 @@ void rig_pose_section_body(RailDesignState& d, SandboxUiState& sandbox, const ss
         k::ItemTooltip("Draw Blender-style 3D control shapes (hoops, hand cuffs, foot arrows) "
                        "around major bones so they are easy to click in the viewport.");
         if ((features & rig::kFeatureFace) != 0) {
-            k::Checkbox("Face pins##sandbox-rig-face-pins", &sandbox.rig_show_face_pins);
-            k::ItemTooltip("Show compact 3D facial control pins on this hero's face (Stage & Replay).");
+            if (k::Checkbox("Face pins##sandbox-rig-face-pins", &sandbox.rig_show_face_pins)) {
+                if (sandbox.rig_show_face_pins)
+                    sandbox.rig_face_pins_auto_suppressed = false;
+            }
+            k::ItemTooltip("Keep 3D facial control pins visible across all Rig tabs.");
         }
         k::EndRow();
         break;
     default:
         break;
     }
+}
+
+// Single-click full-width 360dp Pose Category Bar (Option A1):
+// Body | IK | Hands | Face | [Extras] | [Looks] | Bone
+// Returns the resolved active pose_section (guaranteed offered on this hero).
+int draw_rig_pose_category_bar(RailDesignState& d, RailDesignState::SectionLayout* sec,
+                               SandboxUiState& sandbox, const ss::Item& item,
+                               const scene_sandbox_runtime::RigInfo* rig_info,
+                               const rig::Pose* pose, bool measuring) {
+    static constexpr int kOrder[kSectionCount]{
+        kSectionQuick, kSectionIk, kSectionHands, kSectionFace,
+        kSectionExtras, kSectionAppearance, kSectionBone};
+    static constexpr const char* kShortNames[kSectionCount]{
+        "Body", "Hands", "Face", "Extras", "Bone", "IK", "Looks"};
+    std::vector<int> tabs;
+    tabs.reserve(kSectionCount);
+    for (int ps : kOrder) {
+        if (!rig_pose_section_offered(sandbox, item, rig_info, ps))
+            continue;
+        if (sec) {
+            const int ks = RailDesignState::rig_kara_section_for_pose(ps);
+            if (ks >= 0 && sec->hidden[ks])
+                continue;
+        }
+        tabs.push_back(ps);
+    }
+    if (tabs.empty())
+        tabs.push_back(kSectionBone);
+
+    int active = sandbox.pose_section;
+    if (std::find(tabs.begin(), tabs.end(), active) == tabs.end()) {
+        active = std::find(tabs.begin(), tabs.end(), kSectionBone) != tabs.end()
+                     ? kSectionBone
+                     : tabs.front();
+        if (!measuring)
+            sandbox.pose_section = active;
+    }
+
+    const float sc = k::Scale();
+    const float full_w = k::Avail();
+    const ImRect tray = k::Place(full_w, 30.0f);
+    auto* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(tray.Min, tray.Max, t::U32(t::bg_field), 5.0f * sc);
+    dl->AddRect(ImVec2(tray.Min.x + 0.5f, tray.Min.y + 0.5f),
+                ImVec2(tray.Max.x - 0.5f, tray.Max.y - 0.5f), t::U32(t::border_default), 5.0f * sc,
+                0, 1.0f);
+    const float pad = 2.0f;
+    const float cw = (full_w - pad * 2.0f) / float(tabs.size());
+    int ctx_pop_ps = -1;
+    for (std::size_t i = 0; i < tabs.size(); ++i) {
+        const int ps = tabs[i];
+        const bool sel = (ps == active);
+        char sum[48]{};
+        rig_pose_section_summary(sandbox, item, rig_info, pose, ps, sum, sizeof(sum));
+        const bool edited = sum[0] != '\0';
+        const float x0 = tray.Min.x + (pad + float(i) * cw) * sc;
+        const ImRect cell(ImVec2(std::round(x0), tray.Min.y + pad * sc),
+                          ImVec2(std::round(x0 + cw * sc), tray.Max.y - pad * sc));
+        sandbox.rig_rects[section_rect(ps)] =
+            ImVec4(cell.Min.x, cell.Min.y, cell.Max.x, cell.Max.y);
+        const ImGuiID cid = ImGui::GetID(kSectionLabels[ps]);
+        bool hov = false, held = false, clk = false;
+        if (ImGui::ItemAdd(cell, cid) && !measuring) {
+            clk = ImGui::ButtonBehavior(cell, cid, &hov, &held);
+            if (hov && sec && ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+                ctx_pop_ps = ps;
+        }
+        if (hov) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            if (edited)
+                k::ShowTooltip(sum, cell);
+        }
+        if (sel)
+            dl->AddRectFilled(cell.Min, cell.Max, t::U32(t::button_default), 3.5f * sc);
+        const char* lbl = kShortNames[ps];
+        const float tw = k::TextWidth(lbl, k::Role::Small) * sc;
+        const float tx =
+            cell.Min.x + std::round((cell.GetWidth() - tw) * 0.5f) - (edited ? 3.0f * sc : 0.0f);
+        k::PaintText(dl, k::Role::Small, lbl,
+                     ImVec2(tx, cell.Min.y + std::round((cell.GetHeight() - 14.0f * sc) * 0.5f)),
+                     14.0f, t::U32(sel ? t::text_primary : (hov ? t::text_hover : t::text_muted)));
+        if (edited) {
+            dl->AddCircleFilled(ImVec2(tx + tw + 5.0f * sc, (cell.Min.y + cell.Max.y) * 0.5f),
+                                2.1f * sc, t::U32(t::accent_default), 10);
+        }
+        if (clk && !measuring) {
+            sandbox.pose_section = ps;
+            sandbox.pose_section_scroll_reset = true;
+            active = ps;
+            if (sec) {
+                const int ks = RailDesignState::rig_kara_section_for_pose(ps);
+                if (ks >= 0 && sec->floated[ks].active) {
+                    sec->bring_to_front(ks);
+                } else {
+                    for (int k = 0; k < kSectionCount; ++k) {
+                        const int other = RailDesignState::rig_kara_section_for_pose(k);
+                        if (other >= 0 && !sec->floated[other].active && sec->dock[other].tab == 7u)
+                            sec->collapsed[other] = (k != ps);
+                    }
+                    sec->dirty_measure = true;
+                }
+            }
+        }
+    }
+    if (sec && ctx_pop_ps >= 0 && !measuring) {
+        const int ks = RailDesignState::rig_kara_section_for_pose(ctx_pop_ps);
+        if (ks >= 0) {
+            const ImVec2 mp = ImGui::GetIO().MousePos;
+            sec->pop_out(ks, mp.x + 12.0f, mp.y + 12.0f);
+            sec->collapsed[ks] = false;
+        }
+    }
+    return active;
 }
 
 bool rig_resolve_character(RailDesignState& d, const SceneSandboxConfig& scene,
@@ -4245,8 +5019,6 @@ void sync_rig_pose_after_toggle(RailDesignState& d, int section_idx) {
     d.sync_rig_pose_toggle(section_idx);
 }
 }
-constexpr const char* kRigHeaderInfo =
-    "Drag bone ring to rotate. MMB orbits, Shift+MMB pans. Right-click any slider to reset.";
 void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool header) {
     auto& d = *rail_design_;
     auto& sandbox = d.sandbox;
@@ -4310,6 +5082,7 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
         return;
     }
 
+    bool resettable = posed;
     {
         int preset = pose ? int(pose->preset) : 0;
         if (sandbox.rig_preset_uid == item.uid && sandbox.rig_preset_pending >= 0) {
@@ -4324,14 +5097,15 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
             clip_id = clips.pending_id;
         const bool ring_held = sandbox.ring.override_active && sandbox.ring.uid == item.uid;
         const bool ik_held = sandbox.ik_drag.override_active && sandbox.ik_drag.uid == item.uid;
-        const bool resettable = posed || clip_id != 0 || ring_held || ik_held;
+        resettable = posed || clip_id != 0 || ring_held || ik_held;
 
-        k::BeginRow(34, 6);
+        k::BeginRow(30, 6);
         {
             const char* cname = item.name[0] ? item.name : "Character";
             if (characters.size() > 1) {
-                const float tw = std::min(164.0f, std::ceil(k::TextWidth(cname, k::Role::Title)) + 24.0f);
-                const ImRect tr = k::Place(tw, 26.0f);
+                const float tw =
+                    std::min(164.0f, std::ceil(k::TextWidth(cname, k::Role::Title)) + 24.0f);
+                const ImRect tr = k::Place(tw, 28.0f);
                 const ImGuiID tid = ImGui::GetID("##rig-character");
                 ImGui::ItemAdd(tr, tid);
                 bool thov = false, theld = false;
@@ -4343,7 +5117,7 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
                     ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                 }
                 k::PaintText(tdl, k::Role::Title, cname,
-                             ImVec2(tr.Min.x + 2.0f * sc, tr.Min.y + 4.0f * sc), 18.0f,
+                             ImVec2(tr.Min.x + 2.0f * sc, tr.Min.y + 5.0f * sc), 18.0f,
                              t::U32(t::text_primary));
                 const float chx = tr.Max.x - 8.0f * sc;
                 const float chy = (tr.Min.y + tr.Max.y) * 0.5f;
@@ -4374,26 +5148,80 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
                     k::EndPopupMenu();
                 }
             } else {
-                k::Text(cname, t::text_primary, k::Role::Title, 18);
+                k::Text(cname, t::text_primary, k::Role::Title, 28);
             }
         }
-        k::InfoButton("##rig-header-info", kRigHeaderInfo);
-        sandbox.rig_rects[3] = last_item_rect();
-        const float seg_w = 108.0f;
-        const float rst_w = 28.0f;
-        k::Spring(seg_w + 6.0f + rst_w);
+        sandbox.rig_rects[3] = ImVec4();
+        // Right-aligned header cluster flush to exact 360dp right edge:
+        // [Idle | Bind] + Key Pose diamond + Reset arc (zero floating boxes!).
+        const float seg_w = 100.0f;
+        const float key_w = 22.0f;
+        const float rst_w = 22.0f;
+        k::Spring(seg_w + 6.0f + key_w + 4.0f + rst_w);
         int base_idx = (preset == int(rig::Preset::Bind)) ? 1 : 0;
         static const char* const kBaseLabels[2]{"Idle", "Bind"};
         if (k::Segmented("##rig-base-seg", &base_idx, kBaseLabels, 2, seg_w)) {
             const int target_id = base_idx == 1 ? int(rig::Preset::Bind) : int(rig::kPosed);
             if (target_id != preset) {
-                if (d.send_pose(EditorAction::SceneSandboxRigPreset, selected_index, {double(target_id)})) {
+                if (d.send_pose(EditorAction::SceneSandboxRigPreset, selected_index,
+                                {double(target_id)})) {
                     sandbox.rig_preset_pending = target_id;
                     sandbox.rig_preset_uid = item.uid;
                     sandbox.rig_preset_until = now + 1;
                 }
             }
         }
+        {
+            const ImRect kr = k::Place(key_w, 28.0f);
+            sandbox.rig_rects[28] = ImVec4(kr.Min.x, kr.Min.y, kr.Max.x, kr.Max.y);
+            const ImGuiID kid = ImGui::GetID("##rig-header-key");
+            ImGui::ItemAdd(kr, kid);
+            bool khov = false, kheld = false;
+            const bool kclk = !measuring && ImGui::ButtonBehavior(kr, kid, &khov, &kheld);
+            auto* kdl = ImGui::GetWindowDrawList();
+            const float sc = k::Scale();
+            if (khov) {
+                kdl->AddRectFilled(kr.Min, kr.Max, rail_theme::U32(28, 28, 31, 255), 4.0f * sc);
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            }
+            const KeyState ks = pose_key_state(item.uid, false);
+            const ImVec2 kc((kr.Min.x + kr.Max.x) * 0.5f, (kr.Min.y + kr.Max.y) * 0.5f);
+            const float r = (khov ? 6.0f : 5.5f) * sc;
+            const ImVec2 kpts[4]{ImVec2(kc.x, kc.y - r), ImVec2(kc.x + r, kc.y),
+                                 ImVec2(kc.x, kc.y + r), ImVec2(kc.x - r, kc.y)};
+            if (ks.mark == KeyMark::Keyed) {
+                kdl->AddConvexPolyFilled(kpts, 4, t::U32(t::key_gold));
+            } else if (ks.mark == KeyMark::Animated) {
+                kdl->AddConvexPolyFilled(kpts, 4, t::U32(t::text_muted));
+            } else {
+                kdl->AddPolyline(kpts, 4, t::U32(khov ? t::text_primary : t::text_muted),
+                                 ImDrawFlags_Closed, 1.2f * sc);
+            }
+            if (khov) {
+                char tip[96];
+                if (ks.mark == KeyMark::Keyed)
+                    std::snprintf(tip, sizeof(tip), "Pose keyed at %.2f s (click to remove)",
+                                  ks.key_time);
+                else if (ks.mark == KeyMark::Animated)
+                    std::snprintf(tip, sizeof(tip), "Pose animated (click to key at %.2f s)",
+                                  ks.time);
+                else
+                    std::snprintf(tip, sizeof(tip), "Key current pose at %.2f s", ks.time);
+                k::ShowTooltip(tip, kr);
+            }
+            if (kclk && !measuring) {
+                CameraPose p{};
+                if (ks.mark == KeyMark::Keyed && ks.index >= 0) {
+                    p[0] = 3.0;
+                    d.send(EditorAction::SceneAnimPoseKey, double(ks.index), &p);
+                } else {
+                    p[0] = 0.0;
+                    p[1] = std::clamp(ks.time, 0.0, double(anim::kDurationMax));
+                    d.send(EditorAction::SceneAnimPoseKey, double(selected_index), &p);
+                }
+            }
+        }
+        k::HGap(-2);
         {
             const ImRect rr = k::Place(rst_w, 28.0f);
             const ImGuiID rid = ImGui::GetID("Reset##sandbox-rig-reset");
@@ -4413,8 +5241,8 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
                                               (rr.Min.y + rr.Max.y) * 0.5f),
                                   sc, 0, rcol);
             if (rhov)
-                k::ShowTooltip("Reset pose edits (Quick pose, Root, Bones, Limb IK, Hands, Face, "
-                               "Extras). Keeps Anim timeline clips and the Idle | Bind mode.");
+                k::ShowTooltip("Reset pose edits (Body, Root, Bones, IK, Hands, Face, Extras). "
+                               "Keeps Anim clips and Idle | Bind mode.");
             if (rclk && !measuring) {
                 CameraPose p{};
                 if (d.send(EditorAction::SceneSandboxRigReset, selected_index, &p))
@@ -4441,60 +5269,81 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
             tx += tw + 20.0f * sc;
         }
         if (sandbox.rig_page == 0) {
-            const float mirror_w = std::ceil(k::TextWidth("Mirror", k::Role::Small)) + 20.0f;
-            const float poses_w = std::ceil(k::TextWidth("Poses", k::Role::Small)) + 20.0f;
-            const float btn_h = 18.0f * sc;
-            const float btn_y = bar.y + std::max(0.0f, std::round((bar.w - bar.y - btn_h - 3.0f * sc) * 0.5f));
-            const float poses_x = bar.z - poses_w * sc;
-            const float mirror_x = poses_x - (6.0f + mirror_w) * sc;
+            // Option A1: Quiet baseline inline links (Poses v + overflow ...) aligned cleanly
+            // to the Pose | Clips | Cloth baseline with ZERO floating mini-boxes!
+            const float dots_w = 18.0f * sc;
+            const float poses_txt_w = std::ceil(k::TextWidth("Poses", k::Role::Small)) * sc;
+            const float poses_w = poses_txt_w + 11.0f * sc;
+            const float link_h = 20.0f * sc;
+            const float link_y = std::round(bar.y + 1.0f * sc);
+            const float dots_x = std::round(bar.z - dots_w);
+            const float poses_x = std::round(dots_x - 10.0f * sc - poses_w);
             const ImVec2 saved_cur = ImGui::GetCursorScreenPos();
-            auto draw_hdr_pill = [&](const char* id_lbl, const char* txt, float x0, float w_dp,
-                                     bool disabled, const char* tip, ImVec4& out_rect,
-                                     ImRect& out_box) -> bool {
-                const ImRect r(ImVec2(std::round(x0), btn_y),
-                               ImVec2(std::round(x0 + w_dp * sc), std::round(btn_y + btn_h)));
-                out_rect = ImVec4(r.Min.x, r.Min.y, r.Max.x, r.Max.y);
-                out_box = r;
-                if (measuring)
-                    return false;
-                const ImGuiID id = ImGui::GetID(id_lbl);
-                ImGui::ItemAdd(r, id);
-                bool hov = false, held = false;
-                const bool pressed = !disabled && ImGui::ButtonBehavior(r, id, &hov, &held);
-                if (hov) {
-                    if (!disabled)
-                        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                    if (tip)
-                        k::ShowTooltip(tip, r);
-                }
-                auto* dl = ImGui::GetWindowDrawList();
-                const ImVec4 bg = disabled ? t::bg_field_soft
-                                           : (held ? t::button_pressed
-                                                   : (hov ? t::button_hover : t::button_default));
-                const ImVec4 fg = disabled ? t::icon_disabled
-                                           : (hov ? t::text_primary : t::text_hover);
-                dl->AddRectFilled(r.Min, r.Max, t::U32(bg), 4.0f * sc);
-                const float text_w = std::ceil(k::TextWidth(txt, k::Role::Small)) * sc;
-                k::PaintText(dl, k::Role::Small, txt,
-                             ImVec2(r.Min.x + std::round((r.GetWidth() - text_w) * 0.5f),
-                                    r.Min.y + std::round((r.GetHeight() - 14.0f * sc) * 0.5f)),
-                             14.0f, t::U32(fg));
-                return pressed;
-            };
-            ImRect m_box{}, p_box{};
-            if (draw_hdr_pill("Mirror##rig-pose-mirror", "Mirror", mirror_x, mirror_w, !posed,
-                              "Mirror pose left to right.", sandbox.rig_rects[34], m_box)) {
-                CameraPose p{};
-                d.send(EditorAction::SceneSandboxRigMirror, selected_index, &p);
+            auto* dl = ImGui::GetWindowDrawList();
+
+            // Quiet "Poses v" trigger
+            const ImRect p_box(ImVec2(poses_x, link_y),
+                               ImVec2(poses_x + poses_w, link_y + link_h));
+            sandbox.rig_rects[35] = ImVec4(p_box.Min.x, p_box.Min.y, p_box.Max.x, p_box.Max.y);
+            bool phov = false, pheld = false, pclk = false;
+            if (!measuring) {
+                const ImGuiID pid = ImGui::GetID("Poses##rig-pose-library");
+                ImGui::ItemAdd(p_box, pid);
+                pclk = ImGui::ButtonBehavior(p_box, pid, &phov, &pheld);
             }
-            const bool library = draw_hdr_pill(
-                "Poses##rig-pose-library", "Poses", poses_x, poses_w, false,
-                "Pose Library: built-in and saved poses for any hero.", sandbox.rig_rects[35],
-                p_box);
-            if (library && !measuring)
+            if (phov) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                k::ShowTooltip("Pose Library: built-in and saved poses for any hero.", p_box);
+            }
+            const ImVec4 pcol = (phov || pheld) ? t::text_primary : t::text_muted;
+            const float base_y = std::round(bar.y + 4.0f * sc);
+            k::PaintText(dl, k::Role::Small, "Poses", ImVec2(poses_x, base_y), 14.0f, t::U32(pcol));
+            const float chx = std::round(poses_x + poses_txt_w + 6.0f * sc);
+            const float chy = std::round(base_y + 7.0f * sc);
+            const ImVec2 pch[3]{ImVec2(chx - 2.5f * sc, chy - 1.2f * sc),
+                                ImVec2(chx, chy + 1.5f * sc),
+                                ImVec2(chx + 2.5f * sc, chy - 1.2f * sc)};
+            dl->AddPolyline(pch, 3, t::U32(pcol), ImDrawFlags_None, 1.2f * sc);
+
+            // Quiet "..." overflow menu trigger (Flip L/R pose, Save/Open Poses, Reset pose)
+            const ImRect m_box(ImVec2(dots_x, link_y), ImVec2(dots_x + dots_w, link_y + link_h));
+            sandbox.rig_rects[34] = ImVec4(m_box.Min.x, m_box.Min.y, m_box.Max.x, m_box.Max.y);
+            bool mhov = false, mheld = false, mclk = false;
+            if (!measuring) {
+                const ImGuiID mid = ImGui::GetID("More##rig-pose-more");
+                ImGui::ItemAdd(m_box, mid);
+                mclk = ImGui::ButtonBehavior(m_box, mid, &mhov, &mheld);
+            }
+            if (mhov) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                k::ShowTooltip("Pose actions: Flip L/R pose, Reset pose.", m_box);
+            }
+            const ImU32 dcol = t::U32((mhov || mheld) ? t::text_primary : t::text_muted);
+            const float dcx = m_box.Min.x + dots_w * 0.5f;
+            const float dcy = std::round(bar.y + 11.0f * sc);
+            for (int di = -1; di <= 1; ++di)
+                dl->AddCircleFilled(ImVec2(dcx + float(di) * 4.2f * sc, dcy), 1.2f * sc, dcol);
+
+            if (pclk && !measuring)
                 ImGui::OpenPopup("##rig-pose-library-popup");
-            if (!measuring)
+            if (mclk && !measuring)
+                ImGui::OpenPopup("##rig-pose-more-popup");
+            if (!measuring) {
                 pose_library_popup(d, selected_index, posed, p_box);
+                if (k::BeginPopupMenu("##rig-pose-more-popup")) {
+                    if (ImGui::MenuItem("Flip L/R pose##rig-pose-mirror", nullptr, false, posed)) {
+                        CameraPose p{};
+                        d.send(EditorAction::SceneSandboxRigMirror, selected_index, &p);
+                    }
+                    ImGui::Separator();
+                    if (ImGui::MenuItem("Reset pose edits", nullptr, false, resettable)) {
+                        CameraPose p{};
+                        if (d.send(EditorAction::SceneSandboxRigReset, selected_index, &p))
+                            rig_reset_sent(d, item.uid, rig_poses ? rig_poses->sequence : 0u, now);
+                    }
+                    k::EndPopupMenu();
+                }
+            }
             ImGui::SetCursorScreenPos(saved_cur);
         } else {
             sandbox.rig_rects[34] = ImVec4();
@@ -9827,7 +10676,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     d.sandbox.camera_position[axis] = s.pose[std::size_t(axis)];
                 if (d.sandbox.rig_page == 0 && !measuring) {
                     for (std::size_t at = 6; at < std::size(d.sandbox.rig_rects); ++at) {
-                        if (at == 34 || at == 35)
+                        if (at == 28 || at == 34 || at == 35)
                             continue;
                         d.sandbox.rig_rects[at] = ImVec4();
                     }
@@ -9900,19 +10749,15 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     if (wt >= 0 && wt != std::clamp(d.weather_tab, 0, 3))
                         continue;
                 }
-                // Rig Pose sections filter by Rig Pose page + hero capability while docked in Rig.
+                // Rig Pose sections use the unified A1 Pose Category Bar while docked in Rig.
                 if (tab == kRailTabRig) {
                     const int ps = RailDesignState::rig_pose_for_kara_section(sid);
-                    if (ps >= 0) {
-                        if (!rig_has_char || d.sandbox.rig_page != 0 ||
-                            !rig_pose_section_offered(d.sandbox, rig_scene_ptr->items[rig_sel],
-                                                      rig_info_hold.get(), ps))
-                            continue;
-                    }
+                    if (ps >= 0)
+                        continue;
                 }
                 list_ids.push_back(sid);
             }
-            bool drew_rig_non_pose = false;
+            bool drew_rig_content = false;
             if (tab == kRailTabWeather && col == vis_cols[0]) {
                 static const char* const kWxTabs[4]{"Conditions", "Sky and fog",
                                                     "Ground and lens", "Particles"};
@@ -9923,24 +10768,30 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             }
             if (tab == kRailTabRig && col == vis_cols[0] && rig_has_char) {
                 const ss::Item& ritem = rig_scene_ptr->items[rig_sel];
-                if (d.sandbox.rig_page == 1) {
+                if (d.sandbox.rig_page == 0) {
+                    const int active_ps = draw_rig_pose_category_bar(
+                        d, &sec, d.sandbox, ritem, rig_info_hold.get(), rig_pose, measuring);
+                    rig_pose_section_body(d, d.sandbox, ritem, rig_sel, rig_info_hold.get(),
+                                          rig_pose, active_ps);
+                    drew_rig_content = true;
+                } else if (d.sandbox.rig_page == 1) {
                     clip_page(d, d.sandbox, ritem, rig_sel, rig_pose);
-                    drew_rig_non_pose = true;
+                    drew_rig_content = true;
                 } else if (d.sandbox.rig_page == 2) {
                     cloth_page(d, d.sandbox, ritem, rig_sel, rig_info_hold.get(), rig_pose);
-                    drew_rig_non_pose = true;
+                    drew_rig_content = true;
                 }
             }
             if (list_ids.empty()) {
                 const bool suppress_empty =
-                    (tab == kRailTabRig && (!rig_has_char || drew_rig_non_pose) && !sec.drag.active);
+                    (tab == kRailTabRig && (!rig_has_char || drew_rig_content) && !sec.drag.active);
                 if (!suppress_empty) {
-                    if (drew_rig_non_pose)
+                    if (drew_rig_content)
                         split();
                     draw_empty_drop_zone(col);
                 }
             } else {
-                if (drew_rig_non_pose)
+                if (drew_rig_content)
                     split();
                 for (int i = 0; i < int(list_ids.size()); ++i) {
                     if (i > 0) {
@@ -9953,11 +10804,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             }
             if (tab == kRailTabRig && col == vis_cols[0] && rig_has_char &&
                 d.sandbox.rig_page == 0) {
-                bool any_rig_open = s.hero_take_recording;
-                for (int lid : list_ids)
-                    any_rig_open |= !sec.collapsed[lid];
-                if (any_rig_open)
-                    rig_pose_stage_footer(d, d.sandbox, rig_sel, s.stage, s.hero_take_recording);
+                rig_pose_stage_footer(d, d.sandbox, rig_sel, s.stage, s.hero_take_recording);
             }
             if (tab == 0 && col == vis_cols[0] &&
                 (locked || s.busy || s.attach_preview || s.playing)) {

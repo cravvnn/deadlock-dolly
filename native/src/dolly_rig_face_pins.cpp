@@ -357,7 +357,7 @@ FacePinFrame resolve_face_pins(const Skeleton& bind_skeleton,
 float face_pin_span_alpha(float eye_span_px, float ui_scale) noexcept {
     if (!std::isfinite(eye_span_px) || !std::isfinite(ui_scale) || ui_scale <= 0.0f)
         return 0.0f;
-    return smoothstep(28.0f * ui_scale, 56.0f * ui_scale, eye_span_px);
+    return smoothstep(7.0f * ui_scale, 18.0f * ui_scale, eye_span_px);
 }
 
 float face_pin_facing_alpha(const float forward_world[3], const float head_world[3],
@@ -368,7 +368,7 @@ float face_pin_facing_alpha(const float forward_world[3], const float head_world
                             float(camera_world[2] - double(head_world[2]))});
     if (!finite3(fwd) || !finite3(to_cam) || length(fwd) < 0.5f || length(to_cam) < 0.5f)
         return 0.0f;
-    return smoothstep(-0.20f, 0.15f, dot(fwd, to_cam));
+    return smoothstep(-0.30f, 0.08f, dot(fwd, to_cam));
 }
 
 float face_pin_scale(float eye_span_px, float ui_scale, float bone_dot_scale) noexcept {

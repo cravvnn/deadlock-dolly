@@ -8266,8 +8266,38 @@ bool key_diamond(RailDesignState& d, const char* id, const KeyState& key, Editor
 
 const rig::Pose* anim_shown_pose(std::uint32_t uid, const rig::Pose* published,
                                  rig::Pose& keyed) noexcept {
+    if (!uid)
+        return published;
+    const auto layer_stack = editor_anim_layers_snapshot();
+    const anim_layers::Layer* active_ly = layer_stack ? layer_stack->active_layer(uid) : nullptr;
+    if (active_ly) {
+        try {
+            const double time = anim_panel_time();
+            keyed = rig::Pose{};
+            if (published) {
+                keyed.preset = published->preset;
+                keyed.clip = published->clip;
+                keyed.cloth = published->cloth;
+                keyed.mesh = published->mesh;
+                keyed.look_aim = published->look_aim;
+                keyed.attach = published->attach;
+            }
+            rig::Pose layer_pose;
+            if (anim_layers::evaluate_layer_pose(*active_ly, time, layer_pose)) {
+                keyed.controls = layer_pose.controls;
+                keyed.bones = std::move(layer_pose.bones);
+                keyed.details = layer_pose.details;
+                keyed.ik = layer_pose.ik;
+                keyed.root_pos = layer_pose.root_pos;
+                keyed.root_rot = layer_pose.root_rot;
+            }
+            return &keyed;
+        } catch (...) {
+            return published;
+        }
+    }
     const auto timeline = editor_scene_anim_snapshot();
-    if (!timeline || !uid || !timeline->has_poses(uid))
+    if (!timeline || !timeline->has_poses(uid))
         return published;
     try {
         const double time = anim_panel_time();
@@ -8336,6 +8366,8 @@ void anim_sync_playhead(EditorAction action) noexcept {
     case EditorAction::SceneSandboxRigCloth:
     case EditorAction::SceneSandboxRigDetail:
     case EditorAction::SceneSandboxRigIk:
+    case EditorAction::SceneSandboxRigFacePins:
+    case EditorAction::SceneSandboxRigIkSpace:
     case EditorAction::SceneSandboxRigMirror:
     case EditorAction::SceneSandboxRigPoseLib:
     case EditorAction::Capture:

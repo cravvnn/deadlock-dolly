@@ -2866,6 +2866,35 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                     return false;
         }
     }
+    if (action == EditorAction::SceneSandboxRigFacePins) {
+        if (!pose_override || !std::isfinite(value) || value != std::floor(value) || value < 0.0 ||
+            value >= double(scene_sandbox::kMaxItems))
+            return false;
+        const auto& p = *pose_override;
+        for (int i = 0; i < 7; ++i)
+            if (!std::isfinite(p[i]) || p[i] != std::floor(p[i]))
+                return false;
+        if (p[4] < 1.0 || p[4] > 8.0 || p[5] != 0.0 || (p[6] != 0.0 && p[6] != 1.0 && p[6] != 2.0))
+            return false;
+        for (int i = 0; i < 4; ++i)
+            if (p[i] < 0.0 || p[i] > 4294967295.0)
+                return false;
+    }
+    if (action == EditorAction::SceneSandboxRigIkSpace) {
+        if (!pose_override || !std::isfinite(value) || value != std::floor(value) || value < 0.0 ||
+            value >= double(scene_sandbox::kMaxItems))
+            return false;
+        const auto& p = *pose_override;
+        for (int i = 0; i < 7; ++i)
+            if (!std::isfinite(p[i]))
+                return false;
+        if (p[0] < 0.0 || p[0] > 4294967295.0 || p[0] != std::floor(p[0]) || p[6] != 0.0)
+            return false;
+        const std::uint32_t bits = static_cast<std::uint32_t>(p[0]);
+        if ((bits & 0xFu) > 3u || ((bits >> 4) & 0xFu) >= std::uint32_t(rig::kLimbCount) ||
+            ((bits >> 8) & 0xFu) >= std::uint32_t(rig::kIkSpaceCount))
+            return false;
+    }
     if (action == EditorAction::SceneAnimLayer) {
         if (!pose_override || !std::isfinite(value) || value != std::floor(value) || value < 1.0 ||
             value > 4294967295.0)

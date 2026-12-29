@@ -3779,6 +3779,20 @@ void editor_framing_checks() {
                         editor_enqueue(EditorAction::SetAttachDeadEyes, 1.0, &dead_eyes_pose) &&
                         editor_enqueue(EditorAction::ViewportPickCommit, pick_code, &pick_pose),
                     "Pose-carrying Cinema Craft actions were dropped by editor_enqueue");
+            // Regression guard: Drop 4 / Drop 7A pose-carrying actions (270, 271, 277, 278).
+            dolly::gAcknowledged = dolly::gLastEvent;
+            const CameraPose face_pin_pose{double(13u | (158u << 8)), 0.0, 0.0, 0.0, 1.0, 0.0, 0.0};
+            const CameraPose ik_space_pose{double(2u | (0u << 4) | (1u << 8)), 10.0, 20.0, 30.0,
+                                           0.0, 0.0, 0.0};
+            const CameraPose anim_layer_pose{double(kAnimLayerOpAdd), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+            const CameraPose curve_sculpt_pose{0.0, 0.0, 1.0, 2.0, 3.0, 0.5, 0.0};
+            const CameraPose bad_face_pin{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+            require(editor_enqueue(EditorAction::SceneSandboxRigFacePins, 0.0, &face_pin_pose) &&
+                        !editor_enqueue(EditorAction::SceneSandboxRigFacePins, 0.0, &bad_face_pin) &&
+                        editor_enqueue(EditorAction::SceneSandboxRigIkSpace, 0.0, &ik_space_pose) &&
+                        editor_enqueue(EditorAction::SceneAnimLayer, 1.0, &anim_layer_pose) &&
+                        editor_enqueue(EditorAction::SceneCurveSculpt, 0.0, &curve_sculpt_pose),
+                    "Pose-carrying Rig/AnimLayer/CurveSculpt actions were dropped by editor_enqueue");
             // Camera-preview PiP edits: malformed payloads never enter the ring.
             dolly::gAcknowledged = dolly::gLastEvent;
             const CameraPose pip_noop{0, 2, 0, 0, 0, 0, 2.0};

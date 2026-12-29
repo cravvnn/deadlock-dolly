@@ -1799,16 +1799,12 @@ class LimbIkTests(unittest.TestCase):
         self.assertEqual(rig_pose.IK_LIMB_LABELS, ("L Arm", "R Arm", "L Leg", "R Leg"))
         drawer = (ROOT / "native" / "src" / "dolly_rail_drawers.cpp").read_text(encoding="utf-8")
         for label in ("Limb IK##rig-section-ik", "Pin feet##rig-ik-pin",
-                      "Pelvis height###rig-ik-pelvis", "Snap to pose##rig-ik-snap",
-                      "Off##rig-ik-off", "Reset##rig-ik-reset", "Knee roll", "Elbow roll"):
+                      "Pelvis###rig-ik-pelvis", "Snap to pose##rig-ik-snap",
+                      "Disable limb##rig-ik-off", "Reset##rig-ik-reset", "Knee roll", "Elbow roll"):
             self.assertIn(label, drawer)
-        self.assertIn('"Enable a limb to drag its diamond handle in 3D. Pin feet locks both ankles "\n'
-                      '                  "while lowering Pelvis height (switch Legs to Stretch to lift past natural "\n'
-                      '                  "reach)."',
-                      drawer)
         # A playing clip that owns the legs disables Pin feet with a calm note.
         self.assertIn('"Playing clip owns the legs. Pause or stop it to pin feet."', drawer)
-        self.assertIn('"Bind pose preview is active. Switch to Posed to see IK."', drawer)
+        self.assertIn('"Bind pose preview hides IK edits. Switch to Idle to see IK."', drawer)
 
 
 class LookTargetTests(unittest.TestCase):

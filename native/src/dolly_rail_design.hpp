@@ -246,7 +246,9 @@ struct SandboxUiState {
         std::uint32_t override_seq = 0;
     } ik_drag;
     bool rig_show_face_pins = false;
+    bool rig_face_pins_auto_suppressed = false;
     bool rig_face_pins_mirror = false;
+    bool rig_face_finetune_open = false;
     int face_pin_hover = -1;
     struct FacePinGesture {
         bool active = false;
@@ -1617,6 +1619,8 @@ struct RailDesignState {
         case EditorAction::SceneSandboxRigBone:
         case EditorAction::SceneSandboxRigDetail:
         case EditorAction::SceneSandboxRigIk:
+        case EditorAction::SceneSandboxRigFacePins:
+        case EditorAction::SceneSandboxRigIkSpace:
         case EditorAction::SceneSandboxRigClip:
         case EditorAction::SceneSandboxRigFreeze:
         case EditorAction::SceneSandboxRigPreset:
