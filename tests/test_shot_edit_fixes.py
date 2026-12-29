@@ -783,6 +783,14 @@ class UnifiedCurvesTests(unittest.TestCase):
         self.assertEqual((kind, index, ease), ("ease", 1, None))
         self.assertEqual(len(bezier), 4)
         self.assertIsNone(lane._preview)
+        # Auto button / clear_ease() clears custom Bezier or Easy Ease back to shot curve.
+        lane.clear_ease()
+        self.assertEqual(self.camera_calls[-1], ("ease", 1, None, None))
+        self.assertIsNone(workspace.state.project.keyframes[1].ease)
+        self.assertIsNone(workspace.state.project.keyframes[1].ease_bezier)
+        before_calls = len(self.camera_calls)
+        lane.clear_ease()
+        self.assertEqual(len(self.camera_calls), before_calls)
         # The left handle shapes the previous key's segment (x2, y2 of key 0).
         workspace.redraw()
         hx, hy = lane._handle_points[("in", 0)]

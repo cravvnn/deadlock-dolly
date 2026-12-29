@@ -103,6 +103,59 @@ class TrackShape(unittest.TestCase):
             t = step / 10
             self.assertEqual(track.evaluate(t)["yaw"], smooth.evaluate(t)["yaw"])
 
+    def test_fast_slow_fast_ramp_never_stalls_to_zero_speed(self):
+        # 4-key fast -> slow -> fast ramp (6.7:1) and 3-key fast -> slow ramp must
+        # never dip to 0 u/s inside a moving segment or at non-hold endpoints.
+        for keys in (
+            UNEVEN,
+            [(0.0, 0, 0, 0, 0, 0), (0.5, 500, 0, 0, 0, 0), (1.5, 650, 0, 0, 0, 0), (2.0, 1150, 0, 0, 0, 0)],
+            [(0.0, 0, 0, 0, 0, 0), (0.5, 500, 0, 0, 0, 0), (1.5, 650, 0, 0, 0, 0)],
+        ):
+            project = _shot("track", keys)
+            dt = 0.005
+            seg_avgs = []
+            for a, b in zip(keys, keys[1:]):
+                dist = math.dist(a[1:4], b[1:4])
+                seg_avgs.append(dist / (b[0] - a[0]))
+            floor_speed = 0.45 * min(seg_avgs)
+            t = keys[0][0]
+            prev = project.evaluate(t)
+            min_speed = float("inf")
+            while t + dt <= keys[-1][0] + 1e-9:
+                t += dt
+                cur = project.evaluate(min(t, keys[-1][0]))
+                spd = math.dist((prev["x"], prev["y"], prev["z"]),
+                                (cur["x"], cur["y"], cur["z"])) / dt
+                min_speed = min(min_speed, spd)
+                prev = cur
+            self.assertGreater(min_speed, floor_speed, f"Track stalled to {min_speed:.2f} u/s")
+
+    def test_eased_track_segment_keeps_3d_rail_and_matches_native_blob(self):
+        # Curved 3-key L-bend: applying Easy Ease on segment 0->1 must ease along the
+        # 3D centripetal Catmull-Rom rail (not flatten into a straight chord) and keep
+        # segment 1->2 flowing at full Track velocity without zero-slope bleed.
+        keys = [
+            (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+            (1.0, 200.0, 0.0, 0.0, 0.0, 45.0),
+            (2.0, 200.0, 200.0, 0.0, 0.0, 90.0),
+        ]
+        eased = _shot("track", keys)
+        eased.set_camera_ease(0, "smooth")
+        # Midpoint of segment 0->1 must bow off the straight chord (y=0) onto the 3D rail.
+        mid = eased.evaluate(0.5)
+        self.assertGreater(abs(mid["y"]), 5.0)
+        # Segment 1->2 (auto Track) must depart K1 cleanly without inheriting K0->K1's zero end slope.
+        _, out_slope = eased.camera_tangent_slopes(1, "y")
+        self.assertGreater(out_slope, 100.0)
+        # Native blob evaluation must match Python evaluation bit-for-bit across both segments.
+        blob = native_path.compile_project(eased)
+        for step in range(201):
+            t = step / 100.0
+            editor = eased.evaluate(t)
+            native = native_path.evaluate_blob(blob, t)
+            for idx, name in enumerate(native_path.CHANNELS):
+                self.assertAlmostEqual(editor[name], native[idx], delta=1e-9, msg=(name, t))
+
 
 class TrackNative(unittest.TestCase):
     def test_native_blob_matches_editor_evaluation(self):

@@ -470,6 +470,7 @@ public:
     ImVec4 curve_source_rect() const noexcept { return curve_source_rect_; }
     ImVec4 curve_normalize_rect() const noexcept { return curve_normalize_rect_; }
     ImVec4 curve_ease_rect(unsigned i) const noexcept { return i < 3 ? curve_ease_rects_[i] : ImVec4(); }
+    ImVec4 curve_ease_auto_rect() const noexcept { return curve_ease_auto_rect_; }
     ImVec4 curve_group_rect(unsigned i) const noexcept { return i < 4 ? curve_group_rects_[i] : ImVec4(); }
     int curve_speed_selected() const noexcept { return speed_sel_; }
     void set_curve_speed_selected(int index) noexcept {
@@ -1218,7 +1219,7 @@ private:
     double curve_last_graph_at_ = -1e30;
     bool curve_showing_last_ = false;
     ImVec4 curve_source_rect_{}, curve_normalize_rect_{}, curve_fullscreen_rect_{},
-        curve_ease_rects_[3]{}, curve_group_rects_[4]{};
+        curve_ease_auto_rect_{}, curve_ease_rects_[3]{}, curve_group_rects_[4]{};
     ImVec4 curve_anim_plot_rect_{};
     // The Camera graph's Speed group (DLYTME01 keys): the selected key, a
     // key drag's draft (one op 1 send on release) and the test hooks.

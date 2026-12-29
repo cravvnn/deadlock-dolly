@@ -401,6 +401,22 @@ def camera_ease_progress(ease, u: float) -> float:
     return anim_timeline.bezier_ease(grid, u)
 
 
+def camera_ease_derivative(ease, u: float) -> float:
+    if not math.isfinite(u):
+        return 0.0
+    u = min(1.0, max(0.0, float(u)))
+    if ease == "step":
+        return 0.0
+    if ease == "linear":
+        return 1.0
+    x1, y1, x2, y2 = ease
+    grid = (anim_timeline._from_grid_x(anim_timeline._grid_x(x1)),
+            anim_timeline._from_grid_y(anim_timeline._grid_y(y1)),
+            anim_timeline._from_grid_x(anim_timeline._grid_x(x2)),
+            anim_timeline._from_grid_y(anim_timeline._grid_y(y2)))
+    return anim_timeline.bezier_ease_derivative(grid, u)
+
+
 def camera_ease_word(key: "Keyframe") -> int:
     """A key's u32 ease word (visualization key metadata): 0 when not authored,
     ``EASE_WORD_PRESET | preset`` (0 linear, 1 smooth, 2 step) or the DLYANM01
@@ -1552,9 +1568,16 @@ class Project:
         values = tuple(branch_values(self, name))
         samples = self._legacy_channel_samples(name, times, values)
         if len(times) > 1 and any(_ease_authored(key) for key in self.keyframes[:-1]):
-            samples = replace(samples, key_times=times, key_values=values,
-                              eases=tuple(camera_key_ease(key) for key in self.keyframes),
-                              clamp_ease=name in ("aspect_ratio", "lens_scale"))
+            raw_eases = tuple(camera_key_ease(key) for key in self.keyframes)
+            if samples.interpolation == "track" and name in POSITION_CHANNELS:
+                step_only = tuple("step" if e == "step" else None for e in raw_eases)
+                if any(e is not None for e in step_only):
+                    samples = replace(samples, key_times=times, key_values=values,
+                                      eases=step_only, clamp_ease=False)
+            else:
+                samples = replace(samples, key_times=times, key_values=values,
+                                  eases=raw_eases,
+                                  clamp_ease=name in ("aspect_ratio", "lens_scale"))
         return samples
 
     def _legacy_channel_samples(self, name: str, times: tuple[float, ...],
@@ -1565,12 +1588,19 @@ class Project:
         authored = (interpolation == "smooth" and name in POSITION_CHANNELS
                     and any(name in _authored_tangents(key) for key in self.keyframes))
         if interpolation == "track" and name in POSITION_CHANNELS and len(times) > 1:
-            table = build_track(times, *(tuple(branch_values(self, axis)) for axis in POSITION_CHANNELS))
+            raw_eases = (tuple(camera_key_ease(key) for key in self.keyframes)
+                         if any(_ease_authored(key) for key in self.keyframes[:-1]) else None)
+            table = build_track(times, *(tuple(branch_values(self, axis)) for axis in POSITION_CHANNELS),
+                                eases=raw_eases)
             if table is None:
                 return CameraChannelSamples(times, values, "linear", False)
             axis = POSITION_CHANNELS.index(name)
-            return CameraChannelSamples(table.times, table.values[axis], "track", False,
-                                        table.derivatives[axis])
+            return CameraChannelSamples(
+                table.times, table.values[axis], "track", False,
+                table.derivatives[axis],
+                table.incoming_derivatives[axis] if table.incoming_derivatives is not None else None,
+                table.outgoing_derivatives[axis] if table.outgoing_derivatives is not None else None,
+            )
         if interpolation == "track":
             interpolation = "smooth"
         if interpolation not in ("step", "linear") and (len(times) > 2 or (authored and len(times) > 1)):
@@ -1631,7 +1661,9 @@ class Project:
         samples = self.camera_channel_samples(channel)
         if samples.interpolation == "track":
             knot = samples.times.index(float(self.keyframes[index].time))
-            return samples.tangents[knot], samples.tangents[knot]
+            inc = samples.incoming_tangents or samples.tangents
+            out = samples.outgoing_tangents or samples.tangents
+            return inc[knot], out[knot]
         if samples.incoming_tangents is not None:
             return samples.incoming_tangents[index], samples.outgoing_tangents[index]
         if samples.tangents is not None:

@@ -34,7 +34,7 @@ ANIM_GROUPS = {"Move": (("Position", (0, 1, 2)), ("Rotation", (3, 4, 5)), ("Scal
                         ("Light", (7, 8))),
                "Face": (("Eyes", (1, 5)), ("Brows", (3, 4)), ("Mouth", (2, 6, 7, 8)),
                         ("Strength", (0,)))}
-LEGEND = ("Drag keys: value / time | Drag gold handles: ease | F9 Easy Ease | Up/Down fine tune"
+LEGEND = ("Drag keys: value / time | Drag gold handles: ease | F9 Easy Ease | Ctrl+F9 Auto | Up/Down fine tune"
           " | Wheel zoom | Right-drag pan | Double-click: Fit")
 SPEED_EASE_LABELS = ("Linear", "Smooth", "Step")
 SPEED_GRID = (0.05, 0.1, 0.25, 0.5, 2.0, 4.0)
@@ -620,18 +620,24 @@ def camera_ease_choice(key):
     return None
 
 
-def _ease_bar(parent, command, labels=EASE_LABELS):
+def _ease_bar(parent, command, labels=EASE_LABELS, *, auto_command=None):
     frame = _frame(parent)
     scale = ui_scale(parent)
     tk.Frame(frame, width=max(1, px(scale, 1)), height=px(scale, 18), background=ui_theme.TOKENS["edge"],
              borderwidth=0, highlightthickness=0).grid(row=0, column=0, padx=(0, px(scale, 10)))
     _label(frame, "Ease").grid(row=0, column=1, sticky="w", padx=(0, px(scale, 8)))
+    col = 2
+    auto_button = None
+    if auto_command is not None:
+        auto_button = ttk.Button(frame, text="Auto", style=TAB_STYLES[0], command=auto_command)
+        auto_button.grid(row=0, column=col)
+        col += 1
     buttons = []
     for number, label in enumerate(labels):
         button = ttk.Button(frame, text=label, style=TAB_STYLES[0], command=lambda number=number: command(number))
-        button.grid(row=0, column=number+2)
+        button.grid(row=0, column=col + number)
         buttons.append(button)
-    return frame, buttons
+    return (frame, buttons, auto_button) if auto_command is not None else (frame, buttons)
 
 
 def _elide(widget, text, width):
@@ -957,13 +963,15 @@ class CameraCurveLane(_BaseCurveLane):
         if group == 1:
             self.reset_button = KitButton(header, text="Reset", command=self._reset, kind="quiet")
             self.reset_button.grid(row=0, column=2, padx=self._px((0, 10)))
-        self.ease_frame, self.ease_buttons = _ease_bar(header, self.set_ease)
+        self.ease_frame, self.ease_buttons, self.ease_auto_button = _ease_bar(
+            header, self.set_ease, auto_command=self.clear_ease)
         self.ease_frame.grid(row=0, column=3, sticky="e", padx=self._px((0, 10)))
         units = "units" if group == 0 else "deg" if group == 1 else "ratio"
         self._init_value_entry(header, 4, units=units)
         self.bind("<Configure>", self._responsive, add="+")
         self._bind_canvas(self._cancel, (("<KeyPress-Up>", self._key), ("<KeyPress-Down>", self._key),
-                                         ("<KeyPress-F9>", lambda _event: self.set_ease(1))),
+                                         ("<KeyPress-F9>", lambda _event: self.set_ease(1)),
+                                         ("<Control-KeyPress-F9>", lambda _event: self.clear_ease())),
                           configure_cb=self._schedule_redraw)
         self._sync_value()
 
@@ -1054,6 +1062,19 @@ class CameraCurveLane(_BaseCurveLane):
         self._send_ease(self.ease_target(), ("linear", "smooth", "step")[number], None)
         return "break"
 
+    def clear_ease(self):
+        if (not self.ease_editable() or self._ease_drag is not None
+                or not self.workspace.settle_numeric()):
+            return "break"
+        target = self.ease_target()
+        key = self.project.keyframes[target]
+        if key.ease is None and key.ease_bezier is None:
+            return "break"
+        self.workspace.clear_preview()
+        self.workspace.cancel_edits()
+        self._send_ease(target, None, None)
+        return "break"
+
     def _send_ease(self, index, ease, bezier):
         try:
             self.workspace.on_ease_change(index, ease, None if bezier is None else tuple(bezier))
@@ -1075,6 +1096,10 @@ class CameraCurveLane(_BaseCurveLane):
         if self.reset_button is not None:
             _configure_changed(self.reset_button, state="normal" if self.state.enabled else "disabled")
         ease_enabled, current = self.ease_state()
+        target_key = self.project.keyframes[self.ease_target()] if ease_enabled else None
+        is_auto = ease_enabled and target_key is not None and target_key.ease is None and target_key.ease_bezier is None
+        _configure_changed(self.ease_auto_button, style=TAB_STYLES[1 if is_auto else 0],
+                           state="normal" if ease_enabled else "disabled")
         for number, button in enumerate(self.ease_buttons):
             _configure_changed(button, style=TAB_STYLES[1 if number == current else 0],
                                state="normal" if ease_enabled else "disabled")

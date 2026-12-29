@@ -252,7 +252,7 @@
     },
     {
       "path": "dolly/anim_timeline.py",
-      "sha256": "f5e8fccec5191e9532e13bbfc748c34020e238d12a25cfe2e6cbea6aab26ffe9",
+      "sha256": "d16f34fdc318c5c0a5e0bf12c8ef90dd900fb9764de02a03547fbefad5480482",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -1680,7 +1680,7 @@
     },
     {
       "path": "dolly/curve_workspace.py",
-      "sha256": "2b8e318047a9ff8ffe549f059d1a2e2208a25cd7c46e91920893c75defc5a972",
+      "sha256": "6f33fa943b53ff6191aa806f7b214d14460c806f91bcf4fcc8a59bb5d08ccff8",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -5305,7 +5305,7 @@
     },
     {
       "path": "dolly/path.py",
-      "sha256": "2436aaf399145858d92f87e132e017f49a7afccb71db9411dc1429eb2bdd53b1",
+      "sha256": "0dce9c815ff26e2ff795db9127c3b6a752dbaa31f45a42c0659034ef66db30ce",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -7572,7 +7572,7 @@
     },
     {
       "path": "dolly/track_path.py",
-      "sha256": "64d5495d3ad419073fe3c45091a4712b1fe889a158616082148e109bb0cb803e",
+      "sha256": "7f96f9e84a038c626a242f4185650667545e315cb3744e7ed136386dfba0ceca",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -15575,7 +15575,7 @@
     },
     {
       "path": "native/src/dolly_curve_panel.cpp",
-      "sha256": "eaf84f29641daa11d860924d2fb46e167d5cdd365d23ce63346fca02489787e3",
+      "sha256": "4f89c5d568605ff6917047aca6e544c2cc14971efa81e968337246670d7096e8",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -16549,7 +16549,7 @@
     },
     {
       "path": "native/src/dolly_overlay_panel.hpp",
-      "sha256": "a7adccb35a204f9bc60fb6bbf56e869c426bfd9f8faf99465c01c5eb077fa3b5",
+      "sha256": "bb6aa17d459d93492facef18c8df47c0333f2d9bd7951dd766b6339f9cd3ca50",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -21259,7 +21259,7 @@
       "instances": [
         "SaveCleanupApi"
       ],
-      "owner_utf8_lf_sha256": "2436aaf399145858d92f87e132e017f49a7afccb71db9411dc1429eb2bdd53b1"
+      "owner_utf8_lf_sha256": "0dce9c815ff26e2ff795db9127c3b6a752dbaa31f45a42c0659034ef66db30ce"
     },
     "dolly/SaveResult.tla": {
       "path": "dolly/settings.py",

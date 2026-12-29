@@ -519,6 +519,8 @@ int poll_curve_f9_ease(bool live) {
         return 0;
     if (io.KeyCtrl && io.KeyShift)
         return 2;
+    if (io.KeyCtrl && !io.KeyShift)
+        return 3;
     return -1;
 }
 
@@ -1186,6 +1188,7 @@ struct KaraCurveBottomArgs {
     int cam_idx = -1, cam_count = 0;
     const char* stepper_label = "Camera";
     bool can_step_cam = false, can_seek = false, ease_ok = false;
+    bool ease_has_auto = false, ease_auto_active = false;
     int ease_current = -1;
     bool ease_custom = false;
     const char* ease_labels[3]{"Linear", "Easy ease", "Step"};
@@ -1194,12 +1197,14 @@ struct KaraCurveBottomArgs {
 };
 struct KaraCurveBottomActions {
     int step_cam = 0, ease_click = -1;
+    bool ease_clear = false;
     bool seek_here = false, undo_click = false, redo_click = false, play_click = false, loop_toggle = false;
 };
 
 KaraCurveBottomActions kara_draw_curve_bottom(ImDrawList* dl, const KaraCurveLayout& L,
                                               RailDesignState& d, const EditorSnapshot& state,
-                                              const KaraCurveBottomArgs& args, ImVec4* ease_rects) {
+                                              const KaraCurveBottomArgs& args, ImVec4* ease_rects,
+                                              ImVec4* auto_rect = nullptr) {
     namespace k = rail_kit;
     namespace t = rail_theme;
     KaraCurveBottomActions act;
@@ -1261,16 +1266,41 @@ KaraCurveBottomActions kara_draw_curve_bottom(ImDrawList* dl, const KaraCurveLay
         const ImVec2 el0 = L.pt(bx, y);
         k::PaintText(dl, k::Role::Body, "Ease", L.pt(bx, y + 9.5f), 15.f, t::U32(t::text_muted));
         bx += 38.f;
-        const float ew[3]{58.f, 76.f, 48.f}, custom_w = args.ease_custom ? 62.f : 0.f;
-        const float pill_w = 3.f + ew[0] + 2.f + ew[1] + 2.f + ew[2] + (args.ease_custom ? (2.f + custom_w) : 0.f) + 3.f;
+        const float auto_w = args.ease_has_auto ? 46.f : 0.f;
+        const float ew[3]{args.ease_has_auto ? 54.f : 58.f, args.ease_has_auto ? 74.f : 76.f,
+                          args.ease_has_auto ? 46.f : 48.f};
+        const float custom_w = args.ease_custom ? 62.f : 0.f;
+        const float pill_w = 3.f + (args.ease_has_auto ? (auto_w + 2.f) : 0.f) + ew[0] + 2.f + ew[1] + 2.f + ew[2] +
+                             (args.ease_custom ? (2.f + custom_w) : 0.f) + 3.f;
         const ImVec2 p0 = L.pt(bx, y), p1 = L.pt(bx + pill_w, y + 34.f);
         d.bar_part_rects[kPartCurveEase] = ImVec4(el0.x, p0.y, p1.x, p1.y);
         dl->AddRectFilled(p0, p1, t::U32(t::bg_field), 6.f * s);
         dl->AddRect(p0, p1, t::U32(t::border_chip), 6.f * s, 0, s);
         float ex = bx + 3.f;
+        if (args.ease_has_auto) {
+            const ImVec2 b0 = L.pt(ex, y + 3.f), b1 = L.pt(ex + auto_w, y + 31.f);
+            ImGui::SetCursorScreenPos(b0);
+            const bool clk = ImGui::InvisibleButton("##kara-cease-auto", ImVec2(auto_w * s, 28.f * s));
+            const bool hov = ImGui::IsItemHovered(), active = args.ease_auto_active;
+            if (auto_rect)
+                *auto_rect = ImVec4(b0.x, b0.y, b1.x, b1.y);
+            if (active)
+                dl->AddRectFilled(b0, b1, t::U32(t::button_default), 4.f * s);
+            else if (hov && args.ease_ok)
+                dl->AddRectFilled(b0, b1, rail_theme::U32(28, 28, 31, 255), 4.f * s);
+            const float tw = k::TextWidth("Auto", k::Role::BodyMedium);
+            k::PaintText(dl, k::Role::BodyMedium, "Auto",
+                         ImVec2(b0.x + (auto_w - tw) * 0.5f * s, b0.y + 6.5f * s), 15.f,
+                         t::U32(!args.ease_ok ? t::text_dim : active || hov ? t::text_primary : t::text_muted));
+            if (hov)
+                k::ShowTooltip("Auto (Ctrl+F9): follow the shot curve (Track / Smooth / Spline) smoothly through keys.");
+            if (clk && args.ease_ok && !active)
+                act.ease_clear = true;
+            ex += auto_w + 2.f;
+        }
         static constexpr const char* kETips[3]{
             "Linear (all axes): even move from this key to the next.",
-            "Easy ease (F9, all axes): smooth slow-out and slow-in S-curve.",
+            "Easy ease (F9, all axes): brakes to a stop at both keys; click Auto to flow through.",
             "Step (all axes): hold this key until the next one, then cut."};
         for (int i = 0; i < 3; ++i) {
             const ImVec2 b0 = L.pt(ex, y + 3.f), b1 = L.pt(ex + ew[i], y + 31.f);
@@ -1536,6 +1566,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
     const float s = panel_scale;
     auto& io = GetIO();
     curve_ease_key_live_ = false;
+    curve_ease_auto_rect_ = ImVec4();
     for (auto& rect : curve_ease_rects_)
         rect = ImVec4();
     curve_source_rect_ = curve_normalize_rect_ = curve_anim_plot_rect_ = ImVec4();
@@ -2651,6 +2682,8 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
     bargs.can_step_cam = can_select && state.camera_count > 0;
     bargs.can_seek = state.ready && !state.busy && !locked && !state.playing && !state.attach_preview && matching;
     bargs.ease_ok = ease_ok;
+    bargs.ease_has_auto = true;
+    bargs.ease_auto_active = (ease_target >= 0 && target_word == 0u && !dragging_target);
     bargs.ease_current = cur_ease;
     bargs.ease_custom = (cur_ease < 0 && ease_target >= 0 && (target_word || dragging_target));
     bargs.can_undo = can_select && ((list.flags & 1u) != 0);
@@ -2660,13 +2693,15 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
     bargs.can_stop = state.stage ? pg.can_stage_play : pg.can_stop_replay;
     bargs.stage_loop_on = targs.loop_on;
     bargs.stage_loop_ok = targs.can_loop;
-    const auto bact = kara_draw_curve_bottom(dl, L, d, state, bargs, curve_ease_rects_);
+    const auto bact = kara_draw_curve_bottom(dl, L, d, state, bargs, curve_ease_rects_, &curve_ease_auto_rect_);
     if (bact.step_cam < 0)
         d.send(EditorAction::PreviousView);
     else if (bact.step_cam > 0)
         d.send(EditorAction::NextView);
     if (bact.seek_here)
         d.send(EditorAction::SeekShot, lite_shot_time_);
+    if (bact.ease_clear && ease_ok)
+        send_ease(unsigned(ease_target), 0u);
     if (bact.ease_click >= 0 && ease_ok)
         send_ease(unsigned(ease_target), kCameraEasePreset | unsigned(bact.ease_click));
     if (bact.undo_click)
@@ -2679,8 +2714,14 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
         send_stage_loop(d, !targs.loop_on);
 
     curve_ease_key_live_ = kara_is_dock_hot() && !io.WantTextInput && ease_ok;
-    if (const int f9 = poll_curve_f9_ease(curve_ease_key_live_); f9 >= 0 && cur_ease != f9)
-        send_ease(unsigned(ease_target), kCameraEasePreset | unsigned(f9));
+    if (const int f9 = poll_curve_f9_ease(curve_ease_key_live_); f9 >= 0) {
+        if (f9 == 3) {
+            if (target_word != 0u)
+                send_ease(unsigned(ease_target), 0u);
+        } else if (cur_ease != f9) {
+            send_ease(unsigned(ease_target), kCameraEasePreset | unsigned(f9));
+        }
+    }
 
     // Stream live preview at 10 Hz while dragging a key value.
     if (editable && curve_editing() && curve_preview_token_ && GetTime() - curve_preview_sent_at_ >= 0.1) {

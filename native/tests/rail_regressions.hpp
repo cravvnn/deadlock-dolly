@@ -7832,10 +7832,12 @@ static void rail_regressions(const char* output, bool motion = false) {
                             fit.x < ease0.z && ease0.x < fit.z && fit.y < ease0.w && ease0.y < fit.w;
                         require(fit.z > fit.x && fit.w > fit.y && !fit_overlaps_ease,
                                 "Curves: the camera Fit button is missing or overlaps the Ease bar");
-                        const ImVec4 linear = panel.curve_ease_rect(0),
+                        const ImVec4 ease_auto = panel.curve_ease_auto_rect(),
+                                     linear = panel.curve_ease_rect(0),
                                      smooth = panel.curve_ease_rect(1),
                                      step = panel.curve_ease_rect(2);
-                        require(linear.z > linear.x && smooth.x > linear.z && step.x > smooth.z &&
+                        require(ease_auto.z > ease_auto.x && linear.x > ease_auto.z &&
+                                    linear.z > linear.x && smooth.x > linear.z && step.x > smooth.z &&
                                     panel.curve_source() == 0 &&
                                     panel.curve_source_rect().z > panel.curve_source_rect().x,
                                 "Curves: the camera Ease bar or source switcher is missing");
@@ -7906,6 +7908,22 @@ static void rail_regressions(const char* output, bool motion = false) {
                         frame();
                         require(observed_actions.size() == 1 && ease_sent(1),
                                 "Curves: F9 did not apply Easy Ease to the camera key");
+                        // Clicking Auto clears an authored ease back to word 0 (shot curve).
+                        observed_actions.clear();
+                        press_at(ease_auto);
+                        {
+                            bool cleared = false;
+                            for (const auto& a : observed_actions)
+                                if (a.action == dolly::EditorAction::SetCameraEase && a.value == 0 &&
+                                    a.pose[0] == 7 && a.pose[2] == 0.0 && a.pose[3] == 0)
+                                    cleared = true;
+                            require(observed_actions.size() == 1 && cleared,
+                                    "Curves: Auto did not clear Easy Ease back to word 0");
+                        }
+                        observed_actions.clear();
+                        press_at(ease_auto);
+                        require(observed_actions.empty(),
+                                "Curves: repeated Auto click sent duplicate clear");
                         io.AddMousePosEvent(-100, -100);
                         viewer.publish(curve_packet());
                         viewer.tick();

@@ -10,14 +10,21 @@ Track separates the two, like a physical dolly:
   positions, parameterized by distance. It passes through every key and cannot
   form cusps or self-intersections inside a segment, whatever the timing.
 * The push (timing) maps each key time to its distance along the rail. That
-  distance-over-time curve is a C2 spline filtered to stay monotone (Hyman), so
-  the camera reaches every key at its authored time, eases through keys and
-  never moves backwards. Consecutive keys at one position are a clean hold.
+  distance-over-time curve is a C2 spline clamped into [0.5 * s, 2.0 * s] of
+  adjacent non-zero segment speeds, so the camera reaches every key at its
+  authored time, flows smoothly through sharp speed changes without stalling to
+  zero speed mid-segment or at endpoints, and never moves backwards. Consecutive
+  keys at one position remain a clean hold.
+* Per-segment eases (Linear, Easy Ease, or custom Bezier handles) ease the push
+  along the same 3D centripetal rail rather than flattening the segment into a
+  straight line.
 
 The composite motion is not a cubic in time, so it is sampled into contiguous
 cubic Hermite pieces in shot seconds (values and exact time derivatives at
-every sub-knot). Both the editor evaluator and the native playback blob use the
-same table, so preview and playback are identical.
+every sub-knot, with split incoming/outgoing derivatives at segment boundaries
+when an eased segment meets an auto Track segment). Both the editor evaluator
+and the native playback blob use the same table, so preview and playback are
+identical.
 """
 
 from __future__ import annotations
@@ -46,6 +53,8 @@ class TrackTable:
     times: tuple[float, ...]
     values: tuple[tuple[float, ...], tuple[float, ...], tuple[float, ...]]
     derivatives: tuple[tuple[float, ...], tuple[float, ...], tuple[float, ...]]
+    incoming_derivatives: tuple[tuple[float, ...], tuple[float, ...], tuple[float, ...]] | None = None
+    outgoing_derivatives: tuple[tuple[float, ...], tuple[float, ...], tuple[float, ...]] | None = None
 
 
 Vec = tuple[float, float, float]
@@ -143,8 +152,15 @@ def _push_tangents(times: list[float], distances: list[float]) -> list[float]:
     result = []
     for i, slope in enumerate(slopes):
         around = [secants[k] for k in (i - 1, i) if 0 <= k < count - 1]
-        limit = 3 * min(around)
-        result.append(0.0 if limit <= 0 else min(max(slope, 0.0), limit))
+        min_secant = min(around)
+        if min_secant <= 0:
+            result.append(0.0)
+        else:
+            # Keeping every non-hold knot slope in [0.5 * s, 2.0 * s] guarantees
+            # a strictly positive speed >= 0.5 * s everywhere inside every
+            # moving Hermite segment (never stalling to 0 u/s on fast-slow-fast
+            # ramps or endpoints), while keeping gentle ramps exact C2.
+            result.append(min(max(slope, 0.5 * min_secant), 2.0 * min_secant))
     return result
 
 
@@ -159,17 +175,22 @@ def _hermite(v0: float, v1: float, d0: float, d1: float, span: float, u: float) 
 
 @lru_cache(maxsize=32)
 def build_track(times: tuple[float, ...], xs: tuple[float, ...], ys: tuple[float, ...],
-                zs: tuple[float, ...]) -> TrackTable | None:
+                zs: tuple[float, ...], eases: tuple | None = None) -> TrackTable | None:
     count = len(times)
     if count < 2:
         return None
+    if eases is not None and not any(e is not None for e in eases[:-1]):
+        eases = None
     try:
-        return _build(times, list(zip(xs, ys, zs)))
+        return _build(times, list(zip(xs, ys, zs)), eases)
     except (ArithmeticError, ValueError):
         return None
 
 
-def _build(times: tuple[float, ...], positions: list[Vec]) -> TrackTable | None:
+def _build(times: tuple[float, ...], positions: list[Vec],
+           eases: tuple | None = None) -> TrackTable | None:
+    from .path import camera_ease_derivative, camera_ease_progress
+
     count = len(times)
     scale = max(1.0, max(abs(c) for p in positions for c in p))
     knots = [positions[0]]
@@ -188,15 +209,27 @@ def _build(times: tuple[float, ...], positions: list[Vec]) -> TrackTable | None:
 
     def sample(t: float, interval: int) -> tuple[Vec, Vec]:
         span = times[interval + 1] - times[interval]
-        u = (t - times[interval]) / span
-        s, rate = _hermite(distances[interval], distances[interval + 1],
-                           push[interval], push[interval + 1], span, u)
-        s = min(max(s, distances[interval]), distances[interval + 1])
+        u = min(max((t - times[interval]) / span, 0.0), 1.0)
+        d0, d1 = distances[interval], distances[interval + 1]
+        ease = None if eases is None else eases[interval]
+        if ease is not None and ease != "step":
+            progress = camera_ease_progress(ease, u)
+            d_prog = camera_ease_derivative(ease, u)
+            if progress < 0.0:
+                s, rate = d0, 0.0
+            elif progress > 1.0:
+                s, rate = d1, 0.0
+            else:
+                s = d0 + (d1 - d0) * progress
+                rate = ((d1 - d0) / span) * d_prog
+        else:
+            s, rate = _hermite(d0, d1, push[interval], push[interval + 1], span, u)
+            s = min(max(s, d0), d1)
         j, v = rail.locate(s)
         point = rail.point(j, v)
         direction = rail.velocity(j, v)
         length = _norm(direction)
-        if length <= 1e-12 or rate <= 0:
+        if length <= 1e-12 or abs(rate) <= 1e-12:
             return point, (0.0, 0.0, 0.0)
         return point, tuple(c / length * rate for c in direction)
 
@@ -204,19 +237,30 @@ def _build(times: tuple[float, ...], positions: list[Vec]) -> TrackTable | None:
     cap = min(MAX_PIECES, budget)
     out_t: list[float] = [times[0]]
     out_p: list[Vec] = [positions[0]]
-    out_d: list[Vec] = [sample(times[0], 0)[1]]
+    out_in_d: list[Vec] = [(0.0, 0.0, 0.0)]
+    out_out_d: list[Vec] = [(0.0, 0.0, 0.0)]
+    split_needed = False
+
     for i in range(count - 1):
         t0, t1 = times[i], times[i + 1]
-        if distances[i] == distances[i + 1]:
+        ease = None if eases is None else eases[i]
+        if ease == "step" or distances[i] == distances[i + 1]:
+            if i == 0:
+                out_in_d[0] = (0.0, 0.0, 0.0)
+            out_out_d[-1] = (0.0, 0.0, 0.0)
+            if out_in_d[-1] != out_out_d[-1]:
+                split_needed = True
             out_t.append(t1)
             out_p.append(positions[i + 1])
-            out_d.append((0.0, 0.0, 0.0))
+            out_in_d.append((0.0, 0.0, 0.0))
+            out_out_d.append((0.0, 0.0, 0.0))
             continue
         pieces = min(MIN_PIECES, cap)
         while True:
             grid = [t0 + (t1 - t0) * k / pieces for k in range(pieces + 1)]
             grid[-1] = t1
             states = [sample(t, i) for t in grid]
+            states[0] = (positions[i], states[0][1])
             states[-1] = (positions[i + 1], states[-1][1])
             worst = 0.0
             for k in range(pieces):
@@ -229,11 +273,25 @@ def _build(times: tuple[float, ...], positions: list[Vec]) -> TrackTable | None:
             if worst <= TOLERANCE or pieces >= cap:
                 break
             pieces = min(pieces * 2, cap)
+        if i == 0:
+            out_in_d[0] = states[0][1]
+        out_out_d[-1] = states[0][1]
+        if any(abs(out_in_d[-1][c] - out_out_d[-1][c]) > 1e-9 for c in range(3)):
+            split_needed = True
         out_t.extend(grid[1:])
         out_p.extend(state[0] for state in states[1:])
-        out_d.extend(state[1] for state in states[1:])
-    if not all(math.isfinite(c) for p in out_p + out_d for c in p):
+        for state in states[1:]:
+            out_in_d.append(state[1])
+            out_out_d.append(state[1])
+
+    if not all(math.isfinite(c) for p in out_p + out_in_d + out_out_d for c in p):
         return None
-    return TrackTable(tuple(out_t),
-                      tuple(tuple(p[k] for p in out_p) for k in range(3)),
-                      tuple(tuple(d[k] for d in out_d) for k in range(3)))
+    in_cols = tuple(tuple(d[k] for d in out_in_d) for k in range(3))
+    out_cols = tuple(tuple(d[k] for d in out_out_d) for k in range(3))
+    return TrackTable(
+        tuple(out_t),
+        tuple(tuple(p[k] for p in out_p) for k in range(3)),
+        out_cols,
+        in_cols if split_needed else None,
+        out_cols if split_needed else None,
+    )

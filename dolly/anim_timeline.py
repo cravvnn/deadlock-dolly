@@ -1776,6 +1776,68 @@ def bezier_ease(handles, u) -> float:
     return curve(y1, y2, t)
 
 
+def bezier_ease_derivative(handles, u) -> float:
+    """Return dy/du of the 2D cubic Bezier ease at normalized time u in [0, 1]."""
+    if not math.isfinite(u):
+        return 0.0
+    u = min(1.0, max(0.0, float(u)))
+    x1, y1, x2, y2 = (float(v) for v in handles)
+    x1 = min(1.0, max(0.0, x1 if math.isfinite(x1) else 0.0))
+    x2 = min(1.0, max(0.0, x2 if math.isfinite(x2) else 1.0))
+    y1 = y1 if math.isfinite(y1) else 0.0
+    y2 = y2 if math.isfinite(y2) else 1.0
+
+    def curve(p1, p2, t):
+        v = 1.0 - t
+        return 3.0 * v * v * t * p1 + 3.0 * v * t * t * p2 + t * t * t
+
+    def slope(p1, p2, t):
+        v = 1.0 - t
+        return 3.0 * v * v * p1 + 6.0 * v * t * (p2 - p1) + 3.0 * t * t * (1.0 - p2)
+
+    if u <= 0.0:
+        t = 0.0
+    elif u >= 1.0:
+        t = 1.0
+    else:
+        epsilon = 1e-9
+        t = u
+        solved = False
+        for _step in range(8):
+            error = curve(x1, x2, t) - u
+            if abs(error) < epsilon:
+                solved = True
+                break
+            d = slope(x1, x2, t)
+            if abs(d) < 1e-6:
+                break
+            t -= error / d
+            if t < 0.0 or t > 1.0:
+                break
+        if not solved:
+            low, high = 0.0, 1.0
+            t = u
+            for _step in range(60):
+                t = 0.5 * (low + high)
+                error = curve(x1, x2, t) - u
+                if abs(error) < epsilon:
+                    break
+                if error < 0.0:
+                    low = t
+                else:
+                    high = t
+    dx = slope(x1, x2, t)
+    dy = slope(y1, y2, t)
+    if abs(dy) <= 1e-12:
+        return 0.0
+    if abs(dx) <= 1e-6:
+        return math.copysign(25.0, dy)
+    val = dy / dx
+    if not math.isfinite(val):
+        return 0.0
+    return max(-25.0, min(25.0, val))
+
+
 def key_ease(key, u) -> float:
     """A key's segment ease: its custom Bezier (on the wire grid, exactly as
     the game evaluates it), else its easing preset."""
