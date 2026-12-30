@@ -131,6 +131,13 @@ if(BUILD_TESTING)
         target_compile_options(replay_lift_tests PRIVATE /W4 /EHsc /permissive-)
     endif()
     add_test(NAME native_replay_lift_tests COMMAND replay_lift_tests)
+    add_executable(live_take_tests tests/live_take_tests.cpp src/dolly_live_take.cpp src/dolly_replay_lift.cpp)
+    target_include_directories(live_take_tests PRIVATE include)
+    target_link_libraries(live_take_tests PRIVATE dolly_scene_sandbox)
+    if(MSVC)
+        target_compile_options(live_take_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_live_take_tests COMMAND live_take_tests)
     add_executable(reviewed_contract_tests tests/reviewed_contract_tests.cpp)
     target_include_directories(reviewed_contract_tests PRIVATE include src)
     add_test(NAME native_reviewed_contract_tests COMMAND reviewed_contract_tests)
@@ -409,7 +416,7 @@ if(WIN32)
         src/dolly_confetti.cpp
         src/dolly_scene_sandbox_runtime_win.cpp src/dolly_stage_fx_runtime_win.cpp
         src/dolly_replay_stream.cpp src/dolly_replay_stream_win.cpp
-        src/dolly_replay_lift.cpp)
+        src/dolly_replay_lift.cpp src/dolly_live_take.cpp)
     set(DOLLY_ASSET_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../assets")
     set(DOLLY_NATIVE_ASSET_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/assets")
     configure_file(src/dolly_overlay_assets.rc.in "${CMAKE_CURRENT_BINARY_DIR}/dolly_overlay_assets.rc" @ONLY)
@@ -447,7 +454,8 @@ if(WIN32)
         add_executable(bridge_smoke tests/bridge_smoke.cpp src/dolly_confetti.cpp
             src/dolly_scene_sandbox_runtime_win.cpp
             src/dolly_stage_fx_runtime_win.cpp src/dolly_replay_stream.cpp
-            src/dolly_replay_stream_win.cpp src/dolly_replay_lift.cpp)
+            src/dolly_replay_stream_win.cpp src/dolly_replay_lift.cpp
+            src/dolly_live_take.cpp)
         target_compile_definitions(bridge_smoke PRIVATE NOMINMAX)
         target_include_directories(bridge_smoke PRIVATE include)
         target_link_libraries(bridge_smoke PRIVATE dolly_path dolly_scene_sandbox dolly_clip_service dolly_overlay minhook bcrypt shell32)

@@ -4493,27 +4493,63 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
         k::VGap(12);
         k::Divider();
         k::VGap(10);
+        const std::uint32_t take_opts =
+            (sandbox.hero_take_bake_mode == 1 ? kHeroTakeOptPoseKeys : 0u) |
+            (!sandbox.hero_take_capture_vfx ? kHeroTakeOptNoVfx : 0u);
         k::BeginRow(30, 6);
         if (!hero_take_recording) {
             if (k::Button("Record live take##rig-hero-take-start", 0, k::Btn::Secondary) &&
                 !d.measuring) {
-                d.send_pose(EditorAction::SceneHeroTake, double(selected_index), {double(kHeroTakeOpStart)});
+                d.send_pose(EditorAction::SceneHeroTake, double(selected_index),
+                            {double(kHeroTakeOpStart), double(take_opts)});
             }
-            k::ItemTooltip("Switch to Play-Hero, record your live movement in Stage, and press your "
-                           "Dolly panel bind to stop and bake Move + locomotion Clip strips.");
+            k::ItemTooltip("Take over this hero in Play-Hero at its placed spot (abilities "
+                           "unlocked, fast cooldowns, infinite ammo), capture full-body motion "
+                           "and FX, then press your Dolly panel bind to stop and bake.");
         } else {
             const float cancel_w = 72.0f;
             if (k::Button("Stop & bake take##rig-hero-take-stop",
                           std::max(80.0f, k::Avail() - cancel_w - 6.0f), k::Btn::Secondary) &&
                 !d.measuring) {
-                d.send_pose(EditorAction::SceneHeroTake, double(selected_index), {double(kHeroTakeOpStopBake)});
+                d.send_pose(EditorAction::SceneHeroTake, double(selected_index),
+                            {double(kHeroTakeOpStopBake)});
             }
             k::ItemTooltip("Finish recording and bake captured motion onto the Anim timeline.");
             if (k::Button("Cancel##rig-hero-take-cancel", 0, k::Btn::Secondary) && !d.measuring) {
-                d.send_pose(EditorAction::SceneHeroTake, double(selected_index), {double(kHeroTakeOpCancel)});
+                d.send_pose(EditorAction::SceneHeroTake, double(selected_index),
+                            {double(kHeroTakeOpCancel)});
             }
         }
         k::EndRow();
+        if (!hero_take_recording) {
+            const char* take_badge =
+                sandbox.hero_take_bake_mode == 1
+                    ? (sandbox.hero_take_capture_vfx ? "Pose keys \xC2\xB7 FX" : "Pose keys")
+                    : (sandbox.hero_take_capture_vfx ? "Full body \xC2\xB7 FX" : "Full body");
+            const float tb_w = std::ceil(k::TextWidth(take_badge, k::Role::Small));
+            k::VGap(8);
+            k::BeginRow(18, 6);
+            k::Disclosure("Live take options", &sandbox.hero_take_opts_open);
+            k::Spring(tb_w);
+            k::Text(take_badge, t::text_dim, k::Role::Small, 18, tb_w, k::Align::Right);
+            k::EndRow();
+            if (sandbox.hero_take_opts_open) {
+                k::VGap(8);
+                static const char* const kBakeModes[2]{"Full body (30 Hz)", "Pose keys"};
+                int bm = std::clamp(sandbox.hero_take_bake_mode, 0, 1);
+                if (k::Segmented("##hero-take-bake-mode", &bm, kBakeModes, 2, 0) && !d.measuring)
+                    sandbox.hero_take_bake_mode = bm;
+                k::ItemTooltip("Full body streams lossless 30 Hz shooting, recoil, and ability "
+                               "bones (tweak on Animation Layers). Pose keys bakes editable "
+                               "pose diamonds directly onto the Anim Base track.");
+                k::VGap(8);
+                k::BeginRow(20, 8);
+                k::Checkbox("Capture ability & shooting FX##hero-take-vfx",
+                            &sandbox.hero_take_capture_vfx);
+                k::ItemTooltip("Record live ability particles and muzzle flashes onto Stage FX.");
+                k::EndRow();
+            }
+        }
         static constexpr const char* kRagdollLabels[kRagdollPresetCount] = {
             "Drop", "Fwd", "Back", "Left", "Right"};
         const char* ragdoll_badge =
@@ -4609,15 +4645,19 @@ void rig_pose_stage_footer(RailDesignState& d, SandboxUiState& sandbox, unsigned
     k::VGap(12);
     k::Divider();
     k::VGap(10);
+    const std::uint32_t take_opts =
+        (sandbox.hero_take_bake_mode == 1 ? kHeroTakeOptPoseKeys : 0u) |
+        (!sandbox.hero_take_capture_vfx ? kHeroTakeOptNoVfx : 0u);
     k::BeginRow(30, 6);
     if (!hero_take_recording) {
         if (k::Button("Record live take##rig-hero-take-start", 0, k::Btn::Secondary) &&
             !d.measuring) {
             d.send_pose(EditorAction::SceneHeroTake, double(selected_index),
-                        {double(kHeroTakeOpStart)});
+                        {double(kHeroTakeOpStart), double(take_opts)});
         }
-        k::ItemTooltip("Switch to Play-Hero, record your live movement in Stage, and press your "
-                       "Dolly panel bind to stop and bake Move + locomotion Clip strips.");
+        k::ItemTooltip("Take over this hero in Play-Hero at its placed spot (abilities unlocked, "
+                       "fast cooldowns, infinite ammo), capture full-body motion and FX, then "
+                       "press your Dolly panel bind to stop and bake.");
     } else {
         const float cancel_w = 72.0f;
         if (k::Button("Stop & bake take##rig-hero-take-stop",
@@ -4633,6 +4673,35 @@ void rig_pose_stage_footer(RailDesignState& d, SandboxUiState& sandbox, unsigned
         }
     }
     k::EndRow();
+    if (!hero_take_recording) {
+        const char* take_badge =
+            sandbox.hero_take_bake_mode == 1
+                ? (sandbox.hero_take_capture_vfx ? "Pose keys \xC2\xB7 FX" : "Pose keys")
+                : (sandbox.hero_take_capture_vfx ? "Full body \xC2\xB7 FX" : "Full body");
+        const float tb_w = std::ceil(k::TextWidth(take_badge, k::Role::Small));
+        k::VGap(8);
+        k::BeginRow(18, 6);
+        k::Disclosure("Live take options", &sandbox.hero_take_opts_open);
+        k::Spring(tb_w);
+        k::Text(take_badge, t::text_dim, k::Role::Small, 18, tb_w, k::Align::Right);
+        k::EndRow();
+        if (sandbox.hero_take_opts_open) {
+            k::VGap(8);
+            static const char* const kBakeModes[2]{"Full body (30 Hz)", "Pose keys"};
+            int bm = std::clamp(sandbox.hero_take_bake_mode, 0, 1);
+            if (k::Segmented("##hero-take-bake-mode", &bm, kBakeModes, 2, 0) && !d.measuring)
+                sandbox.hero_take_bake_mode = bm;
+            k::ItemTooltip("Full body streams lossless 30 Hz shooting, recoil, and ability bones "
+                           "(tweak on Animation Layers). Pose keys bakes editable pose diamonds "
+                           "directly onto the Anim Base track.");
+            k::VGap(8);
+            k::BeginRow(20, 8);
+            k::Checkbox("Capture ability & shooting FX##hero-take-vfx",
+                        &sandbox.hero_take_capture_vfx);
+            k::ItemTooltip("Record live ability particles and muzzle flashes onto Stage FX.");
+            k::EndRow();
+        }
+    }
     static constexpr const char* kRagdollLabels[kRagdollPresetCount] = {
         "Drop", "Fwd", "Back", "Left", "Right"};
     const char* ragdoll_badge =

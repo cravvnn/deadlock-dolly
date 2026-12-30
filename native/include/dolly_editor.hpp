@@ -730,6 +730,9 @@ constexpr std::uint32_t kConstraintOpAdd = 0, kConstraintOpHandoff = 1,
                         kConstraintOpCount = 6;
 constexpr std::uint32_t kHeroTakeOpStart = 0, kHeroTakeOpStopBake = 1,
                         kHeroTakeOpCancel = 2, kHeroTakeOpCount = 3;
+// Optional flags packed in SceneHeroTake pose[1] (0 = Full-body 30 Hz + VFX):
+constexpr std::uint32_t kHeroTakeOptPoseKeys = 1u << 0;
+constexpr std::uint32_t kHeroTakeOptNoVfx = 1u << 1;
 constexpr std::uint32_t kRagdollPresetCount = 5;
 // CollabCommand ops (pose[0]); editor_wire.COLLAB_OPS:
 //   kCollabOpOpenDesktop  the desktop Collab dialog (relay URL, name, passcode)

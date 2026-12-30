@@ -60,6 +60,7 @@
 #include "dolly_camera_pip.hpp"
 #include "dolly_camera_pip_runtime.hpp"
 #include "dolly_replay_lift.hpp"
+#include "dolly_live_take.hpp"
 #include "dolly_rig_constraints.hpp"
 #include "dolly_vnmclip.hpp"
 
@@ -2143,6 +2144,689 @@ static void publish_local_pawn_pose(bool stage_session) noexcept {
     last_valid = true;
 }
 
+// Self-verifying CParticleCollection layout for Stage Live Hero Take VFX capture.
+// Derived dynamically from particles.dll vtable slots 10 (GetDef), 18
+// (SetControlPointEntity), 24 (GetControlPointPosition), and 33 (Simulate).
+struct LiveParticleOffsets {
+    std::uintptr_t coll_vt = 0;
+    std::uint32_t def_off = 0;
+    std::uint32_t cp_count_off = 0;
+    std::uint32_t cp_max_off = 0;
+    std::uint32_t cp_map_off = 0;
+    std::uint32_t cp_array_off = 0;
+    std::uint32_t cp_stride = 0;
+    std::uint32_t cp_entity_off = 0;
+    bool valid = false;
+};
+static LiveParticleOffsets gLiveParticleOffsets{};
+
+static std::size_t find_byte_seq(const unsigned char* hay, std::size_t hay_len,
+                                 const unsigned char* needle, std::size_t nlen,
+                                 std::size_t start = 0) noexcept {
+    if (!hay || !needle || nlen == 0 || start + nlen > hay_len)
+        return hay_len;
+    for (std::size_t i = start; i + nlen <= hay_len; ++i) {
+        if (std::memcmp(hay + i, needle, nlen) == 0)
+            return i;
+    }
+    return hay_len;
+}
+
+static bool resolve_live_particle_offsets(std::uintptr_t coll_vt, std::uintptr_t pbase,
+                                          std::uintptr_t psize) noexcept {
+    if (!coll_vt || !pbase || psize < 0x1000)
+        return false;
+    if (gLiveParticleOffsets.coll_vt == coll_vt)
+        return gLiveParticleOffsets.valid;
+    if (coll_vt < pbase || coll_vt + 40 * sizeof(std::uintptr_t) > pbase + psize)
+        return false;
+
+    std::uintptr_t fn_def = 0, fn_set_ent = 0, fn_cp_pos = 0, fn_sim = 0;
+    if (!read_value(coll_vt + 10 * sizeof(std::uintptr_t), fn_def) ||
+        !read_value(coll_vt + 18 * sizeof(std::uintptr_t), fn_set_ent) ||
+        !read_value(coll_vt + 24 * sizeof(std::uintptr_t), fn_cp_pos) ||
+        !read_value(coll_vt + 33 * sizeof(std::uintptr_t), fn_sim))
+        return false;
+    if (fn_def < pbase || fn_def >= pbase + psize || fn_cp_pos < pbase ||
+        fn_cp_pos >= pbase + psize || fn_set_ent < pbase || fn_set_ent >= pbase + psize ||
+        fn_sim < pbase || fn_sim >= pbase + psize)
+        return false;
+
+    unsigned char b_def[16]{};
+    unsigned char b_pos[32]{};
+    unsigned char b_ent[112]{};
+    unsigned char b_sim[96]{};
+    if (!read_memory(fn_def, b_def, sizeof(b_def)) ||
+        !read_memory(fn_cp_pos, b_pos, sizeof(b_pos)) ||
+        !read_memory(fn_set_ent, b_ent, sizeof(b_ent)) ||
+        !read_memory(fn_sim, b_sim, sizeof(b_sim)))
+        return false;
+
+    // Slot 10 (GetDef): mov rax, [rcx + def_off]; mov [rdx], rax; mov rax, rdx; ret
+    if (!(b_def[0] == 0x48 && b_def[1] == 0x8b && b_def[2] == 0x41 && b_def[4] == 0x48 &&
+          b_def[5] == 0x89 && b_def[6] == 0x02 && b_def[7] == 0x48 && b_def[8] == 0x8b &&
+          b_def[9] == 0xc2 && b_def[10] == 0xc3)) {
+        gLiveParticleOffsets = {coll_vt};
+        return false;
+    }
+    const std::uint32_t def_off = b_def[3];
+
+    // Slot 24 (GetControlPointPosition):
+    //   48 8b 81 <cp_map_off:u32>   mov rax, [rcx + cp_map_off]
+    //   48 63 d2                    movsxd rdx, edx
+    //   0f b6 14 10                 movzx edx, byte [rax + rdx]
+    //   48 69 c2 <cp_stride:u32>    imul rax, rdx, cp_stride
+    //   48 03 81 <cp_array_off:u32> add rax, [rcx + cp_array_off]
+    //   c3                          ret  (Vector m_Position at +0x00)
+    if (!(b_pos[0] == 0x48 && b_pos[1] == 0x8b && b_pos[2] == 0x81 && b_pos[7] == 0x48 &&
+          b_pos[8] == 0x63 && b_pos[9] == 0xd2 && b_pos[10] == 0x0f && b_pos[11] == 0xb6 &&
+          b_pos[12] == 0x14 && b_pos[13] == 0x10 && b_pos[14] == 0x48 && b_pos[15] == 0x69 &&
+          b_pos[16] == 0xc2 && b_pos[21] == 0x48 && b_pos[22] == 0x03 && b_pos[23] == 0x81 &&
+          b_pos[28] == 0xc3)) {
+        gLiveParticleOffsets = {coll_vt};
+        return false;
+    }
+    std::uint32_t cp_map_off = 0, cp_stride = 0, cp_array_off = 0;
+    std::memcpy(&cp_map_off, b_pos + 3, 4);
+    std::memcpy(&cp_stride, b_pos + 17, 4);
+    std::memcpy(&cp_array_off, b_pos + 24, 4);
+
+    // Slot 33 (Simulate): 44 39 8b <cp_count_off:u32>
+    const unsigned char pat_cpc[3]{0x44, 0x39, 0x8b};
+    const std::size_t p_cpc = find_byte_seq(b_sim, sizeof(b_sim), pat_cpc, 3);
+    std::uint32_t cp_count_off = 0;
+    if (p_cpc + 7 <= sizeof(b_sim))
+        std::memcpy(&cp_count_off, b_sim + p_cpc + 3, 4);
+
+    // Slot 18 (SetControlPointEntity): cp_max_off (3b b9 <u32>) and cp_entity_off (4c 89 41 <u8>)
+    const unsigned char pat_max[2]{0x3b, 0xb9};
+    const unsigned char pat_ent[3]{0x4c, 0x89, 0x41};
+    const std::size_t p_max = find_byte_seq(b_ent, sizeof(b_ent), pat_max, 2);
+    const std::size_t p_ent = find_byte_seq(b_ent, sizeof(b_ent), pat_ent, 3, p_max);
+    std::uint32_t cp_max_off = 0, cp_entity_off = 0;
+    if (p_max + 6 <= sizeof(b_ent))
+        std::memcpy(&cp_max_off, b_ent + p_max + 2, 4);
+    if (p_ent + 4 <= sizeof(b_ent))
+        cp_entity_off = b_ent[p_ent + 3];
+
+    if (def_off < 0x08 || def_off > 0x80 || cp_map_off < 0x100 || cp_map_off > 0x400 ||
+        cp_array_off < 0x100 || cp_array_off > 0x400 || cp_stride < 0x80 || cp_stride > 0x200 ||
+        cp_count_off < 0x100 || cp_count_off > 0x400) {
+        gLiveParticleOffsets = {coll_vt};
+        return false;
+    }
+    if (cp_entity_off < 0x20 || cp_entity_off >= cp_stride)
+        cp_entity_off = 0;
+
+    gLiveParticleOffsets = {coll_vt,      def_off,   cp_count_off, cp_max_off,
+                            cp_map_off,   cp_array_off, cp_stride, cp_entity_off,
+                            true};
+    return true;
+}
+
+struct ActiveLiveTake {
+    live_take::LiveTakeCapture capture;
+    attach_runtime::Offsets schema{};
+    attach_runtime::Cache cache{};
+    bool has_skeleton = false;
+    std::size_t baseline_count = 0;
+    std::array<std::uintptr_t, live_take::kMaxBaselineEffects> baseline_effects{};
+    double started_wall = 0.0;
+    double next_sample_wall = 0.0;
+    bool stopping = false;
+    bool cancelled = false;
+    std::atomic<bool> needs_rebind{false};
+};
+static std::atomic_flag gLiveTakeLock = ATOMIC_FLAG_INIT;
+static std::shared_ptr<ActiveLiveTake> gLiveTake;
+static std::uint64_t gLastLiveTakeStartId = 0;
+static std::uint64_t gLastLiveTakeStopId = 0;
+
+static std::filesystem::path live_take_dir() {
+    wchar_t buf[MAX_PATH]{};
+    const DWORD len = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH)
+        return {};
+    return std::filesystem::path(buf) / L"DeadlockDolly" / L"cache" / L"live_take";
+}
+
+static void sample_live_take_view(bool stage_session) noexcept {
+    if (!stage_session)
+        return;
+    if (gLiveTakeLock.test_and_set(std::memory_order_acquire))
+        return;
+    auto session = gLiveTake;
+    if (!session || session->stopping) {
+        gLiveTakeLock.clear(std::memory_order_release);
+        return;
+    }
+    const double now = now_seconds();
+    const auto& req = session->capture.request;
+    const double step = 1.0 / double(std::max(1, req.sample_hz));
+    if (session->capture.hero.frame_count > 0 && now < session->next_sample_wall - 1e-4) {
+        gLiveTakeLock.clear(std::memory_order_release);
+        return;
+    }
+    if (session->capture.hero.frame_count >= session->capture.hero.frames.size()) {
+        session->stopping = true;
+        gLiveTakeLock.clear(std::memory_order_release);
+        return;
+    }
+    if (session->capture.hero.frame_count == 0) {
+        session->started_wall = now;
+        session->next_sample_wall = now;
+    }
+    const double rel_t = std::max(0.0, now - session->started_wall);
+
+    float hero_origin[3]{};
+    float hero_angles[3]{};
+    float hero_eye_angles[3]{};
+    float hero_eye_z = 0.0f;
+    bool sampled_hero = false;
+    std::uintptr_t local_pawn_ptr = 0;
+    std::uint32_t local_handle = 0;
+
+    if (session->has_skeleton && session->cache.ready && session->cache.bone_ready) {
+        AttachSegment seg{};
+        seg.point = AttachPoint::bone;
+        AttachSample check{};
+        const char* err = nullptr;
+        auto& frame = session->capture.hero.frames[session->capture.hero.frame_count];
+        const std::uint32_t copy_count = static_cast<std::uint32_t>(
+            std::min<std::size_t>(session->cache.bone_count, frame.transforms.size()));
+        if (copy_count > 0 &&
+            attach_runtime::sample(session->schema, session->cache, seg, check, err) &&
+            read_memory(session->cache.bone_array, frame.transforms.data(),
+                        std::size_t(copy_count) * sizeof(replay_lift::RawBoneTransform)) &&
+            read_memory(session->cache.node + session->schema.origin, hero_origin,
+                        sizeof(hero_origin)) &&
+            read_memory(session->cache.node + session->schema.angles, hero_angles,
+                        sizeof(hero_angles)) &&
+            attach_runtime::sample(session->schema, session->cache, seg, check, err)) {
+            if (std::isfinite(hero_origin[0]) && std::isfinite(hero_origin[1]) &&
+                std::isfinite(hero_origin[2]) && std::isfinite(hero_angles[1])) {
+                frame.tick = static_cast<int>(session->capture.hero.frame_count);
+                frame.time_s = rel_t;
+                frame.is_ragdoll = false;
+                frame.bone_count = copy_count;
+                for (int i = 0; i < 3; ++i) {
+                    frame.origin[i] = hero_origin[i];
+                    frame.angles[i] = hero_angles[i];
+                    hero_eye_angles[i] = float(check.aim[i]);
+                    frame.eye_angles[i] = hero_eye_angles[i];
+                }
+                float view_off[3]{};
+                if (session->schema.view_offset &&
+                    read_memory(session->cache.pawn + session->schema.view_offset, view_off,
+                                sizeof(view_off)) &&
+                    std::isfinite(view_off[2]) && view_off[2] > 5.0f && view_off[2] < 200.0f) {
+                    hero_eye_z = view_off[2];
+                }
+                if (session->capture.hero.frame_count < session->capture.eye_z.size())
+                    session->capture.eye_z[session->capture.hero.frame_count] = hero_eye_z;
+                local_pawn_ptr = session->cache.pawn;
+                local_handle = session->cache.handle;
+                ++session->capture.hero.frame_count;
+                sampled_hero = true;
+            }
+        } else {
+            session->needs_rebind.store(true, std::memory_order_release);
+        }
+    } else {
+        session->needs_rebind.store(true, std::memory_order_release);
+    }
+
+    // Sample live ability and shooting particle effects on the same cadence (zero heap allocs).
+    if (sampled_hero && req.capture_vfx) {
+        confetti::ActiveEffect active[256]{};
+        std::uintptr_t pbase = 0, psize = 0;
+        const std::size_t n_eff = confetti::api_snapshot_active_effects(active, 256, &pbase, &psize);
+        for (std::size_t ei = 0; ei < n_eff; ++ei) {
+            const std::uintptr_t eff = active[ei].effect;
+            const std::uintptr_t coll = active[ei].collection;
+            if (eff < 0x10000 || coll < 0x10000)
+                continue;
+            // Skip pre-existing ambient effects recorded before take start.
+            bool in_baseline = false;
+            for (std::size_t bi = 0; bi < session->baseline_count; ++bi) {
+                if (session->baseline_effects[bi] == eff) {
+                    in_baseline = true;
+                    break;
+                }
+            }
+            if (in_baseline)
+                continue;
+
+            std::uintptr_t coll_vt = 0;
+            if (!read_value(coll, coll_vt) ||
+                !resolve_live_particle_offsets(coll_vt, pbase, psize))
+                continue;
+            const auto& po = gLiveParticleOffsets;
+
+            std::int32_t cp_count = 0;
+            std::uintptr_t cp_map = 0, cp_array = 0;
+            if (!read_value(coll + po.cp_count_off, cp_count) || cp_count < 1 || cp_count > 128 ||
+                !read_value(coll + po.cp_map_off, cp_map) || cp_map < 0x10000 ||
+                !read_value(coll + po.cp_array_off, cp_array) || cp_array < 0x10000)
+                continue;
+
+            std::uint8_t slot0 = 0xffu, slot1 = 0xffu;
+            if (!read_value(cp_map, slot0) || slot0 == 0xffu ||
+                static_cast<std::int32_t>(slot0) >= cp_count)
+                continue;
+            read_value(cp_map + 1, slot1);
+
+            const std::uintptr_t cp0_addr = cp_array + std::uintptr_t(slot0) * po.cp_stride;
+            float cp0[3]{};
+            if (!read_memory(cp0_addr, cp0, sizeof(cp0)) || !std::isfinite(cp0[0]) ||
+                !std::isfinite(cp0[1]) || !std::isfinite(cp0[2]) || std::abs(cp0[0]) > 1e6f ||
+                std::abs(cp0[1]) > 1e6f || std::abs(cp0[2]) > 1e6f)
+                continue;
+
+            float cp1[3]{};
+            bool has_cp1 = false;
+            if (slot1 != 0xffu && static_cast<std::int32_t>(slot1) < cp_count) {
+                const std::uintptr_t cp1_addr = cp_array + std::uintptr_t(slot1) * po.cp_stride;
+                if (read_memory(cp1_addr, cp1, sizeof(cp1)) && std::isfinite(cp1[0]) &&
+                    std::isfinite(cp1[1]) && std::isfinite(cp1[2]) && std::abs(cp1[0]) < 1e6f &&
+                    std::abs(cp1[1]) < 1e6f && std::abs(cp1[2]) < 1e6f &&
+                    (std::abs(cp1[0]) > 1e-3f || std::abs(cp1[1]) > 1e-3f ||
+                     std::abs(cp1[2]) > 1e-3f)) {
+                    has_cp1 = true;
+                }
+            }
+
+            // Already tracked? Update duration and append CP key if it moved significantly.
+            int existing_idx = -1;
+            for (std::size_t vi = 0; vi < session->capture.vfx_count; ++vi) {
+                if (session->capture.vfx_events[vi].effect_ptr == eff) {
+                    existing_idx = static_cast<int>(vi);
+                    break;
+                }
+            }
+            if (existing_idx >= 0) {
+                auto& ev = session->capture.vfx_events[static_cast<std::size_t>(existing_idx)];
+                ev.end_s = rel_t;
+                if (ev.key_count < live_take::kMaxVfxKeys) {
+                    const auto& prev_k =
+                        ev.key_count > 0 ? ev.keys[ev.key_count - 1] : live_take::VfxCpKey{};
+                    const float dx = cp0[0] - (ev.key_count > 0 ? prev_k.cp0[0] : ev.cp0[0]);
+                    const float dy = cp0[1] - (ev.key_count > 0 ? prev_k.cp0[1] : ev.cp0[1]);
+                    const float dz = cp0[2] - (ev.key_count > 0 ? prev_k.cp0[2] : ev.cp0[2]);
+                    const float dist2 = dx * dx + dy * dy + dz * dz;
+                    if ((ev.key_count == 0 || (rel_t - prev_k.time_s >= 0.08 && dist2 >= 64.0f))) {
+                        auto& dst = ev.keys[ev.key_count++];
+                        dst.time_s = static_cast<float>(rel_t);
+                        for (int a = 0; a < 3; ++a) {
+                            dst.cp0[a] = cp0[a];
+                            dst.cp1[a] = has_cp1 ? cp1[a] : 0.0f;
+                        }
+                        dst.has_cp1 = has_cp1;
+                    }
+                }
+                continue;
+            }
+
+            if (session->capture.vfx_count >= session->capture.vfx_events.size())
+                continue;
+
+            // Check hero attachment / proximity ownership.
+            bool attached = false;
+            std::uintptr_t cp0_ent = 0;
+            if (po.cp_entity_off && read_value(cp0_addr + po.cp_entity_off, cp0_ent) &&
+                cp0_ent != 0) {
+                if (cp0_ent == local_pawn_ptr ||
+                    ((cp0_ent >> 32) == 0 && static_cast<std::uint32_t>(cp0_ent) == local_handle))
+                    attached = true;
+            }
+            bool owner_match = attached;
+            if (!owner_match) {
+                std::uintptr_t eff_owner = 0;
+                if (read_value(eff + 0x50, eff_owner) && eff_owner != 0) {
+                    if (eff_owner == local_pawn_ptr ||
+                        ((eff_owner >> 32) == 0 &&
+                         static_cast<std::uint32_t>(eff_owner) == local_handle))
+                        owner_match = true;
+                }
+            }
+            const float dx = cp0[0] - hero_origin[0];
+            const float dy = cp0[1] - hero_origin[1];
+            const float dz = cp0[2] - (hero_origin[2] + 48.0f);
+            const float dist2 = dx * dx + dy * dy + dz * dz;
+            if (!owner_match && dist2 > 260.0f * 260.0f)
+                continue;
+
+            // Resolve .vpcf path via [coll + def_off] -> [ResourceBinding_t + 0x08].
+            std::uintptr_t def_handle = 0, name_ptr = 0;
+            char raw_path[256]{};
+            char norm_path[live_take::kVfxPathCap]{};
+            if (!read_value(coll + po.def_off, def_handle) || def_handle < 0x10000 ||
+                !read_value(def_handle + 0x08, name_ptr) || name_ptr < 0x10000 ||
+                !read_cstr_seh(reinterpret_cast<const char*>(name_ptr), raw_path, sizeof(raw_path)) ||
+                !live_take::normalize_vpcf_path(raw_path, norm_path, sizeof(norm_path)))
+                continue;
+
+            auto& ev = session->capture.vfx_events[session->capture.vfx_count++];
+            ev = live_take::LiveVfxEvent{};
+            ev.effect_ptr = eff;
+            std::memcpy(ev.path, norm_path, sizeof(ev.path));
+            ev.start_s = rel_t;
+            ev.end_s = rel_t;
+            ev.attached_to_hero = attached;
+            for (int a = 0; a < 3; ++a) {
+                ev.hero_origin[a] = hero_origin[a];
+                ev.cp0[a] = cp0[a];
+                ev.cp1[a] = has_cp1 ? cp1[a] : 0.0f;
+            }
+            ev.hero_yaw = hero_angles[1];
+            ev.has_cp1 = has_cp1;
+            ev.key_count = 1;
+            ev.keys[0].time_s = static_cast<float>(rel_t);
+            for (int a = 0; a < 3; ++a) {
+                ev.keys[0].cp0[a] = cp0[a];
+                ev.keys[0].cp1[a] = has_cp1 ? cp1[a] : 0.0f;
+            }
+            ev.keys[0].has_cp1 = has_cp1;
+        }
+    }
+
+    if (sampled_hero) {
+        session->next_sample_wall = now + step;
+    }
+    gLiveTakeLock.clear(std::memory_order_release);
+}
+
+static bool resolve_live_take_local_skeleton(HMODULE client, const attach_runtime::Offsets& schema,
+                                             attach_runtime::Cache& out_cache,
+                                             replay_lift::HeroTrack& out_track,
+                                             std::string& out_model_path) noexcept {
+    if (!client)
+        return false;
+    std::uintptr_t entity_system = 0;
+    std::vector<attach_runtime::PlayerEntity> players;
+    if (!attach_runtime::locate_entity_system(client, entity_system) ||
+        !attach_runtime::walk_players(entity_system, players) || players.empty())
+        return false;
+
+    const std::uint32_t local_handle = stage_local_pawn_handle();
+    const std::uint32_t local_idx = local_handle & 0x7fffu;
+    const attach_runtime::PlayerEntity* chosen = nullptr;
+    if (local_handle != 0) {
+        for (const auto& p : players) {
+            if (p.handle == local_handle || ((p.handle & 0x7fffu) == local_idx && local_idx != 0)) {
+                chosen = &p;
+                break;
+            }
+        }
+    }
+    if (!chosen && players.size() == 1)
+        chosen = &players[0];
+    if (!chosen)
+        return false;
+
+    AttachTarget target{};
+    target.handle = chosen->handle;
+    target.entity_id = chosen->handle & 0x7fffu;
+    AttachSegment seg{};
+    seg.point = AttachPoint::eyes;
+    attach_runtime::Cache cache;
+    const char* err = nullptr;
+    if (!attach_runtime::resolve(client, schema, target, seg, cache, err, true) ||
+        !cache.ready || !cache.bone_ready || !cache.picker)
+        return false;
+    cache.bone_index = cache.root_index;
+    out_track.handle = cache.handle;
+    out_track.entity_index = cache.entity_index;
+    out_track.model_token = cache.model;
+    out_track.root_index = cache.root_index;
+    char model_buf[256]{};
+    if (attach_runtime::read_c_string(cache.name_pointer, model_buf, sizeof(model_buf))) {
+        out_model_path = model_buf;
+        out_track.model_path = model_buf;
+    }
+    out_track.bone_names.clear();
+    out_track.bone_source_indices.clear();
+    out_track.bone_names.reserve(cache.picker->bones.size());
+    out_track.bone_source_indices.reserve(cache.picker->bones.size());
+    for (const auto& b : cache.picker->bones) {
+        out_track.bone_names.emplace_back(b.name);
+        out_track.bone_source_indices.push_back(b.source_index);
+    }
+    out_cache = std::move(cache);
+    return true;
+}
+
+static void flush_live_take_capture(std::shared_ptr<ActiveLiveTake> session) noexcept {
+    if (!session)
+        return;
+    try {
+        if (!session->cancelled && session->capture.hero.frame_count > 0) {
+            const auto exe = std::filesystem::path(module_path(nullptr));
+            const auto vpk_path =
+                exe.parent_path().parent_path().parent_path() / "citadel" / "pak01_dir.vpk";
+            std::shared_ptr<vnmclip::ClipLibrary> lib;
+            if (std::filesystem::exists(vpk_path)) {
+                std::string err;
+                lib = vnmclip::ClipLibrary::open(vpk_path, &err);
+            }
+            if (lib) {
+                auto canonicalize = [](std::string p) {
+                    std::replace(p.begin(), p.end(), '\\', '/');
+                    std::transform(p.begin(), p.end(), p.begin(),
+                                   [](unsigned char c) { return char(std::tolower(c)); });
+                    if (p.size() > 5 && p.compare(p.size() - 5, 5, ".vmdl") == 0)
+                        p += "_c";
+                    return p;
+                };
+                std::vector<std::string> candidates;
+                if (!session->capture.request.target_model.empty())
+                    candidates.push_back(canonicalize(session->capture.request.target_model));
+                if (!session->capture.pawn_model_path.empty()) {
+                    std::string pc = canonicalize(session->capture.pawn_model_path);
+                    if (candidates.empty() || candidates.front() != pc)
+                        candidates.push_back(std::move(pc));
+                }
+                for (const auto& cand : candidates) {
+                    std::vector<std::uint8_t> bytes;
+                    rig::ModelResource model;
+                    if (lib->read(cand, bytes) &&
+                        rig::load_model_resource(bytes.data(), bytes.size(), model)) {
+                        // Stage applies bone overrides and DLYDNS01 dense streams on top of
+                        // the character's bundled stand-idle base (state.idle) in Posed mode,
+                        // falling back to bind skeleton when no idle preset exists. Solve
+                        // against that exact base so playback reproduces the live pawn 1:1.
+                        rig::Skeleton solve_base = model.skeleton;
+                        if (const rig::PresetEntry* preset = rig::find_idle_preset(cand)) {
+                            rig::Skeleton idle_skel;
+                            if (rig::apply_preset(model.skeleton, rig::preset_bones(*preset),
+                                                  preset->count, idle_skel)) {
+                                solve_base = std::move(idle_skel);
+                            }
+                        }
+                        session->capture.solved_skeleton_path = cand;
+                        replay_lift::solve_track_poses(solve_base, session->capture.hero, 64,
+                                                       0.75f);
+                        break;
+                    }
+                }
+            }
+        }
+        session->capture.cancelled = session->cancelled;
+        const std::string json = live_take::serialize_capture_json(session->capture);
+        const std::filesystem::path out_path =
+            std::filesystem::u8path(session->capture.request.output_path);
+        if (!out_path.parent_path().empty())
+            std::filesystem::create_directories(out_path.parent_path());
+        const auto tmp_path = out_path.wstring() + L".tmp";
+        {
+            std::ofstream ofs(tmp_path, std::ios::binary | std::ios::trunc);
+            ofs.write(json.data(), static_cast<std::streamsize>(json.size()));
+            ofs.flush();
+        }
+        MoveFileExW(tmp_path.c_str(), out_path.wstring().c_str(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    } catch (...) {
+    }
+}
+
+static void poll_live_take_worker(HMODULE client, double now) noexcept {
+    static double last_poll = 0.0;
+    if (now - last_poll < 0.05)
+        return;
+    last_poll = now;
+
+    const auto dir = live_take_dir();
+    if (dir.empty())
+        return;
+
+    // 1. Check for stop/cancel request or rebind need on an active capture.
+    std::shared_ptr<ActiveLiveTake> finished;
+    std::shared_ptr<ActiveLiveTake> need_rebind;
+    attach_runtime::Offsets rebind_schema{};
+    {
+        live_take::LiveTakeStopRequest stop_req{};
+        bool has_stop = false;
+        const auto stop_path = dir / L"stop.txt";
+        if (std::filesystem::exists(stop_path)) {
+            std::ifstream ifs(stop_path, std::ios::binary);
+            if (ifs) {
+                std::string text((std::istreambuf_iterator<char>(ifs)),
+                                 std::istreambuf_iterator<char>());
+                ifs.close();
+                if (live_take::parse_stop_request(text, stop_req) &&
+                    stop_req.id > gLastLiveTakeStopId) {
+                    gLastLiveTakeStopId = stop_req.id;
+                    has_stop = true;
+                }
+            }
+            std::error_code rm_ec;
+            std::filesystem::remove(stop_path, rm_ec);
+        }
+
+        while (gLiveTakeLock.test_and_set(std::memory_order_acquire))
+            Sleep(1);
+        if (gLiveTake) {
+            const bool matched_stop = has_stop && stop_req.id == gLiveTake->capture.request.id;
+            const bool timed_out =
+                (gLiveTake->started_wall > 0.0 && (now - gLiveTake->started_wall) > 150.0);
+            if (matched_stop || gLiveTake->stopping || timed_out) {
+                gLiveTake->stopping = true;
+                gLiveTake->cancelled = matched_stop && stop_req.cancel;
+                finished = std::move(gLiveTake);
+            } else if (gLiveTake->needs_rebind.exchange(false, std::memory_order_acq_rel)) {
+                need_rebind = gLiveTake;
+                rebind_schema = gLiveTake->schema;
+            }
+        }
+        gLiveTakeLock.clear(std::memory_order_release);
+    }
+
+    if (finished) {
+        flush_live_take_capture(std::move(finished));
+    }
+    if (need_rebind && client) {
+        attach_runtime::Cache fresh_cache;
+        replay_lift::HeroTrack fresh_track;
+        std::string fresh_model;
+        if (resolve_live_take_local_skeleton(client, rebind_schema, fresh_cache, fresh_track,
+                                             fresh_model)) {
+            while (gLiveTakeLock.test_and_set(std::memory_order_acquire))
+                Sleep(1);
+            if (gLiveTake == need_rebind && !gLiveTake->stopping) {
+                gLiveTake->cache = std::move(fresh_cache);
+                gLiveTake->has_skeleton = true;
+                if (gLiveTake->capture.hero.frame_count == 0) {
+                    gLiveTake->capture.pawn_model_path = fresh_model;
+                    gLiveTake->capture.hero.handle = fresh_track.handle;
+                    gLiveTake->capture.hero.entity_index = fresh_track.entity_index;
+                    gLiveTake->capture.hero.model_token = fresh_track.model_token;
+                    gLiveTake->capture.hero.model_path = fresh_track.model_path;
+                    gLiveTake->capture.hero.root_index = fresh_track.root_index;
+                    gLiveTake->capture.hero.bone_names = std::move(fresh_track.bone_names);
+                    gLiveTake->capture.hero.bone_source_indices =
+                        std::move(fresh_track.bone_source_indices);
+                }
+            }
+            gLiveTakeLock.clear(std::memory_order_release);
+        }
+    }
+
+    // 2. Check for a new start request.
+    const auto start_path = dir / L"start.txt";
+    if (!std::filesystem::exists(start_path))
+        return;
+    try {
+        std::ifstream ifs(start_path, std::ios::binary);
+        if (!ifs)
+            return;
+        std::string text((std::istreambuf_iterator<char>(ifs)),
+                         std::istreambuf_iterator<char>());
+        ifs.close();
+        live_take::LiveTakeStartRequest req;
+        const bool parsed = live_take::parse_start_request(text, req);
+        {
+            std::error_code rm_ec;
+            std::filesystem::remove(start_path, rm_ec);
+        }
+        if (!parsed || req.id <= gLastLiveTakeStartId)
+            return;
+        gLastLiveTakeStartId = req.id;
+
+        auto session = std::make_shared<ActiveLiveTake>();
+        session->capture.request = req;
+
+        EditorAttachConfig attach_cfg{};
+        if (editor_attach_config(attach_cfg)) {
+            session->schema = attach_runtime::offsets_from(attach_cfg);
+        } else if (req.has_offsets) {
+            session->schema.scene_node = req.offsets[0];
+            session->schema.owner = req.offsets[1];
+            session->schema.origin = req.offsets[2];
+            session->schema.angles = req.offsets[3];
+            session->schema.view_offset = req.offsets[4];
+            session->schema.eye_angles = req.offsets[5];
+            session->schema.child = req.offsets[6];
+            session->schema.sibling = req.offsets[7];
+        } else {
+            session->capture.error = "Attach offsets unavailable for live hero take.";
+            session->stopping = true;
+            flush_live_take_capture(std::move(session));
+            return;
+        }
+
+        const std::size_t max_f = static_cast<std::size_t>(req.max_samples);
+        session->capture.hero.frames.resize(max_f);
+        session->capture.eye_z.assign(max_f, 0.0f);
+        for (auto& f : session->capture.hero.frames)
+            f.transforms.resize(live_take::kMaxBones);
+        session->capture.vfx_events.resize(live_take::kMaxVfxEvents);
+
+        // Snapshot pre-existing ambient effects so only newly spawned VFX record.
+        if (req.capture_vfx) {
+            confetti::ActiveEffect base[live_take::kMaxBaselineEffects]{};
+            const std::size_t bn =
+                confetti::api_snapshot_active_effects(base, live_take::kMaxBaselineEffects);
+            session->baseline_count = std::min(bn, live_take::kMaxBaselineEffects);
+            for (std::size_t i = 0; i < session->baseline_count; ++i)
+                session->baseline_effects[i] = base[i].effect;
+        }
+
+        if (client && resolve_live_take_local_skeleton(client, session->schema, session->cache,
+                                                       session->capture.hero,
+                                                       session->capture.pawn_model_path)) {
+            session->has_skeleton = true;
+        } else {
+            session->needs_rebind.store(true, std::memory_order_release);
+        }
+
+        while (gLiveTakeLock.test_and_set(std::memory_order_acquire))
+            Sleep(1);
+        gLiveTake = std::move(session);
+        gLiveTakeLock.clear(std::memory_order_release);
+    } catch (...) {
+    }
+}
+
 static bool pose_valid(const CameraPose& p) noexcept {
     for (double v : p)
         if (!std::isfinite(v) || std::abs(v) > 1e8)
@@ -2658,8 +3342,11 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             reported = confetti::status();
         std::snprintf(status.message, sizeof(status.message), "%s", reported);
         write_status(status);
-        if (!pip_view_now)
-            publish_local_pawn_pose(stage_session && stage::session_admitted(demo_ok, demo.playing));
+        if (!pip_view_now) {
+            const bool stage_live = stage_session && stage::session_admitted(demo_ok, demo.playing);
+            publish_local_pawn_pose(stage_live);
+            sample_live_take_view(stage_live);
+        }
         // Without a Dolly camera (the game's own replay view, F9, or a camera still
         // starting), weather and lens rain follow the replay through the game's camera,
         // so they keep moving instead of holding the last published time.
@@ -4605,6 +5292,7 @@ static DWORD WINAPI worker(void*) {
                                   std::shared_ptr<const attach_runtime::HeroNodes>(heroes));
             }
             poll_replay_lift_worker(reinterpret_cast<HMODULE>(gClient), roster_now);
+            poll_live_take_worker(reinterpret_cast<HMODULE>(gClient), roster_now);
             // Resolve the selected attach target whenever the editor publishes
             // a different selection; used by both preview and snap.
             static std::uint32_t attach_preview_sequence = 0;

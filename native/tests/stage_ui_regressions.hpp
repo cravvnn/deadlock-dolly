@@ -1354,8 +1354,18 @@ static void stage_ui_captures(const char* output) {
                     "Stage UI: Settle pose at playhead did not send SceneRagdollSettle (250)");
             const auto take_acts = activate(7, "Record live take##rig-hero-take-start");
             const auto* tk = find_act(take_acts, dolly::EditorAction::SceneHeroTake);
-            require(tk && tk->pose[0] == double(dolly::kHeroTakeOpStart),
-                    "Stage UI: Record live take did not send SceneHeroTake (249)");
+            require(tk && tk->pose[0] == double(dolly::kHeroTakeOpStart) && tk->pose[1] == 0.0,
+                    "Stage UI: Record live take did not send default full-body+FX SceneHeroTake");
+            // Open Live take options and verify Pose keys + VFX toggle layout cleanly.
+            activate(7, "Live take options");
+            settle(8);
+            if (auto* sc = find("##drawer-scroll")) {
+                sc->Scroll.y = sc->ScrollMax.y;
+                settle(4);
+            }
+            capture("stage_rig_take_options");
+            activate(7, "Live take options");
+            settle(4);
         }
         snapshot.hero_take_recording = true;
         settle(4);

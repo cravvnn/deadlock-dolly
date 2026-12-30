@@ -671,6 +671,196 @@ class TestRecorderSessionAndStageHooks(unittest.TestCase):
             places=3,
         )
 
+    def test_hero_takeover_swaps_teleports_grants_perks_and_hides_duplicate(self):
+        from dolly.stage_mode import resolve_selecthero_name
+        self.assertEqual(resolve_selecthero_name("models/heroes_wip/abrams/abrams.vmdl_c"), "hero_atlas")
+        self.assertEqual(resolve_selecthero_name("models/heroes_staging/archer/archer.vmdl_c"), "hero_orion")
+        self.assertEqual(resolve_selecthero_name("models/heroes_wip/familiar/familiar.vmdl_c"), "hero_familiar")
+        self.assertEqual(resolve_selecthero_name("models/heroes_wip/mcginnis/mcginnis.vmdl_c"), "hero_forge")
+        self.assertEqual(resolve_selecthero_name("models/heroes_wip/dynamo/dynamo.vmdl_c"), "hero_dynamo")
+        self.assertIsNone(resolve_selecthero_name("models/props_street/citi_crate_01.vmdl_c"))
+
+        stage_ctrl = _FakeStageController(stage_map="dl_midtown")
+        stage_ctrl._alive = lambda: True
+        stage_ctrl._console = object()
+        stage_ctrl._game_ui_visible = False
+        sent_cmds = []
+        current_hero = ["hero_atlas"]
+
+        def _fake_req(cmd, **_kw):
+            sent_cmds.append(cmd)
+            if cmd.startswith("selecthero "):
+                current_hero[0] = cmd.split()[1]
+            if "citadel_ability_cooldown_max" in cmd and "1" not in cmd:
+                return "citadel_hero_testing_enabled = 0\ncitadel_ability_cooldown_max = 0\nsv_infinite_ammo = 0\n"
+            return ""
+
+        stage_ctrl._request = _fake_req
+        stage_ctrl._stage_player_hero = lambda: current_hero[0]
+        stage_ctrl.toggle_game_ui = lambda enabled=None, **_kw: setattr(stage_ctrl, "_game_ui_visible", bool(enabled))
+        stage_ctrl._start_native_live_take = lambda **_kw: 777
+        stage_ctrl._stop_native_live_take = lambda **_kw: None
+        stage_ctrl._native_bridge = lambda: None
+
+        stage_ctrl.start_hero_take_recording(
+            actor_uid=19,
+            start_time_s=0.0,
+            model_path="models/heroes_wip/dynamo/dynamo.vmdl_c",
+            actor_position=(420.0, -180.0, 64.0),
+            actor_angles=(0.0, 135.0, 0.0),
+            bake_mode="pose_keys",
+            capture_vfx=True,
+        )
+        try:
+            self.assertEqual(stage_ctrl.hero_take_hidden_uid(), 19)
+            self.assertEqual(stage_ctrl.hero_take_options()["bake_mode"], "pose_keys")
+            self.assertIn("selecthero hero_dynamo", sent_cmds)
+            self.assertTrue(any("giveallupgrades" in c for c in sent_cmds))
+            self.assertTrue(any("sv_infinite_ammo 1" in c for c in sent_cmds))
+            self.assertTrue(any("setpos 420.00 -180.00 64.00; setang 0.00 135.00 0.00" == c for c in sent_cmds))
+        finally:
+            stage_ctrl.stop_hero_take_recording(cancel=True)
+
+        self.assertEqual(stage_ctrl.hero_take_hidden_uid(), 0)
+        self.assertTrue(any("sv_infinite_ammo 0" in c for c in sent_cmds))
+
+    def test_bake_native_live_take_dense_pose_keys_and_live_vfx(self):
+        # Synthetic native 30 Hz capture containing recoil/ability bone bends + attached & world VFX.
+        frames = []
+        for i in range(16):
+            t = i * (1.0 / 30.0)
+            # Arm raises sharply during ability/recoil at mid-take (i=7).
+            arm_pitch = 55.0 * max(0.0, 1.0 - abs(i - 7) / 4.0)
+            frames.append({
+                "t": t,
+                "origin": [100.0 + i * 8.0, -50.0, 16.0],
+                "angles": [0.0, 90.0 + i * 2.0, 0.0],
+                "eye_angles": [0.0, 90.0 + i * 2.0, 0.0],
+                "eye_z": 64.0,
+                "bones": [
+                    ["91223344", round(arm_pitch, 2), 0.0, 0.0],
+                    ["d5667788", round(arm_pitch * 0.4, 2), 12.0, 0.0],
+                ],
+            })
+        native_cap = {
+            "version": 1,
+            "request_id": 500,
+            "cancelled": False,
+            "sample_hz": 30,
+            "frames": frames,
+            "vfx": [
+                {
+                    "path": "particles/weapon_fx/abrams/abrams_muzzle_flash.vpcf",
+                    "start_s": 0.15,
+                    "end_s": 0.25,
+                    "attached": True,
+                    "hero_origin": [132.0, -50.0, 16.0],
+                    "hero_yaw": 90.0,
+                    "cp0": [132.0, -30.0, 66.0],
+                },
+                {
+                    "path": "particles/abilities/dynamo/dynamo_singularity.vpcf",
+                    "start_s": 0.23,
+                    "end_s": 0.48,
+                    "attached": False,
+                    "hero_origin": [156.0, -50.0, 16.0],
+                    "hero_yaw": 100.0,
+                    "cp0": [240.0, -50.0, 20.0],
+                    "cp1": [280.0, -50.0, 20.0],
+                    "keys": [
+                        {"t": 0.23, "cp0": [240.0, -50.0, 20.0], "cp1": [280.0, -50.0, 20.0]},
+                        {"t": 0.45, "cp0": [275.0, -50.0, 20.0], "cp1": [315.0, -50.0, 20.0]},
+                    ],
+                },
+            ],
+        }
+
+        # 1. Default Dense mode (DLYDNS01 + Move keys + Stage FX).
+        tl_dense, sum_dense = htr.bake_native_live_take_to_timeline(
+            {}, 7, native_cap, start_time_s=1.0, bake_mode="dense", capture_vfx=True, scale=1.5,
+        )
+        self.assertEqual(sum_dense.bake_mode, "dense")
+        self.assertGreaterEqual(sum_dense.move_keys_written, 2)
+        self.assertGreaterEqual(sum_dense.dense_frames_written, 15)
+        self.assertEqual(sum_dense.pose_keys_written, 0)
+        self.assertEqual(sum_dense.fx_cues_written, 2)
+        self.assertEqual(len(tl_dense["dense_streams"]), 1)
+        self.assertEqual(tl_dense["dense_streams"][0]["uid"], 7)
+        self.assertAlmostEqual(tl_dense["dense_streams"][0]["start_s"], 1.0, places=3)
+        self.assertEqual(len(tl_dense["fx"]), 2)
+        # Attached muzzle cue rides on actor uid=7 in hero-local coords; world cue has uid=0 + CP tracks.
+        attached_cue = next(c for c in tl_dense["fx"] if "muzzle" in c["path"])
+        world_cue = next(c for c in tl_dense["fx"] if "singularity" in c["path"])
+        self.assertEqual(attached_cue["uid"], 7)
+        self.assertAlmostEqual(attached_cue["position"][0], 20.0, delta=0.5)  # +20 world Y at yaw=90 -> +20 local X
+        self.assertEqual(world_cue["uid"], 0)
+        self.assertIn("0", world_cue.get("cp_tracks", {}))
+        self.assertIn("1", world_cue.get("cp_tracks", {}))
+
+        # Verify DLYDNS01 + DLYANM01 wire packing roundtrip cleanly on the dense result.
+        from dolly import dense_anim
+        packed_dense = dense_anim.pack(2, tl_dense["dense_streams"])
+        unpacked_dense = dense_anim.unpack(packed_dense)
+        self.assertEqual(len(unpacked_dense["streams"]), 1)
+        self.assertEqual(unpacked_dense["streams"][0]["bone_hashes"], [0x91223344, 0xD5667788])
+        packed_anim = anim_timeline.pack(2, tl_dense)
+        self.assertTrue(packed_anim.startswith(b"DLYANM01"))
+
+        # 2. Optional Editable Pose Keys mode (decimated diamonds on Base, clears dense stream).
+        tl_pose, sum_pose = htr.bake_native_live_take_to_timeline(
+            tl_dense, 7, native_cap, start_time_s=1.0, bake_mode="pose_keys", capture_vfx=False,
+        )
+        self.assertEqual(sum_pose.bake_mode, "pose_keys")
+        self.assertGreaterEqual(sum_pose.pose_keys_written, 3)  # start, ability peak, end
+        self.assertEqual(sum_pose.dense_frames_written, 0)
+        self.assertFalse(tl_pose.get("dense_streams"))
+        self.assertTrue(anim_timeline.has_track(tl_pose, "poses", 7))
+        packed_pose_anim = anim_timeline.pack(4, tl_pose)
+        self.assertTrue(packed_pose_anim.startswith(b"DLYANM01"))
+
+        # 3. Baking a full-body native take onto a Stage actor clears any stale clip/bones and forces Posed mode.
+        from dolly.object_model import PlacedObject
+        stale_pose = {
+            "preset": "bind",
+            "clip": {
+                "path": "models/heroes_wip/abrams/clips/run.vnmclip_c",
+                "clip_id": 12345,
+                "time": 0.0,
+                "speed": 1.0,
+                "loop": True,
+                "in_place": True,
+                "paused": False,
+            },
+            "controls": {"head_yaw": 20.0},
+            "cloth": {"enabled": True, "freeze": False, "stiffness": 0.7, "damping": 0.5, "gravity": 0.55, "wind": 0.5},
+        }
+        actor = PlacedObject(
+            name="Abrams",
+            model="models/heroes_wip/abrams/abrams.vmdl_c",
+            position=(0.0, 0.0, 0.0),
+            angles=(0.0, 0.0, 0.0),
+            uid=7,
+            rig_pose=stale_pose,
+        )
+        stage_ctrl = _FakeStageController(stage_map="dl_midtown")
+        app = _FakeApp(stage_ctrl, [actor])
+        summary = editor_dispatch._bake_captured_hero_take(
+            app,
+            uid=7,
+            start_s=1.0,
+            hero_id="abrams",
+            samples=[],
+            native_capture=native_cap,
+            bake_mode="dense",
+            capture_vfx=True,
+        )
+        self.assertGreaterEqual(summary.dense_frames_written, 15)
+        baked_pose = app.project.objects[0].rig_pose
+        self.assertEqual(baked_pose.get("preset"), "idle")
+        self.assertNotIn("clip", baked_pose)
+        self.assertNotIn("controls", baked_pose)
+        self.assertIn("cloth", baked_pose)
+
 
 if __name__ == "__main__":
     unittest.main()

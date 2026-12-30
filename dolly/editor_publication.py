@@ -1146,6 +1146,14 @@ def configure(app):
     if active and callable(fn := getattr(bridge, "configure_object_picker", None)):
         from .editor_actions import OBJECT_PICKER_ENABLED
         objects = list(getattr(app.project, "objects", None) or [])
+        hidden_uid_fn = getattr(app.controller, "hero_take_hidden_uid", None)
+        hidden_uid = int(hidden_uid_fn() or 0) if callable(hidden_uid_fn) else 0
+        if hidden_uid:
+            from dataclasses import replace as _dc_replace
+            objects = [
+                _dc_replace(o, visible=False) if int(getattr(o, "uid", 0) or 0) == hidden_uid else o
+                for o in objects
+            ]
         open_ = OBJECT_PICKER_ENABLED and bool(getattr(app, "object_picker_open", False))
         payload = (tuple((o.library_id, o.model, tuple(o.position), tuple(o.angles), o.scale) for o in objects),
                    open_, int(getattr(app, "object_picker_selected", -1)))
@@ -1156,12 +1164,26 @@ def configure(app):
         from . import rig_pose
         from .editor_dispatch import anim_idle
         objects = list(getattr(app.project, "objects", None) or [])
+        hidden_uid_fn = getattr(app.controller, "hero_take_hidden_uid", None)
+        hidden_uid = int(hidden_uid_fn() or 0) if callable(hidden_uid_fn) else 0
+        if hidden_uid:
+            from dataclasses import replace as _dc_replace
+            objects = [
+                _dc_replace(o, visible=False) if int(getattr(o, "uid", 0) or 0) == hidden_uid else o
+                for o in objects
+            ]
         mode = getattr(app, "scene_mode", None)
         sandbox_active = bool(mode is not None and str(mode.get()) == "objects")
         sel = int(getattr(app, "_scene_selected", -1))
         sandbox_selected = sel if -1 <= sel < len(objects) else -1
         cache = _default_cache_dir_str()
         anim = getattr(app.project, "anim_timeline", None) or anim_idle(app)
+        if hidden_uid and isinstance(anim, dict) and anim.get("moves"):
+            anim = dict(anim)
+            anim["moves"] = [
+                ({**m, "visible": False} if int(m.get("uid", 0) or 0) == hidden_uid else m)
+                for m in anim["moves"]
+            ]
         anim_playhead = float(getattr(app, "_anim_playhead", 0.0) or 0.0)
         anim_playhead_epoch = int(getattr(app, "_anim_playhead_epoch", 0) or 0) & 0xFFFFFFFF
         anim_autokey = bool(getattr(app, "_anim_autokey_enabled", False))

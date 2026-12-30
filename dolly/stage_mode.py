@@ -94,6 +94,124 @@ STAGE_SELECT_HERO_COMMAND = "selecthero " + STAGE_HERO
 STAGE_SWAP_HERO_COMMAND = "spawn_hero_testing_controller"
 STAGE_PLAYER_QUERY = "ent_find player"
 _PLAYER_ENTITY = re.compile(r"'player'\s*:\s*'([a-z0-9_]*)'")
+STAGE_TAKE_PERK_CVARS = {
+    "citadel_hero_testing_enabled": 1,
+    "citadel_ability_cooldown_max": 1,
+    "sv_infinite_ammo": 1,
+}
+STAGE_SELECTHERO_CODENAMES: dict[str, str] = {
+    "abrams": "hero_atlas",
+    "atlas": "hero_atlas",
+    "archer": "hero_orion",
+    "grey_talon": "hero_orion",
+    "orion": "hero_orion",
+    "artist": "hero_artist",
+    "astro": "hero_astro",
+    "holliday": "hero_astro",
+    "baba": "hero_baba",
+    "bebop": "hero_bebop",
+    "billy": "hero_punkgoat",
+    "punkgoat": "hero_punkgoat",
+    "bookworm": "hero_bookworm",
+    "paige": "hero_bookworm",
+    "calico": "hero_nano",
+    "kali": "hero_nano",
+    "nano": "hero_nano",
+    "chessmaster": "hero_chessmaster",
+    "chrono": "hero_chrono",
+    "paradox": "hero_chrono",
+    "deadpack": "hero_deadpack",
+    "digger": "hero_krill",
+    "krill": "hero_krill",
+    "mo_krill": "hero_krill",
+    "doorman": "hero_doorman",
+    "doorman_v2": "hero_doorman",
+    "drifter": "hero_drifter",
+    "dynamo": "hero_dynamo",
+    "familiar": "hero_familiar",
+    "familiar_wip": "hero_familiar",
+    "rem": "hero_familiar",
+    "fencer": "hero_fencer",
+    "forge": "hero_forge",
+    "mcginnis": "hero_forge",
+    "frank": "hero_frank",
+    "victor": "hero_frank",
+    "geist": "hero_ghost",
+    "ghost": "hero_ghost",
+    "lady_geist": "hero_ghost",
+    "gigawatt": "hero_gigawatt",
+    "gigawatt_prisoner": "hero_gigawatt",
+    "seven": "hero_gigawatt",
+    "haze": "hero_haze",
+    "hornet": "hero_hornet",
+    "hornet_v3": "hero_hornet",
+    "vindicta": "hero_hornet",
+    "inferno": "hero_inferno",
+    "infernus": "hero_inferno",
+    "ivy": "hero_tengu",
+    "tengu": "hero_tengu",
+    "kelvin": "hero_kelvin",
+    "kelvin_v2": "hero_kelvin",
+    "lash": "hero_lash",
+    "lash_v2": "hero_lash",
+    "magician": "hero_magician",
+    "magician_v2": "hero_magician",
+    "sinclair": "hero_magician",
+    "mina": "hero_vampirebat",
+    "vampirebat": "hero_vampirebat",
+    "mirage": "hero_mirage",
+    "mirage_v2": "hero_mirage",
+    "necro": "hero_necro",
+    "nurse": "hero_nurse",
+    "pocket": "hero_synth",
+    "synth": "hero_synth",
+    "priest": "hero_priest",
+    "ratking": "hero_ratking",
+    "shiv": "hero_shiv",
+    "unicorn": "hero_unicorn",
+    "viper": "hero_viper",
+    "vyper": "hero_viper",
+    "viscous": "hero_viscous",
+    "warden": "hero_warden",
+    "werewolf": "hero_werewolf",
+    "werewolf_transform": "hero_werewolf",
+    "wraith": "hero_wraith",
+    "yamato": "hero_yamato",
+    "yamato_v2": "hero_yamato",
+}
+
+
+def resolve_selecthero_name(model_path: str = "", hero_id: str = "") -> str | None:
+    """Resolve a placed Stage actor's model path or hero id to Deadlock's
+    ``selecthero`` entity name (e.g. ``hero_atlas``, ``hero_orion``), or None
+    if the model is not a playable Deadlock hero."""
+    candidates: list[str] = []
+    if model_path:
+        norm = str(model_path).strip().replace("\\", "/").casefold()
+        parts = norm.split("/")
+        for idx, part in enumerate(parts):
+            if part in ("heroes_staging", "heroes_wip", "heroes") and idx + 1 < len(parts):
+                candidates.append(parts[idx + 1])
+                break
+        stem = parts[-1]
+        for suffix in (".vmdl_c", ".vmdl"):
+            if stem.endswith(suffix):
+                stem = stem[:-len(suffix)]
+        if stem:
+            candidates.append(stem)
+    if hero_id:
+        raw = str(hero_id).strip().casefold()
+        if raw.startswith("hero_"):
+            raw = raw[5:]
+        if raw:
+            candidates.append(raw)
+    for tok in candidates:
+        mapped = STAGE_SELECTHERO_CODENAMES.get(tok)
+        if mapped:
+            return mapped
+    return None
+
+
 STAGE_READY_MESSAGE = ("Stage ready. Walk around or press Esc to swap hero; use your Dolly panel "
                        "or free camera bind to enter Native Camera.")
 
@@ -335,6 +453,8 @@ class StageModeMixin:
         self._startup_evidence["stage"] = evidence
 
     def _stage_player_hero(self):
+        if not callable(getattr(self, "_request", None)):
+            return None
         try:
             output = str(self._request(STAGE_PLAYER_QUERY, timeout=4, allow_error=True))
         except ConsoleError:
@@ -500,6 +620,176 @@ class StageModeMixin:
         recorder = getattr(self, "_hero_take_recorder", None)
         return bool(recorder is not None and recorder.is_recording)
 
+    def hero_take_hidden_uid(self) -> int:
+        if not self.hero_take_recording_active():
+            return 0
+        return int(getattr(self, "_hero_take_hidden_uid", 0) or 0)
+
+    def hero_take_options(self) -> dict:
+        opts = getattr(self, "_hero_take_options", None)
+        if isinstance(opts, dict):
+            return dict(opts)
+        return {"bake_mode": "dense", "capture_vfx": True, "model_path": ""}
+
+    def _live_take_cache_dir(self):
+        import os
+        from pathlib import Path
+        local_app = os.environ.get("LOCALAPPDATA")
+        if not local_app:
+            return None
+        return Path(local_app) / "DeadlockDolly" / "cache" / "live_take"
+
+    def _start_native_live_take(self, *, sample_hz: float, capture_vfx: bool, target_model: str):
+        cache_dir = self._live_take_cache_dir()
+        if cache_dir is None:
+            return None
+        try:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            req_id = max(int(time.time() * 1000), int(getattr(self, "_native_live_take_id", 0) or 0) + 1)
+            out_path = cache_dir / f"take_{req_id}.json"
+            lines = [
+                f"id={req_id}",
+                f"sample_hz={int(max(10, min(60, round(float(sample_hz)))))}",
+                "max_samples=3600",
+                f"capture_vfx={1 if capture_vfx else 0}",
+                f"target_model={target_model or ''}",
+                f"output_path={out_path}",
+            ]
+            offsets = getattr(self, "_attach_offsets", None)
+            if isinstance(offsets, dict):
+                keys = ("scene_node", "owner", "player_origin", "player_angles",
+                        "eye_offset", "eye_angles", "child", "sibling")
+                if all(k in offsets for k in keys):
+                    lines.append("offsets=" + ",".join(str(int(offsets[k])) for k in keys))
+            tmp_path = cache_dir / "start.txt.tmp"
+            start_path = cache_dir / "start.txt"
+            tmp_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            tmp_path.replace(start_path)
+            self._native_live_take_id = req_id
+            self._native_live_take_output = out_path
+            return req_id
+        except OSError:
+            LOG.debug("Could not start native live take capture", exc_info=True)
+            return None
+
+    def _stop_native_live_take(self, *, cancel: bool = False, timeout_s: float = 4.5):
+        import json
+        req_id = int(getattr(self, "_native_live_take_id", 0) or 0)
+        out_path = getattr(self, "_native_live_take_output", None)
+        self._native_live_take_id = 0
+        self._native_live_take_output = None
+        if req_id <= 0:
+            return None
+        cache_dir = self._live_take_cache_dir()
+        if cache_dir is None:
+            return None
+        try:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            tmp_path = cache_dir / "stop.txt.tmp"
+            stop_path = cache_dir / "stop.txt"
+            tmp_path.write_text(f"id={req_id}\ncancel={1 if cancel else 0}\n", encoding="utf-8")
+            tmp_path.replace(stop_path)
+        except OSError:
+            LOG.debug("Could not write native live take stop request", exc_info=True)
+            return None
+        if cancel or out_path is None:
+            return None
+        deadline = time.monotonic() + max(0.2, float(timeout_s))
+        while time.monotonic() < deadline:
+            if out_path.exists():
+                try:
+                    payload = json.loads(out_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    time.sleep(0.03)
+                    continue
+                try:
+                    out_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                return payload
+            time.sleep(0.03)
+        LOG.warning("Native live hero take capture %d timed out waiting for %s", req_id, out_path)
+        return None
+
+    def _apply_hero_take_perks(self):
+        if (not self._alive() or getattr(self, "_console", None) is None
+                or not callable(getattr(self, "_request", None))):
+            return
+        restore = getattr(self, "_hero_take_perk_restore", None)
+        if restore is None:
+            restore = self._hero_take_perk_restore = {}
+        missing = [name for name in STAGE_TAKE_PERK_CVARS if name not in restore]
+        if missing:
+            try:
+                out = str(self._request("; ".join(missing), timeout=3, allow_error=True))
+                for name in missing:
+                    try:
+                        restore[name] = read_cvar_value(name, out)
+                    except ValueError:
+                        pass
+            except ConsoleError:
+                pass
+        try:
+            cmd = "; ".join(f"{k} {numeric(v)}" for k, v in STAGE_TAKE_PERK_CVARS.items())
+            self._request(cmd, timeout=3, allow_error=True)
+            self._request("giveallupgrades; citadel_hero_refresh", timeout=3, allow_error=True)
+        except ConsoleError:
+            LOG.debug("Stage live take perks could not all be applied", exc_info=True)
+
+    def _restore_hero_take_perks(self):
+        restore = getattr(self, "_hero_take_perk_restore", None)
+        if not restore:
+            return
+        self._hero_take_perk_restore = {}
+        if (not self._alive() or getattr(self, "_console", None) is None
+                or not callable(getattr(self, "_request", None))):
+            return
+        try:
+            cmd = "; ".join(f"{k} {numeric(v)}" for k, v in sorted(restore.items()))
+            self._request(cmd, timeout=3, allow_error=True)
+        except ConsoleError:
+            LOG.debug("Stage live take perks restore skipped", exc_info=True)
+
+    def _stage_takeover_playable_hero(self, *, model_path: str = "", hero_id: str = "",
+                                      actor_position=None, actor_angles=None):
+        if (not self._alive() or getattr(self, "_console", None) is None
+                or not callable(getattr(self, "_request", None))):
+            return
+        target_hero = resolve_selecthero_name(model_path, hero_id)
+        if target_hero:
+            current = self._stage_player_hero()
+            if current != target_hero:
+                try:
+                    self._request(f"selecthero {target_hero}", timeout=4, allow_error=True)
+                except ConsoleError:
+                    LOG.debug("selecthero %s failed", target_hero, exc_info=True)
+                else:
+                    deadline = time.monotonic() + 1.5
+                    while time.monotonic() < deadline and self._alive():
+                        if self._stage_player_hero() == target_hero:
+                            break
+                        time.sleep(0.12)
+        self._apply_hero_take_perks()
+        if (actor_position is not None and len(actor_position) >= 3
+                and all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+                        for v in actor_position[:3])):
+            px, py, pz = float(actor_position[0]), float(actor_position[1]), float(actor_position[2])
+            yaw = 0.0
+            if (actor_angles is not None and len(actor_angles) >= 2
+                    and isinstance(actor_angles[1], (int, float))
+                    and not isinstance(actor_angles[1], bool) and math.isfinite(actor_angles[1])):
+                yaw = float(actor_angles[1])
+            try:
+                self._request(f"setpos {px:.2f} {py:.2f} {pz:.2f}; setang 0.00 {yaw:.2f} 0.00",
+                              timeout=3, allow_error=True)
+            except ConsoleError:
+                LOG.debug("Live take teleport to actor position failed", exc_info=True)
+
+    def consume_native_live_take(self):
+        data = getattr(self, "_last_native_live_take", None)
+        self._last_native_live_take = None
+        return data
+
     def _reset_hero_take_kinematics(self):
         self._take_standing_eye_z = None
         self._take_prev_sample = None
@@ -606,17 +896,38 @@ class StageModeMixin:
         )
 
     def start_hero_take_recording(self, actor_uid, *, start_time_s=0.0, hero_id="",
-                                  sample_hz=30.0, sampler=None, enter_play_hero=True):
+                                  model_path="", actor_position=None, actor_angles=None,
+                                  sample_hz=30.0, sampler=None, enter_play_hero=True,
+                                  bake_mode="dense", capture_vfx=True):
         if not self._stage_map:
             raise RuntimeError("Live hero take recording is a Stage feature.")
         resolved_hero = str(hero_id or "")
         if not resolved_hero and self._alive() and getattr(self, "_console", None) is not None:
             resolved_hero = self._stage_player_hero() or STAGE_HERO
         self._reset_hero_take_kinematics()
-        if (enter_play_hero and sampler is None and self._alive()
-                and getattr(self, "_console", None) is not None
-                and not getattr(self, "_game_ui_visible", False)):
-            self.toggle_game_ui(enabled=True, _allow_during_recording=True)
+        self._last_native_live_take = None
+        self._hero_take_options = {
+            "bake_mode": "pose_keys" if str(bake_mode) == "pose_keys" else "dense",
+            "capture_vfx": bool(capture_vfx),
+            "model_path": str(model_path or ""),
+        }
+        live_session = (enter_play_hero and sampler is None and self._alive()
+                        and getattr(self, "_console", None) is not None)
+        if live_session:
+            self._hero_take_hidden_uid = int(actor_uid)
+            self._stage_takeover_playable_hero(
+                model_path=str(model_path or ""),
+                hero_id=resolved_hero,
+                actor_position=actor_position,
+                actor_angles=actor_angles,
+            )
+            if not getattr(self, "_game_ui_visible", False):
+                self.toggle_game_ui(enabled=True, _allow_during_recording=True)
+            self._start_native_live_take(
+                sample_hz=sample_hz,
+                capture_vfx=bool(capture_vfx),
+                target_model=str(model_path or ""),
+            )
         recorder = self.stage_hero_take_recorder()
         recorder.start(
             int(actor_uid),
@@ -625,11 +936,15 @@ class StageModeMixin:
             sample_hz=float(sample_hz),
             sampler=sampler if sampler is not None else self._stage_sample_playable_hero,
         )
-        self._message("Recording live hero take. Walk in Stage and press your Dolly panel bind to stop & bake.")
+        self._message("Recording live hero take. Walk, shoot, or cast abilities, then press your Dolly panel bind to stop & bake.")
         return self.status()
 
     def stop_hero_take_recording(self, *, cancel=False):
         recorder = getattr(self, "_hero_take_recorder", None)
+        self._hero_take_hidden_uid = 0
+        native_capture = self._stop_native_live_take(cancel=cancel)
+        self._last_native_live_take = None if cancel else native_capture
+        self._restore_hero_take_perks()
         if recorder is None:
             return []
         if cancel:
@@ -647,6 +962,9 @@ class StageModeMixin:
 
     def _restore_stage_settings(self):
         recorder = getattr(self, "_hero_take_recorder", None)
+        self._hero_take_hidden_uid = 0
+        self._stop_native_live_take(cancel=True)
+        self._restore_hero_take_perks()
         if recorder is not None and recorder.is_recording:
             recorder.cancel()
         journal = getattr(self, "_stage_restore", None)

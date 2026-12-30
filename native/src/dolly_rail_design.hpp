@@ -426,6 +426,9 @@ struct SandboxUiState {
             viewport_picked_name[0] = '\0';
         }
     } bone_picker;
+    bool hero_take_opts_open = false;
+    int hero_take_bake_mode = 0; // 0 = Full body 30 Hz (DLYDNS01), 1 = Editable pose keys
+    bool hero_take_capture_vfx = true;
     bool ragdoll_open = false;
     int ragdoll_preset = 0;
     double ragdoll_strength = 260.0;

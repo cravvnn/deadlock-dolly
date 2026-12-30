@@ -2025,6 +2025,8 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         if (!std::isfinite(p[0]) || p[0] < 0.0 || p[0] >= double(kHeroTakeOpCount) ||
             p[0] != std::floor(p[0]))
             return false;
+        if (!std::isfinite(p[1]) || p[1] < 0.0 || p[1] > 3.0 || p[1] != std::floor(p[1]))
+            return false;
     }
     if (action == EditorAction::SceneRagdollSettle) {
         if (!state.stage || !pose_override || !std::isfinite(value) || value < 0.0 ||

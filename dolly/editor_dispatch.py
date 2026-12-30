@@ -2196,17 +2196,26 @@ def _actor_object_by_uid(app, uid: int):
 
 
 def start_hero_take(app, actor_uid=None, *, publish=None, sample_hz=30.0,
-                    hero_id="", sampler=None, enter_play_hero=True):
+                    hero_id="", sampler=None, enter_play_hero=True,
+                    bake_mode="dense", capture_vfx=True):
     uid, model_hint, label = _selected_hero_actor(app, actor_uid)
+    actor_obj = _actor_object_by_uid(app, uid)
+    actor_pos = getattr(actor_obj, "position", None) if actor_obj is not None else None
+    actor_ang = getattr(actor_obj, "angles", None) if actor_obj is not None else None
     start_s = _anim_playhead(app)
     resolved_hero = str(hero_id or "") or _hero_id_from_model(model_hint)
     app.controller.start_hero_take_recording(
         uid,
         start_time_s=start_s,
         hero_id=resolved_hero,
+        model_path=model_hint,
+        actor_position=actor_pos,
+        actor_angles=actor_ang,
         sample_hz=sample_hz,
         sampler=sampler,
         enter_play_hero=enter_play_hero,
+        bake_mode=bake_mode,
+        capture_vfx=capture_vfx,
     )
     app.status_text.set(f"Recording live hero take for {label} from {start_s:.2f} s.")
     if callable(publish):
@@ -2214,11 +2223,17 @@ def start_hero_take(app, actor_uid=None, *, publish=None, sample_hz=30.0,
     return uid
 
 
-def _bake_captured_hero_take(app, *, uid, start_s, hero_id, samples, publish=None,
+def _bake_captured_hero_take(app, *, uid, start_s, hero_id, samples, native_capture=None,
+                             bake_mode=None, capture_vfx=None, publish=None,
                              cancel=False, available_clips=None, **bake_kwargs):
     from . import hero_take_recorder as htr
     pub = publish if callable(publish) else (lambda: None)
-    if cancel or not samples or uid <= 0:
+    has_native = (
+        isinstance(native_capture, dict)
+        and not native_capture.get("cancelled")
+        and len(native_capture.get("frames") or ()) >= 2
+    )
+    if cancel or (not samples and not has_native) or uid <= 0:
         app.status_text.set(
             "Live hero take cancelled." if cancel else "Live hero take stopped (no samples captured)."
         )
@@ -2235,32 +2250,83 @@ def _bake_captured_hero_take(app, *, uid, start_s, hero_id, samples, publish=Non
             bake_kwargs["scale"] = float(raw_scale)
     if "visible" not in bake_kwargs and actor_obj is not None:
         bake_kwargs["visible"] = bool(getattr(actor_obj, "visible", True))
-    vpk_path = bake_kwargs.pop("vpk_path", None)
-    if available_clips is None and vpk_path is None:
-        catalog = getattr(app, "_vpk_catalog", None)
-        if catalog is None:
-            try:
-                catalog = _scene_catalog(app)
-            except Exception:
-                catalog = None
-        if catalog is not None and getattr(catalog, "vpk", None):
-            vpk_path = catalog.vpk
-    updated, summary = htr.bake_hero_take_to_timeline(
-        _anim_of(app),
-        uid,
-        samples,
-        start_time_s=start_s,
-        hero_id=hero_id,
-        model_path=model_path,
-        available_clips=available_clips,
-        vpk_path=vpk_path,
-        **bake_kwargs,
+    is_char = bool(getattr(actor_obj, "is_character", True)) if actor_obj is not None else True
+    opts_fn = getattr(app.controller, "hero_take_options", None)
+    ctrl_opts = opts_fn() if callable(opts_fn) else {}
+    resolved_mode = bake_mode or ctrl_opts.get("bake_mode", "dense")
+    resolved_vfx = bool(ctrl_opts.get("capture_vfx", True)) if capture_vfx is None else bool(capture_vfx)
+
+    if has_native and available_clips is None:
+        updated, summary = htr.bake_native_live_take_to_timeline(
+            _anim_of(app),
+            uid,
+            native_capture,
+            start_time_s=start_s,
+            bake_mode=resolved_mode,
+            capture_vfx=resolved_vfx,
+            scale=bake_kwargs.get("scale", 1.0),
+            visible=bake_kwargs.get("visible", True),
+            is_character=is_char,
+        )
+    else:
+        vpk_path = bake_kwargs.pop("vpk_path", None)
+        if available_clips is None and vpk_path is None:
+            catalog = getattr(app, "_vpk_catalog", None)
+            if catalog is None:
+                try:
+                    catalog = _scene_catalog(app)
+                except Exception:
+                    catalog = None
+            if catalog is not None and getattr(catalog, "vpk", None):
+                vpk_path = catalog.vpk
+        updated, summary = htr.bake_hero_take_to_timeline(
+            _anim_of(app),
+            uid,
+            samples,
+            start_time_s=start_s,
+            hero_id=hero_id,
+            model_path=model_path,
+            available_clips=available_clips,
+            vpk_path=vpk_path,
+            **bake_kwargs,
+        )
+    wrote_any = (
+        summary.move_keys_written > 0
+        or summary.clip_strips_written > 0
+        or summary.pose_keys_written > 0
+        or summary.dense_frames_written > 0
+        or summary.fx_cues_written > 0
     )
-    if summary.move_keys_written > 0 or summary.clip_strips_written > 0:
+    if wrote_any:
+        if (actor_obj is not None and is_char
+                and (summary.dense_frames_written > 0 or summary.pose_keys_written > 0)):
+            # Ensure the actor sits in Posed mode on its idle base without a stale clip
+            # or prior static bone/control offsets fighting the captured full-body take.
+            existing_pose = dict(getattr(actor_obj, "rig_pose", None) or {})
+            for stale in ("clip", "controls", "bones", "root_pos", "root_rot"):
+                existing_pose.pop(stale, None)
+            existing_pose["preset"] = rig_pose.POSED
+            clean_pose = rig_pose.validate(existing_pose)
+            objects = list(getattr(app.project, "objects", None) or ())
+            for oi, obj in enumerate(objects):
+                if int(getattr(obj, "uid", 0) or 0) == int(uid):
+                    if callable(getattr(app.project, "validate", None)):
+                        app.project = picks.set_rig_pose(app.project, oi, clean_pose)
+                    else:
+                        obj.rig_pose = clean_pose
+                    break
         _anim_set(app, updated)
         app._anim_playhead = float(start_s)
-        msg = (f"Baked live take onto {label}: {summary.move_keys_written} move keys, "
-               f"{summary.clip_strips_written} clip strips (from {summary.sample_count} samples).")
+        parts = [f"{summary.move_keys_written} move keys"]
+        if summary.dense_frames_written > 0:
+            parts.append(f"30 Hz full-body ({summary.dense_frames_written} frames)")
+        elif summary.pose_keys_written > 0:
+            parts.append(f"{summary.pose_keys_written} pose keys")
+        elif summary.clip_strips_written > 0:
+            parts.append(f"{summary.clip_strips_written} clip strips")
+        if summary.fx_cues_written > 0:
+            parts.append(f"{summary.fx_cues_written} ability/gun FX")
+        msg = f"Baked live take onto {label}: " + ", ".join(parts) + "."
         _scene_changed(app, pub, msg)
     else:
         app.status_text.set(f"Live hero take for {label} produced no timeline tracks.")
@@ -2275,12 +2341,15 @@ def stop_and_bake_hero_take(app, *, publish=None, cancel=False, available_clips=
     start_s = recorder.start_time_s
     hero_id = recorder.hero_id
     samples = app.controller.stop_hero_take_recording(cancel=cancel)
+    consume = getattr(app.controller, "consume_native_live_take", None)
+    native_capture = consume() if callable(consume) else None
     return _bake_captured_hero_take(
         app,
         uid=uid,
         start_s=start_s,
         hero_id=hero_id,
         samples=samples,
+        native_capture=native_capture,
         publish=publish,
         cancel=cancel,
         available_clips=available_clips,
@@ -5932,24 +6001,29 @@ def _dispatch(app, event, bridge, *, publish):
         if event["value"] == 1:
             if (callable(getattr(app.controller, "hero_take_recording_active", None))
                     and app.controller.hero_take_recording_active()):
-                # Stop sampling on the instant the panel key is pressed so the
-                # camera handoff back to Native Camera never adds dead tail frames.
+                # Stop sampling on the worker thread BEFORE leaving Play-Hero so
+                # camera handoff never adds dead tail frames and native pose solving
+                # never stalls the desktop UI thread.
                 recorder = app.controller.stage_hero_take_recorder()
                 take_uid = recorder.actor_uid
                 take_start = recorder.start_time_s
                 take_hero = recorder.hero_id
-                captured = app.controller.stop_hero_take_recording(cancel=False)
                 def return_from_live_take():
+                    captured = app.controller.stop_hero_take_recording(cancel=False)
+                    consume = getattr(app.controller, "consume_native_live_take", None)
+                    native_cap = consume() if callable(consume) else None
                     app.controller.toggle_game_ui(enabled=False)
                     bridge.configure_editor(owner="panel")
-                    return app.controller.status()
-                def bake_after_return(_result):
+                    return (captured, native_cap)
+                def bake_after_return(result):
+                    captured, native_cap = result
                     _bake_captured_hero_take(
                         app,
                         uid=take_uid,
                         start_s=take_start,
                         hero_id=take_hero,
                         samples=captured,
+                        native_capture=native_cap,
                         publish=publish,
                     )
                 _native_operation(app, "Finishing live hero take", return_from_live_take, bridge,
@@ -6901,8 +6975,11 @@ def _dispatch_stage_constraint(app, event, publish):
 
 
 def _dispatch_hero_take(app, event, bridge, publish):
-    vals = _scene_pose_values(event, 1)
+    vals = _scene_pose_values(event, 2)
     op = int(vals[0])
+    opt_bits = int(vals[1]) if len(vals) > 1 else 0
+    bake_mode = "pose_keys" if (opt_bits & 1) else "dense"
+    capture_vfx = not bool(opt_bits & 2)
     if op == HERO_TAKE_OP_START:
         index = _scene_index(event)
         objects = list(getattr(app.project, "objects", None) or ())
@@ -6911,6 +6988,9 @@ def _dispatch_hero_take(app, event, bridge, publish):
         is_live = callable(alive_fn) and alive_fn() and getattr(app.controller, "_console", None) is not None
         if is_live and bridge is not None and callable(getattr(app, "_submit", None)):
             uid, model_hint, label = _selected_hero_actor(app, actor_uid)
+            actor_obj = _actor_object_by_uid(app, uid)
+            actor_pos = getattr(actor_obj, "position", None) if actor_obj is not None else None
+            actor_ang = getattr(actor_obj, "angles", None) if actor_obj is not None else None
             start_s = _anim_playhead(app)
             resolved_hero = _hero_id_from_model(model_hint)
             def begin_live_take():
@@ -6918,7 +6998,12 @@ def _dispatch_hero_take(app, event, bridge, publish):
                     uid,
                     start_time_s=start_s,
                     hero_id=resolved_hero,
+                    model_path=model_hint,
+                    actor_position=actor_pos,
+                    actor_angles=actor_ang,
                     enter_play_hero=True,
+                    bake_mode=bake_mode,
+                    capture_vfx=capture_vfx,
                 )
             def finish_start(_result):
                 app.status_text.set(f"Recording live hero take for {label} from {start_s:.2f} s.")
@@ -6927,13 +7012,45 @@ def _dispatch_hero_take(app, event, bridge, publish):
             _native_operation(app, "Starting live hero take", begin_live_take, bridge,
                               complete=finish_start)
             return
-        start_hero_take(app, actor_uid, publish=publish)
+        start_hero_take(app, actor_uid, publish=publish, bake_mode=bake_mode,
+                        capture_vfx=capture_vfx)
         return
-    if op == HERO_TAKE_OP_STOP_BAKE:
-        stop_and_bake_hero_take(app, publish=publish, cancel=False)
+    if op == HERO_TAKE_OP_STOP_BAKE or op == HERO_TAKE_OP_CANCEL:
+        cancel = op == HERO_TAKE_OP_CANCEL
+        alive_fn = getattr(app.controller, "_alive", None)
+        is_live = callable(alive_fn) and alive_fn() and getattr(app.controller, "_console", None) is not None
+        if is_live and bridge is not None and callable(getattr(app, "_submit", None)):
+            recorder = app.controller.stage_hero_take_recorder()
+            take_uid = recorder.actor_uid
+            take_start_s = recorder.start_time_s
+            take_hero_id = recorder.hero_id
+            def finish_take_worker():
+                samples = app.controller.stop_hero_take_recording(cancel=cancel)
+                consume = getattr(app.controller, "consume_native_live_take", None)
+                native_capture = consume() if callable(consume) else None
+                return (samples, native_capture)
+            def complete_take(res):
+                samples, native_capture = res if isinstance(res, tuple) else ([], None)
+                _bake_captured_hero_take(
+                    app,
+                    uid=take_uid,
+                    start_s=take_start_s,
+                    hero_id=take_hero_id,
+                    samples=samples,
+                    native_capture=native_capture,
+                    publish=publish,
+                    cancel=cancel,
+                )
+            _native_operation(
+                app,
+                "Cancelling live hero take" if cancel else "Baking live hero take",
+                finish_take_worker,
+                bridge,
+                complete=complete_take,
+            )
+            return
+        stop_and_bake_hero_take(app, publish=publish, cancel=cancel)
         return
-    if op == HERO_TAKE_OP_CANCEL:
-        stop_and_bake_hero_take(app, publish=publish, cancel=True)
         return
     raise ValueError(f"Unknown hero take operation {op}.")
 

@@ -279,6 +279,10 @@ class HeroTakeBakeSummary:
     t_end_s: float
     segments: tuple[LocomotionSegment, ...] = ()
     decimated_samples: tuple[HeroTakeSample, ...] = ()
+    pose_keys_written: int = 0
+    dense_frames_written: int = 0
+    fx_cues_written: int = 0
+    bake_mode: str = "clips"
 
 
 def _finite_float(value: Any, default: float = 0.0) -> float:
@@ -1041,6 +1045,498 @@ def bake_hero_take_to_timeline(
         t_end_s=t_end,
         segments=tuple(segments),
         decimated_samples=tuple(decimated),
+        bake_mode="clips",
+    )
+    return updated, summary
+
+
+def _pose_max_angle_delta_deg(pose_a: dict, pose_b: dict) -> float:
+    bones_a = pose_a.get("bones") or {}
+    bones_b = pose_b.get("bones") or {}
+    keys = set(bones_a) | set(bones_b)
+    worst = 0.0
+    for k in keys:
+        a = bones_a.get(k, (0.0, 0.0, 0.0))
+        b = bones_b.get(k, (0.0, 0.0, 0.0))
+        for i in range(3):
+            diff = abs(shortest_angle_delta(float(a[i]), float(b[i])))
+            if diff > worst:
+                worst = diff
+    return worst
+
+
+def _interp_pose_bones(pose_a: dict, pose_b: dict, alpha: float) -> dict:
+    from . import anim_layers
+    if alpha <= 1e-4:
+        return dict(pose_a)
+    if alpha >= 1.0 - 1e-4:
+        return dict(pose_b)
+    bones_a = pose_a.get("bones") or {}
+    bones_b = pose_b.get("bones") or {}
+    out_bones: dict[str, list[float]] = {}
+    for k in sorted(set(bones_a) | set(bones_b)):
+        a = bones_a.get(k, (0.0, 0.0, 0.0))
+        b = bones_b.get(k, (0.0, 0.0, 0.0))
+        qa = anim_layers.euler_deg_to_quat(float(a[0]), float(a[1]), float(a[2]))
+        qb = anim_layers.euler_deg_to_quat(float(b[0]), float(b[1]), float(b[2]))
+        q = anim_layers.quat_slerp(qa, qb, alpha)
+        ep, ey, er = anim_layers.quat_to_euler_deg(q)
+        if abs(ep) > 0.05 or abs(ey) > 0.05 or abs(er) > 0.05:
+            out_bones[k] = [round(ep, 2) + 0.0, round(ey, 2) + 0.0, round(er, 2) + 0.0]
+    return {"bones": out_bones} if out_bones else {}
+
+
+def _resample_uniform_poses(
+    pose_frames: Sequence[tuple[float, dict]],
+    fps: float,
+) -> list[tuple[float, dict]]:
+    """Resample wall-clock captured `(t_s, pose_dict)` onto exact uniform `1/fps`
+    steps via quaternion slerp so DLYDNS01 stays frame-locked to Move & FX cues."""
+    if len(pose_frames) <= 1:
+        return list(pose_frames)
+    t0 = pose_frames[0][0]
+    t1 = pose_frames[-1][0]
+    span = max(0.0, t1 - t0)
+    step = 1.0 / max(1.0, float(fps))
+    count = max(2, int(round(span / step)) + 1)
+    out: list[tuple[float, dict]] = []
+    src_i = 0
+    last_src = len(pose_frames) - 1
+    for k in range(count):
+        t = t1 if k == count - 1 else (t0 + k * step)
+        while src_i < last_src - 1 and pose_frames[src_i + 1][0] < t:
+            src_i += 1
+        ta, pa = pose_frames[src_i]
+        tb, pb = pose_frames[min(src_i + 1, last_src)]
+        dt = tb - ta
+        alpha = 0.0 if dt <= 1e-6 else max(0.0, min(1.0, (t - ta) / dt))
+        out.append((round(t, 4) + 0.0, _interp_pose_bones(pa, pb, alpha)))
+    return out
+
+
+def decimate_pose_frames(
+    pose_frames: Sequence[tuple[float, dict]],
+    *,
+    angle_epsilon_deg: float = 4.5,
+    max_keys: int = 256,
+) -> list[tuple[float, dict]]:
+    """Ramer-Douglas-Peucker angular decimation over full-body bone frames so
+    editable Pose diamonds preserve sharp shots, melee swings, and ability peaks
+    without overflowing the DLYANM01 2,048 pose-row ceiling."""
+    n = len(pose_frames)
+    if n <= 2:
+        return list(pose_frames)
+    eps = max(0.5, float(angle_epsilon_deg))
+    cap = max(2, int(max_keys))
+
+    def _run(tol: float) -> list[tuple[float, dict]]:
+        keep = [False] * n
+        keep[0] = keep[-1] = True
+        stack = [(0, n - 1)]
+        while stack:
+            lo, hi = stack.pop()
+            if hi <= lo + 1:
+                continue
+            t0, p0 = pose_frames[lo]
+            t1, p1 = pose_frames[hi]
+            span = max(1e-6, t1 - t0)
+            best_idx = -1
+            best_err = tol
+            for idx in range(lo + 1, hi):
+                ti, pi = pose_frames[idx]
+                alpha = max(0.0, min(1.0, (ti - t0) / span))
+                pred = _interp_pose_bones(p0, p1, alpha)
+                err = _pose_max_angle_delta_deg(pi, pred)
+                if err > best_err:
+                    best_err = err
+                    best_idx = idx
+            if best_idx >= 0:
+                keep[best_idx] = True
+                stack.append((lo, best_idx))
+                stack.append((best_idx, hi))
+        return [pose_frames[i] for i in range(n) if keep[i]]
+
+    decimated = _run(eps)
+    while len(decimated) > cap and eps < 45.0:
+        eps *= 1.45
+        decimated = _run(eps)
+    if len(decimated) > cap:
+        # Uniform stride fallback preserving exact endpoints.
+        step = (len(decimated) - 1) / float(cap - 1)
+        decimated = [decimated[int(round(i * step))] for i in range(cap)]
+    return decimated
+
+
+def _world_to_hero_local(
+    world_pos: Sequence[float],
+    hero_origin: Sequence[float],
+    hero_yaw_deg: float,
+) -> list[float]:
+    dx = float(world_pos[0]) - float(hero_origin[0])
+    dy = float(world_pos[1]) - float(hero_origin[1])
+    dz = float(world_pos[2]) - float(hero_origin[2])
+    rad = math.radians(-float(hero_yaw_deg))
+    c, s = math.cos(rad), math.sin(rad)
+    lx = dx * c - dy * s
+    ly = dx * s + dy * c
+    return [
+        round(max(-999.0, min(999.0, lx)), 2) + 0.0,
+        round(max(-999.0, min(999.0, ly)), 2) + 0.0,
+        round(max(-999.0, min(999.0, dz)), 2) + 0.0,
+    ]
+
+
+def _bake_live_vfx_cues(
+    timeline: dict,
+    actor_uid: int,
+    raw_vfx: Sequence[dict[str, Any]],
+    *,
+    anchor_t: float,
+    origin_t: float,
+    t_start: float,
+    t_end: float,
+    replace_range: bool,
+) -> tuple[dict, int]:
+    from . import stage_fx
+    if not raw_vfx:
+        return timeline, 0
+    existing = list(timeline.get("fx") or ())
+    if replace_range and t_end > t_start:
+        lo = t_start - anim_timeline.SAME_TIME
+        hi = t_end + anim_timeline.SAME_TIME
+        existing = [
+            c for c in existing
+            if not (int(c.get("uid", 0) or 0) == actor_uid and lo <= float(c.get("start_s", 0.0)) <= hi)
+        ]
+    budget = max(0, stage_fx.MAX_FX_CUES - len(existing))
+    if budget <= 0:
+        return timeline, 0
+
+    next_id = max((int(c.get("id", 0) or 0) for c in existing), default=0) + 1
+    seen_recent: dict[str, float] = {}
+    added = 0
+    for item in sorted(raw_vfx, key=lambda e: float(e.get("start_s", 0.0) or 0.0)):
+        if added >= budget:
+            break
+        raw_path = str(item.get("path") or "").strip()
+        try:
+            clean_path = stage_fx.effect_path(raw_path)
+        except ValueError:
+            continue
+        raw_start = _finite_float(item.get("start_s", 0.0), 0.0)
+        raw_end = _finite_float(item.get("end_s", raw_start), raw_start)
+        cue_start = round(max(0.0, min(stage_fx.START_RANGE[1], anchor_t + (raw_start - origin_t))), 4) + 0.0
+        # Deduplicate burst duplicates of the exact same particle within 80 ms.
+        prev_t = seen_recent.get(clean_path)
+        if prev_t is not None and abs(cue_start - prev_t) < 0.08:
+            continue
+        seen_recent[clean_path] = cue_start
+        dur = max(0.35, min(stage_fx.DURATION_RANGE[1], (raw_end - raw_start) + 0.25))
+        dur = round(dur, 4) + 0.0
+
+        attached = bool(item.get("attached", False))
+        cp0 = item.get("cp0") or (0.0, 0.0, 0.0)
+        if len(cp0) < 3 or not all(isinstance(v, (int, float)) and math.isfinite(v) for v in cp0[:3]):
+            continue
+        cp0_vec = [round(float(cp0[0]), 2) + 0.0, round(float(cp0[1]), 2) + 0.0, round(float(cp0[2]), 2) + 0.0]
+
+        cue: dict[str, Any] = {
+            "id": next_id,
+            "path": clean_path,
+            "start_s": cue_start,
+            "duration_s": dur,
+            "angles": [0.0, 0.0, 0.0],
+            "scale": 1.0,
+            "cp1_radius": 0.0,
+        }
+        if attached:
+            hero_org = item.get("hero_origin") or cp0_vec
+            hero_yaw = _finite_float(item.get("hero_yaw", 0.0), 0.0)
+            cue["uid"] = int(actor_uid)
+            cue["anchor"] = "origin"
+            cue["position"] = _world_to_hero_local(cp0_vec, hero_org, hero_yaw)
+        else:
+            cue["uid"] = 0
+            cue["anchor"] = "origin"
+            cue["position"] = cp0_vec
+            cp_tracks: dict[str, dict[str, Any]] = {}
+            raw_keys = item.get("keys") or ()
+            cp0_keys: list[dict[str, Any]] = []
+            cp1_keys: list[dict[str, Any]] = []
+            for k in raw_keys:
+                kt = round(max(0.0, min(stage_fx.CP_TIME_RANGE[1],
+                                        anchor_t + (_finite_float(k.get("t", raw_start), raw_start) - origin_t))), 4) + 0.0
+                k0 = k.get("cp0")
+                if k0 and len(k0) >= 3 and all(isinstance(v, (int, float)) and math.isfinite(v) for v in k0[:3]):
+                    if not cp0_keys or kt - cp0_keys[-1]["t"] > 1e-3:
+                        cp0_keys.append({"t": kt, "value": [round(float(k0[0]), 2), round(float(k0[1]), 2), round(float(k0[2]), 2)]})
+                k1 = k.get("cp1")
+                if k1 and len(k1) >= 3 and all(isinstance(v, (int, float)) and math.isfinite(v) for v in k1[:3]):
+                    if not cp1_keys or kt - cp1_keys[-1]["t"] > 1e-3:
+                        cp1_keys.append({"t": kt, "value": [round(float(k1[0]), 2), round(float(k1[1]), 2), round(float(k1[2]), 2)]})
+            if len(cp0_keys) >= 2:
+                cp_tracks["0"] = {"interp": "linear", "target_uid": 0, "target_anchor": "origin", "keys": cp0_keys}
+            if cp1_keys:
+                cp_tracks["1"] = {"interp": "linear", "target_uid": 0, "target_anchor": "origin", "keys": cp1_keys}
+            elif item.get("cp1") and len(item["cp1"]) >= 3:
+                c1 = item["cp1"]
+                if all(isinstance(v, (int, float)) and math.isfinite(v) for v in c1[:3]):
+                    cp_tracks["1"] = {
+                        "interp": "linear", "target_uid": 0, "target_anchor": "origin",
+                        "keys": [{"t": cue_start, "value": [round(float(c1[0]), 2), round(float(c1[1]), 2), round(float(c1[2]), 2)]}],
+                    }
+            if cp_tracks:
+                cue["cp_tracks"] = cp_tracks
+
+        try:
+            validated = stage_fx.validate_cue(cue)
+        except ValueError:
+            continue
+        existing.append(validated)
+        next_id += 1
+        added += 1
+
+    if added == 0:
+        return timeline, 0
+    out = dict(timeline)
+    out["fx"] = existing
+    return anim_timeline.validate(out), added
+
+
+def bake_native_live_take_to_timeline(
+    timeline: dict | None,
+    actor_uid: int,
+    native_capture: dict[str, Any],
+    *,
+    start_time_s: float = 0.0,
+    bake_mode: str = "dense",
+    capture_vfx: bool = True,
+    scale: float = 1.0,
+    visible: bool = True,
+    is_character: bool = True,
+    pos_epsilon: float = DEFAULT_POS_EPSILON,
+    yaw_epsilon_deg: float = DEFAULT_YAW_EPSILON_DEG,
+    min_dt: float = DEFAULT_MIN_DT,
+    pose_angle_epsilon_deg: float = 4.5,
+    replace_range: bool = True,
+    grow_duration: bool = True,
+) -> tuple[dict, HeroTakeBakeSummary]:
+    """Bake a native 30 Hz full-skeleton + live VFX capture onto the Stage Anim
+    timeline as Move keyframes + either a lossless DLYDNS01 dense stream (default)
+    or decimated editable Pose diamonds, plus captured Stage FX cues."""
+    from . import dense_anim
+    uid = int(actor_uid)
+    if uid <= 0 or uid > 0xFFFFFFFF:
+        raise ValueError("actor_uid must name a placed Stage actor")
+
+    base_timeline = anim_timeline.validate(timeline or {})
+    raw_frames = list(native_capture.get("frames") or ())
+    if not raw_frames:
+        return base_timeline, HeroTakeBakeSummary(
+            actor_uid=uid,
+            sample_count=0,
+            move_keys_written=0,
+            clip_strips_written=0,
+            t_start_s=float(start_time_s),
+            t_end_s=float(start_time_s),
+            bake_mode=bake_mode,
+        )
+
+    fps = max(10.0, min(60.0, _finite_float(native_capture.get("sample_hz", 30.0), 30.0)))
+    anchor_t = max(0.0, min(anim_timeline.DURATION_MAX, float(start_time_s)))
+    origin_t = _finite_float(raw_frames[0].get("t", 0.0), 0.0)
+
+    move_samples: list[HeroTakeSample] = []
+    pose_frames: list[tuple[float, dict]] = []
+    for rf in raw_frames:
+        rt = _finite_float(rf.get("t", origin_t), origin_t)
+        tl_t = round(anchor_t + max(0.0, rt - origin_t), 4) + 0.0
+        if tl_t > anim_timeline.DURATION_MAX:
+            break
+        org = rf.get("origin") or (0.0, 0.0, 0.0)
+        ang = rf.get("angles") or (0.0, 0.0, 0.0)
+        if len(org) < 3 or len(ang) < 2:
+            continue
+        if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in (*org[:3], ang[1])):
+            continue
+        move_samples.append(HeroTakeSample(
+            t=tl_t,
+            x=float(org[0]),
+            y=float(org[1]),
+            z=float(org[2]),
+            yaw=float(ang[1]),
+        ))
+        raw_bones = rf.get("bones") or ()
+        if is_character and raw_bones:
+            bones_map: dict[str, list[float]] = {}
+            limit = float(rig_pose.BONE_ANGLE_LIMIT)
+            for row in raw_bones:
+                if isinstance(row, (list, tuple)) and len(row) >= 4:
+                    hk = str(row[0]).strip().lower()
+                    if len(hk) != 8:
+                        continue
+                    try:
+                        hval = int(hk, 16)
+                    except ValueError:
+                        continue
+                    if not (hval & rig_pose.BONE_KEY_BIT):
+                        continue
+                    vals = [
+                        max(-limit, min(limit, _finite_float(row[1]))),
+                        max(-limit, min(limit, _finite_float(row[2]))),
+                        max(-limit, min(limit, _finite_float(row[3]))),
+                    ]
+                    if any(vals):
+                        bones_map[hk] = [round(vals[0], 2) + 0.0, round(vals[1], 2) + 0.0, round(vals[2], 2) + 0.0]
+            if len(bones_map) > rig_pose.MAX_BONES_PER_OBJECT:
+                top_keys = sorted(
+                    bones_map,
+                    key=lambda k: max(abs(v) for v in bones_map[k]),
+                    reverse=True,
+                )[:rig_pose.MAX_BONES_PER_OBJECT]
+                bones_map = {k: bones_map[k] for k in sorted(top_keys)}
+            if bones_map:
+                pose_frames.append((tl_t, {"preset": "idle", "bones": bones_map}))
+
+    if not move_samples:
+        return base_timeline, HeroTakeBakeSummary(
+            actor_uid=uid,
+            sample_count=0,
+            move_keys_written=0,
+            clip_strips_written=0,
+            t_start_s=anchor_t,
+            t_end_s=anchor_t,
+            bake_mode=bake_mode,
+        )
+
+    t_start = move_samples[0].t
+    t_end = move_samples[-1].t
+    working = dict(base_timeline)
+    if replace_range:
+        lo = t_start - anim_timeline.SAME_TIME
+        hi = t_end + anim_timeline.SAME_TIME
+        if "moves" in working:
+            working["moves"] = [
+                k for k in working["moves"]
+                if not (k["uid"] == uid and lo <= float(k["time_s"]) <= hi)
+            ]
+        if is_character and pose_frames:
+            if "clips" in working and t_end - t_start >= anim_timeline.STRIP_MIN:
+                working["clips"] = _trim_overlapping_strips(working["clips"], uid, t_start, t_end)
+            if "poses" in working:
+                working["poses"] = [
+                    k for k in working["poses"]
+                    if not (k["uid"] == uid and lo <= float(k["time_s"]) <= hi)
+                ]
+        working = anim_timeline.validate(working)
+
+    # 1. Bake decimated Move keyframes.
+    existing_move_count = len(working.get("moves", []))
+    move_budget = max(0, anim_timeline.MAX_MOVE_KEYS - existing_move_count)
+    decimated = (
+        decimate_hero_path(
+            move_samples,
+            pos_epsilon=pos_epsilon,
+            yaw_epsilon_deg=yaw_epsilon_deg,
+            min_dt=min_dt,
+            max_keys=move_budget,
+        )
+        if move_budget >= 2
+        else (move_samples[:1] if move_budget == 1 else [])
+    )
+    updated = working
+    moves_written = 0
+    for sample in decimated:
+        obj_state = {
+            "position": [sample.x, sample.y, sample.z],
+            "angles": [0.0, normalize_angle_deg(sample.yaw), 0.0],
+            "scale": float(scale),
+            "visible": bool(visible),
+        }
+        updated, _idx = anim_timeline.capture_move(updated, uid, sample.t, obj_state, easing="linear")
+        moves_written += 1
+
+    # 2. Bake full-body skeletal motion (either lossless DLYDNS01 or editable Pose diamonds).
+    resolved_mode = "pose_keys" if str(bake_mode) == "pose_keys" else "dense"
+    dense_frames_written = 0
+    pose_keys_written = 0
+    if is_character and pose_frames:
+        if resolved_mode == "dense":
+            uniform = _resample_uniform_poses(pose_frames, fps)
+            stream = dense_anim.build_stream_from_poses(uid, uniform, fps=fps)
+            existing_dense = [s for s in (updated.get("dense_streams") or []) if s.get("uid") != uid]
+            existing_dense.append(stream)
+            updated = dict(updated)
+            updated["dense_streams"] = existing_dense
+            updated = anim_timeline.validate(updated)
+            dense_frames_written = int(stream["frame_count"])
+        else:
+            # Remove any conflicting dense stream on this actor so editable Pose diamonds own Base.
+            if updated.get("dense_streams"):
+                rem = [s for s in updated["dense_streams"] if s.get("uid") != uid]
+                updated = dict(updated)
+                if rem:
+                    updated["dense_streams"] = rem
+                else:
+                    updated.pop("dense_streams", None)
+            existing_rows = sum(
+                rig_pose.row_count(k["pose"]) for k in (updated.get("poses") or ())
+            )
+            avg_bones = max(1, sum(len(p.get("bones") or {}) for _, p in pose_frames) // len(pose_frames))
+            row_budget = max(0, anim_timeline.MAX_POSE_ROWS - existing_rows - 16)
+            key_cap = max(2, min(anim_timeline.MAX_POSE_KEYS - len(updated.get("poses") or ()),
+                                 row_budget // max(1, avg_bones)))
+            dec_poses = decimate_pose_frames(
+                pose_frames, angle_epsilon_deg=pose_angle_epsilon_deg, max_keys=key_cap,
+            )
+            pose_batch = []
+            used_rows = existing_rows
+            for pt, pdict in dec_poses:
+                validated_pose = rig_pose.validate({"preset": "idle", "bones": dict(pdict.get("bones") or {})})
+                rc = rig_pose.row_count(validated_pose)
+                if used_rows + rc > anim_timeline.MAX_POSE_ROWS:
+                    break
+                pose_batch.append((uid, pt, validated_pose, "linear"))
+                used_rows += rc
+            if pose_batch:
+                updated = anim_timeline.batch_capture(updated, poses=pose_batch)
+                pose_keys_written = len(pose_batch)
+
+    # 3. Bake captured live ability & shooting VFX cues onto Stage FX.
+    fx_cues_written = 0
+    if capture_vfx and native_capture.get("vfx"):
+        updated, fx_cues_written = _bake_live_vfx_cues(
+            updated,
+            uid,
+            native_capture["vfx"],
+            anchor_t=anchor_t,
+            origin_t=origin_t,
+            t_start=t_start,
+            t_end=t_end,
+            replace_range=replace_range,
+        )
+
+    if grow_duration and updated:
+        cur_duration, _loop = anim_timeline.settings(updated)
+        if t_end > cur_duration:
+            new_duration = max(
+                anim_timeline.DURATION_MIN,
+                min(anim_timeline.DURATION_MAX, float(math.ceil(t_end - 1e-4))),
+            )
+            updated = anim_timeline.set_duration(updated, new_duration)
+
+    summary = HeroTakeBakeSummary(
+        actor_uid=uid,
+        sample_count=len(move_samples),
+        move_keys_written=moves_written,
+        clip_strips_written=0,
+        t_start_s=t_start,
+        t_end_s=t_end,
+        decimated_samples=tuple(decimated),
+        pose_keys_written=pose_keys_written,
+        dense_frames_written=dense_frames_written,
+        fx_cues_written=fx_cues_written,
+        bake_mode=resolved_mode,
     )
     return updated, summary
 

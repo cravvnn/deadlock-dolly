@@ -1065,6 +1065,7 @@ native/include/dolly_light_mount.hpp
 native/include/dolly_light_mount_wire.hpp
 native/include/dolly_linear_accum_dx11.hpp
 native/include/dolly_lite.hpp
+native/include/dolly_live_take.hpp
 native/include/dolly_map_grid.hpp
 native/include/dolly_media.hpp
 native/include/dolly_minimap_guard.hpp
@@ -1350,6 +1351,7 @@ native/src/dolly_lens_rain_runtime_win.cpp
 native/src/dolly_light_mount.cpp
 native/src/dolly_linear_accum_dx11.cpp
 native/src/dolly_lite_panel.cpp
+native/src/dolly_live_take.cpp
 native/src/dolly_map_grid.cpp
 native/src/dolly_media_win.cpp
 native/src/dolly_object_picker.cpp
@@ -1489,6 +1491,7 @@ native/tests/lens_rain_warp_tests.cpp
 native/tests/light_mount_tests.cpp
 native/tests/linear_accum_warp_tests.cpp
 native/tests/lite_policy_tests.cpp
+native/tests/live_take_tests.cpp
 native/tests/map_grid_cli.cpp
 native/tests/media_disconnect_tests.cpp
 native/tests/module_residency_fixture.cpp
