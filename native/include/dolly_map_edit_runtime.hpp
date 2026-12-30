@@ -29,6 +29,8 @@ inline constexpr std::size_t kObjectRenderByte = 0xB2;
 inline constexpr std::uint8_t kObjectRenderHiddenBit = 0x10;
 inline constexpr std::size_t kObjectWorld = 0xD0;
 inline constexpr std::size_t kObjectOwner = 0xD8;
+inline constexpr std::size_t kObjectBoneCount = 0xF0;
+inline constexpr std::size_t kObjectBones = 0xF8;
 inline constexpr std::size_t kObjectLightDesc = 0x100;
 inline constexpr std::size_t kLightDescColor = 0x04;
 inline constexpr std::size_t kLightDescCastShadows = 0x3D;
@@ -60,28 +62,20 @@ inline constexpr std::uintptr_t kVtableClutterObject = 0x612FB8;
 inline constexpr std::uintptr_t kVtableInstancedMeshObject = 0x613CE0;
 inline constexpr std::uintptr_t kVtableMeshBuilderObject = 0x613E70;
 inline constexpr std::uintptr_t kVtableBarnLightObject = 0x61AF18;
-inline constexpr std::uintptr_t kVtableLightProbeVolumeObject = 0x61AF60;
-inline constexpr std::uintptr_t kVtableFarfieldProbeVolumeObject = 0x61AF80;
-inline constexpr std::uintptr_t kVtableEnvMapObject = 0x61AFA0;
 inline constexpr std::uintptr_t kVtableLightObject = 0x61B028;
-
-// Verified build-6965 scenesystem.dll ConVarRef for sc_disable_baked_lighting.
-// Fail-closed verified at runtime via ConVarData + 0x00 (m_pszName) before
-// toggling ConVarData + 0x58 (bool m_bValue).
-inline constexpr std::uintptr_t kCvarDisableBakedLightingPtrRva = 0x956100;
-inline constexpr std::size_t kConVarNameOff = 0x00;
-inline constexpr std::size_t kConVarValueByteOff = 0x58;
 
 inline constexpr std::size_t kMaxObservedObjects = 16384;
 inline constexpr std::size_t kMaxObservedLamps = 1024;
-inline constexpr std::size_t kMaxObservedProbeEnv = 512;
 inline constexpr std::size_t kMaxLampFrusta = 6;
+inline constexpr std::size_t kMaxPieceSiblings = 16;
 inline constexpr std::size_t kMaxExcludedObjects = 512;
 inline constexpr std::size_t kMaxExcludedOwners = 32;
 
-inline constexpr float kMaxPickableHullDiag = 16000.0f;
-inline constexpr float kMaxPickableArchDiag = 80000.0f;
-inline constexpr float kDepthHitPadHU = 8.0f;
+inline constexpr float kMaxPickableHullDiag = 6000.0f;
+inline constexpr float kMaxPickableArchDiag = 24000.0f;
+inline constexpr float kDepthHitPadHU = 18.0f;
+inline constexpr float kDepthOccludeSlackHU = 40.0f;
+inline constexpr float kMaxRayPickDistHU = 3072.0f;
 inline constexpr float kRematchPosToleranceHU = 4.0f;
 inline constexpr float kRematchSizeToleranceHU = 4.0f;
 inline constexpr float kLampFrustumGroupTolHU = 6.0f;
@@ -104,6 +98,8 @@ struct PickedCandidate {
     std::uint64_t piece_key = 0;
     std::uint8_t kind = map_edit_wire::kKindPiece;
     std::uint8_t piece_class = kPieceUnknown;
+    std::uint8_t part_count = 1;
+    bool movable = true;
     bool is_light = false;
     void* scene_object = nullptr;
     std::uintptr_t entity_ptr = 0;
@@ -130,13 +126,11 @@ struct VisibleLamp {
 struct RuntimeStatus {
     std::uint32_t observed_pieces = 0;
     std::uint32_t observed_lamps = 0;
-    std::uint32_t observed_probe_env = 0;
     std::uint32_t active_backups = 0;
     std::uint32_t hidden_count = 0;
     std::uint32_t world_generation = 0;
     std::uint64_t world_ptr = 0;
     std::uint64_t stale_skips = 0;
-    bool baked_lighting_disabled = false;
 };
 
 // Configures the live scenesystem.dll base address so vtable classification
@@ -158,6 +152,11 @@ void observe_lamp_entity(std::uintptr_t ent, const float pos[3], float radius,
 
 // Wait-free O(1) render/producer hot-path hidden check (1 atomic load when idle).
 bool is_object_hidden(void* obj) noexcept;
+
+// Reports whether a tracked piece key can be moved/rotated/scaled (true for
+// CSceneObject / CSceneAnimatableObject / instanced / clutter / mesh-builder
+// props) or is hide-only baked world geometry (false for CAggregateSceneObject).
+bool is_piece_movable(std::uint64_t piece_key) noexcept;
 
 // Exclusion lists maintained by sandbox / follow runtimes so Dolly-owned props
 // and live hero entities are never picked or mutated as map pieces.
@@ -214,9 +213,6 @@ RuntimeStatus status() noexcept;
 
 // Clears all static state (for isolated unit tests).
 void reset_for_test() noexcept;
-
-// Overrides the sc_disable_baked_lighting ConVarData* slot for hermetic unit tests.
-void set_baked_lighting_cvar_slot_for_test(void** slot) noexcept;
 
 // Pure math helper exposed for testing: composes orig_matrix with delta
 // position/angles/scale around pivot_pos and transforms orig_mins/orig_maxs.

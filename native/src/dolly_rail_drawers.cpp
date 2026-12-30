@@ -9,6 +9,7 @@
 #include "dolly_rig_ik.hpp"
 #include "dolly_rig_pose.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
+#include "dolly_map_edit_runtime.hpp"
 #include "dolly_reshade.hpp"
 #include "dolly_weather_runtime.hpp"
 #include "dolly_lens_rain_runtime.hpp"
@@ -330,9 +331,10 @@ void kara_color_swatch_popup(double color[3], bool& dirty, double& commit_at, do
     ImGui::PushStyleColor(ImGuiCol_PopupBg, t::bg_field_soft);
     ImGui::PushStyleColor(ImGuiCol_Border, t::border_default);
     const bool open = ImGui::BeginPopup(o.popup_id);
-    if (o.popup_open_out && !measuring)
-        *o.popup_open_out = open;
+    if (o.popup_open_out && !measuring && open)
+        *o.popup_open_out = true;
     if (open) {
+        ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
         if (o.editing_flag)
             *o.editing_flag = true;
         if (o.position_popup) {
@@ -11347,13 +11349,25 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                 k::Text(sel_state, sel_col, k::Role::Small, 20, st_w, k::Align::Right);
                 k::EndRow();
                 if (map_cfg.piece_pick_mode) {
-                    k::VGap(8);
-                    static const char* const kMapTools[3]{"Move", "Rotate", "Scale"};
-                    int tool_i = std::clamp(d.sandbox.tool, 0, 2);
-                    if (k::Segmented("##map-piece-tool", &tool_i, kMapTools, 3, 0, locked) &&
-                        !measuring) {
-                        d.sandbox.tool = tool_i;
-                        d.map_piece_tool = tool_i;
+#ifdef _WIN32
+                    const bool sel_movable =
+                        map_edit_runtime::is_piece_movable(sel_row->piece_key);
+#else
+                    const bool sel_movable = true;
+#endif
+                    if (sel_movable) {
+                        k::VGap(8);
+                        static const char* const kMapTools[3]{"Move", "Rotate", "Scale"};
+                        int tool_i = std::clamp(d.sandbox.tool, 0, 2);
+                        if (k::Segmented("##map-piece-tool", &tool_i, kMapTools, 3, 0, locked) &&
+                            !measuring) {
+                            d.sandbox.tool = tool_i;
+                            d.map_piece_tool = tool_i;
+                        }
+                    } else {
+                        k::VGap(6);
+                        k::Text("Baked map geometry can be hidden, not moved.", t::text_dim,
+                                k::Role::Small, 16);
                     }
                 }
                 k::VGap(8);
@@ -11526,8 +11540,7 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                             {all_off ? 1.0 : 0.0});
             }
             k::ItemTooltip(
-                "Turns off all map lamps, baked lightmaps, and indirect probes while keeping "
-                "Dolly Stage lights on.");
+                "Turns off all dynamic map lights while keeping Dolly Stage lights on.");
             k::VGap(8);
             const char* lamp_lbl = map_cfg.lamp_pick_mode ? "Done picking lamps###map-lamp-pick"
                                                           : "Pick lamps to mute###map-lamp-pick";
@@ -15247,6 +15260,12 @@ void OverlayPanel::draw_stage_sandbox_section(const EditorSnapshot& s, int secti
                         cm.emissive_color[1] = mrow->emissive_rgb[1];
                         cm.emissive_color[2] = mrow->emissive_rgb[2];
                     }
+                    if (mrow && !sandbox.color_editing && now > sandbox.color_pending_until) {
+                        sandbox.color[0] = mrow->tint_rgba[0];
+                        sandbox.color[1] = mrow->tint_rgba[1];
+                        sandbox.color[2] = mrow->tint_rgba[2];
+                    }
+                    cm.emissive_editing = false;
 
                     const int cur_shader = mrow ? int(mrow->shader_mode) : 0;
                     bool cur_unlit =
@@ -15267,7 +15286,7 @@ void OverlayPanel::draw_stage_sandbox_section(const EditorSnapshot& s, int secti
                                     font_idx = fi;
                         }
                         k::BeginRow(30, 6);
-                        k::Label("Text", 64);
+                        k::Label("Text", 76);
                         (void)k::InputField("##sandbox-text3d-content", cm.text3d_buf,
                                             int(sizeof(cm.text3d_buf)), k::Avail() - 56.0f);
                         const bool text_active = ImGui::IsItemActive();
@@ -15305,7 +15324,7 @@ void OverlayPanel::draw_stage_sandbox_section(const EditorSnapshot& s, int secti
                         const float t_ext_cur = mrow ? mrow->text_extrude : 4.0f;
                         const float t_bev_cur = mrow ? mrow->text_bevel : 0.5f;
                         k::BeginRow(30, 6);
-                        k::Label("Font", 64);
+                        k::Label("Font", 76);
                         const int picked_f =
                             f::Combo("##sandbox-text3d-font", font_idx, kFonts, 8, kFonts[font_idx],
                                      k::Avail(), false);
@@ -15323,13 +15342,13 @@ void OverlayPanel::draw_stage_sandbox_section(const EditorSnapshot& s, int secti
                         float vex = float(std::clamp(ex_n.value, 0.0, 128.0));
                         float vbv = float(std::clamp(bv_n.value, 0.0, 16.0));
                         const auto esz = f::SliderLine("Size###sandbox-t3d-size", &vsz, 1.0f, 512.0f,
-                                                       "%.0f u", 64, 0, f::Resets(24.0f, f::Map::Log));
+                                                       "%.0f u", 76, 0, f::Resets(24.0f, f::Map::Log));
                         k::VGap(4);
                         const auto eex = f::SliderLine("Extrude###sandbox-t3d-ext", &vex, 0.0f, 128.0f,
-                                                       "%.1f u", 64, 0, f::Resets(4.0f));
+                                                       "%.1f u", 76, 0, f::Resets(4.0f));
                         k::VGap(4);
                         const auto ebv = f::SliderLine("Bevel###sandbox-t3d-bev", &vbv, 0.0f, 16.0f,
-                                                       "%.2f u", 64, 0, f::Resets(0.5f));
+                                                       "%.2f u", 76, 0, f::Resets(0.5f));
                         sz_n.value = vsz;
                         sz_n.active = esz.active;
                         ex_n.value = vex;
@@ -15364,25 +15383,41 @@ void OverlayPanel::draw_stage_sandbox_section(const EditorSnapshot& s, int secti
                         }
                     }
 
+                    auto send_mesh_tint = [&](const double c[3]) {
+                        if (send_pose(d, EditorAction::SceneSandboxSetColor, selected_index,
+                                      std::clamp(c[0], 0.0, 1.0), std::clamp(c[1], 0.0, 1.0),
+                                      std::clamp(c[2], 0.0, 1.0))) {
+                            sandbox.color_editing = true;
+                            sandbox.color_pending_until = now + 1;
+                        }
+                    };
+                    auto send_mesh_emissive = [&](const double c[3]) {
+                        if (d.send_pose(EditorAction::SceneSandboxSetMeshLook, selected_index,
+                                        {1.0, std::clamp(c[0], 0.0, 1.0),
+                                         std::clamp(c[1], 0.0, 1.0),
+                                         std::clamp(c[2], 0.0, 1.0), double(cur_em_int)})) {
+                            cm.emissive_editing = true;
+                            cm.emissive_pending_until = now + 1;
+                        }
+                    };
+
                     k::VGap(10);
                     k::BeginRow(34, 6);
-                    k::Label("Tint", 64);
+                    k::Label("Tint", 76);
                     {
                         ColorSwatchOpts o{"##sandbox-mesh-tint-swatch", "##sandbox-mesh-tint-popup",
-                                          "##mesh-tint-hsv", "Pick a mesh tint colour"};
+                                          "##mesh-tint-hsv", "Pick a mesh tint colour",
+                                          262.f, 286.f, 242.f};
                         o.hand_cursor = true;
-                        o.position_popup = false;
-                        o.commit_on_close = false;
+                        o.appearing_only = false;
+                        o.frame_style = true;
+                        o.position_popup = true;
+                        o.commit_on_close = true;
+                        o.popup_open_out = &sandbox_color_popup_;
                         o.editing_flag = &sandbox.color_editing;
                         kara_color_swatch_popup(
-                            sandbox.color, sandbox.color_dirty, sandbox.color_commit_at, now, measuring, o,
-                            [&](const double c[3]) {
-                                if (send_pose(d, EditorAction::SceneSandboxSetColor, selected_index,
-                                              std::clamp(c[0], 0.0, 1.0), std::clamp(c[1], 0.0, 1.0),
-                                              std::clamp(c[2], 0.0, 1.0)))
-                                    sandbox.color_pending_until = now + 1;
-                            },
-                            [] {});
+                            sandbox.color, sandbox.color_dirty, sandbox.color_commit_at, now,
+                            measuring, o, send_mesh_tint, [] {});
                     }
                     k::EndRow();
                     {
@@ -15393,24 +15428,21 @@ void OverlayPanel::draw_stage_sandbox_section(const EditorSnapshot& s, int secti
 
                     k::VGap(10);
                     k::BeginRow(34, 6);
-                    k::Label("Emissive", 64);
+                    k::Label("Emissive", 76);
                     {
                         ColorSwatchOpts o{"##sandbox-mesh-em-swatch", "##sandbox-mesh-em-popup",
-                                          "##mesh-em-hsv", "Pick an emissive glow colour"};
+                                          "##mesh-em-hsv", "Pick an emissive glow colour",
+                                          262.f, 286.f, 242.f};
                         o.hand_cursor = true;
-                        o.position_popup = false;
-                        o.commit_on_close = false;
+                        o.appearing_only = false;
+                        o.frame_style = true;
+                        o.position_popup = true;
+                        o.commit_on_close = true;
+                        o.popup_open_out = &sandbox_color_popup_;
                         o.editing_flag = &cm.emissive_editing;
                         kara_color_swatch_popup(
-                            cm.emissive_color, cm.emissive_dirty, cm.emissive_commit_at, now, measuring, o,
-                            [&](const double c[3]) {
-                                if (d.send_pose(EditorAction::SceneSandboxSetMeshLook, selected_index,
-                                                {1.0, std::clamp(c[0], 0.0, 1.0),
-                                                 std::clamp(c[1], 0.0, 1.0),
-                                                 std::clamp(c[2], 0.0, 1.0), double(cur_em_int)}))
-                                    cm.emissive_pending_until = now + 1;
-                            },
-                            [] {});
+                            cm.emissive_color, cm.emissive_dirty, cm.emissive_commit_at, now,
+                            measuring, o, send_mesh_emissive, [] {});
                     }
                     k::EndRow();
                     k::VGap(6);
@@ -15418,7 +15450,7 @@ void OverlayPanel::draw_stage_sandbox_section(const EditorSnapshot& s, int secti
                         auto& em_n = d.number("Glow###sandbox-mesh-emissive", double(cur_em_int));
                         float vem = float(std::clamp(em_n.value, 0.0, 20.0));
                         const auto eem = f::SliderLine("Glow###sandbox-mesh-emissive", &vem, 0.0f,
-                                                       20.0f, "%.2f", 64, 0, f::Resets(0.0f));
+                                                       20.0f, "%.2f", 76, 0, f::Resets(0.0f));
                         em_n.value = vem;
                         em_n.active = eem.active;
                         if (eem.released && !measuring) {
@@ -15438,13 +15470,13 @@ void OverlayPanel::draw_stage_sandbox_section(const EditorSnapshot& s, int secti
                         float vm = float(std::clamp(m_n.value, 0.0, 1.0));
                         float vo = float(std::clamp(o_n.value, 0.0, 4.0));
                         const auto er = f::SliderLine("Roughness###sandbox-mesh-rough", &vr, 0.0f,
-                                                      1.0f, "%.2f", 64, 0, f::Resets(0.55f));
+                                                      1.0f, "%.2f", 76, 0, f::Resets(0.55f));
                         k::VGap(4);
                         const auto em = f::SliderLine("Metallic###sandbox-mesh-metal", &vm, 0.0f,
-                                                      1.0f, "%.2f", 64, 0, f::Resets(0.0f));
+                                                      1.0f, "%.2f", 76, 0, f::Resets(0.0f));
                         k::VGap(4);
                         const auto eo = f::SliderLine("Outline###sandbox-mesh-outline", &vo, 0.0f,
-                                                      4.0f, "%.2f", 64, 0, f::Resets(0.0f));
+                                                      4.0f, "%.2f", 76, 0, f::Resets(0.0f));
                         r_n.value = vr;
                         r_n.active = er.active;
                         m_n.value = vm;

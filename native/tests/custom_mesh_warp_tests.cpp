@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -100,10 +101,163 @@ std::vector<std::uint8_t> build_test_glb_quad() {
     return build_custom_glb(json, std::move(bin));
 }
 
+void render_colored_text3d_preview(const char* ppm_path) {
+    using namespace dolly;
+    constexpr UINT W = 960, H = 540;
+    ID3D11Device* dev = nullptr;
+    ID3D11DeviceContext* ctx = nullptr;
+    const D3D_FEATURE_LEVEL lvl = D3D_FEATURE_LEVEL_11_0;
+    require(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &lvl, 1,
+                                        D3D11_SDK_VERSION, &dev, nullptr, &ctx)),
+            "Preview WARP device creation failed");
+
+    D3D11_TEXTURE2D_DESC bb_desc{};
+    bb_desc.Width = W;
+    bb_desc.Height = H;
+    bb_desc.MipLevels = 1;
+    bb_desc.ArraySize = 1;
+    bb_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    bb_desc.SampleDesc.Count = 1;
+    bb_desc.Usage = D3D11_USAGE_DEFAULT;
+    bb_desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+
+    ID3D11Texture2D* bb = nullptr;
+    ID3D11RenderTargetView* rtv = nullptr;
+    require(SUCCEEDED(dev->CreateTexture2D(&bb_desc, nullptr, &bb)), "Preview BB failed");
+    require(SUCCEEDED(dev->CreateRenderTargetView(bb, nullptr, &rtv)), "Preview RTV failed");
+
+    D3D11_TEXTURE2D_DESC st_desc = bb_desc;
+    st_desc.Usage = D3D11_USAGE_STAGING;
+    st_desc.BindFlags = 0;
+    st_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ID3D11Texture2D* staging = nullptr;
+    require(SUCCEEDED(dev->CreateTexture2D(&st_desc, nullptr, &staging)), "Preview staging failed");
+
+    std::vector<float> far_depth(W * H, 0.02f);
+    D3D11_TEXTURE2D_DESC d_desc{};
+    d_desc.Width = W;
+    d_desc.Height = H;
+    d_desc.MipLevels = 1;
+    d_desc.ArraySize = 1;
+    d_desc.Format = DXGI_FORMAT_R32_TYPELESS;
+    d_desc.SampleDesc.Count = 1;
+    d_desc.Usage = D3D11_USAGE_DEFAULT;
+    d_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA d_init{far_depth.data(), W * 4, 0};
+    ID3D11Texture2D* scene_depth = nullptr;
+    require(SUCCEEDED(dev->CreateTexture2D(&d_desc, &d_init, &scene_depth)), "Preview depth failed");
+
+    custom_mesh_dx11::CpuMesh m_red, m_gold, m_cyan;
+    require(custom_mesh_dx11::build_text3d_mesh("CRIMSON", "Impact", 36.0f, 8.0f, 0.8f, m_red),
+            "Preview crimson mesh failed");
+    require(custom_mesh_dx11::build_text3d_mesh("GOLD 3D", "Impact", 36.0f, 8.0f, 0.8f, m_gold),
+            "Preview gold mesh failed");
+    require(custom_mesh_dx11::build_text3d_mesh("CYAN FX", "Impact", 36.0f, 8.0f, 0.8f, m_cyan),
+            "Preview cyan mesh failed");
+
+    // Perspective-like slightly angled view looking along -X toward Y/Z text plane.
+    const float vp[16] = {
+        -0.0018f, 0.0110f, 0.0000f, 0.0f,
+         0.0004f, 0.0000f, 0.0165f, 0.0f,
+         0.0040f, 0.0000f, 0.0000f, 0.5f,
+         0.0000f, 0.0000f, 0.0000f, 1.0f,
+    };
+    const float cam_pos[3] = {240.0f, -35.0f, 25.0f};
+    const float clear_bg[4] = {0.075f, 0.082f, 0.098f, 1.0f};
+    ctx->ClearRenderTargetView(rtv, clear_bg);
+
+    custom_mesh_dx11::ExplicitInstance inst[3]{};
+    // Row 0 (top): Crimson Red Lit NPR + subtle warm glow
+    inst[0].item.uid = 101;
+    inst[0].item.flags = scene_sandbox::kRowVisible | scene_sandbox::kRowCustomMesh;
+    inst[0].item.library_index = scene_sandbox::kText3dIndex;
+    inst[0].item.position[2] = 38.0f;
+    inst[0].item.angles[1] = -10.0f;
+    inst[0].item.scale = 1.0f;
+    inst[0].mesh.uid = 101;
+    inst[0].mesh.mesh_kind = custom_mesh_wire::kMeshKindText3d;
+    inst[0].mesh.shader_mode = custom_mesh_wire::kShaderLitNpr;
+    inst[0].mesh.flags = custom_mesh_wire::kFlagDoubleSided;
+    inst[0].mesh.tint_rgba[0] = 0.95f; inst[0].mesh.tint_rgba[1] = 0.22f;
+    inst[0].mesh.tint_rgba[2] = 0.26f; inst[0].mesh.tint_rgba[3] = 1.0f;
+    inst[0].mesh.emissive_rgb[0] = 0.95f; inst[0].mesh.emissive_rgb[1] = 0.18f;
+    inst[0].mesh.emissive_rgb[2] = 0.22f;
+    inst[0].mesh.emissive_intensity = 0.25f;
+    inst[0].mesh.roughness = 0.45f;
+    inst[0].override_cpu_mesh = &m_red;
+
+    // Row 1 (mid): Gold Unlit with Emissive
+    inst[1].item.uid = 102;
+    inst[1].item.flags = scene_sandbox::kRowVisible | scene_sandbox::kRowCustomMesh;
+    inst[1].item.library_index = scene_sandbox::kText3dIndex;
+    inst[1].item.position[2] = 0.0f;
+    inst[1].item.angles[1] = 8.0f;
+    inst[1].item.scale = 1.0f;
+    inst[1].mesh.uid = 102;
+    inst[1].mesh.mesh_kind = custom_mesh_wire::kMeshKindText3d;
+    inst[1].mesh.shader_mode = custom_mesh_wire::kShaderUnlit;
+    inst[1].mesh.flags = custom_mesh_wire::kFlagUnlitOverride | custom_mesh_wire::kFlagDoubleSided;
+    inst[1].mesh.tint_rgba[0] = 1.00f; inst[1].mesh.tint_rgba[1] = 0.78f;
+    inst[1].mesh.tint_rgba[2] = 0.25f; inst[1].mesh.tint_rgba[3] = 1.0f;
+    inst[1].mesh.emissive_rgb[0] = 1.00f; inst[1].mesh.emissive_rgb[1] = 0.65f;
+    inst[1].mesh.emissive_rgb[2] = 0.10f;
+    inst[1].mesh.emissive_intensity = 0.18f;
+    inst[1].override_cpu_mesh = &m_gold;
+
+    // Row 2 (bottom): Cyan Lit NPR
+    inst[2].item.uid = 103;
+    inst[2].item.flags = scene_sandbox::kRowVisible | scene_sandbox::kRowCustomMesh;
+    inst[2].item.library_index = scene_sandbox::kText3dIndex;
+    inst[2].item.position[2] = -38.0f;
+    inst[2].item.angles[1] = -6.0f;
+    inst[2].item.scale = 1.0f;
+    inst[2].mesh.uid = 103;
+    inst[2].mesh.mesh_kind = custom_mesh_wire::kMeshKindText3d;
+    inst[2].mesh.shader_mode = custom_mesh_wire::kShaderLitNpr;
+    inst[2].mesh.flags = custom_mesh_wire::kFlagDoubleSided;
+    inst[2].mesh.tint_rgba[0] = 0.25f; inst[2].mesh.tint_rgba[1] = 0.78f;
+    inst[2].mesh.tint_rgba[2] = 1.00f; inst[2].mesh.tint_rgba[3] = 1.0f;
+    inst[2].mesh.emissive_rgb[0] = 0.18f; inst[2].mesh.emissive_rgb[1] = 0.68f;
+    inst[2].mesh.emissive_rgb[2] = 1.00f;
+    inst[2].mesh.emissive_intensity = 0.20f;
+    inst[2].mesh.roughness = 0.40f;
+    inst[2].override_cpu_mesh = &m_cyan;
+
+    require(custom_mesh_dx11::render_explicit(
+                dev, ctx, rtv, scene_depth, W, H, vp, cam_pos, true, inst, 3) != nullptr,
+            "Preview render_explicit failed");
+
+    ctx->CopyResource(staging, bb);
+    D3D11_MAPPED_SUBRESOURCE map{};
+    require(SUCCEEDED(ctx->Map(staging, 0, D3D11_MAP_READ, 0, &map)), "Preview map failed");
+    std::ofstream out(ppm_path, std::ios::binary);
+    out << "P6\n" << W << " " << H << "\n255\n";
+    for (UINT y = 0; y < H; ++y) {
+        const auto* row = static_cast<const unsigned char*>(map.pData) + y * map.RowPitch;
+        for (UINT x = 0; x < W; ++x)
+            out.write(reinterpret_cast<const char*>(row + x * 4), 3);
+    }
+    out.close();
+    ctx->Unmap(staging, 0);
+
+    custom_mesh_dx11::release_gpu();
+    release(scene_depth);
+    release(staging);
+    release(rtv);
+    release(bb);
+    release(ctx);
+    release(dev);
+    std::printf("3D Text WARP preview written to %s.\n", ppm_path);
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     using namespace dolly;
+    if (argc == 3 && std::strcmp(argv[1], "--render-preview") == 0) {
+        render_colored_text3d_preview(argv[2]);
+        return 0;
+    }
 
     // 1. Wire contract & spawnable() invariant
     {
@@ -497,7 +651,7 @@ int main() {
         dev, ctx, rtv, clear_depth, W, H, vp_text, cam_text, true, &t_inst, 1);
     require(eff_t3d != nullptr, "render_explicit 3D Text failed");
 
-    // Verify at least 40 pixels were shaded by the 3D Text mesh
+    // Verify at least 40 pixels were shaded cyan (non-white: R < 110, G > 150, B > 160).
     ctx->CopyResource(bb_staging, bb);
     D3D11_MAPPED_SUBRESOURCE tmap{};
     require(SUCCEEDED(ctx->Map(bb_staging, 0, D3D11_MAP_READ, 0, &tmap)), "Map 3D Text bb failed");
@@ -505,11 +659,11 @@ int main() {
     for (UINT y = 0; y < H; ++y) {
         const auto* row = static_cast<const std::uint8_t*>(tmap.pData) + y * tmap.RowPitch;
         for (UINT x = 0; x < W; ++x)
-            if (row[x * 4 + 1] > 150)
+            if (row[x * 4 + 0] < 110 && row[x * 4 + 1] > 150 && row[x * 4 + 2] > 160)
                 ++lit_pixels;
     }
     ctx->Unmap(bb_staging, 0);
-    require(lit_pixels >= 40, "3D Text mesh rendered fewer than 40 visible pixels!");
+    require(lit_pixels >= 40, "3D Text mesh did not render true non-white cyan tint!");
 
     // Case D (Finding #12): outline_width > 0 visibly darkens grazing silhouette pixels
     {

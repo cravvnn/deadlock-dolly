@@ -929,7 +929,8 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             const bool hidden = mode_slide > 0.99f;
             ImGui::Begin(id, nullptr,
                          flags | (hidden ? ImGuiWindowFlags_NoInputs : ImGuiWindowFlags_None));
-            if (held || it.selected || it.progress > 0.001f || it.hover > 0.001f)
+            if ((held || it.selected || it.progress > 0.001f || it.hover > 0.001f) &&
+                !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
                 ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
             ImGui::SetWindowFontScale(font_scale);
             auto* dl = ImGui::GetWindowDrawList();
@@ -1530,7 +1531,8 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 ImGui::SetNextWindowSize(ImVec2(pixel_w, pixel_h));
                 ImGui::Begin(window_id, nullptr,
                              flags | (hidden ? ImGuiWindowFlags_NoInputs : ImGuiWindowFlags_None));
-                if (held || it.selected || it.progress > 0.001f || it.hover > 0.001f)
+                if ((held || it.selected || it.progress > 0.001f || it.hover > 0.001f) &&
+                    !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
                     ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
                 ImGui::SetWindowFontScale(font_scale);
                 auto* dl = ImGui::GetWindowDrawList();

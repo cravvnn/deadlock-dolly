@@ -5550,6 +5550,22 @@ class DollyApp:
             raise ValueError(f"{label} is outside the supported range")
         return value
 
+    def _scene_color_channel(self, name, label):
+        raw = str(self.scene_object_vars[name].get() or "").strip()
+        try:
+            value = float(raw)
+        except (tk.TclError, ValueError) as exc:
+            raise ValueError(f"{label} must be a number") from exc
+        if not math.isfinite(value) or value < 0.0 or value > 255.0:
+            raise ValueError(f"{label} must be between 0 and 1 (or 0 to 255)")
+        if value > 1.0:
+            value = round(value / 255.0, 4)
+            try:
+                self.scene_object_vars[name].set(f"{value:g}")
+            except tk.TclError:
+                pass
+        return value
+
     def _scene_key_object(self, field=None):
         from .editor_dispatch import _anim_of, _anim_playhead, _scene_anim_key
         def operation():
@@ -5644,9 +5660,9 @@ class DollyApp:
             elif field == "color":
                 candidate = picks.set_properties(
                     candidate, index,
-                    color=[self._scene_number("color_r", "Red", 0.0, 1.0),
-                           self._scene_number("color_g", "Green", 0.0, 1.0),
-                           self._scene_number("color_b", "Blue", 0.0, 1.0)])
+                    color=[self._scene_color_channel("color_r", "Red"),
+                           self._scene_color_channel("color_g", "Green"),
+                           self._scene_color_channel("color_b", "Blue")])
             elif field == "intensity":
                 value = self._scene_number("intensity", "Intensity", 0.0, 100.0)
                 if item.is_plume or item.is_fog_volume:
@@ -5698,9 +5714,9 @@ class DollyApp:
                     "mesh_shader": shader,
                     "mesh_unlit": bool(self.scene_object_vars["mesh_unlit"].get()),
                     "mesh_emissive_color": [
-                        self._scene_number("mesh_emissive_r", "Emissive R", 0.0, 1.0),
-                        self._scene_number("mesh_emissive_g", "Emissive G", 0.0, 1.0),
-                        self._scene_number("mesh_emissive_b", "Emissive B", 0.0, 1.0),
+                        self._scene_color_channel("mesh_emissive_r", "Emissive R"),
+                        self._scene_color_channel("mesh_emissive_g", "Emissive G"),
+                        self._scene_color_channel("mesh_emissive_b", "Emissive B"),
                     ],
                     "mesh_emissive": self._scene_number("mesh_emissive", "Glow", 0.0, 20.0),
                     "mesh_roughness": self._scene_number("mesh_roughness", "Roughness", 0.0, 1.0),

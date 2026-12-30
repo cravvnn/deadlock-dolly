@@ -1,6 +1,6 @@
 {
   "base": "24cfc52688f356110d26e25549a609522afa5746",
-  "accounted_units": 684,
+  "accounted_units": 685,
   "scope": "First-party implementation/tool source export; eight additional entrypoint/helper/tool files extend historical 301 Python/C++ units to 309; full export census includes every other file.",
   "classification": "0.8.35-beta release; complete inventory accounting, bounded partial models, no whole-program or captured-scene proof",
   "counts": {
@@ -3929,7 +3929,7 @@
     },
     {
       "path": "dolly/gui.py",
-      "sha256": "6c585fafe43cad43f65f70b0e99428083a1568f2645a1c7aeaa946e55075c8cc",
+      "sha256": "1fed93412cbccc0452e772f64f60aff7ac29a67be24fd6cdf1dd631f53acc973",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -8201,6 +8201,24 @@
       "full_formal_signoff": false
     },
     {
+      "path": "dolly/ui/color_picker.py",
+      "sha256": "9fefc8192aa6ea61d09e689cfc29f032d946c5ea25c7b5301b3e6917b9404e98",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "ui",
+      "disposition": "unit_tested",
+      "reason": "Deterministic module verified by unit and integration test suites.",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
       "path": "dolly/ui/confirm.py",
       "sha256": "386d16f35799c4f16a54d324dae262b5d1977f9fff649bd8f90cc8b2bd685bb6",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -9077,7 +9095,7 @@
     },
     {
       "path": "dolly/ui/scene_page.py",
-      "sha256": "c6b5894a88e6787699b7eacfc2df0f56c6c8f822bd46a496dbf8eb19dbae2dc7",
+      "sha256": "c11fbb4f9eefbbe66d1236b3ca5b3db76d0f941dd6cdc03d0f73185090899b31",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -11717,7 +11735,7 @@
     },
     {
       "path": "native/include/dolly_map_edit_runtime.hpp",
-      "sha256": "ba69ec624175c41eb2b2daa096b0f8616818653b27a0e83bc0e46d6e75cb4cd7",
+      "sha256": "bca27cb7d900e8a4aa7e5f0af7beba8e17920bb34f562c017fd33bfd954efd0d",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "native",
       "disposition": "unit_tested",
@@ -16896,7 +16914,7 @@
     },
     {
       "path": "native/src/dolly_map_edit_runtime_win.cpp",
-      "sha256": "f1b5e8b603c444c2278bfce442f64da52cd6d0585e39c80d18dfc44b60c83ecb",
+      "sha256": "92d1d347ea7cd784a35b57b715f33d8a95b5c2b48b4b32db42ebdd8ad58d79ce",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "native",
       "disposition": "unit_tested",
@@ -17588,7 +17606,7 @@
     },
     {
       "path": "native/src/dolly_rail_drawers.cpp",
-      "sha256": "46a45ede176dd6af4b32a3d4ea1605a0675495331458634d97bcca76065b4cba",
+      "sha256": "1e70258a49f6ebe89366544ff891b96e8db367e6d47a757a0378d35728b733bf",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -17862,7 +17880,7 @@
     },
     {
       "path": "native/src/dolly_rail_panel.cpp",
-      "sha256": "e4d5f3cbd4e80f8cc7de981bd1a9e1661d32da2ef0053a5c2c78cd4f7f5fa3a6",
+      "sha256": "43cc8bd12613252f25acd14beef39bac212d77a8e438bc02cc0d3a3986b5e473",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -18463,7 +18481,7 @@
     },
     {
       "path": "native/src/dolly_sandbox_scene_ui.cpp",
-      "sha256": "e4f35c167bf50275ccdec67146e551f9b9538fad1d0b1bd57cef77cf62a21d54",
+      "sha256": "d9eba17ca73ede13d929ee189447945738b14a0ab65378facba7314d15fd9b29",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -21311,7 +21329,7 @@
         "dolly/CloseFlow.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "6c585fafe43cad43f65f70b0e99428083a1568f2645a1c7aeaa946e55075c8cc"
+      "owner_utf8_lf_sha256": "1fed93412cbccc0452e772f64f60aff7ac29a67be24fd6cdf1dd631f53acc973"
     },
     "dolly/CollabRoom.tla": {
       "path": "dolly/collab_ws.py",
@@ -21393,7 +21411,7 @@
         "dolly/DialogRule.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "6c585fafe43cad43f65f70b0e99428083a1568f2645a1c7aeaa946e55075c8cc"
+      "owner_utf8_lf_sha256": "1fed93412cbccc0452e772f64f60aff7ac29a67be24fd6cdf1dd631f53acc973"
     },
     "dolly/DollyRoot.tla": {
       "path": "dolly/controller.py",
@@ -21778,7 +21796,7 @@
       "instances": [
         "ProjectOpenSnapshotApi"
       ],
-      "owner_utf8_lf_sha256": "6c585fafe43cad43f65f70b0e99428083a1568f2645a1c7aeaa946e55075c8cc"
+      "owner_utf8_lf_sha256": "1fed93412cbccc0452e772f64f60aff7ac29a67be24fd6cdf1dd631f53acc973"
     },
     "dolly/PublishReplay.tla": {
       "path": "dolly/replay_repair.py",
@@ -27339,6 +27357,11 @@
       "sha256": "b1922b8b91ce093324d11fbffad7a1d9e2407fad413892076e927b8fa2a8c428"
     },
     {
+      "path": "dolly/ui/color_picker.py",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "dolly/ui/confirm.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -31368,6 +31391,11 @@
     {
       "path": "tests/test_collab_ws.py",
       "category": "verification/test asset",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tests/test_color_picker.py",
+      "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {

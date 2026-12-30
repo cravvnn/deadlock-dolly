@@ -2153,6 +2153,12 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             bool hover_map_center = false;
             if (map_sel) {
                 map_gizmo_owns_keys = true;
+#ifdef _WIN32
+                const bool map_sel_movable =
+                    map_edit_runtime::is_piece_movable(map_sel->piece_key);
+#else
+                const bool map_sel_movable = true;
+#endif
                 const bool dragging_this = mg.active && mg.uid == map_sel->uid;
                 const double cur_pos[3]{
                     dragging_this ? mg.live[0] : double(map_sel->pos[0]),
@@ -2168,13 +2174,30 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                                   float(cur_pos[2]) - hz};
                 const float mx[3]{float(cur_pos[0]) + hx, float(cur_pos[1]) + hy,
                                   float(cur_pos[2]) + hz};
-                ImVec4 box_col = t::accent_default;
+                ImVec4 box_col = map_sel_movable ? t::accent_default : t::key_gold;
                 box_col.w = map_sel->hidden ? 0.45f : 0.92f;
                 draw_wire_aabb(mn, mx, t::U32(box_col), 1.85f * scale);
 
+                const bool map_keys_ready =
+                    !mg.active && in_scene && !ImGui::IsMouseDown(0) &&
+                    !ImGui::IsMouseDown(1) && !ImGui::IsMouseDown(2) && !io.WantTextInput &&
+                    !ImGui::IsAnyItemActive() &&
+                    !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
+                    state.owner == EditorOwner::Panel && !state.busy && !sandbox.busy() &&
+                    !sandbox.fly.pending && !sandbox.orbit.active && anim_.drag == 0 &&
+                    anim_.pan_button < 0 && anim_.bar_drag == 0 && !anim_.vbar_drag;
+                if (!map_sel_movable && map_keys_ready && !io.KeyCtrl && !io.KeyAlt &&
+                    !io.KeyShift &&
+                    (ImGui::IsKeyPressed(ImGuiKey_Delete, false) ||
+                     ImGui::IsKeyPressed(ImGuiKey_H, false))) {
+                    d.send_pose(EditorAction::MapEditAction,
+                                double(map_edit_wire::kOpSetHidden),
+                                {double(map_sel->uid), map_sel->hidden ? 0.0 : 1.0});
+                }
+
                 const Vec3 origin{cur_pos[0], cur_pos[1], cur_pos[2]};
                 ImVec2 screen_origin{};
-                if (project_world(mview, origin, screen_origin)) {
+                if (map_sel_movable && project_world(mview, origin, screen_origin)) {
                     const float gizmo_mult = std::clamp(sandbox.gizmo_scale, 0.5f, 2.0f);
                     const float gscale = scale * gizmo_mult;
                     const double length = gizmo_axis_world_length_scaled(
@@ -2337,14 +2360,6 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
 
                     // Stage-parity G / R / S modal drag, T (All gizmo), and Del / H quick-hide.
                     // Strictly guarded against Right-Click WASD fly camera, mouse buttons, and popups.
-                    const bool map_keys_ready =
-                        !mg.active && in_scene && !ImGui::IsMouseDown(0) &&
-                        !ImGui::IsMouseDown(1) && !ImGui::IsMouseDown(2) && !io.WantTextInput &&
-                        !ImGui::IsAnyItemActive() &&
-                        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
-                        state.owner == EditorOwner::Panel && !state.busy && !sandbox.busy() &&
-                        !sandbox.fly.pending && !sandbox.orbit.active && anim_.drag == 0 &&
-                        anim_.pan_button < 0 && anim_.bar_drag == 0 && !anim_.vbar_drag;
                     if (map_keys_ready) {
                         sandbox_keys_mask_ |= (1u << unsigned(SceneKey::Move)) |
                                               (1u << unsigned(SceneKey::Rotate)) |
@@ -2408,16 +2423,17 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                             mg.hover_orig_pos[c] = cand.orig_pos[c];
                             mg.hover_orig_size[c] = cand.orig_size[c];
                         }
-                        ImVec4 hov_fill = t::accent_default;
+                        ImVec4 hov_base = cand.movable ? t::accent_default : t::key_gold;
+                        ImVec4 hov_fill = hov_base;
                         hov_fill.w = 0.08f;
-                        draw_wire_aabb(cand.mins, cand.maxs, t::U32(t::accent_default),
+                        draw_wire_aabb(cand.mins, cand.maxs, t::U32(hov_base),
                                        2.1f * scale, t::U32(hov_fill));
                         const Vec3 ctr{0.5 * (double(cand.mins[0]) + double(cand.maxs[0])),
                                        0.5 * (double(cand.mins[1]) + double(cand.maxs[1])),
                                        0.5 * (double(cand.mins[2]) + double(cand.maxs[2]))};
                         ImVec2 ctr_s{};
                         if (project_world(mview, ctr, ctr_s)) {
-                            mdl->AddCircleFilled(ctr_s, 3.5f * scale, t::U32(t::accent_default), 12);
+                            mdl->AddCircleFilled(ctr_s, 3.5f * scale, t::U32(hov_base), 12);
                             mdl->AddCircle(ctr_s, 5.5f * scale, t::U32(t::text_primary), 12,
                                            1.2f * scale);
                         }
@@ -2429,15 +2445,33 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                             : cand.piece_class == map_edit_runtime::kPieceClutter
                                 ? "Map clutter"
                             : cand.piece_class == map_edit_runtime::kPieceArchitecture
-                                ? "Map architecture"
+                                ? "Baked map chunk"
                                 : "Map prop";
                         constexpr float kHuToMeters = 0.0254f;
-                        char badge_txt[96];
-                        std::snprintf(badge_txt, sizeof(badge_txt),
-                                      "%s \xC2\xB7 %.1f\xC3\x97%.1f\xC3\x97%.1fm \xC2\xB7 Click to edit",
-                                      cls_name, double(cand.orig_size[0] * kHuToMeters),
-                                      double(cand.orig_size[1] * kHuToMeters),
-                                      double(cand.orig_size[2] * kHuToMeters));
+                        char badge_txt[112];
+                        if (!cand.movable) {
+                            std::snprintf(
+                                badge_txt, sizeof(badge_txt),
+                                "%s \xC2\xB7 %.1f\xC3\x97%.1f\xC3\x97%.1fm \xC2\xB7 Hide only",
+                                cls_name, double(cand.orig_size[0] * kHuToMeters),
+                                double(cand.orig_size[1] * kHuToMeters),
+                                double(cand.orig_size[2] * kHuToMeters));
+                        } else if (cand.part_count > 1) {
+                            std::snprintf(
+                                badge_txt, sizeof(badge_txt),
+                                "%s (%u parts) \xC2\xB7 %.1f\xC3\x97%.1f\xC3\x97%.1fm \xC2\xB7 Click to edit",
+                                cls_name, unsigned(cand.part_count),
+                                double(cand.orig_size[0] * kHuToMeters),
+                                double(cand.orig_size[1] * kHuToMeters),
+                                double(cand.orig_size[2] * kHuToMeters));
+                        } else {
+                            std::snprintf(
+                                badge_txt, sizeof(badge_txt),
+                                "%s \xC2\xB7 %.1f\xC3\x97%.1f\xC3\x97%.1fm \xC2\xB7 Click to edit",
+                                cls_name, double(cand.orig_size[0] * kHuToMeters),
+                                double(cand.orig_size[1] * kHuToMeters),
+                                double(cand.orig_size[2] * kHuToMeters));
+                        }
                         k::ViewportBadge(
                             ImGui::GetForegroundDrawList(),
                             ImVec2(io.MousePos.x + 16.0f * scale, io.MousePos.y - 12.0f * scale),
@@ -2515,8 +2549,8 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 if (lamp_n == 0) {
                     k::ViewportBadge(
                         ImGui::GetForegroundDrawList(),
-                        ImVec2(display_w * 0.5f - 155.0f * scale, 92.0f * scale),
-                        "No dynamic lamps in view \xC2\xB7 Use All lights off to disable baked lighting");
+                        ImVec2(display_w * 0.5f - 140.0f * scale, 92.0f * scale),
+                        "No dynamic map lamps in view \xC2\xB7 baked lightmaps cannot be muted");
                 }
                 if (hovered_lamp >= 0) {
                     const auto& lm = lamps[std::size_t(hovered_lamp)];

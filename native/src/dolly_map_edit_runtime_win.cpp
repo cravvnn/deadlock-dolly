@@ -37,7 +37,35 @@ enum LightKind : std::uint8_t {
     kLightSynthetic = 0,
     kLightBarn = 1,
     kLightScene = 2,
-    kLightProbeEnv = 3,
+};
+
+inline bool is_piece_class_movable(std::uint8_t piece_class) noexcept {
+    return piece_class != kPieceArchitecture && piece_class != kPieceUnknown;
+}
+
+inline bool valid_entity_owner(std::uint32_t owner) noexcept {
+    return owner != 0u && owner != kNoOwner;
+}
+
+constexpr std::size_t kMaxBackedBones = 96;
+constexpr std::size_t kMaxBonePools = 32;
+
+struct BonePoolSlot {
+    bool in_use = false;
+    std::uint32_t bone_count = 0;
+    float orig_bones[kMaxBackedBones][3][4]{};
+};
+
+struct PiecePartBackup {
+    void* obj = nullptr;
+    bool is_animatable = false;
+    int bone_pool_idx = -1;
+    float orig_matrix[3][4]{};
+    float orig_mins[3]{};
+    float orig_maxs[3]{};
+    std::uint64_t orig_object_flags = 0;
+    std::uint64_t orig_type_flags = 0;
+    std::uint8_t orig_render_byte = 0;
 };
 
 struct ObservedObject {
@@ -84,20 +112,17 @@ struct LightFaceBackup {
 struct MapBackup {
     bool active = false;
     bool is_light = false;
+    bool movable = true;
     std::uint8_t light_kind = kLightSynthetic;
     std::uint8_t face_count = 0;
+    std::uint8_t part_count = 0;
     std::uint64_t piece_key = 0;
     std::uint32_t uid = 0;
     void* obj = nullptr;
     void* world_ptr = nullptr;
     std::uint32_t world_generation = 0;
     float pivot_pos[3]{};
-    float orig_matrix[3][4]{};
-    float orig_mins[3]{};
-    float orig_maxs[3]{};
-    std::uint64_t orig_object_flags = 0;
-    std::uint64_t orig_type_flags = 0;
-    std::uint8_t orig_render_byte = 0;
+    PiecePartBackup parts[kMaxPieceSiblings]{};
     LightFaceBackup faces[kMaxLampFrusta]{};
     // Last applied desired state for change detection.
     bool applied_hidden = false;
@@ -137,14 +162,6 @@ struct BackupSnapshot {
     float light_color[3]{};
 };
 
-struct ObservedProbeEnv {
-    bool occupied = false;
-    void* obj = nullptr;
-    void* world_ptr = nullptr;
-    std::uint32_t world_generation = 0;
-    std::uint32_t last_seen_frame = 0;
-};
-
 struct BulkLightBackup {
     bool active = false;
     std::uint8_t light_kind = kLightSynthetic;
@@ -157,32 +174,31 @@ constexpr std::size_t kMaxBulkLightBackups = 2048;
 
 // Fixed-capacity static storage (zero heap allocations on hot paths).
 std::atomic<std::uintptr_t> gSceneBase{0};
-std::atomic<void**> gTestBakedCvarSlot{nullptr};
 std::atomic_flag gCacheLock = ATOMIC_FLAG_INIT;
 ObservedObject gObjects[kMaxObservedObjects]{};
 ObservedLamp gLamps[kMaxObservedLamps]{};
-ObservedProbeEnv gProbeEnvs[kMaxObservedProbeEnv]{};
 std::atomic<std::uint32_t> gLatestFrame{0};
 
 std::atomic_flag gSyncLock = ATOMIC_FLAG_INIT;
 MapBackup gBackups[map_edit_wire::kMaxEdits]{};
+BonePoolSlot gBonePools[kMaxBonePools]{};
 BulkLightBackup gBulkLights[kMaxBulkLightBackups]{};
 std::size_t gBulkCount = 0;
 std::atomic<bool> gBulkActive{false};
 std::atomic<std::uint32_t> gBulkBackupCount{0};
 std::atomic<std::uintptr_t> gBulkBackupObjs[kMaxBulkLightBackups]{};
-bool gBakedCvarSaved = false;
-std::uint8_t gBakedCvarOrig = 0;
-std::atomic<bool> gBakedLightingDisabled{false};
 std::atomic<void*> gActiveWorld{nullptr};
 std::atomic<std::uint32_t> gActiveWorldGen{0};
 std::atomic<std::uint32_t> gAutoWorldGen{0};
 std::atomic<std::uint64_t> gStaleSkips{0};
 
-// Wait-free hidden & backed-up object pointer tables (1:1 with gBackups slots).
+// Wait-free hidden & backed-up object pointer tables (up to kMaxPieceSiblings per row).
+constexpr std::size_t kMaxTrackedPerSlot = kMaxPieceSiblings;
+static_assert(kMaxTrackedPerSlot >= kMaxLampFrusta, "slot stride must cover lamp frusta");
+constexpr std::size_t kMaxHiddenObjs = map_edit_wire::kMaxEdits * kMaxTrackedPerSlot;
+constexpr std::size_t kMaxBackupObjs = map_edit_wire::kMaxEdits * kMaxTrackedPerSlot;
 std::atomic<std::uint32_t> gHiddenCount{0};
-std::atomic<std::uintptr_t> gHiddenSlots[map_edit_wire::kMaxEdits]{};
-constexpr std::size_t kMaxBackupObjs = map_edit_wire::kMaxEdits * kMaxLampFrusta;
+std::atomic<std::uintptr_t> gHiddenSlots[kMaxHiddenObjs]{};
 std::atomic<std::uint32_t> gBackupCount{0};
 std::atomic<std::uintptr_t> gBackupObjs[kMaxBackupObjs]{};
 
@@ -281,14 +297,6 @@ inline bool classify_vtable(std::uintptr_t vt, bool& out_is_light, std::uint8_t&
     if (vt == base + kVtableLightObject) {
         out_is_light = true;
         out_light_kind = kLightScene;
-        out_piece_class = kPieceUnknown;
-        return true;
-    }
-    if (vt == base + kVtableLightProbeVolumeObject ||
-        vt == base + kVtableFarfieldProbeVolumeObject ||
-        vt == base + kVtableEnvMapObject) {
-        out_is_light = true;
-        out_light_kind = kLightProbeEnv;
         out_piece_class = kPieceUnknown;
         return true;
     }
@@ -412,65 +420,128 @@ bool seh_read_world_entry(const unsigned char* entries, std::uint32_t idx, void*
     }
 }
 
-bool seh_resolve_baked_cvar_value_byte(unsigned char*& out_val_ptr) noexcept {
-    out_val_ptr = nullptr;
-    void** slot = gTestBakedCvarSlot.load(std::memory_order_acquire);
-    if (!slot) {
-        const std::uintptr_t base = gSceneBase.load(std::memory_order_acquire);
-        if (!base)
-            return false;
-        slot = reinterpret_cast<void**>(base + kCvarDisableBakedLightingPtrRva);
-    }
-    if (!valid_pointer(slot))
-        return false;
-    static constexpr char kExpectedName[] = "sc_disable_baked_lighting";
-    __try {
-        void* cv = *slot;
-        if (!valid_pointer(cv))
-            return false;
-        auto* cv_bytes = static_cast<unsigned char*>(cv);
-        const char* name = *reinterpret_cast<const char* const*>(cv_bytes + kConVarNameOff);
-        if (!valid_pointer(name))
-            return false;
-        for (std::size_t i = 0; i < sizeof(kExpectedName); ++i) {
-            if (name[i] != kExpectedName[i])
-                return false;
+int alloc_bone_pool_locked() noexcept {
+    for (std::size_t i = 0; i < kMaxBonePools; ++i) {
+        if (!gBonePools[i].in_use) {
+            gBonePools[i] = BonePoolSlot{};
+            gBonePools[i].in_use = true;
+            return int(i);
         }
-        out_val_ptr = cv_bytes + kConVarValueByteOff;
+    }
+    return -1;
+}
+
+void release_bone_pool_locked(int& idx) noexcept {
+    if (idx >= 0 && std::size_t(idx) < kMaxBonePools) {
+        gBonePools[std::size_t(idx)] = BonePoolSlot{};
+    }
+    idx = -1;
+}
+
+void release_backup_bone_pools_locked(MapBackup& b) noexcept {
+    for (std::uint8_t pi = 0; pi < b.part_count && pi < kMaxPieceSiblings; ++pi)
+        release_bone_pool_locked(b.parts[pi].bone_pool_idx);
+}
+
+bool seh_capture_animatable_bones(void* obj, void* expected_world, BonePoolSlot& slot) noexcept {
+    if (!valid_pointer(obj))
+        return false;
+    __try {
+        const auto* bytes = static_cast<const unsigned char*>(obj);
+        if (*reinterpret_cast<void* const*>(bytes + kObjectWorld) != expected_world)
+            return false;
+        const std::int32_t count = *reinterpret_cast<const std::int32_t*>(bytes + kObjectBoneCount);
+        const auto* ptr = *reinterpret_cast<const float* const*>(bytes + kObjectBones);
+        if (count <= 0 || std::size_t(count) > kMaxBackedBones || !valid_pointer(ptr))
+            return false;
+        std::memcpy(slot.orig_bones, ptr, std::size_t(count) * sizeof(float) * 12);
+        slot.bone_count = std::uint32_t(count);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        out_val_ptr = nullptr;
+        slot.bone_count = 0;
         return false;
     }
 }
 
-void seh_set_baked_lighting_disabled(bool disable) noexcept {
-    unsigned char* val_ptr = nullptr;
-    if (disable) {
-        if (!seh_resolve_baked_cvar_value_byte(val_ptr))
-            return;
-        __try {
-            if (!gBakedCvarSaved) {
-                gBakedCvarOrig = *val_ptr;
-                gBakedCvarSaved = true;
-            }
-            if (*val_ptr != 1u)
-                *val_ptr = 1u;
-            gBakedLightingDisabled.store(true, std::memory_order_release);
-        } __except (EXCEPTION_EXECUTE_HANDLER) {
-        }
-    } else {
-        if (gBakedCvarSaved) {
-            if (seh_resolve_baked_cvar_value_byte(val_ptr)) {
-                __try {
-                    *val_ptr = gBakedCvarOrig;
-                } __except (EXCEPTION_EXECUTE_HANDLER) {
+bool seh_write_transformed_bones(void* obj, void* expected_world, const BonePoolSlot& slot,
+                                 const float pivot_pos[3], const float target_pos[3],
+                                 const float delta_angles[3], float scale) noexcept {
+    if (!valid_pointer(obj) || !slot.in_use || slot.bone_count == 0)
+        return false;
+    const float s = std::clamp(std::isfinite(scale) ? scale : 1.0f, 0.05f, 20.0f);
+    const auto axes = dolly::source_axes(
+        std::isfinite(delta_angles[0]) ? double(delta_angles[0]) : 0.0,
+        std::isfinite(delta_angles[1]) ? double(delta_angles[1]) : 0.0,
+        std::isfinite(delta_angles[2]) ? double(delta_angles[2]) : 0.0);
+    const double R[3][3] = {
+        {axes.forward[0], -axes.right[0], axes.up[0]},
+        {axes.forward[1], -axes.right[1], axes.up[1]},
+        {axes.forward[2], -axes.right[2], axes.up[2]},
+    };
+    __try {
+        auto* bytes = static_cast<unsigned char*>(obj);
+        if (*reinterpret_cast<void* const*>(bytes + kObjectWorld) != expected_world)
+            return false;
+        const std::int32_t live_count =
+            *reinterpret_cast<const std::int32_t*>(bytes + kObjectBoneCount);
+        auto* live_ptr = *reinterpret_cast<float* const*>(bytes + kObjectBones);
+        if (live_count <= 0 || std::uint32_t(live_count) < slot.bone_count ||
+            !valid_pointer(live_ptr))
+            return false;
+        for (std::uint32_t bi = 0; bi < slot.bone_count && bi < kMaxBackedBones; ++bi) {
+            float out_b[3][4]{};
+            for (int r = 0; r < 3; ++r) {
+                for (int c = 0; c < 3; ++c) {
+                    const double sum = R[r][0] * double(slot.orig_bones[bi][0][c]) +
+                                       R[r][1] * double(slot.orig_bones[bi][1][c]) +
+                                       R[r][2] * double(slot.orig_bones[bi][2][c]);
+                    out_b[r][c] = float(double(s) * sum);
                 }
+                const double dt[3] = {
+                    double(slot.orig_bones[bi][0][3]) - double(pivot_pos[0]),
+                    double(slot.orig_bones[bi][1][3]) - double(pivot_pos[1]),
+                    double(slot.orig_bones[bi][2][3]) - double(pivot_pos[2]),
+                };
+                const double rot = R[r][0] * dt[0] + R[r][1] * dt[1] + R[r][2] * dt[2];
+                out_b[r][3] = float(double(s) * rot + double(target_pos[r]));
             }
-            gBakedCvarSaved = false;
-            gBakedCvarOrig = 0;
+            std::memcpy(live_ptr + std::size_t(bi) * 12, out_b, sizeof(out_b));
         }
-        gBakedLightingDisabled.store(false, std::memory_order_release);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool seh_restore_bones(void* obj, void* expected_world, const BonePoolSlot& slot) noexcept {
+    if (!valid_pointer(obj) || !slot.in_use || slot.bone_count == 0)
+        return false;
+    __try {
+        auto* bytes = static_cast<unsigned char*>(obj);
+        if (*reinterpret_cast<void* const*>(bytes + kObjectWorld) != expected_world)
+            return false;
+        const std::int32_t live_count =
+            *reinterpret_cast<const std::int32_t*>(bytes + kObjectBoneCount);
+        auto* live_ptr = *reinterpret_cast<float* const*>(bytes + kObjectBones);
+        if (live_count <= 0 || std::uint32_t(live_count) < slot.bone_count ||
+            !valid_pointer(live_ptr))
+            return false;
+        std::memcpy(live_ptr, slot.orig_bones, std::size_t(slot.bone_count) * sizeof(float) * 12);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool seh_is_animatable_obj(void* obj) noexcept {
+    const std::uintptr_t base = gSceneBase.load(std::memory_order_acquire);
+    if (!base || !valid_pointer(obj))
+        return false;
+    __try {
+        const std::uintptr_t vt = *reinterpret_cast<const std::uintptr_t*>(obj);
+        return vt == base + kVtableAnimatableObject;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
     }
 }
 
@@ -669,14 +740,92 @@ bool seh_needs_mute_reenforce(const MapBackup& b, void* expected_world) noexcept
                 return true;
         return false;
     }
+    for (std::uint8_t pi = 0; pi < b.part_count && pi < kMaxPieceSiblings; ++pi) {
+        void* p = b.parts[pi].obj;
+        if (!valid_pointer(p))
+            continue;
+        __try {
+            const auto* bytes = static_cast<const unsigned char*>(p);
+            if (*reinterpret_cast<void* const*>(bytes + kObjectWorld) != expected_world)
+                continue;
+            const auto tf = *reinterpret_cast<const std::uint64_t*>(bytes + kObjectTypeFlags);
+            if ((tf & kObjectTypeDisabledBit) == 0)
+                return true;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+    }
+    return false;
+}
+
+bool seh_needs_transform_reenforce(const MapBackup& b, void* expected_world) noexcept {
+    if (!b.active || b.is_light || !b.movable || !b.applied_transformed)
+        return false;
+    for (std::uint8_t pi = 0; pi < b.part_count && pi < kMaxPieceSiblings; ++pi) {
+        const auto& part = b.parts[pi];
+        if (!valid_pointer(part.obj))
+            continue;
+        float expect_mat[3][4]{};
+        float dummy_min[3]{}, dummy_max[3]{};
+        compose_piece_transform(part.orig_matrix, b.pivot_pos, b.applied_pos, b.applied_angles,
+                                b.applied_scale, part.orig_mins, part.orig_maxs, expect_mat,
+                                dummy_min, dummy_max);
+        __try {
+            const auto* bytes = static_cast<const unsigned char*>(part.obj);
+            if (*reinterpret_cast<void* const*>(bytes + kObjectWorld) != expected_world)
+                continue;
+            float live_mat[3][4]{};
+            std::memcpy(live_mat, bytes + kObjectPropMatrix, sizeof(live_mat));
+            for (int r = 0; r < 3; ++r) {
+                if (std::abs(live_mat[r][3] - expect_mat[r][3]) > 0.05f)
+                    return true;
+            }
+            if (part.bone_pool_idx >= 0 && std::size_t(part.bone_pool_idx) < kMaxBonePools) {
+                const auto& slot = gBonePools[std::size_t(part.bone_pool_idx)];
+                const std::int32_t live_n =
+                    *reinterpret_cast<const std::int32_t*>(bytes + kObjectBoneCount);
+                const auto* live_b = *reinterpret_cast<const float* const*>(bytes + kObjectBones);
+                if (slot.in_use && slot.bone_count > 0 && live_n > 0 && valid_pointer(live_b)) {
+                    float expect_b0[3][4]{};
+                    compose_piece_transform(slot.orig_bones[0], b.pivot_pos, b.applied_pos,
+                                            b.applied_angles, b.applied_scale, part.orig_mins,
+                                            part.orig_maxs, expect_b0, dummy_min, dummy_max);
+                    for (int r = 0; r < 3; ++r) {
+                        if (std::abs(live_b[r * 4 + 3] - expect_b0[r][3]) > 0.05f)
+                            return true;
+                    }
+                }
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+    }
+    return false;
+}
+
+bool seh_restore_piece_part(const PiecePartBackup& part, bool movable, void* expected_world,
+                            void* scene, SyncFlagsFn sync_flags, SetBoundsFn set_bounds,
+                            BoundsRefreshFn bounds_refresh) noexcept {
+    if (!valid_pointer(part.obj))
+        return false;
+    if (movable && part.bone_pool_idx >= 0 && std::size_t(part.bone_pool_idx) < kMaxBonePools)
+        seh_restore_bones(part.obj, expected_world, gBonePools[std::size_t(part.bone_pool_idx)]);
     __try {
-        if (!valid_pointer(b.obj))
-            return false;
-        const auto* bytes = static_cast<const unsigned char*>(b.obj);
+        auto* bytes = static_cast<unsigned char*>(part.obj);
         if (*reinterpret_cast<void* const*>(bytes + kObjectWorld) != expected_world)
             return false;
-        const auto tf = *reinterpret_cast<const std::uint64_t*>(bytes + kObjectTypeFlags);
-        return (tf & kObjectTypeDisabledBit) == 0;
+        if (movable)
+            std::memcpy(bytes + kObjectPropMatrix, part.orig_matrix, sizeof(part.orig_matrix));
+        *reinterpret_cast<std::uint64_t*>(bytes + kObjectFlags) = part.orig_object_flags;
+        *reinterpret_cast<std::uint64_t*>(bytes + kObjectTypeFlags) = part.orig_type_flags;
+        bytes[kObjectRenderByte] = part.orig_render_byte;
+        if (movable) {
+            if (bounds_refresh)
+                bounds_refresh(part.obj);
+            if (set_bounds)
+                set_bounds(scene, part.obj, part.orig_mins, part.orig_maxs);
+        }
+        if (sync_flags)
+            sync_flags(scene, part.obj);
+        return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
@@ -696,45 +845,44 @@ bool seh_restore_backup_raw(const MapBackup& b, void* expected_world, void* scen
         }
         return any_ok;
     }
-    if (!valid_pointer(b.obj))
-        return false;
-    __try {
-        auto* bytes = static_cast<unsigned char*>(b.obj);
-        if (*reinterpret_cast<void* const*>(bytes + kObjectWorld) != expected_world)
-            return false;
-        std::memcpy(bytes + kObjectPropMatrix, b.orig_matrix, sizeof(b.orig_matrix));
-        *reinterpret_cast<std::uint64_t*>(bytes + kObjectFlags) = b.orig_object_flags;
-        *reinterpret_cast<std::uint64_t*>(bytes + kObjectTypeFlags) = b.orig_type_flags;
-        bytes[kObjectRenderByte] = b.orig_render_byte;
-        if (bounds_refresh)
-            bounds_refresh(b.obj);
-        if (set_bounds)
-            set_bounds(scene, b.obj, b.orig_mins, b.orig_maxs);
-        if (sync_flags)
-            sync_flags(scene, b.obj);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
+    bool any_ok = false;
+    for (std::uint8_t pi = 0; pi < b.part_count && pi < kMaxPieceSiblings; ++pi) {
+        any_ok |= seh_restore_piece_part(b.parts[pi], b.movable, expected_world, scene, sync_flags,
+                                         set_bounds, bounds_refresh);
     }
+    return any_ok;
 }
 
 void recount_hidden_slots() noexcept {
     std::uint32_t count = 0;
-    for (std::size_t i = 0; i < map_edit_wire::kMaxEdits; ++i)
+    for (std::size_t i = 0; i < kMaxHiddenObjs; ++i)
         if (gHiddenSlots[i].load(std::memory_order_relaxed) != 0)
             ++count;
     gHiddenCount.store(count, std::memory_order_release);
 }
 
-void set_hidden_slot(std::size_t index, void* obj) noexcept {
+void set_hidden_slot_objs(std::size_t index, void* const* objs, std::size_t obj_count) noexcept {
     if (index >= map_edit_wire::kMaxEdits)
         return;
-    gHiddenSlots[index].store(reinterpret_cast<std::uintptr_t>(obj), std::memory_order_release);
+    const std::size_t base = index * kMaxTrackedPerSlot;
+    const std::size_t n = objs ? std::min<std::size_t>(obj_count, kMaxTrackedPerSlot) : 0u;
+    for (std::size_t i = 0; i < n; ++i)
+        gHiddenSlots[base + i].store(reinterpret_cast<std::uintptr_t>(objs[i]),
+                                     std::memory_order_release);
+    for (std::size_t i = n; i < kMaxTrackedPerSlot; ++i)
+        gHiddenSlots[base + i].store(0, std::memory_order_release);
     recount_hidden_slots();
 }
 
+void set_hidden_slot(std::size_t index, void* obj) noexcept {
+    if (obj)
+        set_hidden_slot_objs(index, &obj, 1);
+    else
+        set_hidden_slot_objs(index, nullptr, 0);
+}
+
 void clear_all_hidden_slots() noexcept {
-    for (std::size_t i = 0; i < map_edit_wire::kMaxEdits; ++i)
+    for (std::size_t i = 0; i < kMaxHiddenObjs; ++i)
         gHiddenSlots[i].store(0, std::memory_order_release);
     gHiddenCount.store(0, std::memory_order_release);
 }
@@ -742,12 +890,12 @@ void clear_all_hidden_slots() noexcept {
 void set_backup_slot_objs(std::size_t index, void* const* objs, std::size_t obj_count) noexcept {
     if (index >= map_edit_wire::kMaxEdits)
         return;
-    const std::size_t base = index * kMaxLampFrusta;
-    const std::size_t n = objs ? std::min<std::size_t>(obj_count, kMaxLampFrusta) : 0u;
+    const std::size_t base = index * kMaxTrackedPerSlot;
+    const std::size_t n = objs ? std::min<std::size_t>(obj_count, kMaxTrackedPerSlot) : 0u;
     for (std::size_t i = 0; i < n; ++i)
         gBackupObjs[base + i].store(reinterpret_cast<std::uintptr_t>(objs[i]),
                                     std::memory_order_release);
-    for (std::size_t i = n; i < kMaxLampFrusta; ++i)
+    for (std::size_t i = n; i < kMaxTrackedPerSlot; ++i)
         gBackupObjs[base + i].store(0, std::memory_order_release);
     std::uint32_t count = 0;
     for (std::size_t i = 0; i < kMaxBackupObjs; ++i)
@@ -776,9 +924,6 @@ void clear_world_caches_locked(void* keep_world) noexcept {
     for (auto& l : gLamps)
         if (l.occupied && (!keep_world || l.world_ptr != keep_world))
             l = ObservedLamp{};
-    for (auto& p : gProbeEnvs)
-        if (p.occupied && (!keep_world || p.world_ptr != keep_world))
-            p = ObservedProbeEnv{};
 }
 
 void clear_bulk_lights_no_write() noexcept {
@@ -792,8 +937,12 @@ void clear_bulk_lights_no_write() noexcept {
 }
 
 void drop_all_backups_no_write() noexcept {
-    for (auto& b : gBackups)
+    for (auto& b : gBackups) {
+        release_backup_bone_pools_locked(b);
         b = MapBackup{};
+    }
+    for (auto& slot : gBonePools)
+        slot = BonePoolSlot{};
     clear_all_backup_slots();
     clear_all_hidden_slots();
     clear_bulk_lights_no_write();
@@ -841,8 +990,8 @@ bool project_world_point(const float world_pt[3], const float cam_pos[3],
 }
 
 bool ray_aabb_hit(const float origin[3], const float dir[3], const float mins[3],
-                  const float maxs[3], float& out_t) noexcept {
-    float tmin = 0.0f;
+                  const float maxs[3], float& out_t_enter, float& out_t_exit) noexcept {
+    float tmin = -1.0e12f;
     float tmax = 1.0e12f;
     for (int a = 0; a < 3; ++a) {
         if (std::abs(dir[a]) < 1e-7f) {
@@ -862,8 +1011,9 @@ bool ray_aabb_hit(const float origin[3], const float dir[3], const float mins[3]
     }
     if (tmax < 0.0f)
         return false;
-    out_t = tmin > 0.0f ? tmin : tmax;
-    return std::isfinite(out_t);
+    out_t_enter = tmin;
+    out_t_exit = tmax;
+    return std::isfinite(out_t_enter) && std::isfinite(out_t_exit);
 }
 
 bool aabb_contains_padded(const float mins[3], const float maxs[3], const float pt[3],
@@ -982,32 +1132,6 @@ void register_lamp_locked(std::uintptr_t ent, const float pos[3], float radius,
     gLamps[target] = lamp;
 }
 
-// Inserts or refreshes a light probe volume / farfield probe / envmap object
-// for bulk All lights off muting without cluttering Pick lamps to mute markers.
-void register_probe_env_locked(void* obj, void* world_ptr, std::uint32_t world_gen,
-                               std::uint32_t frame) noexcept {
-    std::size_t empty_idx = kMaxObservedProbeEnv;
-    std::size_t oldest_idx = 0;
-    std::uint32_t oldest_frame = 0xFFFFFFFFu;
-    for (std::size_t i = 0; i < kMaxObservedProbeEnv; ++i) {
-        auto& slot = gProbeEnvs[i];
-        if (slot.occupied && slot.obj == obj && slot.world_ptr == world_ptr) {
-            slot.world_generation = world_gen;
-            slot.last_seen_frame = frame;
-            return;
-        }
-        if (!slot.occupied) {
-            if (empty_idx == kMaxObservedProbeEnv)
-                empty_idx = i;
-        } else if (slot.last_seen_frame < oldest_frame) {
-            oldest_frame = slot.last_seen_frame;
-            oldest_idx = i;
-        }
-    }
-    const std::size_t target = (empty_idx != kMaxObservedProbeEnv) ? empty_idx : oldest_idx;
-    gProbeEnvs[target] = ObservedProbeEnv{true, obj, world_ptr, world_gen, frame};
-}
-
 // Inserts or refreshes a verified renderable map piece into gObjects (caller holds gCacheLock).
 void register_piece_locked(void* obj, const RawObjectRead& raw, std::uint8_t piece_class,
                            std::uint32_t owner, std::uint32_t frame) noexcept {
@@ -1094,17 +1218,77 @@ void register_piece_locked(void* obj, const RawObjectRead& raw, std::uint8_t pie
     gObjects[target_idx] = entry;
 }
 
+struct OwnerGroupSummary {
+    void* objs[kMaxPieceSiblings]{};
+    std::uint8_t count = 0;
+    float mins[3]{};
+    float maxs[3]{};
+    float center[3]{};
+    float size[3]{};
+    std::uint64_t group_key = 0;
+};
+
+// Collects all movable sibling CSceneObject* sharing a valid entity owner handle
+// in `world` so multi-part props (cars, signs, buttons) stay one cohesive piece.
+// Caller MUST hold gCacheLock.
+OwnerGroupSummary gather_owner_group_locked(const ObservedObject& seed, void* world,
+                                            bool skip_hidden) noexcept {
+    OwnerGroupSummary g{};
+    for (int a = 0; a < 3; ++a) {
+        g.mins[a] = seed.live_mins[a];
+        g.maxs[a] = seed.live_maxs[a];
+    }
+    g.objs[g.count++] = seed.obj;
+    if (is_piece_class_movable(seed.piece_class) && valid_entity_owner(seed.owner)) {
+        for (const auto& o : gObjects) {
+            if (!o.occupied || o.is_light || o.obj == seed.obj)
+                continue;
+            if (world && o.world_ptr != world)
+                continue;
+            if (o.owner != seed.owner || !is_piece_class_movable(o.piece_class))
+                continue;
+            if (is_dolly_owned_fast(o.obj) || is_hero_owner_fast(o.owner))
+                continue;
+            if (skip_hidden && is_object_hidden(o.obj))
+                continue;
+            if (g.count < kMaxPieceSiblings)
+                g.objs[g.count++] = o.obj;
+            for (int a = 0; a < 3; ++a) {
+                g.mins[a] = std::min(g.mins[a], o.live_mins[a]);
+                g.maxs[a] = std::max(g.maxs[a], o.live_maxs[a]);
+            }
+        }
+    }
+    if (g.count > 1) {
+        for (int a = 0; a < 3; ++a) {
+            g.center[a] = 0.5f * (g.mins[a] + g.maxs[a]);
+            g.size[a] = g.maxs[a] - g.mins[a];
+        }
+        g.group_key = map_edit_wire::make_piece_key(map_edit_wire::kKindPiece, g.center, g.size);
+    } else {
+        for (int a = 0; a < 3; ++a) {
+            g.center[a] = seed.orig_pos[a];
+            g.size[a] = seed.orig_size[a];
+        }
+        g.group_key = seed.piece_key;
+    }
+    return g;
+}
+
 struct MatchResult {
     void* obj = nullptr;
     void* light_objs[kMaxLampFrusta]{};
+    void* piece_objs[kMaxPieceSiblings]{};
     std::uint8_t light_count = 0;
+    std::uint8_t piece_count = 0;
     std::uint8_t light_kind = kLightSynthetic;
     bool is_light = false;
+    bool movable = true;
     float pivot_pos[3]{};
 };
 
-// Finds a live observed object or multi-frustum lamp in `world` by exact piece_key
-// or <= 4 HU position + size tolerance fallback.
+// Finds a live observed piece (or owner-grouped multi-part entity) or multi-frustum
+// lamp in `world` by exact piece_key or <= 4 HU position + size tolerance fallback.
 bool find_observed_for_row(const map_edit_wire::Row& row, void* world,
                            std::uint32_t world_generation, MatchResult& out) noexcept {
     const bool want_light = (row.kind == map_edit_wire::kKindLamp);
@@ -1153,34 +1337,55 @@ bool find_observed_for_row(const map_edit_wire::Row& row, void* world,
     }
 
     const ObservedObject* best_obj = nullptr;
+    OwnerGroupSummary best_group{};
+    bool best_exact = false;
     float best_d2 = kRematchPosToleranceHU * kRematchPosToleranceHU + 1e-3f;
     for (const auto& o : gObjects) {
         if (!o.occupied || o.world_ptr != world || o.is_light != want_light)
             continue;
-        if (is_dolly_owned_fast(o.obj) || is_hero_owner_fast(o.owner) || is_object_hidden(o.obj))
+        if (is_dolly_owned_fast(o.obj) || is_hero_owner_fast(o.owner))
             continue;
         if (o.piece_key == row.piece_key) {
             best_obj = &o;
+            best_group = gather_owner_group_locked(o, world, false);
+            best_exact = true;
             break;
         }
-        const float dx = o.orig_pos[0] - row.orig_pos[0];
-        const float dy = o.orig_pos[1] - row.orig_pos[1];
-        const float dz = o.orig_pos[2] - row.orig_pos[2];
+        const bool check_group = is_piece_class_movable(o.piece_class) && valid_entity_owner(o.owner);
+        const OwnerGroupSummary grp = check_group ? gather_owner_group_locked(o, world, false)
+                                                  : OwnerGroupSummary{};
+        if (check_group && grp.group_key == row.piece_key) {
+            best_obj = &o;
+            best_group = grp;
+            best_exact = true;
+            break;
+        }
+        const float* cand_pos = check_group && grp.count > 1 ? grp.center : o.orig_pos;
+        const float* cand_sz = check_group && grp.count > 1 ? grp.size : o.orig_size;
+        const float dx = cand_pos[0] - row.orig_pos[0];
+        const float dy = cand_pos[1] - row.orig_pos[1];
+        const float dz = cand_pos[2] - row.orig_pos[2];
         const float d2 = dx * dx + dy * dy + dz * dz;
         if (d2 <= best_d2 &&
-            std::abs(o.orig_size[0] - row.orig_size[0]) <= kRematchSizeToleranceHU &&
-            std::abs(o.orig_size[1] - row.orig_size[1]) <= kRematchSizeToleranceHU &&
-            std::abs(o.orig_size[2] - row.orig_size[2]) <= kRematchSizeToleranceHU) {
+            std::abs(cand_sz[0] - row.orig_size[0]) <= kRematchSizeToleranceHU &&
+            std::abs(cand_sz[1] - row.orig_size[1]) <= kRematchSizeToleranceHU &&
+            std::abs(cand_sz[2] - row.orig_size[2]) <= kRematchSizeToleranceHU) {
             best_d2 = d2;
             best_obj = &o;
+            best_group = check_group ? grp : gather_owner_group_locked(o, world, false);
         }
     }
     if (!best_obj)
         return false;
-    out.obj = best_obj->obj;
+    (void)best_exact;
+    out.obj = best_group.count > 0 ? best_group.objs[0] : best_obj->obj;
+    out.piece_count = best_group.count;
+    for (std::uint8_t pi = 0; pi < best_group.count && pi < kMaxPieceSiblings; ++pi)
+        out.piece_objs[pi] = best_group.objs[pi];
     out.is_light = best_obj->is_light;
+    out.movable = is_piece_class_movable(best_obj->piece_class);
     for (int a = 0; a < 3; ++a)
-        out.pivot_pos[a] = best_obj->orig_pos[a];
+        out.pivot_pos[a] = best_group.center[a];
     return true;
 }
 
@@ -1300,12 +1505,6 @@ void scan_scene_world(void* world, std::uint32_t frame) noexcept {
             if (is_light) {
                 const bool backed = is_backed_up_obj(obj);
                 const bool disabled = (raw.type_flags & kObjectTypeDisabledBit) != 0;
-                if (light_kind == kLightProbeEnv) {
-                    if (!backed && disabled)
-                        continue;
-                    register_probe_env_locked(obj, world, world_gen, f);
-                    continue;
-                }
                 const bool zero_col = (raw.light_color[0] <= 1e-5f && raw.light_color[1] <= 1e-5f &&
                                        raw.light_color[2] <= 1e-5f);
                 if (!backed && (disabled || zero_col))
@@ -1372,8 +1571,7 @@ void observe_lamp_entity(std::uintptr_t ent, const float pos[3], float radius,
             return;
         bool is_light = false;
         std::uint8_t pc = kPieceUnknown;
-        if (!classify_vtable(raw.vtable, is_light, light_kind, pc) || !is_light ||
-            light_kind == kLightProbeEnv)
+        if (!classify_vtable(raw.vtable, is_light, light_kind, pc) || !is_light)
             return;
         if (!is_backed_up_obj(scene_light_obj)) {
             if ((raw.type_flags & kObjectTypeDisabledBit) != 0 ||
@@ -1411,10 +1609,48 @@ bool is_object_hidden(void* obj) noexcept {
     if (gHiddenCount.load(std::memory_order_acquire) == 0)
         return false;
     const auto addr = reinterpret_cast<std::uintptr_t>(obj);
-    for (std::size_t i = 0; i < map_edit_wire::kMaxEdits; ++i)
+    for (std::size_t i = 0; i < kMaxHiddenObjs; ++i)
         if (gHiddenSlots[i].load(std::memory_order_relaxed) == addr)
             return true;
     return false;
+}
+
+bool is_piece_movable(std::uint64_t piece_key) noexcept {
+    if (!piece_key)
+        return true;
+    if (!gSyncLock.test_and_set(std::memory_order_acquire)) {
+        for (const auto& b : gBackups) {
+            if (b.active && !b.is_light && b.piece_key == piece_key) {
+                const bool mv = b.movable;
+                gSyncLock.clear(std::memory_order_release);
+                return mv;
+            }
+        }
+        gSyncLock.clear(std::memory_order_release);
+    }
+    void* active_world = gActiveWorld.load(std::memory_order_acquire);
+    if (!gCacheLock.test_and_set(std::memory_order_acquire)) {
+        for (const auto& o : gObjects) {
+            if (!o.occupied || o.is_light)
+                continue;
+            if (active_world && o.world_ptr != active_world)
+                continue;
+            if (o.piece_key == piece_key) {
+                const bool mv = is_piece_class_movable(o.piece_class);
+                gCacheLock.clear(std::memory_order_release);
+                return mv;
+            }
+            if (is_piece_class_movable(o.piece_class) && valid_entity_owner(o.owner)) {
+                const auto grp = gather_owner_group_locked(o, active_world, false);
+                if (grp.group_key == piece_key) {
+                    gCacheLock.clear(std::memory_order_release);
+                    return true;
+                }
+            }
+        }
+        gCacheLock.clear(std::memory_order_release);
+    }
+    return true;
 }
 
 void set_dolly_owned_objects(void* const* objects, std::size_t count) noexcept {
@@ -1448,7 +1684,29 @@ bool pick_piece_ray(const float ray_origin[3], const float ray_dir[3], bool dept
     if (!(dir_len > 1e-6f))
         return false;
     const float ndir[3] = {ray_dir[0] / dir_len, ray_dir[1] / dir_len, ray_dir[2] / dir_len};
-    const bool use_depth = depth_hit_valid && depth_hit_world && finite3(depth_hit_world);
+
+    // Validate the GPU depth surface hit against the current cursor ray so a
+    // 1-frame-stale readback during fast mouse sweeps never steals a pick.
+    bool use_depth = false;
+    float depth_dist = 0.0f;
+    if (depth_hit_valid && depth_hit_world && finite3(depth_hit_world)) {
+        const float dx = depth_hit_world[0] - ray_origin[0];
+        const float dy = depth_hit_world[1] - ray_origin[1];
+        const float dz = depth_hit_world[2] - ray_origin[2];
+        const float proj = dx * ndir[0] + dy * ndir[1] + dz * ndir[2];
+        const float dlen = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (proj > 1.0f && dlen <= 32768.0f) {
+            const float px = dx - proj * ndir[0];
+            const float py = dy - proj * ndir[1];
+            const float pz = dz - proj * ndir[2];
+            const float perp = std::sqrt(px * px + py * py + pz * pz);
+            if (perp <= std::max(32.0f, dlen * 0.06f)) {
+                use_depth = true;
+                depth_dist = dlen;
+            }
+        }
+    }
+
     void* active_world = gActiveWorld.load(std::memory_order_acquire);
     const std::uint32_t latest_frame = gLatestFrame.load(std::memory_order_relaxed);
 
@@ -1458,12 +1716,12 @@ bool pick_piece_ray(const float ray_origin[3], const float ray_dir[3], bool dept
         ~Unlock() { gCacheLock.clear(std::memory_order_release); }
     } unlock;
 
-    // Separate best individual prop vs enclosing architecture chunk so small
-    // props always win cleanly over buildings behind them, while walls/buildings
-    // remain directly pickable when nothing smaller sits under the cursor.
+    // Separate best movable prop vs baked architecture chunk, strictly occluded
+    // by the camera depth hit so rays never punch through walls/props halfway
+    // across the map.
     struct Best {
         bool found = false;
-        float metric_a = 1.0e30f; // volume for depth hit, t for ray hit
+        float metric_a = 1.0e30f; // volume for depth hit, t_enter for ray hit
         float metric_b = 1.0e30f; // center dist2 for depth hit, volume for ray hit
         float dist = 0.0f;
         ObservedObject obj{};
@@ -1502,15 +1760,28 @@ bool pick_piece_ray(const float ray_origin[3], const float ray_dir[3], bool dept
                 dst.metric_a = vol;
                 dst.metric_b = ctr_d2;
                 dst.obj = o;
-                const float ox = depth_hit_world[0] - ray_origin[0];
-                const float oy = depth_hit_world[1] - ray_origin[1];
-                const float oz = depth_hit_world[2] - ray_origin[2];
-                dst.dist = std::sqrt(ox * ox + oy * oy + oz * oz);
+                dst.dist = depth_dist;
             }
         }
 
-        float hit_t = 0.0f;
-        if (ray_aabb_hit(ray_origin, ndir, o.live_mins, o.live_maxs, hit_t)) {
+        float t_enter = 0.0f;
+        float t_exit = 0.0f;
+        if (ray_aabb_hit(ray_origin, ndir, o.live_mins, o.live_maxs, t_enter, t_exit)) {
+            // Reject giant enclosing boxes the camera is currently standing inside.
+            if (t_enter <= 0.0f && diag > 1200.0f)
+                continue;
+            const float hit_t = t_enter > 0.0f ? t_enter : t_exit;
+            if (use_depth) {
+                // Camera collision / occlusion: never pick behind the visible depth surface
+                // or far in front of it.
+                if (t_enter > depth_dist + kDepthOccludeSlackHU)
+                    continue;
+                if (t_exit < depth_dist - std::max(96.0f, depth_dist * 0.12f))
+                    continue;
+            } else {
+                if (hit_t > kMaxRayPickDistHU)
+                    continue;
+            }
             Best& dst = is_arch ? arch_ray : prop_ray;
             const bool closer = !dst.found || (hit_t + 2.0f < dst.metric_a) ||
                                 (std::abs(hit_t - dst.metric_a) <= 2.0f && vol < dst.metric_b);
@@ -1525,29 +1796,36 @@ bool pick_piece_ray(const float ray_origin[3], const float ray_dir[3], bool dept
     }
 
     const Best* win = nullptr;
-    if (prop_depth.found)
+    if (prop_depth.found) {
         win = &prop_depth;
-    else if (arch_depth.found)
+    } else if (arch_depth.found) {
         win = &arch_depth;
-    else if (prop_ray.found)
+    } else if (prop_ray.found && arch_ray.found) {
+        // Respect occlusion: a nearer wall/chunk in front beats a prop far behind it.
+        win = (arch_ray.dist + 24.0f < prop_ray.dist) ? &arch_ray : &prop_ray;
+    } else if (prop_ray.found) {
         win = &prop_ray;
-    else if (arch_ray.found)
+    } else if (arch_ray.found) {
         win = &arch_ray;
-    else
+    } else {
         return false;
+    }
 
     const ObservedObject& w = win->obj;
-    out_candidate.piece_key = w.piece_key;
+    const OwnerGroupSummary grp = gather_owner_group_locked(w, active_world, true);
+    out_candidate.piece_key = grp.group_key;
     out_candidate.kind = map_edit_wire::kKindPiece;
     out_candidate.piece_class = w.piece_class;
+    out_candidate.part_count = grp.count;
+    out_candidate.movable = is_piece_class_movable(w.piece_class);
     out_candidate.is_light = false;
     out_candidate.scene_object = w.obj;
     out_candidate.entity_ptr = 0;
     for (int a = 0; a < 3; ++a) {
-        out_candidate.orig_pos[a] = w.orig_pos[a];
-        out_candidate.orig_size[a] = w.orig_size[a];
-        out_candidate.mins[a] = w.live_mins[a];
-        out_candidate.maxs[a] = w.live_maxs[a];
+        out_candidate.orig_pos[a] = grp.center[a];
+        out_candidate.orig_size[a] = grp.size[a];
+        out_candidate.mins[a] = grp.mins[a];
+        out_candidate.maxs[a] = grp.maxs[a];
     }
     out_candidate.hit_distance = win->dist;
     return true;
@@ -1680,7 +1958,6 @@ void sync_desired_with_generation(const map_edit_wire::Config* desired, void* wo
     const std::uint32_t prev_gen = gActiveWorldGen.load(std::memory_order_acquire);
 
     if (!world || world != prev_world || world_generation != prev_gen) {
-        seh_set_baked_lighting_disabled(false);
         drop_all_backups_no_write();
         while (gCacheLock.test_and_set(std::memory_order_acquire)) {
         }
@@ -1712,6 +1989,7 @@ void sync_desired_with_generation(const map_edit_wire::Config* desired, void* wo
             continue;
         if (b.world_ptr != world || b.world_generation != world_generation) {
             gStaleSkips.fetch_add(1, std::memory_order_relaxed);
+            release_backup_bone_pools_locked(b);
             b = MapBackup{};
             set_backup_slot_obj(i, nullptr);
             set_hidden_slot(i, nullptr);
@@ -1721,8 +1999,12 @@ void sync_desired_with_generation(const map_edit_wire::Config* desired, void* wo
         if (!row || !row_has_effect(*row)) {
             seh_restore_backup_raw(b, world, scene, sync_flags, set_bounds, bounds_refresh,
                                    light_bounds_refresh);
-            if (!b.is_light)
-                update_cached_live_bounds(b.obj, b.orig_mins, b.orig_maxs);
+            if (!b.is_light) {
+                for (std::uint8_t pi = 0; pi < b.part_count && pi < kMaxPieceSiblings; ++pi)
+                    update_cached_live_bounds(b.parts[pi].obj, b.parts[pi].orig_mins,
+                                              b.parts[pi].orig_maxs);
+            }
+            release_backup_bone_pools_locked(b);
             b = MapBackup{};
             set_backup_slot_obj(i, nullptr);
             set_hidden_slot(i, nullptr);
@@ -1782,6 +2064,7 @@ void sync_desired_with_generation(const map_edit_wire::Config* desired, void* wo
                 }
                 b.active = true;
                 b.is_light = true;
+                b.movable = false;
                 b.light_kind = match.light_kind;
                 b.face_count = captured;
                 b.piece_key = row.piece_key;
@@ -1796,30 +2079,65 @@ void sync_desired_with_generation(const map_edit_wire::Config* desired, void* wo
                     face_ptrs[fi] = b.faces[fi].obj;
                 set_backup_slot_objs(free_idx, face_ptrs, b.face_count);
             } else {
-                BackupSnapshot snap{};
-                if (!seh_capture_backup(match.obj, false, kLightSynthetic, world, snap)) {
+                std::uint8_t captured = 0;
+                const std::uint8_t want_n =
+                    match.piece_count > 0 ? match.piece_count : std::uint8_t(1);
+                for (std::uint8_t pi = 0; pi < want_n && pi < kMaxPieceSiblings; ++pi) {
+                    void* pobj = match.piece_count > 0 ? match.piece_objs[pi] : match.obj;
+                    if (!pobj || is_backed_up_obj(pobj))
+                        continue;
+                    BackupSnapshot snap{};
+                    if (!seh_capture_backup(pobj, false, kLightSynthetic, world, snap))
+                        continue;
+                    auto& dst = b.parts[captured++];
+                    dst = PiecePartBackup{};
+                    dst.obj = pobj;
+                    dst.is_animatable = seh_is_animatable_obj(pobj);
+                    dst.bone_pool_idx = -1;
+                    if (match.movable && dst.is_animatable) {
+                        const int pool_i = alloc_bone_pool_locked();
+                        if (pool_i >= 0) {
+                            if (seh_capture_animatable_bones(pobj, world,
+                                                             gBonePools[std::size_t(pool_i)])) {
+                                dst.bone_pool_idx = pool_i;
+                            } else {
+                                int tmp = pool_i;
+                                release_bone_pool_locked(tmp);
+                            }
+                        }
+                    }
+                    for (int a = 0; a < 3; ++a) {
+                        dst.orig_mins[a] = snap.has_bounds
+                                               ? snap.mins[a]
+                                               : row.orig_pos[a] - 0.5f * row.orig_size[a];
+                        dst.orig_maxs[a] = snap.has_bounds
+                                               ? snap.maxs[a]
+                                               : row.orig_pos[a] + 0.5f * row.orig_size[a];
+                    }
+                    std::memcpy(dst.orig_matrix, snap.matrix, sizeof(dst.orig_matrix));
+                    dst.orig_object_flags = snap.object_flags;
+                    dst.orig_type_flags = snap.type_flags;
+                    dst.orig_render_byte = snap.render_byte;
+                }
+                if (captured == 0) {
                     gStaleSkips.fetch_add(1, std::memory_order_relaxed);
                     continue;
                 }
                 b.active = true;
                 b.is_light = false;
+                b.movable = match.movable;
+                b.part_count = captured;
                 b.piece_key = row.piece_key;
                 b.uid = row.uid;
-                b.obj = match.obj;
+                b.obj = b.parts[0].obj;
                 b.world_ptr = world;
                 b.world_generation = world_generation;
-                set_backup_slot_obj(free_idx, match.obj);
-                for (int a = 0; a < 3; ++a) {
+                for (int a = 0; a < 3; ++a)
                     b.pivot_pos[a] = match.pivot_pos[a];
-                    b.orig_mins[a] =
-                        snap.has_bounds ? snap.mins[a] : row.orig_pos[a] - 0.5f * row.orig_size[a];
-                    b.orig_maxs[a] =
-                        snap.has_bounds ? snap.maxs[a] : row.orig_pos[a] + 0.5f * row.orig_size[a];
-                }
-                std::memcpy(b.orig_matrix, snap.matrix, sizeof(b.orig_matrix));
-                b.orig_object_flags = snap.object_flags;
-                b.orig_type_flags = snap.type_flags;
-                b.orig_render_byte = snap.render_byte;
+                void* part_ptrs[kMaxPieceSiblings]{};
+                for (std::uint8_t pi = 0; pi < b.part_count && pi < kMaxPieceSiblings; ++pi)
+                    part_ptrs[pi] = b.parts[pi].obj;
+                set_backup_slot_objs(free_idx, part_ptrs, b.part_count);
             }
             slot_idx = free_idx;
         }
@@ -1830,30 +2148,55 @@ void sync_desired_with_generation(const map_edit_wire::Config* desired, void* wo
             continue;
         }
         const bool same = row_matches_applied(b, row);
-        if (same && !seh_needs_mute_reenforce(b, world))
+        const bool need_xform_reenforce = same && seh_needs_transform_reenforce(b, world);
+        if (same && !need_xform_reenforce && !seh_needs_mute_reenforce(b, world))
             continue;
 
-        if (!b.is_light && !same) {
+        if (!b.is_light && b.movable && (!same || need_xform_reenforce)) {
             if (row.transformed) {
-                float new_matrix[3][4]{};
-                float new_mins[3]{};
-                float new_maxs[3]{};
-                compose_piece_transform(b.orig_matrix, b.pivot_pos, row.pos, row.angles, row.scale,
-                                        b.orig_mins, b.orig_maxs, new_matrix, new_mins, new_maxs);
-                if (!seh_write_matrix_and_bounds(b.obj, world, new_matrix, new_mins, new_maxs, true,
-                                                 scene, set_bounds, bounds_refresh)) {
+                bool any_ok = false;
+                for (std::uint8_t pi = 0; pi < b.part_count && pi < kMaxPieceSiblings; ++pi) {
+                    const auto& part = b.parts[pi];
+                    float new_matrix[3][4]{};
+                    float new_mins[3]{};
+                    float new_maxs[3]{};
+                    compose_piece_transform(part.orig_matrix, b.pivot_pos, row.pos, row.angles,
+                                            row.scale, part.orig_mins, part.orig_maxs, new_matrix,
+                                            new_mins, new_maxs);
+                    if (part.bone_pool_idx >= 0 && std::size_t(part.bone_pool_idx) < kMaxBonePools) {
+                        seh_write_transformed_bones(part.obj, world,
+                                                    gBonePools[std::size_t(part.bone_pool_idx)],
+                                                    b.pivot_pos, row.pos, row.angles, row.scale);
+                    }
+                    if (seh_write_matrix_and_bounds(part.obj, world, new_matrix, new_mins, new_maxs,
+                                                    true, scene, set_bounds, bounds_refresh)) {
+                        update_cached_live_bounds(part.obj, new_mins, new_maxs);
+                        any_ok = true;
+                    }
+                }
+                if (!any_ok) {
                     gStaleSkips.fetch_add(1, std::memory_order_relaxed);
                     continue;
                 }
-                update_cached_live_bounds(b.obj, new_mins, new_maxs);
             } else if (b.applied_transformed) {
-                if (!seh_write_matrix_and_bounds(b.obj, world, b.orig_matrix, b.orig_mins,
-                                                 b.orig_maxs, true, scene, set_bounds,
-                                                 bounds_refresh)) {
+                bool any_ok = false;
+                for (std::uint8_t pi = 0; pi < b.part_count && pi < kMaxPieceSiblings; ++pi) {
+                    const auto& part = b.parts[pi];
+                    if (part.bone_pool_idx >= 0 && std::size_t(part.bone_pool_idx) < kMaxBonePools) {
+                        seh_restore_bones(part.obj, world,
+                                          gBonePools[std::size_t(part.bone_pool_idx)]);
+                    }
+                    if (seh_write_matrix_and_bounds(part.obj, world, part.orig_matrix,
+                                                    part.orig_mins, part.orig_maxs, true, scene,
+                                                    set_bounds, bounds_refresh)) {
+                        update_cached_live_bounds(part.obj, part.orig_mins, part.orig_maxs);
+                        any_ok = true;
+                    }
+                }
+                if (!any_ok) {
                     gStaleSkips.fetch_add(1, std::memory_order_relaxed);
                     continue;
                 }
-                update_cached_live_bounds(b.obj, b.orig_mins, b.orig_maxs);
             }
         }
 
@@ -1867,16 +2210,29 @@ void sync_desired_with_generation(const map_edit_wire::Config* desired, void* wo
                 gStaleSkips.fetch_add(1, std::memory_order_relaxed);
                 continue;
             }
+            void* face_ptrs[kMaxLampFrusta]{};
+            for (std::uint8_t fi = 0; fi < b.face_count && fi < kMaxLampFrusta; ++fi)
+                face_ptrs[fi] = b.faces[fi].obj;
+            set_hidden_slot_objs(slot_idx, row.hidden ? face_ptrs : nullptr,
+                                 row.hidden ? b.face_count : 0u);
         } else {
-            if (!seh_apply_piece_visibility(b.obj, world, row.hidden, b.orig_object_flags,
-                                            b.orig_type_flags, b.orig_render_byte, scene,
-                                            sync_flags)) {
+            bool any_ok = false;
+            void* part_ptrs[kMaxPieceSiblings]{};
+            for (std::uint8_t pi = 0; pi < b.part_count && pi < kMaxPieceSiblings; ++pi) {
+                const auto& part = b.parts[pi];
+                part_ptrs[pi] = part.obj;
+                any_ok |= seh_apply_piece_visibility(part.obj, world, row.hidden,
+                                                     part.orig_object_flags, part.orig_type_flags,
+                                                     part.orig_render_byte, scene, sync_flags);
+            }
+            if (!any_ok) {
                 gStaleSkips.fetch_add(1, std::memory_order_relaxed);
                 continue;
             }
+            set_hidden_slot_objs(slot_idx, row.hidden ? part_ptrs : nullptr,
+                                 row.hidden ? b.part_count : 0u);
         }
 
-        set_hidden_slot(slot_idx, row.hidden ? b.obj : nullptr);
         b.applied_hidden = row.hidden;
         b.applied_transformed = row.transformed;
         for (int a = 0; a < 3; ++a) {
@@ -1886,12 +2242,12 @@ void sync_desired_with_generation(const map_edit_wire::Config* desired, void* wo
         b.applied_scale = row.scale;
     }
 
-    // Pass 3: Bulk "All lights off" toggle over every live non-Dolly map light,
-    // indirect GI light probe volume, envmap reflection probe, and baked lightmap.
+    // Pass 3: Bulk "All lights off" toggle over every live non-Dolly direct map light
+    // (CSceneBarnLightObject + CSceneLightObject). Leaves envmaps and light probes
+    // untouched so metallic props, cars, and lightposts keep normal PBR shading.
     const bool want_all_off = desired && desired->all_lights_off;
     if (want_all_off) {
-        seh_set_baked_lighting_disabled(true);
-        // Re-enforce drift on any already bulk-muted lamp frusta or probes.
+        // Re-enforce drift on any already bulk-muted lamp frusta.
         for (std::size_t i = 0; i < gBulkCount && i < kMaxBulkLightBackups; ++i) {
             auto& bk = gBulkLights[i];
             if (!bk.active || bk.world_ptr != world || bk.world_generation != world_generation)
@@ -1921,14 +2277,6 @@ void sync_desired_with_generation(const map_edit_wire::Config* desired, void* wo
                 if (ref_n < kMaxBulkLightBackups)
                     refs[ref_n++] = {p, l.light_kind};
             }
-        }
-        for (const auto& pe : gProbeEnvs) {
-            if (!pe.occupied || pe.world_ptr != world || !pe.obj)
-                continue;
-            if (is_dolly_owned_fast(pe.obj))
-                continue;
-            if (ref_n < kMaxBulkLightBackups)
-                refs[ref_n++] = {pe.obj, kLightProbeEnv};
         }
         gCacheLock.clear(std::memory_order_release);
 
@@ -1976,9 +2324,7 @@ void sync_desired_with_generation(const map_edit_wire::Config* desired, void* wo
             }
         }
         gBulkActive.store(true, std::memory_order_release);
-    } else if (gBulkCount > 0 || gBulkActive.load(std::memory_order_acquire) ||
-               gBakedLightingDisabled.load(std::memory_order_acquire)) {
-        seh_set_baked_lighting_disabled(false);
+    } else if (gBulkCount > 0 || gBulkActive.load(std::memory_order_acquire)) {
         for (std::size_t i = 0; i < gBulkCount && i < kMaxBulkLightBackups; ++i) {
             const auto& bk = gBulkLights[i];
             if (bk.active && bk.world_ptr == world && bk.world_generation == world_generation &&
@@ -2007,7 +2353,6 @@ void on_world_destroyed(void* dying_world) noexcept {
     while (gSyncLock.test_and_set(std::memory_order_acquire)) {
     }
     if (!dying_world || dying_world == gActiveWorld.load(std::memory_order_acquire)) {
-        seh_set_baked_lighting_disabled(false);
         drop_all_backups_no_write();
         gActiveWorld.store(nullptr, std::memory_order_release);
         gActiveWorldGen.fetch_add(1, std::memory_order_acq_rel);
@@ -2021,9 +2366,6 @@ void on_world_destroyed(void* dying_world) noexcept {
     for (auto& l : gLamps)
         if (l.occupied && (!dying_world || l.world_ptr == dying_world))
             l = ObservedLamp{};
-    for (auto& pe : gProbeEnvs)
-        if (pe.occupied && (!dying_world || pe.world_ptr == dying_world))
-            pe = ObservedProbeEnv{};
     gCacheLock.clear(std::memory_order_release);
     gSyncLock.clear(std::memory_order_release);
 }
@@ -2033,7 +2375,6 @@ void reset_on_disconnect(bool world_still_alive, void* scene, SyncFlagsFn sync_f
                          BoundsRefreshFn light_bounds_refresh) noexcept {
     while (gSyncLock.test_and_set(std::memory_order_acquire)) {
     }
-    seh_set_baked_lighting_disabled(false);
     void* world = gActiveWorld.load(std::memory_order_acquire);
     const std::uint32_t gen = gActiveWorldGen.load(std::memory_order_acquire);
     if (world_still_alive && world) {
@@ -2042,9 +2383,13 @@ void reset_on_disconnect(bool world_still_alive, void* scene, SyncFlagsFn sync_f
             if (b.active && b.world_ptr == world && b.world_generation == gen) {
                 seh_restore_backup_raw(b, world, scene, sync_flags, set_bounds, bounds_refresh,
                                        light_bounds_refresh);
-                if (!b.is_light)
-                    update_cached_live_bounds(b.obj, b.orig_mins, b.orig_maxs);
+                if (!b.is_light) {
+                    for (std::uint8_t pi = 0; pi < b.part_count && pi < kMaxPieceSiblings; ++pi)
+                        update_cached_live_bounds(b.parts[pi].obj, b.parts[pi].orig_mins,
+                                                  b.parts[pi].orig_maxs);
+                }
             }
+            release_backup_bone_pools_locked(b);
             b = MapBackup{};
         }
         for (std::size_t i = 0; i < gBulkCount && i < kMaxBulkLightBackups; ++i) {
@@ -2056,8 +2401,10 @@ void reset_on_disconnect(bool world_still_alive, void* scene, SyncFlagsFn sync_f
             }
         }
     } else {
-        for (auto& b : gBackups)
+        for (auto& b : gBackups) {
+            release_backup_bone_pools_locked(b);
             b = MapBackup{};
+        }
     }
     clear_all_backup_slots();
     clear_all_hidden_slots();
@@ -2072,7 +2419,6 @@ RuntimeStatus status() noexcept {
     out.world_ptr = static_cast<std::uint64_t>(
         reinterpret_cast<std::uintptr_t>(gActiveWorld.load(std::memory_order_acquire)));
     out.stale_skips = gStaleSkips.load(std::memory_order_relaxed);
-    out.baked_lighting_disabled = gBakedLightingDisabled.load(std::memory_order_acquire);
     if (!gSyncLock.test_and_set(std::memory_order_acquire)) {
         for (const auto& b : gBackups)
             if (b.active)
@@ -2086,16 +2432,9 @@ RuntimeStatus status() noexcept {
         for (const auto& l : gLamps)
             if (l.occupied)
                 ++out.observed_lamps;
-        for (const auto& pe : gProbeEnvs)
-            if (pe.occupied)
-                ++out.observed_probe_env;
         gCacheLock.clear(std::memory_order_release);
     }
     return out;
-}
-
-void set_baked_lighting_cvar_slot_for_test(void** slot) noexcept {
-    gTestBakedCvarSlot.store(slot, std::memory_order_release);
 }
 
 void reset_for_test() noexcept {
@@ -2103,8 +2442,6 @@ void reset_for_test() noexcept {
     }
     while (gCacheLock.test_and_set(std::memory_order_acquire)) {
     }
-    seh_set_baked_lighting_disabled(false);
-    gTestBakedCvarSlot.store(nullptr, std::memory_order_release);
     gSceneBase.store(0, std::memory_order_release);
     drop_all_backups_no_write();
     clear_world_caches_locked(nullptr);

@@ -1798,6 +1798,189 @@ static void kara_overlay_spec_regressions(const char* output) {
                 dolly::editor_set_dense_anim_snapshot_for_test(saved_dense);
                 settle(6);
             }
+
+            // Regression + WARP preview: Map drawer clean All lights off + movable vs hide-only
+            // baked map chunk UI, plus Stage Scene 3D Text HSV color picker popup parity.
+            {
+                namespace mer = dolly::map_edit_runtime;
+                mer::reset_for_test();
+                constexpr std::uintptr_t kFakeBase = 0x7FF600000000ULL;
+                mer::set_scene_module_base(kFakeBase);
+
+                struct alignas(16) MiniBounds {
+                    float mins[3]{};
+                    float p0 = 0.0f;
+                    float maxs[3]{};
+                    float p1 = 0.0f;
+                };
+                struct alignas(16) MiniObj {
+                    unsigned char raw[0x120]{};
+                    MiniBounds b{};
+                };
+                struct alignas(16) MiniWorld {
+                    unsigned char raw[0x100]{};
+                };
+                struct alignas(16) MiniEntry {
+                    float mins[3]{};
+                    float p0 = 0.0f;
+                    float maxs[3]{};
+                    float p1 = 0.0f;
+                    std::uint64_t tf = 0;
+                    void* obj = nullptr;
+                };
+                MiniWorld fake_world{};
+                MiniObj fake_arch{};
+                fake_arch.b.mins[0] = 200.f; fake_arch.b.mins[1] = -200.f; fake_arch.b.mins[2] = 0.f;
+                fake_arch.b.maxs[0] = 600.f; fake_arch.b.maxs[1] = 200.f; fake_arch.b.maxs[2] = 300.f;
+                *reinterpret_cast<std::uintptr_t*>(fake_arch.raw + 0x00) =
+                    kFakeBase + mer::kVtableAggregateObject;
+                *reinterpret_cast<MiniBounds**>(fake_arch.raw + mer::kObjectBoundsBlock) =
+                    &fake_arch.b;
+                *reinterpret_cast<std::uint64_t*>(fake_arch.raw + mer::kObjectFlags) =
+                    mer::kObjectFlagVisible;
+                *reinterpret_cast<std::uint64_t*>(fake_arch.raw + mer::kObjectTypeFlags) = 0x10ULL;
+                *reinterpret_cast<void**>(fake_arch.raw + mer::kObjectWorld) = &fake_world;
+                *reinterpret_cast<std::uint32_t*>(fake_arch.raw + mer::kObjectOwner) = mer::kNoOwner;
+
+                MiniEntry entries[1]{};
+                entries[0].obj = &fake_arch;
+                *reinterpret_cast<std::uint32_t*>(fake_world.raw + mer::kWorldStaticList +
+                                                  mer::kWorldListCountOff) = 1u;
+                *reinterpret_cast<void**>(fake_world.raw + mer::kWorldStaticList +
+                                          mer::kWorldListPtrOff) = entries;
+
+                dolly::map_edit_wire::Config empty_map{};
+                mer::sync_desired_with_generation(&empty_map, &fake_world, 1u, nullptr, nullptr,
+                                                  nullptr, nullptr, nullptr);
+                mer::scan_scene_world(&fake_world, 1u);
+                const float arch_pos[3]{400.f, 0.f, 150.f};
+                const float arch_sz[3]{400.f, 400.f, 300.f};
+                const std::uint64_t arch_key = dolly::map_edit_wire::make_piece_key(
+                    dolly::map_edit_wire::kKindPiece, arch_pos, arch_sz);
+                require(!mer::is_piece_movable(arch_key),
+                        "WARP Map preview: baked CAggregateSceneObject must report hide-only");
+
+                auto map_preview = std::make_shared<dolly::map_edit_wire::Config>();
+                map_preview->sequence = 99;
+                map_preview->piece_pick_mode = true;
+                map_preview->all_lights_off = true;
+                map_preview->count = 2;
+                // Row 0: movable multi-part prop (not in fake_world -> defaults movable=true).
+                auto& r0 = map_preview->rows[0];
+                r0.uid = 101;
+                r0.kind = dolly::map_edit_wire::kKindPiece;
+                r0.piece_key = 0x1122334455667788ULL;
+                r0.transformed = true;
+                r0.scale = 1.0f;
+                r0.pos[0] = 320.f; r0.pos[1] = -80.f; r0.pos[2] = 48.f;
+                r0.orig_pos[0] = 280.f; r0.orig_pos[1] = -80.f; r0.orig_pos[2] = 48.f;
+                r0.orig_size[0] = 160.f; r0.orig_size[1] = 80.f; r0.orig_size[2] = 72.f;
+                std::snprintf(r0.label, sizeof(r0.label), "Sedan prop");
+                // Row 1: baked architecture chunk (hide-only!).
+                auto& r1 = map_preview->rows[1];
+                r1.uid = 102;
+                r1.kind = dolly::map_edit_wire::kKindPiece;
+                r1.piece_key = arch_key;
+                r1.hidden = false;
+                r1.scale = 1.0f;
+                for (int a = 0; a < 3; ++a) {
+                    r1.pos[a] = r1.orig_pos[a] = arch_pos[a];
+                    r1.orig_size[a] = arch_sz[a];
+                }
+                std::snprintf(r1.label, sizeof(r1.label), "Arch wall");
+
+                map_preview->selected_index = 0;
+                dolly::editor_set_map_edit_snapshot_for_test(map_preview);
+                snapshot.stage = true;
+                panel.set_rail_mode(1, false);
+                panel.open_rail_tab(dolly::OverlayPanel::kRailTabMap, false);
+                settle(30);
+                capture("59a_stage_map_movable_selected");
+
+                auto map_baked = std::make_shared<dolly::map_edit_wire::Config>(*map_preview);
+                map_baked->selected_index = 1;
+                dolly::editor_set_map_edit_snapshot_for_test(map_baked);
+                settle(20);
+                capture("59b_stage_map_baked_hide_only");
+                panel.close_rail_drawers();
+                mer::reset_for_test();
+                dolly::editor_set_map_edit_snapshot_for_test(saved_map_edit);
+                settle(10);
+
+                // Stage Scene 3D Text selected + Light-style HSV Tint color picker popup OPEN.
+                const auto saved_cm = dolly::editor_custom_mesh_snapshot();
+                auto saved_sb_local = dolly::scene_sandbox_stub;
+                auto& sb = dolly::scene_sandbox_stub;
+                const std::uint32_t t3d_idx = std::min<std::uint32_t>(sb.count, 3u);
+                sb.sequence += 2;
+                sb.flags |= dolly::scene_sandbox::kHeaderActive;
+                sb.count = t3d_idx + 1;
+                sb.selected = int(t3d_idx);
+                auto& titem = sb.items[t3d_idx];
+                titem = dolly::scene_sandbox::Item{};
+                titem.uid = 777;
+                titem.flags = dolly::scene_sandbox::kRowVisible |
+                              dolly::scene_sandbox::kRowCustomMesh;
+                titem.library_index = dolly::scene_sandbox::kText3dIndex;
+                titem.position[0] = 240.f; titem.position[1] = 0.f; titem.position[2] = 95.f;
+                titem.scale = 1.0f;
+                titem.color[0] = 0.95f; titem.color[1] = 0.28f; titem.color[2] = 0.30f;
+                std::snprintf(titem.name, sizeof(titem.name), "DOLLY 3D Title");
+
+                auto cm_cfg = std::make_shared<dolly::custom_mesh_wire::Config>();
+                cm_cfg->sequence = 12;
+                cm_cfg->count = 1;
+                auto& mrow = cm_cfg->rows[0];
+                mrow.uid = 777;
+                mrow.mesh_kind = dolly::custom_mesh_wire::kMeshKindText3d;
+                mrow.shader_mode = dolly::custom_mesh_wire::kShaderLitNpr;
+                mrow.tint_rgba[0] = 0.95f; mrow.tint_rgba[1] = 0.28f;
+                mrow.tint_rgba[2] = 0.30f; mrow.tint_rgba[3] = 1.0f;
+                mrow.emissive_rgb[0] = 1.00f; mrow.emissive_rgb[1] = 0.78f;
+                mrow.emissive_rgb[2] = 0.25f;
+                mrow.emissive_intensity = 0.35f;
+                mrow.roughness = 0.45f;
+                mrow.text_size = 36.0f;
+                mrow.text_extrude = 6.0f;
+                mrow.text_bevel = 0.6f;
+                std::snprintf(mrow.font_name, sizeof(mrow.font_name), "Impact");
+                std::snprintf(mrow.source_text_or_path, sizeof(mrow.source_text_or_path),
+                              "DOLLY 3D");
+                dolly::editor_set_custom_mesh_snapshot_for_test(cm_cfg);
+
+                panel.kara_section_expand_all();
+                panel.open_rail_tab(dolly::OverlayPanel::kRailTabScene, false);
+                settle(35);
+                scroll_drawer_ratio(dolly::OverlayPanel::kRailTabScene, 0.65f);
+                settle(8);
+                // Open the 3D Text Tint HSV color picker popup directly (exact same path as click).
+                activate_in_tab(dolly::OverlayPanel::kRailTabScene, "##sandbox-mesh-tint-swatch");
+                ImGuiWindow* tint_pop = nullptr;
+                for (auto* w : ctx->Windows)
+                    if (w->Active && (w->Flags & ImGuiWindowFlags_Popup) &&
+                        std::strstr(w->Name, "##Popup_"))
+                        tint_pop = w;
+                require(panel.sandbox_color_popup() && tint_pop != nullptr,
+                        "3D Text Tint HSV color picker popup did not open");
+                auto win_z_pos = [&](ImGuiWindow* target) {
+                    for (int wi = 0; wi < ctx->Windows.Size; ++wi)
+                        if (ctx->Windows[wi] == target)
+                            return wi;
+                    return -1;
+                };
+                require(win_z_pos(tint_pop) > win_z_pos(find_tab(dolly::OverlayPanel::kRailTabScene)),
+                        "3D Text Tint HSV color picker popup rendered behind the Scene drawer");
+                require(tint_pop->Pos.x >= 0.f && tint_pop->Pos.y >= 0.f &&
+                            tint_pop->Pos.x + tint_pop->Size.x <= 1921.f &&
+                            tint_pop->Pos.y + tint_pop->Size.y <= 1081.f,
+                        "3D Text Tint HSV color picker popup clipped outside 1080p viewport");
+                capture("60_stage_scene_text3d_color_picker");
+
+                panel.close_rail_drawers();
+                dolly::editor_set_custom_mesh_snapshot_for_test(saved_cm);
+                dolly::scene_sandbox_stub = saved_sb_local;
+                settle(10);
+            }
         }
 
         panel.kara_section_reset(-1);

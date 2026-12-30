@@ -961,6 +961,7 @@ dolly/ui/camera_feel.py
 dolly/ui/camera_page.py
 dolly/ui/canvas_controls.py
 dolly/ui/chrome.py
+dolly/ui/color_picker.py
 dolly/ui/confirm.py
 dolly/ui/controls_page.py
 dolly/ui/dropdown_popup.py
@@ -1694,6 +1695,7 @@ tests/test_collab_completeness.py
 tests/test_collab_crdt.py
 tests/test_collab_session.py
 tests/test_collab_ws.py
+tests/test_color_picker.py
 tests/test_completion_boundaries.py
 tests/test_compute_tooling.py
 tests/test_console_resilience.py

@@ -506,14 +506,22 @@ class ScenePage:
         row.gap(10)
         self.natural_falloff_checkbox = row.check("Natural falloff", variables["natural_falloff"], on_flags)
 
+        from .color_picker import KaraColorSwatch, LIGHT_COLOR_PRESETS
+
         row = light_card.row(top=SECTION_GAP)
-        row.label("RGB", width=44)
+        row.label("Colour", width=44)
         row.gap(6)
-        on_color = lambda _event: commands.object_changed("color")
-        for idx, key in enumerate(("color_r", "color_g", "color_b")):
-            if idx:
-                row.gap(TIGHT_GAP)
-            self._entries[key] = row.entry(variables[key], width=64, on_commit=on_color)
+        on_color = lambda _event=None: commands.object_changed("color")
+        self.light_color_swatch = row.widget(
+            KaraColorSwatch(
+                row.host,
+                variables["color_r"], variables["color_g"], variables["color_b"],
+                on_commit=on_color, presets=LIGHT_COLOR_PRESETS,
+            ),
+            width=106,
+        )
+        for key in ("color_r", "color_g", "color_b"):
+            self._entries[key] = self.light_color_swatch
 
         sliders = []
         self._slider_labels = {}
@@ -564,18 +572,27 @@ class ScenePage:
         row = cm_card.row(top=SECTION_GAP)
         row.label("Tint", width=52)
         row.gap(6)
-        for idx, key in enumerate(("color_r", "color_g", "color_b")):
-            if idx:
-                row.gap(TIGHT_GAP)
-            row.entry(variables[key], width=60, on_commit=on_color)
+        self.mesh_tint_swatch = row.widget(
+            KaraColorSwatch(
+                row.host,
+                variables["color_r"], variables["color_g"], variables["color_b"],
+                on_commit=on_color,
+            ),
+            width=106,
+        )
 
         row = cm_card.row(top=ROW_GAP)
         row.label("Emissive", width=52)
         row.gap(6)
-        for idx, key in enumerate(("mesh_emissive_r", "mesh_emissive_g", "mesh_emissive_b")):
-            if idx:
-                row.gap(TIGHT_GAP)
-            row.entry(variables[key], width=60, on_commit=on_mesh_look)
+        self.mesh_emissive_swatch = row.widget(
+            KaraColorSwatch(
+                row.host,
+                variables["mesh_emissive_r"], variables["mesh_emissive_g"],
+                variables["mesh_emissive_b"],
+                on_commit=on_mesh_look,
+            ),
+            width=106,
+        )
 
         self._mesh_sliders = []
         for idx, (key, label, low, high) in enumerate((
@@ -624,7 +641,9 @@ class ScenePage:
                         add="+")
 
         self._custom_mesh_controls = [
-            self.mesh_shader_combo, self.mesh_unlit_checkbox, *self._mesh_sliders,
+            self.mesh_shader_combo, self.mesh_unlit_checkbox,
+            self.mesh_tint_swatch, self.mesh_emissive_swatch,
+            *self._mesh_sliders,
         ]
         self._text3d_controls = [
             self.text3d_content_entry, self.text3d_font_combo, *self._text3d_sliders,
@@ -632,7 +651,7 @@ class ScenePage:
 
         self._light_controls = [self.light_combo, self.softness_key_button,
                                 self.soft_reflection_button, self.fog_checkbox,
-                                *(self._entries[key] for key in ("color_r", "color_g", "color_b"))]
+                                self.light_color_swatch]
         self._inspector_controls = [self.name_entry, self.visible_checkbox,
                                     self.shadows_checkbox, self.players_checkbox,
                                     self.focus_camera_button, self.aim_from_camera_button,
