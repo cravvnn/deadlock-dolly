@@ -30,6 +30,10 @@ from .aov_profile import AOV_PROFILE_DEFAULT, AovProfile
 from .hud_presets import HUD_PRESETS_DEFAULT, HudPresets
 from .killfeed_wire import KillFeedConfig
 from .optical_dof import OPTICAL_DOF_DEFAULT, OpticalDof
+from .pov_smooth_wire import POV_SMOOTH_DEFAULT, PovSmoothConfig
+from .phys_shake_wire import PHYSICAL_SHAKE_DEFAULT, PhysicalShakeConfig
+from .proj_follow_wire import PROJ_FOLLOW_V2_DEFAULT, ProjFollowV2Settings
+from .map_edits import MAP_EDITS_DEFAULT, MapEditsState
 
 KILL_FEED_DEFAULT = KillFeedConfig()
 from .file_ops import replace_retrying
@@ -67,7 +71,8 @@ CINEMA_CRAFT_FORMAT_VERSION = 30
 TIER1_CRAFT_FORMAT_VERSION = 31
 CUSTOM_MESH_FORMAT_VERSION = 32
 ANIM_LAYERS_FORMAT_VERSION = 33
-LATEST_FORMAT_VERSION = ANIM_LAYERS_FORMAT_VERSION
+WAVE_D1_FORMAT_VERSION = 34
+LATEST_FORMAT_VERSION = WAVE_D1_FORMAT_VERSION
 WARMUP_SECONDS_DEFAULT = 2.0
 WARMUP_SECONDS_MIN = 0.0
 WARMUP_SECONDS_MAX = 600.0
@@ -1015,6 +1020,10 @@ class Project:
     hud_presets: HudPresets = HUD_PRESETS_DEFAULT
     optical_dof: OpticalDof = OPTICAL_DOF_DEFAULT
     kill_feed: KillFeedConfig = KILL_FEED_DEFAULT
+    pov_smoothing: PovSmoothConfig = POV_SMOOTH_DEFAULT
+    physical_shake: PhysicalShakeConfig = PHYSICAL_SHAKE_DEFAULT
+    proj_follow_v2: ProjFollowV2Settings = PROJ_FOLLOW_V2_DEFAULT
+    map_edits: MapEditsState = MAP_EDITS_DEFAULT
 
     def validate(self) -> None:
         if not isinstance(self.name, str) or len(self.name) > PROJECT_NAME_LIMIT:
@@ -1116,6 +1125,18 @@ class Project:
         if not isinstance(self.kill_feed, KillFeedConfig):
             raise ValueError("Kill-Feed settings are invalid")
         self.kill_feed.normalized()
+        if not isinstance(self.pov_smoothing, PovSmoothConfig):
+            raise ValueError("POV smoothing settings are invalid")
+        self.pov_smoothing.validate()
+        if not isinstance(self.physical_shake, PhysicalShakeConfig):
+            raise ValueError("Physical shake settings are invalid")
+        self.physical_shake.validate()
+        if not isinstance(self.proj_follow_v2, ProjFollowV2Settings):
+            raise ValueError("Projectile follow v2 settings are invalid")
+        self.proj_follow_v2.normalized()
+        if not isinstance(self.map_edits, MapEditsState):
+            raise ValueError("Map edit settings are invalid")
+        self.map_edits.normalized()
 
     def _validate_camera_rigs(self) -> None:
         if not isinstance(self.camera_rigs, list) or len(self.camera_rigs) > camera_rigs.MAX_CAMERA_RIGS:
@@ -1815,6 +1836,16 @@ class Project:
         hud_presets_used = not self.hud_presets.is_default()
         optical_dof_used = not self.optical_dof.is_default()
         kill_feed_used = not self.kill_feed.is_default()
+        pov_smoothing_used = not self.pov_smoothing.is_default
+        physical_shake_used = not self.physical_shake.is_default
+        proj_follow_v2_used = not self.proj_follow_v2.is_default()
+        map_edits_used = not self.map_edits.is_default()
+        wave_d1_used = (
+            pov_smoothing_used
+            or physical_shake_used
+            or proj_follow_v2_used
+            or map_edits_used
+        )
         tier1_craft_used = (
             kill_feed_used
             or any(getattr(obj, "has_light_mount_ext", False) for obj in self.objects)
@@ -1860,6 +1891,7 @@ class Project:
             (tier1_craft_used, TIER1_CRAFT_FORMAT_VERSION),
             (custom_mesh_used, CUSTOM_MESH_FORMAT_VERSION),
             (bool(anim.get("layers")) or bool(anim.get("dense_streams")), ANIM_LAYERS_FORMAT_VERSION),
+            (wave_d1_used, WAVE_D1_FORMAT_VERSION),
         ):
             if used:
                 version = fmt_ver
@@ -1894,6 +1926,10 @@ class Project:
             **({"hud_presets": self.hud_presets.to_dict()} if hud_presets_used else {}),
             **({"optical_dof": self.optical_dof.to_dict()} if optical_dof_used else {}),
             **({"kill_feed": self.kill_feed.to_dict()} if kill_feed_used else {}),
+            **({"pov_smoothing": self.pov_smoothing.to_dict()} if pov_smoothing_used else {}),
+            **({"physical_shake": self.physical_shake.to_dict()} if physical_shake_used else {}),
+            **({"proj_follow_v2": self.proj_follow_v2.to_dict()} if proj_follow_v2_used else {}),
+            **({"map_edits": self.map_edits.to_dict()} if map_edits_used else {}),
             **(self._multicam_dict() if multicam else {}),
             "start_tick": self.start_tick,
             "tick_rate": self.tick_rate,
@@ -1952,6 +1988,7 @@ class Project:
             (AOV_PROFILE_FORMAT_VERSION, ("aov_profile",), False),
             (CINEMA_CRAFT_FORMAT_VERSION, ("hud_presets", "optical_dof"), False),
             (TIER1_CRAFT_FORMAT_VERSION, ("kill_feed",), False),
+            (WAVE_D1_FORMAT_VERSION, ("pov_smoothing", "physical_shake", "proj_follow_v2", "map_edits"), False),
         ):
             if version >= min_ver:
                 allowed.extend(fields)
@@ -2033,6 +2070,18 @@ class Project:
             project.optical_dof = OpticalDof.from_dict(obj["optical_dof"])
         if "kill_feed" in obj and obj["kill_feed"] is not None:
             project.kill_feed = KillFeedConfig.from_dict(obj["kill_feed"])
+        if "pov_smoothing" in obj and obj["pov_smoothing"] is not None:
+            project.pov_smoothing = PovSmoothConfig.from_dict(obj["pov_smoothing"])
+        if "physical_shake" in obj and obj["physical_shake"] is not None:
+            project.physical_shake = PhysicalShakeConfig.from_dict(obj["physical_shake"])
+        if "proj_follow_v2" in obj and obj["proj_follow_v2"] is not None:
+            project.proj_follow_v2 = ProjFollowV2Settings.from_dict(obj["proj_follow_v2"])
+        if "map_edits" in obj and obj["map_edits"] is not None:
+            project.map_edits = MapEditsState.from_dict(obj["map_edits"])
+        if project.proj_follow_v2.invert_map != project.map_edits.invert_map:
+            inv = bool(project.proj_follow_v2.invert_map or project.map_edits.invert_map)
+            project.proj_follow_v2 = project.proj_follow_v2.updated(invert_map=inv)
+            project.map_edits = replace(project.map_edits, invert_map=inv).normalized()
         active = obj.get("active_camera", 0)
         if cameras or cuts or "active_camera" in obj:
             project.cameras = cameras

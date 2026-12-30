@@ -49,6 +49,7 @@ def _default_targets(root: Path) -> list[Path]:
         )),
         *(root / "tools" / "tla" / name for name in (
             "AnimLayerStack.cfg", "CollabLayerMerge.cfg", "CurveSculptUndo.cfg",
+            "MapPieceEdit.cfg", "UnifiedEditUndo.cfg", "VnmClipRepack.cfg",
         )),
         root / "native" / "include" / "WriterAdmission.cfg",
         root / "native" / "src" / "VideoCompleteness.cfg",
@@ -465,7 +466,10 @@ REQUIRED.add("EditorEventQueue.cfg")
 REQUIRED.add("BonePickerTransaction.cfg")
 REQUIRED.add("ReleasePublishOrder.cfg")
 REQUIRED.add("BridgeCommandAdmission.cfg")
-REQUIRED.update({"AnimLayerStack.cfg", "CollabLayerMerge.cfg", "CurveSculptUndo.cfg"})
+REQUIRED.update({
+    "AnimLayerStack.cfg", "CollabLayerMerge.cfg", "CurveSculptUndo.cfg",
+    "MapPieceEdit.cfg", "UnifiedEditUndo.cfg", "VnmClipRepack.cfg",
+})
 
 
 def main(argv: list[str] | None = None):

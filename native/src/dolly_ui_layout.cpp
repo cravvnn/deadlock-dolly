@@ -106,10 +106,27 @@ void OverlayPanel::read_layout_line(ImGuiContext*, ImGuiSettingsHandler*, void* 
                 if (!add_after(left) && !add_after(right))
                     left.push_back(OverlayPanel::kRailTabWeather);
             };
-            if (valid_partition(panel.rail_replay_left_, tmp, {0, 1, 2, 3, 11, 5, 12, 14, 4})) {
+            auto insert_map_after_weather = [](std::vector<unsigned>& left,
+                                               std::vector<unsigned>& right) {
+                auto add_after = [](std::vector<unsigned>& vec) -> bool {
+                    auto it = std::find(vec.begin(), vec.end(), OverlayPanel::kRailTabWeather);
+                    if (it != vec.end()) {
+                        vec.insert(it + 1, OverlayPanel::kRailTabMap);
+                        return true;
+                    }
+                    return false;
+                };
+                if (!add_after(left) && !add_after(right))
+                    left.push_back(OverlayPanel::kRailTabMap);
+            };
+            if (valid_partition(panel.rail_replay_left_, tmp, {0, 1, 2, 3, 11, 15, 5, 12, 14, 4})) {
+                panel.rail_replay_right_ = std::move(tmp);
+            } else if (valid_partition(panel.rail_replay_left_, tmp, {0, 1, 2, 3, 11, 5, 12, 14, 4})) {
+                insert_map_after_weather(panel.rail_replay_left_, tmp);
                 panel.rail_replay_right_ = std::move(tmp);
             } else if (valid_partition(panel.rail_replay_left_, tmp, {0, 1, 2, 3, 5, 12, 14, 4})) {
                 insert_weather_after_look(panel.rail_replay_left_, tmp);
+                insert_map_after_weather(panel.rail_replay_left_, tmp);
                 panel.rail_replay_right_ = std::move(tmp);
             } else if (valid_partition(panel.rail_replay_left_, tmp, {0, 1, 2, 3, 5, 12, 9, 4})) {
                 auto replace_settings = [](std::vector<unsigned>& vec) {
@@ -120,9 +137,10 @@ void OverlayPanel::read_layout_line(ImGuiContext*, ImGuiSettingsHandler*, void* 
                 replace_settings(panel.rail_replay_left_);
                 replace_settings(tmp);
                 insert_weather_after_look(panel.rail_replay_left_, tmp);
+                insert_map_after_weather(panel.rail_replay_left_, tmp);
                 panel.rail_replay_right_ = std::move(tmp);
             } else {
-                panel.rail_replay_left_ = {0, 1, 2, 3, 11, 5};
+                panel.rail_replay_left_ = {0, 1, 2, 3, 11, 15, 5};
                 panel.rail_replay_right_ = {12, 14, 4};
             }
         }
@@ -134,7 +152,23 @@ void OverlayPanel::read_layout_line(ImGuiContext*, ImGuiSettingsHandler*, void* 
     } else if (std::strncmp(line, "StageRight=", 11) == 0) {
         std::vector<unsigned> tmp;
         if (parse_list(line + 11, tmp)) {
-            if (valid_partition(panel.rail_stage_left_, tmp, {6, 10, 11, 8, 7, 13, 14, 4})) {
+            auto insert_map_before_export = [](std::vector<unsigned>& right,
+                                               std::vector<unsigned>& left) {
+                auto add_before = [](std::vector<unsigned>& vec) -> bool {
+                    auto it = std::find(vec.begin(), vec.end(), OverlayPanel::kRailTabExport);
+                    if (it != vec.end()) {
+                        vec.insert(it, OverlayPanel::kRailTabMap);
+                        return true;
+                    }
+                    return false;
+                };
+                if (!add_before(right) && !add_before(left))
+                    right.push_back(OverlayPanel::kRailTabMap);
+            };
+            if (valid_partition(panel.rail_stage_left_, tmp, {6, 10, 11, 8, 7, 13, 14, 15, 4})) {
+                panel.rail_stage_right_ = std::move(tmp);
+            } else if (valid_partition(panel.rail_stage_left_, tmp, {6, 10, 11, 8, 7, 13, 14, 4})) {
+                insert_map_before_export(tmp, panel.rail_stage_left_);
                 panel.rail_stage_right_ = std::move(tmp);
             } else if (valid_partition(panel.rail_stage_left_, tmp, {6, 10, 11, 8, 7, 13, 9, 4})) {
                 auto replace_settings = [](std::vector<unsigned>& vec) {
@@ -144,6 +178,7 @@ void OverlayPanel::read_layout_line(ImGuiContext*, ImGuiSettingsHandler*, void* 
                 };
                 replace_settings(panel.rail_stage_left_);
                 replace_settings(tmp);
+                insert_map_before_export(tmp, panel.rail_stage_left_);
                 panel.rail_stage_right_ = std::move(tmp);
             } else if (valid_partition(panel.rail_stage_left_, tmp, {6, 10, 11, 7, 13, 9, 4})) {
                 auto migrate = [](std::vector<unsigned>& vec) -> bool {
@@ -159,10 +194,11 @@ void OverlayPanel::read_layout_line(ImGuiContext*, ImGuiSettingsHandler*, void* 
                 };
                 if (!migrate(panel.rail_stage_left_) && !migrate(tmp))
                     panel.rail_stage_left_.push_back(OverlayPanel::kRailTabFx);
+                insert_map_before_export(tmp, panel.rail_stage_left_);
                 panel.rail_stage_right_ = std::move(tmp);
             } else {
                 panel.rail_stage_left_ = {6, 10, 11, 8, 7};
-                panel.rail_stage_right_ = {13, 14, 4};
+                panel.rail_stage_right_ = {13, 14, 15, 4};
             }
         }
     }

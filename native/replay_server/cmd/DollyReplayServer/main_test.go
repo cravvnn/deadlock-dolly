@@ -96,3 +96,36 @@ func TestRunRepairControllerArgsAndNotApplicable(t *testing.T) {
 		t.Fatalf("runRepairController(minimal) = %v, want ErrNotApplicable", err)
 	}
 }
+
+func TestRunViewsArgsAndMinimalDemo(t *testing.T) {
+	if err := runViews(nil); err == nil {
+		t.Fatal("expected usage error with no args")
+	}
+	if err := runViews([]string{"only-one.dem"}); err == nil {
+		t.Fatal("expected usage error with one arg")
+	}
+	if err := runViews([]string{"a.dem", "b.bin", "--slot"}); err == nil {
+		t.Fatal("expected error for missing --slot value")
+	}
+	if err := runViews([]string{"a.dem", "b.bin", "--bogus"}); err == nil {
+		t.Fatal("expected error for unknown flag")
+	}
+
+	dir := t.TempDir()
+	inPath := filepath.Join(dir, "minimal.dem")
+	outPath := filepath.Join(dir, "views.bin")
+	w, err := demofile.Create(inPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(demofile.Stop, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(demofile.Header{}); err != nil {
+		t.Fatal(err)
+	}
+	// Minimal empty demo without signon returns an error from Extract.
+	if err := runViews([]string{inPath, outPath, "--slot", "1"}); err == nil {
+		t.Fatal("expected error for minimal demo without signon")
+	}
+}

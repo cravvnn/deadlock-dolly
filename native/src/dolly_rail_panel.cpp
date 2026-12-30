@@ -36,6 +36,7 @@ constexpr rail_icons::Rail rail_icon_for(unsigned tab, bool stage_layout) noexce
     case OverlayPanel::kRailTabModeStage:  return rail_icons::Rail::Stage;
     case OverlayPanel::kRailTabModeCamera: return rail_icons::Rail::Camera;
     case OverlayPanel::kRailTabViewport:   return rail_icons::Rail::Viewport;
+    case OverlayPanel::kRailTabMap:        return rail_icons::Rail::Map;
     default:                               return rail_icons::Rail::Camera;
     }
 }
@@ -336,9 +337,9 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     style.Colors[ImGuiCol_Border] = t::border_default;
     style.Colors[ImGuiCol_CheckMark] = t::text_primary;
     style.Colors[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0);
-    style.Colors[ImGuiCol_ScrollbarGrab] = t::border_default;
-    style.Colors[ImGuiCol_ScrollbarGrabHovered] = t::button_hover;
-    style.Colors[ImGuiCol_ScrollbarGrabActive] = t::text_dim;
+    style.Colors[ImGuiCol_ScrollbarGrab] = t::check_rim;
+    style.Colors[ImGuiCol_ScrollbarGrabHovered] = t::text_dim;
+    style.Colors[ImGuiCol_ScrollbarGrabActive] = t::text_hover;
     style.Colors[ImGuiCol_NavCursor] = ImVec4(1.f, 1.f, 1.f, 0.35f);
     style.Colors[ImGuiCol_Header] = t::button_default;
     style.Colors[ImGuiCol_HeaderHovered] = t::button_hover;
@@ -351,13 +352,15 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
         400, 400, 400, 810, 810, 400,
         400, 400, 810,
         400, 400, 400,
-        65,  65,  65
+        65,  65,  65,
+        400
     };
     constexpr const char* names[kRailTabs]{
         "Camera", "Follow", "Bone", "Look", "Export", "Campaths",
         "Scene",  "Rig",    "FX",
         "Settings", "Library", "Weather",
-        "Stage", "Camera", "Camera viewport"
+        "Stage", "Camera", "Camera viewport",
+        "Map"
     };
     static_assert(std::size(widths) == kRailTabs && std::size(names) == kRailTabs,
                   "every rail tab needs a width and a name");
@@ -828,7 +831,9 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                           true, 0.5f, 2.0f);
             }
             it.target_height = h_sp.value * s;
-            it.max_height = std::max(160 * s, io.DisplaySize.y - 12 * s);
+            const float dock_clearance = std::max(240.f * s, dock_top - 12.f * s);
+            it.max_height =
+                std::min(std::max(160.f * s, io.DisplaySize.y - 12.f * s), dock_clearance);
             it.scroll = !action && (wanted_height * s > it.max_height + 0.5f);
             const float closed_height = (kRailClosedSize + kRailHoverPeek * it.hover) * s;
             it.width = (kRailClosedSize + (open_w - kRailClosedSize) * it.progress) * s;
@@ -951,10 +956,10 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                         it.group == 1 ? (a.x + (pixel_w - open_w * s)) : a.x;
                     const float drift_y = (1.f - it.progress) * 18.f * s;
                     ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * alpha);
-                    ImGui::PushClipRect(a, ImVec2(b.x, std::max(a.y, b.y - 64 * s)), true);
+                    ImGui::PushClipRect(a, ImVec2(b.x, std::max(a.y, b.y - (64.f + 6.f) * s)), true);
                     ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, 1.f);
                     ImGui::BeginDisabled(!it.selected || it.progress < .75f);
-                    const float body_height = std::max(1.f, pixel_h - (it.pad + 64.f) * s);
+                    const float body_height = std::max(1.f, pixel_h - (it.pad + 64.f + 10.f) * s);
                     if (it.scroll) {
                         // Start the scroll child 18 design px left of content_x so the 14x24
                         // Kara left-gutter drag grip (-17 px) is never clipped while scrolling.
@@ -979,6 +984,25 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                     if (it.scroll) {
                         ImGui::SetCursorPosY(d.used_height * s);
                         ImGui::Dummy(ImVec2(1, 1));
+                        const float scroll_y = ImGui::GetScrollY();
+                        const float scroll_max = ImGui::GetScrollMaxY();
+                        auto* cdl = ImGui::GetWindowDrawList();
+                        const ImVec2 wmin = ImGui::GetWindowPos();
+                        const ImVec2 wmax(
+                            wmin.x + std::max(1.f, it.content_width * s + 18.f * s),
+                            wmin.y + body_height);
+                        const float fade_h = std::min(18.f * s, body_height * 0.25f);
+                        const float eff_a = ImGui::GetStyle().Alpha;
+                        const ImU32 solid =
+                            t::U32(ImVec4(t::bg_surface.x, t::bg_surface.y, t::bg_surface.z, eff_a));
+                        const ImU32 clear =
+                            t::U32(ImVec4(t::bg_surface.x, t::bg_surface.y, t::bg_surface.z, 0.f));
+                        if (scroll_y > 1.f)
+                            cdl->AddRectFilledMultiColor(wmin, ImVec2(wmax.x, wmin.y + fade_h),
+                                                         solid, solid, clear, clear);
+                        if (scroll_max > 1.f && scroll_y < scroll_max - 1.f)
+                            cdl->AddRectFilledMultiColor(ImVec2(wmin.x, wmax.y - fade_h), wmax,
+                                                         clear, clear, solid, solid);
                         ImGui::EndChild();
                     }
                     ImGui::EndDisabled();
@@ -1222,6 +1246,17 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             const float rest_top = std::clamp(centered_top, band_top,
                                               std::max(band_top, band_bottom - rest_stack_h));
             const float open_band_h = std::max(kStageMinDrawerHeight * s, drop_bottom - band_top);
+            const ImVec4 dock_guard = scene_transport_guard(state, io.DisplaySize, s);
+            const float dock_clear_bottom = std::max(band_top + kStageMinDrawerHeight * s,
+                                                     dock_top - 12.f * s);
+            auto edge_drop_bottom_for = [&](unsigned tab_id, float drawer_w_px) {
+                if (tab_id != kRailTabMap && tab_id != kRailTabExport)
+                    return drop_bottom;
+                const float x0 = edge == 0 ? 0.f : (io.DisplaySize.x - drawer_w_px);
+                const float x1 = edge == 0 ? drawer_w_px : io.DisplaySize.x;
+                const bool hits_dock_x = (x1 > dock_guard.x) && (x0 < dock_guard.z);
+                return hits_dock_x ? std::min(drop_bottom, dock_clear_bottom) : drop_bottom;
+            };
             const float max_drawer_h = open_band_h;
             const bool short_window = false;
 
@@ -1335,29 +1370,37 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             if (active_idx < 0)
                 d.stage_anchor_tab[edge] = -1;
             else if (open_idx >= 0) {
-                const unsigned otab = items[std::size_t(open_idx)].tab;
+                const auto& oit = items[std::size_t(open_idx)];
+                const unsigned otab = oit.tab;
                 const float target_open_h =
                     std::clamp((rail_body_height_[otab] + pad * 2.f) * s,
                                kRailClosedSize * s, max_drawer_h);
+                const float item_drop_bottom =
+                    edge_drop_bottom_for(otab, oit.open_width * s);
                 if (d.stage_anchor_tab[edge] != int(otab)) {
                     d.stage_drawer_y_offset = 0.f;
                     d.stage_anchor_tab[edge] = int(otab);
                 }
                 d.stage_anchor_y[edge] =
                     std::round((io.DisplaySize.y - target_open_h) * 0.5f);
-                const float fit_top = std::max(band_top, drop_bottom - target_open_h);
+                const float fit_top = std::max(band_top, item_drop_bottom - target_open_h);
                 if (d.stage_anchor_y[edge] + d.stage_drawer_y_offset * s > fit_top)
                     d.stage_anchor_y[edge] = fit_top - d.stage_drawer_y_offset * s;
             }
             const bool edge_drawer_busy =
                 open_idx >= 0 || (active_idx >= 0 && items[std::size_t(active_idx)].progress > 0.18f);
+            const float active_drop_bottom =
+                active_idx >= 0
+                    ? edge_drop_bottom_for(items[std::size_t(active_idx)].tab,
+                                           items[std::size_t(active_idx)].open_width * s)
+                    : drop_bottom;
             const float center_group_y =
                 active_idx >= 0
                     ? std::clamp(
                           std::round((io.DisplaySize.y - items[std::size_t(active_idx)].height) * 0.5f) +
                               d.stage_drawer_y_offset * s,
                           band_top,
-                          std::max(band_top, drop_bottom - items[std::size_t(active_idx)].height))
+                          std::max(band_top, active_drop_bottom - items[std::size_t(active_idx)].height))
                     : ((rest_top + stack_h > band_bottom)
                            ? std::max(band_top, band_bottom - stack_h)
                            : rest_top);
@@ -1401,10 +1444,10 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                     sp.step(io.DeltaTime, kRailSlotOmega, reduced_motion_, true, 0.5f, 2.0f);
                     it.draw_y = sp.value;
                     if (it.selected) {
-                        const float max_y = std::max(band_top, drop_bottom - it.height);
+                        const float max_y = std::max(band_top, active_drop_bottom - it.height);
                         if (it.draw_y > max_y) {
                             it.draw_y = max_y;
-                            sp.value = max_y;
+                            sp.snap(max_y);
                         }
                     }
                 }
@@ -1761,25 +1804,40 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
         clip_popup_rect_ = ImVec4();
     draw_fx_browser(state);
     EditorCameraList history{};
+    const bool has_cam_history = editor_camera_list(history) && history.total == state.camera_count;
+    const auto map_hist_snap = editor_map_edit_snapshot();
+    const bool unified_history =
+        (map_hist_snap && map_hist_snap->sequence != 0u) ||
+        editor_phys_shake_config().sequence != 0u ||
+        editor_pov_smooth_config().sequence != 0u ||
+        editor_proj_follow_v2_config().sequence != 0u;
     if (state.ready && state.paused && !state.busy && !state.playing && !state.attach_preview &&
         !state.bone_picker && !editor_recording_locks_cameras(editor_recording_status().state) &&
         !io.WantTextInput && !ImGui::IsAnyItemActive() && !sandbox_interaction_active() &&
-        editor_camera_list(history) && history.total == state.camera_count) {
+        (has_cam_history || unified_history)) {
         CameraPose p{};
-        p[0] = history.revision;
-        if ((history.flags & 1u) &&
+        p[0] = has_cam_history ? double(history.revision) : 0.0;
+        const bool can_undo = unified_history || (has_cam_history && (history.flags & 1u) != 0u);
+        const bool can_redo = unified_history || (has_cam_history && (history.flags & 2u) != 0u);
+        if (can_undo &&
             ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Z, ImGuiInputFlags_RouteAlways)) {
             clear_sandbox_override();
             clear_curve_and_anim_holds();
-            d.send(EditorAction::UndoShot, 0, &p);
+            if (unified_history)
+                d.send(EditorAction::UnifiedTimelineHistory, 0.0, &p);
+            else
+                d.send(EditorAction::UndoShot, 0, &p);
         }
-        if ((history.flags & 2u) &&
+        if (can_redo &&
             (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Y, ImGuiInputFlags_RouteAlways) ||
              ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z,
                              ImGuiInputFlags_RouteAlways))) {
             clear_sandbox_override();
             clear_curve_and_anim_holds();
-            d.send(EditorAction::RedoShot, 0, &p);
+            if (unified_history)
+                d.send(EditorAction::UnifiedTimelineHistory, 1.0, &p);
+            else
+                d.send(EditorAction::RedoShot, 0, &p);
         }
     }
     if (state.ready && state.owner == EditorOwner::Panel && !state.busy && !state.playing &&
@@ -2387,8 +2445,8 @@ void OverlayPanel::draw_kara_section_context_menu() {
             }
         }
         if (ImGui::BeginMenu("Move to")) {
-            static constexpr unsigned kReplayTargets[6]{0u, 1u, 2u, 3u, 11u, 4u};
-            static constexpr unsigned kStageTargets[6]{6u, 10u, 11u, 8u, 7u, 4u};
+            static constexpr unsigned kReplayTargets[7]{0u, 1u, 2u, 3u, 11u, 15u, 4u};
+            static constexpr unsigned kStageTargets[7]{6u, 10u, 11u, 8u, 7u, 15u, 4u};
             const unsigned* targets = layout_mode == 1 ? kStageTargets : kReplayTargets;
             const std::size_t n_targets = layout_mode == 1 ? std::size(kStageTargets)
                                                            : std::size(kReplayTargets);

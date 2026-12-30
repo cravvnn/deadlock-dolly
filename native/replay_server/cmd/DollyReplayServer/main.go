@@ -44,6 +44,7 @@ import (
 	"dolly/replay_server/internal/index"
 	"dolly/replay_server/internal/microdemo"
 	"dolly/replay_server/internal/repair"
+	"dolly/replay_server/internal/views"
 )
 
 const usage = `usage:
@@ -51,7 +52,8 @@ const usage = `usage:
   DollyReplayServer index <in.dem> [seeks]
   DollyReplayServer serve <in.dem> --pid <pid> --stub <out_stub.dem> [--pipe <name>] [--shm <name>] [--ring-mb=N] [--idle-seconds=S] [--start=T] [--hide=M] [--attach-sync=full|delta] [--fx-names=F]
   DollyReplayServer zstd-decompress <in.zst|-> [out.dem|-]
-  DollyReplayServer repair-controller <in.dem> <out.dem>`
+  DollyReplayServer repair-controller <in.dem> <out.dem>
+  DollyReplayServer views <in.dem> <out.bin> [--slot N]`
 
 func main() {
 	if len(os.Args) < 2 {
@@ -69,6 +71,8 @@ func main() {
 		err = runZstdDecompress(os.Args[2:])
 	case "repair-controller":
 		err = runRepairController(os.Args[2:])
+	case "views":
+		err = runViews(os.Args[2:])
 	default:
 		err = errors.New(usage)
 	}
@@ -333,6 +337,84 @@ func runRepairController(args []string) error {
 		Controllers:        rep.Controllers,
 		PatchedPackets:     rep.PatchedPackets,
 		PatchedFullPackets: rep.PatchedFullPackets,
+	}
+	encoded, err := json.Marshal(summary)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Println(string(encoded))
+	return err
+}
+
+type viewsTrackSummary struct {
+	Slot      uint32 `json:"slot"`
+	PawnIndex uint32 `json:"pawn_index"`
+	Samples   int    `json:"samples"`
+	Events    int    `json:"events"`
+	FirstTick uint32 `json:"first_tick"`
+	LastTick  uint32 `json:"last_tick"`
+}
+
+type viewsSummary struct {
+	TickRate  float32             `json:"tick_rate"`
+	FirstTick uint32              `json:"first_tick"`
+	LastTick  uint32              `json:"last_tick"`
+	Tracks    []viewsTrackSummary `json:"tracks"`
+}
+
+func runViews(args []string) error {
+	var pos []string
+	var opt views.Options
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--slot":
+			if i+1 >= len(args) {
+				return errors.New("views: --slot requires a value")
+			}
+			i++
+			v, err := strconv.ParseUint(args[i], 10, 32)
+			if err != nil {
+				return fmt.Errorf("views: --slot: %w", err)
+			}
+			opt.Slot = uint32(v)
+		case strings.HasPrefix(a, "--slot="):
+			v, err := strconv.ParseUint(strings.TrimPrefix(a, "--slot="), 10, 32)
+			if err != nil {
+				return fmt.Errorf("views: --slot: %w", err)
+			}
+			opt.Slot = uint32(v)
+		case strings.HasPrefix(a, "--"):
+			return fmt.Errorf("views: unknown flag %s", a)
+		default:
+			pos = append(pos, a)
+		}
+	}
+	if len(pos) != 2 {
+		return errors.New(usage)
+	}
+	stream, err := views.Extract(pos[0], opt)
+	if err != nil {
+		return err
+	}
+	if err := views.WriteFile(pos[1], stream); err != nil {
+		return err
+	}
+	summary := viewsSummary{
+		TickRate:  stream.TickRate,
+		FirstTick: stream.FirstTick,
+		LastTick:  stream.LastTick,
+		Tracks:    make([]viewsTrackSummary, len(stream.Tracks)),
+	}
+	for i, tr := range stream.Tracks {
+		summary.Tracks[i] = viewsTrackSummary{
+			Slot:      tr.Slot,
+			PawnIndex: tr.PawnIndex,
+			Samples:   len(tr.Samples),
+			Events:    len(tr.Events),
+			FirstTick: tr.FirstTick,
+			LastTick:  tr.LastTick,
+		}
 	}
 	encoded, err := json.Marshal(summary)
 	if err != nil {

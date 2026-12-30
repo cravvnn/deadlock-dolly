@@ -35,6 +35,10 @@ _COALESCABLE_EXACT = frozenset((
     "set_cut_attach",
     "scene_stage_constraint",
     "reset_atmosphere",
+    "set_pov_smoothing",
+    "set_physical_shake",
+    "set_projectile_follow_v2",
+    "map_edit_action",
 ))
 
 
@@ -318,6 +322,7 @@ def poll(app):
 def close(app):
     app._editor_closed = True
     app._bone_picker_context = None
+    editor_publication.close_pov_smooth_sidecar(app)
     from . import curve_preview
     curve_preview.clear(app)
     bridge = _bridge(app)

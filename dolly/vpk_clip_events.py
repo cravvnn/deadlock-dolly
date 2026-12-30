@@ -119,6 +119,7 @@ class BodyGroupEvent:
     duration_s: float
     group_name: str
     group_value: int = 0
+    choice_name: str = ""
 
 
 @dataclass(frozen=True)
@@ -128,6 +129,26 @@ class ClothEvent:
     enabled: bool = True
     stiffness: float | None = None
     damping: float | None = None
+    speed_in: float = 10.0
+    speed_out: float = 10.0
+    vertex_set_name: str = ""
+    effect_name: str = ""
+    event_type: int = 0
+
+
+@dataclass(frozen=True)
+class ActiveClipEventState:
+    """Evaluated bodygroup overrides and cloth runtime modifiers at a clip timestamp."""
+
+    clip_time_s: float
+    body_groups: dict[str, int]
+    body_group_choices: dict[str, str]
+    cloth_enabled: bool | None = None
+    cloth_stiffness_scale: float = 1.0
+    cloth_damping_scale: float = 1.0
+    cloth_stiffness_blend: float = 0.0
+    active_cloth_effects: tuple[str, ...] = ()
+    active_cloth_vertex_sets: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -195,24 +216,118 @@ def parse_clip_events(root) -> ClipEvents | None:
             if isinstance(gname, str) and gname.strip():
                 raw_val = event.get("m_nGroupValue", 0)
                 gval = int(raw_val) if isinstance(raw_val, int) and not isinstance(raw_val, bool) else 0
+                choice = _resource_path(event.get("m_choiceName"))
                 body_groups.append(BodyGroupEvent(round(start * duration, 4),
                                                   round(length * duration, 4),
-                                                  gname.strip(), gval))
+                                                  gname.strip(), gval, choice))
         elif kind == "CNmClothEvent":
             enabled = bool(event.get("m_bEnabled", True))
             stiff = event.get("m_flStiffness")
             damp = event.get("m_flDamping")
+            speed_in_raw = event.get("m_flSpeedIn", 10.0)
+            speed_out_raw = event.get("m_flSpeedOut", 10.0)
+            etype_raw = event.get("m_type", 0)
             stiff_f = float(stiff) if isinstance(stiff, (int, float)) and not isinstance(stiff, bool) and math.isfinite(stiff) else None
             damp_f = float(damp) if isinstance(damp, (int, float)) and not isinstance(damp, bool) and math.isfinite(damp) else None
+            speed_in_f = float(speed_in_raw) if isinstance(speed_in_raw, (int, float)) and not isinstance(speed_in_raw, bool) and math.isfinite(speed_in_raw) else 10.0
+            speed_out_f = float(speed_out_raw) if isinstance(speed_out_raw, (int, float)) and not isinstance(speed_out_raw, bool) and math.isfinite(speed_out_raw) else 10.0
+            if isinstance(etype_raw, str):
+                etype_i = 1 if etype_raw.casefold() == "effect" else 0
+            elif isinstance(etype_raw, int) and not isinstance(etype_raw, bool):
+                etype_i = int(etype_raw)
+            else:
+                etype_i = 0
             cloth.append(ClothEvent(round(start * duration, 4),
                                     round(length * duration, 4),
-                                    enabled, stiff_f, damp_f))
+                                    enabled, stiff_f, damp_f,
+                                    speed_in_f, speed_out_f,
+                                    _resource_path(event.get("m_vertexSetName")),
+                                    _resource_path(event.get("m_effectName")),
+                                    etype_i))
     particles.sort(key=lambda item: (item.time_s, item.path))
     sounds.sort(key=lambda item: (item.time_s, item.name))
     body_groups.sort(key=lambda item: (item.time_s, item.group_name))
     cloth.sort(key=lambda item: item.time_s)
     return ClipEvents(duration, tuple(particles), tuple(sounds),
                       tuple(body_groups), tuple(cloth))
+
+
+def _event_span_weight(start_s: float, duration_s: float, clip_time_s: float,
+                       speed_in: float = 10.0, speed_out: float = 10.0) -> float | None:
+    """Return active blend weight [0..1] when inside an event span, or ``None`` outside."""
+    if clip_time_s < start_s - 1e-6:
+        return None
+    if duration_s <= 0.0:
+        return 1.0
+    end_s = start_s + duration_s
+    if clip_time_s > end_s + 1e-6:
+        return None
+    elapsed = max(0.0, clip_time_s - start_s)
+    remaining = max(0.0, end_s - clip_time_s)
+    w_in = min(1.0, elapsed * speed_in) if (math.isfinite(speed_in) and speed_in > 0.0) else 1.0
+    w_out = min(1.0, remaining * speed_out) if (math.isfinite(speed_out) and speed_out > 0.0) else 1.0
+    return max(0.0, min(1.0, min(w_in, w_out)))
+
+
+def evaluate_clip_events_at_time(
+    events: ClipEvents | None,
+    clip_time_s: float,
+) -> ActiveClipEventState:
+    """Evaluate active bodygroup overrides and cloth runtime modifiers at ``clip_time_s``."""
+    if events is None or not isinstance(clip_time_s, (int, float)) or not math.isfinite(clip_time_s):
+        return ActiveClipEventState(0.0, {}, {})
+
+    t = max(0.0, float(clip_time_s))
+    body_groups: dict[str, int] = {}
+    body_group_choices: dict[str, str] = {}
+    for ev in events.body_groups:
+        if t < ev.time_s - 1e-6:
+            continue
+        if ev.duration_s > 0.0 and t > ev.time_s + ev.duration_s + 1e-6:
+            continue
+        body_groups[ev.group_name] = int(ev.group_value)
+        if ev.choice_name:
+            body_group_choices[ev.group_name] = ev.choice_name
+
+    cloth_enabled: bool | None = None
+    stiffness_scale = 1.0
+    damping_scale = 1.0
+    max_blend = 0.0
+    effects: list[str] = []
+    vertex_sets: list[str] = []
+
+    for ev in events.cloth:
+        weight = _event_span_weight(ev.time_s, ev.duration_s, t, ev.speed_in, ev.speed_out)
+        if weight is None:
+            continue
+        if not ev.enabled:
+            cloth_enabled = False
+        elif cloth_enabled is None:
+            cloth_enabled = True
+        if ev.stiffness is not None and math.isfinite(ev.stiffness):
+            target_s = max(0.0, min(4.0, float(ev.stiffness)))
+            stiffness_scale = 1.0 + (target_s - 1.0) * weight
+            max_blend = max(max_blend, weight)
+        if ev.damping is not None and math.isfinite(ev.damping):
+            target_d = max(0.0, min(4.0, float(ev.damping)))
+            damping_scale = 1.0 + (target_d - 1.0) * weight
+            max_blend = max(max_blend, weight)
+        if ev.effect_name and ev.effect_name not in effects:
+            effects.append(ev.effect_name)
+        if ev.vertex_set_name and ev.vertex_set_name not in vertex_sets:
+            vertex_sets.append(ev.vertex_set_name)
+
+    return ActiveClipEventState(
+        clip_time_s=t,
+        body_groups=body_groups,
+        body_group_choices=body_group_choices,
+        cloth_enabled=cloth_enabled,
+        cloth_stiffness_scale=stiffness_scale,
+        cloth_damping_scale=damping_scale,
+        cloth_stiffness_blend=max_blend,
+        active_cloth_effects=tuple(effects),
+        active_cloth_vertex_sets=tuple(vertex_sets),
+    )
 
 
 def read_clip_events(archive, clip_path, decoder=None) -> ClipEvents | None:
@@ -547,10 +662,11 @@ def muzzle_flash_for(model, exists=None) -> str:
 
 
 __all__ = [
-    "CREATE_TYPES", "ClipEvents", "ClipRootMotion", "GENERIC_MUZZLE_FLASH", "INSTANT_FX_SECONDS",
+    "ActiveClipEventState", "BodyGroupEvent", "CREATE_TYPES", "ClipEvents", "ClipRootMotion",
+    "ClothEvent", "GENERIC_MUZZLE_FLASH", "INSTANT_FX_SECONDS",
     "MUZZLE_FLASHES", "ParticleEvent", "SoundEvent", "anchor_for", "clip_fx_cues",
-    "clip_label", "hero_names", "is_muzzle_fx", "model_source", "muzzle_flash_for",
-    "parse_clip_events", "parse_clip_root_motion",
+    "clip_label", "evaluate_clip_events_at_time", "hero_names", "is_muzzle_fx",
+    "model_source", "muzzle_flash_for", "parse_clip_events", "parse_clip_root_motion",
     "read_clip_events", "read_clip_root_motion", "sample_clip_root_motion",
     "stageable_particle", "strip_times",
 ]

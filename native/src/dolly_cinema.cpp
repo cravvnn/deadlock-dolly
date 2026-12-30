@@ -288,6 +288,280 @@ ShakeSample evaluate_shake(Shake preset, double intensity, double speed, std::ui
     return out;
 }
 
+phys_shake_wire::Config physical_recipe(Shake preset) noexcept {
+    phys_shake_wire::Config c{};
+    c.apply_mask = phys_shake_wire::kApplyAll;
+    c.match_fov = true;
+    c.seed = 1;
+    switch (preset) {
+    case Shake::Handheld:
+        c.enabled = true;
+        c.physical_mode = true;
+        c.amount = 1.0;
+        c.sway = 0.65;
+        c.hands = 0.55;
+        c.breathing = 0.35;
+        c.steps = 0.15;
+        c.roll = 0.35;
+        c.weight_kg = 2.5;
+        c.momentum = 0.30;
+        break;
+    case Shake::Breath:
+        c.enabled = true;
+        c.physical_mode = true;
+        c.amount = 0.8;
+        c.sway = 0.35;
+        c.hands = 0.12;
+        c.breathing = 1.10;
+        c.steps = 0.0;
+        c.roll = 0.18;
+        c.weight_kg = 4.5;
+        c.momentum = 0.15;
+        break;
+    case Shake::Walk:
+        c.enabled = true;
+        c.physical_mode = true;
+        c.amount = 0.9;
+        c.sway = 0.70;
+        c.hands = 0.45;
+        c.breathing = 0.40;
+        c.steps = 1.15;
+        c.roll = 0.65;
+        c.weight_kg = 2.2;
+        c.momentum = 0.45;
+        break;
+    case Shake::Impact:
+        c.enabled = true;
+        c.physical_mode = true;
+        c.amount = 1.6;
+        c.sway = 0.90;
+        c.hands = 1.35;
+        c.breathing = 0.25;
+        c.steps = 0.40;
+        c.roll = 1.10;
+        c.weight_kg = 1.2;
+        c.momentum = 0.85;
+        break;
+    case Shake::Off:
+    default:
+        c.enabled = false;
+        c.physical_mode = false;
+        c.amount = 0.0;
+        c.sway = 0.6;
+        c.hands = 0.5;
+        c.breathing = 0.35;
+        c.steps = 0.0;
+        c.roll = 0.35;
+        c.weight_kg = 2.5;
+        c.momentum = 0.25;
+        break;
+    }
+    return c;
+}
+
+void PhysicalSpringFilter::step(const double raw_accel[3], double dt, double weight_kg,
+                                double out_accel[3]) noexcept {
+    double target[3]{0.0, 0.0, 0.0};
+    if (raw_accel && std::isfinite(raw_accel[0]) && std::isfinite(raw_accel[1]) &&
+        std::isfinite(raw_accel[2])) {
+        target[0] = raw_accel[0];
+        target[1] = raw_accel[1];
+        target[2] = raw_accel[2];
+    }
+    if (!primed || !std::isfinite(dt) || dt < 0.0 || dt > 0.5) {
+        for (int i = 0; i < 3; ++i) {
+            pos[i] = target[i];
+            vel[i] = 0.0;
+            if (out_accel)
+                out_accel[i] = target[i];
+        }
+        primed = true;
+        return;
+    }
+    if (dt == 0.0) {
+        if (out_accel) {
+            for (int i = 0; i < 3; ++i)
+                out_accel[i] = pos[i];
+        }
+        return;
+    }
+
+    const double w = std::isfinite(weight_kg) ? std::clamp(weight_kg, 0.2, 25.0) : 2.5;
+    const double mass_ratio = w / 2.5;
+    const double wn = 2.0 * kPi * (3.2 * std::pow(mass_ratio, -0.35));
+    const double zeta = std::clamp(0.62 + 0.08 * mass_ratio, 0.55, 0.95);
+    const double wn2 = wn * wn;
+    const double damp = 2.0 * zeta * wn;
+
+    const int substeps = std::max(1, int(std::ceil(dt * 240.0)));
+    const double h = dt / double(substeps);
+    for (int s = 0; s < substeps; ++s) {
+        for (int c = 0; c < 3; ++c) {
+            const double acc = wn2 * (target[c] - pos[c]) - damp * vel[c];
+            vel[c] += acc * h;
+            pos[c] += vel[c] * h;
+        }
+    }
+    if (out_accel) {
+        for (int i = 0; i < 3; ++i)
+            out_accel[i] = pos[i];
+    }
+}
+
+ShakeSample evaluate_physical_shake(const phys_shake_wire::Config& cfg, double t, double fov_deg,
+                                    double ground_speed, const double accel_local[3]) noexcept {
+    ShakeSample out{};
+    if (!cfg.active() || !std::isfinite(t))
+        return out;
+
+    static constexpr double kSwayAmp[6]{1.05, 0.75, 0.65, 0.55, 0.85, 0.45};
+    static constexpr double kHandsAmp[6]{0.35, 0.45, 0.35, 0.50, 0.45, 0.32};
+    static constexpr double kRattleAmp[6]{1.6, 1.4, 1.8, 1.75, 1.45, 2.25};
+
+    const double fov_clamped = std::isfinite(fov_deg) ? std::clamp(fov_deg, 5.0, 170.0) : 90.0;
+    const double fov_rot_scale = cfg.match_fov ? std::tan(radians(fov_clamped) * 0.5) : 1.0;
+
+    const double safe_weight = std::isfinite(cfg.weight_kg) ? cfg.weight_kg : 2.5;
+    const double mass_ratio = std::clamp(safe_weight, 0.2, 25.0) / 2.5;
+    const double freq_scale = std::pow(mass_ratio, -0.35);
+    const double hf_damp = std::pow(mass_ratio, -0.45);
+    const double inertia_gain = std::pow(mass_ratio, 0.40);
+    const std::uint32_t seed = std::clamp(cfg.seed, 1u, 9999u);
+    const double roll_scale = cfg.roll;
+
+    // 1. Ambient handheld rig layers (sway, hands, breathing), scaled by amount.
+    if (cfg.amount > 1e-6) {
+        if (cfg.sway > 1e-6) {
+            const double scale = cfg.amount * cfg.sway;
+            const double sway_base = 0.38 * freq_scale;
+            for (std::uint32_t c = 0; c < 6; ++c) {
+                const double mult = (c == 5) ? roll_scale : 1.0;
+                out[c] += fbm(t, c, seed, sway_base) * kSwayAmp[c] * scale * mult;
+            }
+        }
+        if (cfg.hands > 1e-6) {
+            const double scale = cfg.amount * cfg.hands * hf_damp;
+            const double hands_base = 2.35 * freq_scale;
+            for (std::uint32_t c = 0; c < 6; ++c) {
+                const double mult = (c == 5) ? roll_scale : 1.0;
+                out[c] += fbm(t, 6u + c, seed, hands_base) * kHandsAmp[c] * scale * mult;
+            }
+        }
+        if (cfg.breathing > 1e-6) {
+            const double breath_hz = 0.26 * (0.85 + 0.15 * freq_scale);
+            const double phase0 =
+                (double(splitmix32(seed ^ 0x42525448u)) / 4294967295.0) * 2.0 * kPi;
+            const double ang = 2.0 * kPi * breath_hz * t + phase0;
+            const double wave = 0.80 * std::sin(ang) + 0.20 * std::sin(2.0 * ang - 0.5);
+            const double drift = 0.25 * fbm(t, 12u, seed, 0.18);
+            const double b = cfg.amount * cfg.breathing;
+            out[0] += b * 0.12 * drift;
+            out[1] += b * 0.18 * (wave * 0.35 + drift);
+            out[2] += b * 0.95 * (wave + 0.30 * drift);
+            out[3] += b * 0.42 * (-wave + 0.20 * fbm(t, 15u, seed, 0.22));
+            out[4] += b * 0.14 * fbm(t, 16u, seed, 0.22);
+            out[5] += b * 0.16 * (0.5 * std::sin(0.5 * ang) + 0.5 * fbm(t, 17u, seed, 0.22)) *
+                      roll_scale;
+        }
+    }
+
+    // 2. Ground-speed footstep gait layer.
+    const double gs = (std::isfinite(ground_speed) && ground_speed > 0.0) ? ground_speed : 0.0;
+    if (cfg.steps > 1e-6 && gs > 1.0) {
+        const double speed_norm = std::clamp(gs / 280.0, 0.0, 2.5);
+        const double g = std::clamp((gs - 1.0) / 44.0, 0.0, 1.0);
+        const double gate = g * g * (3.0 - 2.0 * g);
+        const double amp = cfg.steps * gate * std::min(speed_norm, 2.0);
+        const double step_hz =
+            (1.45 + 0.55 * std::min(speed_norm, 1.8)) * (0.85 + 0.15 * freq_scale);
+        const double phase = 2.0 * kPi * step_hz * t;
+        const double bob = std::sin(2.0 * phase) - 0.22 * std::cos(4.0 * phase);
+        const double lat = std::sin(phase);
+        const double nod = std::cos(2.0 * phase);
+        out[0] += amp * (0.95 * lat + 0.25 * fbm(t, 18u, seed, step_hz));
+        out[1] += amp * (0.55 * std::cos(2.0 * phase) + 0.25 * fbm(t, 19u, seed, step_hz));
+        out[2] += amp * (1.85 * bob + 0.20 * fbm(t, 20u, seed, step_hz));
+        out[3] += amp * (0.52 * nod + 0.18 * fbm(t, 21u, seed, step_hz));
+        out[4] += amp * (0.28 * lat + 0.15 * fbm(t, 22u, seed, step_hz));
+        out[5] += amp * (0.72 * lat + 0.20 * fbm(t, 23u, seed, step_hz)) * roll_scale;
+    }
+
+    // 3. Momentum / inertia lag from camera-local acceleration (right, forward, up).
+    if (cfg.momentum > 1e-6 && accel_local && std::isfinite(accel_local[0]) &&
+        std::isfinite(accel_local[1]) && std::isfinite(accel_local[2])) {
+        const double sx = std::tanh(accel_local[0] / 420.0);
+        const double sy = std::tanh(accel_local[1] / 420.0);
+        const double sz = std::tanh(accel_local[2] / 420.0);
+        const double m = cfg.momentum * inertia_gain;
+        out[0] += -m * 2.20 * sx;
+        out[1] += -m * 2.60 * sy;
+        out[2] += -m * 2.00 * sz;
+        out[3] += m * (-2.10 * sy + 1.45 * sz);
+        out[4] += m * (-1.35 * sx);
+        out[5] += m * (2.40 * sx);
+    }
+
+    // 4. Discrete timeline Knock impulses (Rattle, Push, Jolt).
+    const double wn_k = 2.0 * kPi * (5.2 * freq_scale);
+    const std::uint32_t kcount =
+        std::min<std::uint32_t>(cfg.knock_count, std::uint32_t(phys_shake_wire::kMaxKnocks));
+    for (std::uint32_t i = 0; i < kcount; ++i) {
+        const auto& k = cfg.knocks[i];
+        const double dt = t - k.time;
+        if (dt < 0.0 || dt > k.duration || !(k.strength > 0.0) || !(k.duration >= 0.05))
+            continue;
+        const double u = dt / k.duration;
+        const double tail = 1.0 - u;
+        const std::uint32_t kseed = std::clamp(k.seed, 1u, 9999u);
+        const double dir_x =
+            (double(splitmix32(kseed ^ 0x51A10001u)) / 4294967295.0) * 2.0 - 1.0;
+        const double dir_y =
+            (double(splitmix32(kseed ^ 0x51A10002u)) / 4294967295.0) * 2.0 - 1.0;
+        const double dir_z =
+            (double(splitmix32(kseed ^ 0x51A10003u)) / 4294967295.0) * 2.0 - 1.0;
+        const double dir_roll = (dir_x >= 0.0) ? 1.0 : -1.0;
+
+        if (k.kind == phys_shake_wire::KnockKind::Rattle) {
+            const double attack = (u < 0.06) ? (u / 0.06) : 1.0;
+            const double env =
+                attack * std::exp(-4.2 * u) * tail * k.strength * (0.45 + 0.55 * hf_damp);
+            const double rattle_hz = 12.5 * freq_scale;
+            for (std::uint32_t c = 0; c < 6; ++c) {
+                const double noise = fbm(dt, 24u + c, kseed, rattle_hz);
+                const double ring = std::sin(
+                    2.0 * kPi * (rattle_hz * (1.0 + 0.09 * double(c))) * dt + double(c) * 1.1);
+                out[c] += env * kRattleAmp[c] * (0.65 * noise + 0.35 * ring);
+            }
+        } else if (k.kind == phys_shake_wire::KnockKind::Push) {
+            const double pulse = (u / 0.18) * std::exp(1.0 - u / 0.18) * tail;
+            const double rebound = std::cos(2.0 * kPi * (1.15 * freq_scale) * dt);
+            const double env = pulse * (0.78 + 0.22 * rebound) * k.strength;
+            out[0] += env * 4.20 * dir_x;
+            out[1] += env * 3.60 * dir_y;
+            out[2] += env * 2.40 * (0.45 + 0.55 * dir_z);
+            out[3] += env * (2.60 * (0.55 + 0.45 * dir_z) + 0.45 * fbm(dt, 27u, kseed, 2.2));
+            out[4] += env * (2.30 * dir_x + 0.35 * fbm(dt, 28u, kseed, 2.2));
+            out[5] += env * (3.10 * dir_roll);
+        } else if (k.kind == phys_shake_wire::KnockKind::Jolt) {
+            const double snap = (u < 0.04) ? std::sin(0.5 * kPi * (u / 0.04)) : 1.0;
+            const double decay = snap * std::exp(-5.8 * u) * tail * k.strength;
+            const double spring = std::cos(wn_k * dt);
+            out[0] += decay * (1.85 * dir_x * spring + 0.65 * fbm(dt, 24u, kseed, 9.0));
+            out[1] += decay * (-2.40 * spring + 0.55 * fbm(dt, 25u, kseed, 9.0));
+            out[2] += decay * (-3.20 * spring + 0.80 * fbm(dt, 26u, kseed, 9.0));
+            out[3] += decay * (3.60 * spring + 0.85 * fbm(dt, 27u, kseed, 10.0));
+            out[4] += decay * (2.10 * dir_x * spring + 0.70 * fbm(dt, 28u, kseed, 10.0));
+            out[5] += decay * (3.80 * dir_roll * spring + 0.90 * fbm(dt, 29u, kseed, 10.0));
+        }
+    }
+
+    // 5. Apply Match FOV optical scaling to rotational channels.
+    out[3] *= fov_rot_scale;
+    out[4] *= fov_rot_scale;
+    out[5] *= fov_rot_scale;
+    return out;
+}
+
 void angle_vectors(double pitch, double yaw, double roll, double forward[3], double right[3],
                    double up[3]) noexcept {
     const double sp = std::sin(radians(pitch)), cp = std::cos(radians(pitch));

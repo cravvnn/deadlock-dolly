@@ -1,9 +1,14 @@
 // Weather volumetric raymarch, surface coating, wet ground and hero trail passes
 // (EnvRendererDX11). Volumetric raymarch, floor-layer height sampling, flow-mapped 3D
-// billow erosion, edge-preserving depth normal reconstruction, and DepthTexelCenter /
-// SurfacePointAt render-scale depth reconstruction are adapted from
-// Wockstajit/SourceMVM under the MIT License: Copyright (c) 2021 advancedfx.org,
-// Copyright (c) 2026 Wockstajit (SOURCE:MVM). See native/src/dolly_env_render_dx11.cpp.
+// billow erosion, edge-preserving depth normal reconstruction, DepthTexelCenter /
+// SurfacePointAt render-scale depth reconstruction, WindAt open-neighbor wall pull,
+// ClassifyCoatingSurface, DepositSlope, low-cap ComputeWallDrift, ScreenSpaceCornerProbe,
+// BankedDriftNormal, FloorWallGradient, DriftWindRipples, RainImpulse, and
+// RainDropCoalesce are adapted from Wockstajit/SourceMVM (including PR #243) under the
+// MIT License: Copyright (c) 2021 advancedfx.org, Copyright (c) 2026 Wockstajit
+// (SOURCE:MVM). Hero snow-trail refill decay (TrackLeft), 17-tap soft roof-edge wetness
+// fade (SoakedOpenAt), and sloped surface runoff streaks (RainRunoffStreaks) are
+// clean-room Deadlock Dolly implementations. See native/src/dolly_env_render_dx11.cpp.
 //
 // Compiled at build time by tools/compile_weather_shaders.py (embedded DXBC) and, when a
 // request is not embedded, at run time through dolly_shader_cache.
@@ -137,17 +142,19 @@ static float4x4 gViewProj;
 static float3 gCamPos;
 
 bool LoadView() {
+    bool ok = true;
     if (coatingInfo.w > 0.5) {
         ViewData v = gpuView[0];
         gInvViewProj = v.invViewProj;
         gViewProj = v.viewProj;
         gCamPos = v.cameraPos.xyz;
-        return v.cameraPos.w > 0.5;
+        ok = v.cameraPos.w > 0.5;
+    } else {
+        gInvViewProj = invViewProj;
+        gViewProj = viewProj;
+        gCamPos = cameraPos.xyz;
     }
-    gInvViewProj = invViewProj;
-    gViewProj = viewProj;
-    gCamPos = cameraPos.xyz;
-    return true;
+    return ok;
 }
 
 SamplerState linearClamp : register(s0);
@@ -274,48 +281,59 @@ float CoverGrown(float x) {
     return min((1.0 - exp(-3.0 * age / trailInfo.w)) / (1.0 - exp(-3.0)), 1.0);
 }
 
-float3 TrailAt(float3 p) {
-    if (trailInfo.x < 0.5)
-        return float3(0.0, 0.0, 0.0);
-    float2 uv = (p.xy - TrailOrigin(gCamPos)) / kTrailSpan;
-    if (any(uv <= 0.0) || any(uv >= 1.0))
-        return float3(0.0, 0.0, 0.0);
-    float2 g = float2(uv.x, 1.0 - uv.y) * kTrailTexels - 0.5;
-    float2 f = frac(g), base = floor(g);
-    float2 w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0;
-    float2 w1 = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0;
-    float2 w3 = f * f * f / 6.0;
-    float2 w2 = 1.0 - w0 - w1 - w3;
-    float2 s0 = w0 + w1, s1 = w2 + w3;
-    float2 c0 = (base - 0.5 + w1 / s0) / kTrailTexels;
-    float2 c1 = (base + 1.5 + w3 / s1) / kTrailTexels;
-    float4 m = s0.y * (s0.x * trailMap.SampleLevel(linearClamp, float2(c0.x, c0.y), 0) +
-                       s1.x * trailMap.SampleLevel(linearClamp, float2(c1.x, c0.y), 0)) +
-               s1.y * (s0.x * trailMap.SampleLevel(linearClamp, float2(c0.x, c1.y), 0) +
-                       s1.x * trailMap.SampleLevel(linearClamp, float2(c1.x, c1.y), 0));
-    float t = m.x;
-    float age = windTime.z - t;
-    if (age < 0.0)
-        return float3(0.0, 0.0, 0.0);
-    float edge = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
+// Clean-room hero snow-trail refill decay: footprints gradually refill proportional to
+// snowfall intensity, wind drift speed, and elapsed time so tracks fill back in during
+// storms instead of remaining static forever. Returns remaining depression share in [0, 1].
+float TrackLeft(float age, float fillTau, float windSpeed, float precipIntensity) {
+    float effRate = 1.0 + 0.55 * saturate(precipIntensity - 0.5) +
+                    0.45 * saturate(windSpeed / 320.0);
+    float effTau = max(fillTau, 1.0) / effRate;
     float floorFresh = exp(-kTrailFade);
-    float fresh = (exp(-age / max(trailInfo.y, 1.0)) - floorFresh) / (1.0 - floorFresh);
-    float now = CoverGrown(windTime.z);
-    float pressed = now > 1e-3 ? saturate(CoverGrown(t) / now) : 0.0;
-    float tread = saturate(fresh) * smoothstep(0.0, 0.08, edge) * pressed;
-    float churn = smoothstep(2.0, 20.0, t + m.y) * smoothstep(0.05, 0.35, tread);
-    float dist = -m.z;
-    float rimShape = smoothstep(kTrailCore * 0.55, kTrailCore + kTrailFeather * 0.35, dist) *
-                     (1.0 - smoothstep(kTrailCore + kTrailFeather * 0.35,
-                                       kTrailCore + kTrailFeather, dist));
-    float rimAge = windTime.z - m.w;
-    float rimFresh = (exp(-max(rimAge, 0.0) / max(trailInfo.y, 1.0)) - floorFresh) /
-                     (1.0 - floorFresh);
-    float rim = rimShape * saturate(rimFresh) * smoothstep(0.0, 0.08, edge) * pressed;
-    if (tread <= 0.0 && rim <= 0.0)
-        return float3(0.0, 0.0, 0.0);
-    float openHere = smoothstep(0.15, 0.45, SkyOpenAt(MapUV(p.xy), p.z));
-    return float3(tread, churn, rim) * openHere;
+    return saturate((exp(-max(age, 0.0) / effTau) - floorFresh) / (1.0 - floorFresh));
+}
+
+float3 TrailAt(float3 p) {
+    float3 result = float3(0.0, 0.0, 0.0);
+    if (trailInfo.x >= 0.5) {
+        float2 uv = (p.xy - TrailOrigin(gCamPos)) / kTrailSpan;
+        if (all(uv > 0.0) && all(uv < 1.0)) {
+            float2 g = float2(uv.x, 1.0 - uv.y) * kTrailTexels - 0.5;
+            float2 f = frac(g), base = floor(g);
+            float2 w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0;
+            float2 w1 = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0;
+            float2 w3 = f * f * f / 6.0;
+            float2 w2 = 1.0 - w0 - w1 - w3;
+            float2 s0 = w0 + w1, s1 = w2 + w3;
+            float2 c0 = (base - 0.5 + w1 / s0) / kTrailTexels;
+            float2 c1 = (base + 1.5 + w3 / s1) / kTrailTexels;
+            float4 m = s0.y * (s0.x * trailMap.SampleLevel(linearClamp, float2(c0.x, c0.y), 0) +
+                               s1.x * trailMap.SampleLevel(linearClamp, float2(c1.x, c0.y), 0)) +
+                       s1.y * (s0.x * trailMap.SampleLevel(linearClamp, float2(c0.x, c1.y), 0) +
+                               s1.x * trailMap.SampleLevel(linearClamp, float2(c1.x, c1.y), 0));
+            float t = m.x;
+            float age = windTime.z - t;
+            if (age >= 0.0) {
+                float edge = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
+                float fresh = TrackLeft(age, trailInfo.y, coatingInfo.z, styleA.y);
+                float now = CoverGrown(windTime.z);
+                float pressed = now > 1e-3 ? saturate(CoverGrown(t) / now) : 0.0;
+                float tread = fresh * smoothstep(0.0, 0.08, edge) * pressed;
+                float churn = smoothstep(2.0, 20.0, t + m.y) * smoothstep(0.05, 0.35, tread);
+                float dist = -m.z;
+                float rimShape = smoothstep(kTrailCore * 0.55, kTrailCore + kTrailFeather * 0.35, dist) *
+                                 (1.0 - smoothstep(kTrailCore + kTrailFeather * 0.35,
+                                                   kTrailCore + kTrailFeather, dist));
+                float rimAge = max(windTime.z - m.w, 0.0);
+                float rimFresh = TrackLeft(rimAge * 1.35, trailInfo.y, coatingInfo.z, styleA.y);
+                float rim = rimShape * rimFresh * smoothstep(0.0, 0.08, edge) * pressed;
+                if (tread > 0.0 || rim > 0.0) {
+                    float openHere = smoothstep(0.15, 0.45, SkyOpenAt(MapUV(p.xy), p.z));
+                    result = float3(tread, churn, rim) * openHere;
+                }
+            }
+        }
+    }
+    return result;
 }
 
 bool IsSky(float d) {
@@ -346,9 +364,10 @@ float2 DepthTexelCenter(float2 px) {
     uint dw, dh;
     sceneDepth.GetDimensions(dw, dh);
     float2 dims = max(float2(dw, dh), float2(1.0, 1.0));
+    float2 center = px;
     if (float(dw) < screenInfo.x - 0.5 || float(dh) < screenInfo.y - 0.5)
-        return (float2(DepthTexelAt(px)) + 0.5) * screenInfo.xy / dims - 0.5;
-    return px;
+        center = (float2(DepthTexelAt(px)) + 0.5) * screenInfo.xy / dims - 0.5;
+    return center;
 }
 
 float ReadDepthPx(float2 px) {
@@ -531,6 +550,34 @@ float SkyOpenAt(float2 uv, float z) {
     return BlendCells(1.0 - smoothstep(14.0, 34.0, tops - z), f);
 }
 
+float SkyTap(float3 p) {
+    return SkyOpenAt(MapUV(p.xy), p.z);
+}
+
+// Adapted from Wockstajit/SourceMVM PR #243 (MIT License, Copyright (c) 2026 Wockstajit).
+// Against a wall, the fluid's solid cells blur over a voxel band so direct reads near walls
+// returned zero velocity and carried load, stopping gusts and blown snow one voxel short.
+// Pull from the most open cardinal neighbor 24 HU away whenever air.w > 0.01.
+float4 WindAt(float3 p) {
+    float2 uv = MapUV(p.xy);
+    float4 air = float4(windTime.xy, 0.0, 0.0);
+    if (OnMap(uv)) {
+        air = fluidState.SampleLevel(linearClamp, uv, 0);
+        [branch] if (air.w > 0.01) {
+            float2 reach = 24.0 * gridWindow.zw;
+            [unroll] for (int k = 0; k < 4; ++k) {
+                float2 stepDir = float2(k == 0 ? 1.0 : (k == 1 ? -1.0 : 0.0),
+                                        k == 2 ? 1.0 : (k == 3 ? -1.0 : 0.0));
+                float4 nearAir = fluidState.SampleLevel(linearClamp,
+                                                        saturate(uv + stepDir * reach), 0);
+                if (nearAir.w < air.w)
+                    air = nearAir;
+            }
+        }
+    }
+    return air;
+}
+
 float RoofShadowAt(float2 uv, float z) {
     if (!OnMap(uv)) return 1.0;
     float2 f;
@@ -618,6 +665,43 @@ float CoverOpenAt(float3 p) {
     return sum / 8.0;
 }
 
+// Clean-room 17-tap soft roof-edge wetness fade (Soaked openness multi-tap blur):
+// 1 center tap (weight 2.0) + 8 inner ring taps at 18 HU (weight 1.0) + 8 staggered outer
+// ring taps at 38 HU (weight 0.5), gated by midpoint wall solidity so rain feathers gently
+// under eaves, awnings, and balconies without leaking through solid interior walls.
+float SoakedOpenAt(float3 p) {
+    float2 uv = MapUV(p.xy);
+    float soaked = 1.0;
+    if (OnMap(uv)) {
+        float2 windDir = coatingInfo.z > 1.0 ? (windTime.xy / coatingInfo.z) : float2(0.0, 0.0);
+        float2 slant = windDir * (10.0 * saturate(coatingInfo.z / 280.0));
+        static const float3 kSoakTaps[16] = {
+            float3( 1.000000,  0.000000, 18.0), float3( 0.707107,  0.707107, 18.0),
+            float3( 0.000000,  1.000000, 18.0), float3(-0.707107,  0.707107, 18.0),
+            float3(-1.000000,  0.000000, 18.0), float3(-0.707107, -0.707107, 18.0),
+            float3( 0.000000, -1.000000, 18.0), float3( 0.707107, -0.707107, 18.0),
+            float3( 0.923880,  0.382683, 38.0), float3( 0.382683,  0.923880, 38.0),
+            float3(-0.382683,  0.923880, 38.0), float3(-0.923880,  0.382683, 38.0),
+            float3(-0.923880, -0.382683, 38.0), float3(-0.382683, -0.923880, 38.0),
+            float3( 0.382683, -0.923880, 38.0), float3( 0.923880, -0.382683, 38.0)
+        };
+        float sum = SkyOpenAt(uv, p.z) * 2.0;
+        float wsum = 2.0;
+        [loop] for (int k = 0; k < 16; ++k) {
+            float2 off = kSoakTaps[k].xy * kSoakTaps[k].z + slant * (k < 8 ? 0.5 : 1.0);
+            float2 qUV = MapUV(p.xy + off);
+            if (!OnMap(qUV)) continue;
+            float2 midUV = MapUV(p.xy + off * 0.5);
+            float blocked = OnMap(midUV) ? WallAt(midUV) : 0.0;
+            float w = (k < 8 ? 1.0 : 0.5) * (1.0 - 0.9 * blocked);
+            sum += SkyOpenAt(qUV, p.z) * w;
+            wsum += w;
+        }
+        soaked = sum / max(wsum, 1e-4);
+    }
+    return soaked;
+}
+
 float BlanketMax(int preset) {
     if (preset == 6) return 8.0;
     if (preset == 1) return 4.0;
@@ -698,6 +782,7 @@ float RoundSpeck(float3 p, float cell, float density, float footprint, float see
 float EnclosureDir(float2 xy, out float2 away) {
     float s = 0.0;
     away = float2(0.0, 0.0);
+    bool nearWall = true;
     if (volumeBounds.w > 0.5) {
         float2 ruv = MapUV(xy);
         if (OnMap(ruv)) {
@@ -705,16 +790,18 @@ float EnclosureDir(float2 xy, out float2 away) {
             wallReach.GetDimensions(rw, rh);
             int2 rq = clamp(int2(floor(ruv * float2(rw, rh))), int2(0, 0), int2(rw, rh) - 1);
             if (wallReach.Load(int3(rq, 0)) < 0.5)
-                return 0.0;
+                nearWall = false;
         }
     }
-    [unroll] for (int k = 0; k < 16; ++k) {
-        float a = k * 0.3926991;
-        float2 dir = float2(cos(a), sin(a));
-        float2 uv = MapUV(xy + dir * ((k & 1) ? 60.0 : 36.0));
-        float solid = OnMap(uv) ? saturate((airMap.SampleLevel(linearClamp, uv, 0) - 0.5) * 2.0) : 0.0;
-        s += solid;
-        away -= dir * solid;
+    [branch] if (nearWall) {
+        [unroll] for (int k = 0; k < 16; ++k) {
+            float a = k * 0.3926991;
+            float2 dir = float2(cos(a), sin(a));
+            float2 uv = MapUV(xy + dir * ((k & 1) ? 60.0 : 36.0));
+            float solid = OnMap(uv) ? saturate((airMap.SampleLevel(linearClamp, uv, 0) - 0.5) * 2.0) : 0.0;
+            s += solid;
+            away -= dir * solid;
+        }
     }
     return s * 0.0625;
 }
@@ -724,12 +811,372 @@ float Enclosure(float2 xy) {
     return EnclosureDir(xy, away);
 }
 
-float BankHeight(int preset) {
-    if (preset == 6) return 16.0;
-    if (preset == 1) return 10.0;
-    if (preset == 2) return 6.0;
-    if (preset == 4) return 5.5;
-    return 0.0;
+// Adapted from Wockstajit/SourceMVM PR #243 (MIT License, Copyright (c) 2026 Wockstajit).
+// Sand sheds slopes steeper than ~34 deg (angle of repose), feathered along bevelled curbs;
+// snow clings to steeper roofs while vertical step risers and sheer walls receive zero top deposit.
+float DepositSlope(float up, bool sand, float edgeNoise) {
+    return sand ? smoothstep(0.58, 0.92, up + (edgeNoise - 0.5) * 0.14)
+                : smoothstep(0.20, 0.65, up);
+}
+
+// Adapted from Wockstajit/SourceMVM PR #243 (MIT License, Copyright (c) 2026 Wockstajit).
+// Bilinear walkable floor height at xy at or below zMax from Dolly's 4-layer floorZMap, or
+// kNoFloor when no walkable floor exists in that column.
+float CoatingFloorTap(float2 xy, float zMax) {
+    float result = kNoFloor;
+    float2 uv = MapUV(xy);
+    if (OnMap(uv)) {
+        uint mw, mh;
+        floorZMap.GetDimensions(mw, mh);
+        int2 dims = int2(mw, mh);
+        float2 g = uv * float2(mw, mh) - 0.5;
+        int2 base = int2(floor(g));
+        float2 t = g - float2(base);
+        float hs[4], ws[4];
+        float best = -1.0, refH = kNoFloor;
+        [unroll] for (int k = 0; k < 4; ++k) {
+            int2 q = base + int2(k & 1, k >> 1);
+            hs[k] = kNoFloor;
+            ws[k] = ((k & 1) ? t.x : 1.0 - t.x) * ((k >> 1) ? t.y : 1.0 - t.y) + 1e-4;
+            if (any(q < 0) || any(q >= dims)) continue;
+            float h;
+            if (FloorBelowCell(q, zMax, h)) {
+                hs[k] = h;
+                if (ws[k] > best) {
+                    best = ws[k];
+                    refH = h;
+                }
+            }
+        }
+        if (best >= 0.0) {
+            float sum = 0.0, wsum = 0.0;
+            [unroll] for (int j = 0; j < 4; ++j) {
+                if (hs[j] > kNoFloor * 0.5 && abs(hs[j] - refH) < 40.0) {
+                    sum += hs[j] * ws[j];
+                    wsum += ws[j];
+                }
+            }
+            if (wsum > 1e-5)
+                result = sum / wsum;
+        }
+    }
+    return result;
+}
+
+// Adapted from Wockstajit/SourceMVM PR #243 (MIT License, Copyright (c) 2026 Wockstajit).
+// Resolves walkable floor height beneath p; if >=2 surrounding cells 64 HU out lie 16..112 HU
+// lower, drops to the surrounding street height so jumpable props (cars, crates, kiosks)
+// classify as props rather than ground.
+float CoatingFloorHeight(float3 p, float3 surfNormal) {
+    float z = CoatingFloorTap(p.xy, p.z + 14.0);
+    if (z <= kNoFloor * 0.5 && abs(surfNormal.z) < 0.75) {
+        float2 h = surfNormal.xy;
+        float hl = length(h);
+        if (hl > 0.01)
+            z = CoatingFloorTap(p.xy + h * (18.0 / hl), p.z + 14.0);
+    }
+    [branch] if (z > kNoFloor * 0.5) {
+        uint mw, mh;
+        floorZMap.GetDimensions(mw, mh);
+        int2 dims = int2(mw, mh);
+        float2 uv = MapUV(p.xy);
+        int2 c = clamp(int2(floor(uv * float2(mw, mh))), int2(0, 0), dims - 1);
+        int stepCells = max(1, int(round(64.0 * float(mw) * gridWindow.z)));
+        static const int2 kRing[4] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1)};
+        float low1 = 1e6, low2 = 1e6;
+        int lowerCount = 0;
+        [loop] for (int k = 0; k < 4; ++k) {
+            int2 q = c + kRing[k] * stepCells;
+            if (any(q < 0) || any(q >= dims)) continue;
+            float nz;
+            if (FloorBelowCell(q, p.z + 14.0, nz) && nz < z - 16.0 && nz > p.z - 112.0) {
+                ++lowerCount;
+                if (nz < low1) { low2 = low1; low1 = nz; }
+                else if (nz < low2) { low2 = nz; }
+            }
+        }
+        if (lowerCount >= 2)
+            z = low2;
+    }
+    return z;
+}
+
+struct SurfaceClass {
+    float topMask;
+    float isRoof;
+    float roofMod;
+};
+
+// Adapted from Wockstajit/SourceMVM PR #243 (MIT License, Copyright (c) 2026 Wockstajit).
+// Classifies walkable ground (isGround), elevated props (isProp), and high rooftops
+// (isHighRoof) from Dolly's 4-layer floorZMap and SampleFloorBelowSmooth fallback.
+SurfaceClass ClassifyCoatingSurface(float3 p, float3 surfNormal, float floorZ,
+                                    bool sand, float propsOn) {
+    SurfaceClass sc;
+    sc.topMask = 1.0;
+    sc.isRoof = 0.0;
+    sc.roofMod = 1.0;
+    float2 uv = MapUV(p.xy);
+    if (OnMap(uv)) {
+        if (floorZ > kNoFloor * 0.5) {
+            float aboveFloor = p.z - floorZ;
+            float isGround = 1.0 - smoothstep(10.0, 18.0, aboveFloor);
+            float isProp = smoothstep(10.0, 18.0, aboveFloor) *
+                           (1.0 - smoothstep(86.0, 104.0, aboveFloor));
+            float isHighRoof = smoothstep(86.0, 104.0, aboveFloor);
+            sc.isRoof = isHighRoof;
+            float roofSand = saturate(smoothstep(185.0, 72.0, aboveFloor) * 0.55 + 0.10);
+            sc.topMask = saturate(isGround + isProp * propsOn +
+                                  (sand ? isHighRoof * roofSand : isHighRoof));
+        } else if (surfNormal.z > 0.35) {
+            uint mw, mh;
+            floorZMap.GetDimensions(mw, mh);
+            int2 dims = int2(mw, mh);
+            int2 c = clamp(int2(floor(uv * float2(mw, mh))), int2(0, 0), dims - 1);
+            int stepC = max(1, int(round(96.0 * float(mw) * gridWindow.z)));
+            static const int2 kOut[4] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1)};
+            float nearFloor = kNoFloor;
+            [loop] for (int k = 0; k < 4; ++k) {
+                int2 q = c + kOut[k] * stepC;
+                if (any(q < 0) || any(q >= dims)) continue;
+                float h;
+                if (FloorBelowCell(q, p.z + 24.0, h))
+                    nearFloor = max(nearFloor, h);
+            }
+            if (nearFloor > kNoFloor * 0.5) {
+                float rel = p.z - nearFloor;
+                float isGround = 1.0 - smoothstep(24.0, 42.0, rel);
+                float isMid = smoothstep(24.0, 42.0, rel) *
+                              (1.0 - smoothstep(68.0, 88.0, rel));
+                float isRoof = smoothstep(68.0, 88.0, rel);
+                sc.isRoof = isRoof;
+                float roofSand = saturate(smoothstep(185.0, 72.0, rel) * 0.55 + 0.10);
+                sc.topMask = saturate(isGround + isMid * lerp(0.65, 1.0, propsOn) +
+                                      (sand ? isRoof * roofSand : isRoof));
+            } else {
+                float street = SampleFloorBelowSmooth(p);
+                float rel = p.z - street;
+                sc.isRoof = smoothstep(86.0, 140.0, rel);
+                sc.topMask = sand ? lerp(0.85, 0.18, sc.isRoof) : 1.0;
+            }
+        }
+    }
+    if (!sand && sc.isRoof > 0.5) {
+        float pitched = smoothstep(0.96, 0.62, surfNormal.z);
+        float slide = Fbm3(p * float3(0.022, 0.022, 0.035) + 9.2);
+        sc.roofMod = lerp(1.0, 0.76 + 0.28 * smoothstep(0.25, 0.75, slide), pitched * 0.75);
+    }
+    return sc;
+}
+
+// Adapted from Wockstajit/SourceMVM PR #243 (MIT License, Copyright (c) 2026 Wockstajit).
+// Returns unit XY direction leaning away from nearby walls on walkable floors plus strength
+// in z so floor snow/sand adjacent to a wall tilts upward to catch directional sunlight.
+float3 FloorWallGradient(float3 world) {
+    static const float2 kSide[4] = {
+        float2(1.0, 0.0), float2(-1.0, 0.0),
+        float2(0.0, 1.0), float2(0.0, -1.0)
+    };
+    float2 grad = float2(0.0, 0.0);
+    [unroll] for (int i = 0; i < 4; ++i) {
+        float2 qUV = MapUV(world.xy + kSide[i] * 28.0);
+        if (!OnMap(qUV)) continue;
+        float solid = WallAt(qUV);
+        float closed = 1.0 - SampleOpenness(qUV);
+        grad += kSide[i] * (solid * 0.75 + closed * 0.25);
+    }
+    float mag = length(grad);
+    return float3(-grad / max(mag, 1e-3), saturate(mag * 1.6));
+}
+
+// Adapted from Wockstajit/SourceMVM PR #243 (MIT License, Copyright (c) 2026 Wockstajit).
+// Probes 4 reprojected depth taps around a wall base to detect concave inner corners (higher
+// banked drift) and outer convex corners (halving drift height to prevent bright corner seams).
+void ScreenSpaceCornerProbe(float3 p, float2 outDir, out float ssCorner, out float convexEdge) {
+    ssCorner = 0.0;
+    convexEdge = 0.0;
+    float3 tang = float3(-outDir.y, outDir.x, 0.0);
+    float3 out3 = float3(outDir, 0.0);
+    static const float2 kOff[4] = {
+        float2(18.0, 4.0), float2(-18.0, 4.0),
+        float2(16.0, 16.0), float2(-16.0, 16.0)
+    };
+    [unroll] for (int k = 0; k < 4; ++k) {
+        float3 probe = p + tang * kOff[k].x + out3 * kOff[k].y;
+        float4 clip = mul(gViewProj, float4(probe, 1.0));
+        if (clip.w <= 1.0) continue;
+        float2 ndc = clip.xy / clip.w;
+        if (any(abs(ndc) > 1.0)) continue;
+        float2 px = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * screenInfo.xy - 0.5;
+        if (any(px < 1.0) || any(px >= screenInfo.xy - 1.0)) continue;
+        float d = ReadDepthPx(px);
+        if (IsSky(d)) continue;
+        float3 w = WorldFromPixelDepth(px, d);
+        if (abs(w.z - p.z) > 28.0) continue;
+        float fwd = dot(w - p, out3);
+        if (fwd > 5.0 && fwd < 44.0)
+            ssCorner = max(ssCorner, smoothstep(5.0, 18.0, fwd));
+        if (k < 2 && fwd < -7.0)
+            convexEdge = max(convexEdge, smoothstep(-7.0, -18.0, fwd));
+    }
+}
+
+// Adapted from Wockstajit/SourceMVM PR #243 (MIT License, Copyright (c) 2026 Wockstajit).
+// Wind-sculpted asymmetric sand ripples vs elongated snow sastrugi, distance-faded by pixel footprint.
+float2 DriftWindRipples(float3 p, float2 windDir, bool sand, float footprint) {
+    float freq = sand ? 0.14 : 0.06;
+    float fade = 1.0 - smoothstep(0.25, 1.0, footprint * freq);
+    float2 lean = float2(0.0, 0.0);
+    [branch] if (fade > 0.0) {
+        float2 wPerp = float2(-windDir.y, windDir.x);
+        float along = dot(p.xy, windDir);
+        float across = dot(p.xy, wPerp);
+        if (sand) {
+            float warp = (Fbm3(float3(along * 0.028, across * 0.014, p.z * 0.02) + 11.3) - 0.5) * 3.4;
+            float ph = along * 0.54 + warp;
+            float c = cos(ph);
+            float slope = (c + 0.45 * c * c) * fade;
+            float patch = 0.45 + 0.55 * ValueNoise3(float3(along * 0.018, across * 0.012, 4.7));
+            lean = windDir * (slope * 0.16 * patch);
+        } else {
+            float3 sp = float3(along * 0.032, across * 0.075, 2.3);
+            float dx = ValueNoise3(sp + float3(0.25, 0.0, 0.0)) -
+                       ValueNoise3(sp - float3(0.25, 0.0, 0.0));
+            float dy = ValueNoise3(sp + float3(0.0, 0.25, 0.0)) -
+                       ValueNoise3(sp - float3(0.0, 0.25, 0.0));
+            lean = (windDir * (-dx * 0.06) + wPerp * (-dy * 0.11)) * fade;
+        }
+    }
+    return lean;
+}
+
+struct WallDriftResult {
+    float bankMask;
+    float haloMask;
+    float hNorm;
+    float corner;
+    float2 outDir;
+    float above;
+    float frontOpen;
+};
+
+// Adapted from Wockstajit/SourceMVM PR #243 (MIT License, Copyright (c) 2026 Wockstajit).
+// Low-cap wall-base drift (1.5..5 HU on walls, 5..18 HU on props) with terrace-vs-prop
+// SkyTap disambiguation, ScreenSpaceCornerProbe inner/convex adjustment, and sheer-wall
+// clean gate so vertical stair risers and facades never get flat white wall-paint smears.
+WallDriftResult ComputeWallDrift(float3 p, float3 surfNormal, float amount, float enclosedHere,
+                                 float2 windDir, bool sand, float propsOn, int preset) {
+    WallDriftResult r;
+    r.bankMask = 0.0;
+    r.haloMask = 0.0;
+    r.hNorm = 1.0;
+    r.corner = 0.0;
+    r.outDir = float2(1.0, 0.0);
+    r.above = 1e4;
+    r.frontOpen = 0.0;
+    [branch] if (abs(surfNormal.z) < 0.72) {
+        float2 h = surfNormal.xy;
+        float hl = max(length(h), 1e-3);
+        float2 outDir = h / hl;
+        r.outDir = outDir;
+        float front = CoatingFloorTap(p.xy + outDir * 18.0, p.z + 14.0);
+        if (front <= kNoFloor * 0.5)
+            front = CoatingFloorTap(p.xy + outDir * 44.0, p.z + 14.0);
+        [branch] if (front > kNoFloor * 0.5) {
+            float above = p.z - front;
+            r.above = above;
+            [branch] if (above >= -4.0 && above <= 92.0) {
+                float2 frontXY = p.xy + outDir * 18.0;
+                float skyFront = max(SkyTap(float3(frontXY, front + 22.0)),
+                                     SkyTap(float3(p.xy + outDir * 44.0, front + 22.0)));
+                float frontOpen = skyFront;
+                r.frontOpen = frontOpen;
+                [branch] if (frontOpen > 0.01) {
+                    float mapCorner = smoothstep(0.50, 0.82, enclosedHere);
+                    float ssCorner = 0.0, convexEdge = 0.0;
+                    [branch] if (above > -2.0 && above < 78.0)
+                        ScreenSpaceCornerProbe(p, outDir, ssCorner, convexEdge);
+                    float corner = saturate(max(mapCorner, ssCorner * 0.92)) *
+                                   (1.0 - 0.55 * convexEdge);
+                    r.corner = corner;
+                    float catchWind = dot(outDir, windDir);
+                    float driftBias = lerp(1.0, DriftAt(MapUV(frontXY)), DriftShaping());
+                    float windPile = sand
+                        ? lerp(0.68, 1.40, saturate(catchWind * 0.5 + 0.5) * 0.65 + corner * 0.45)
+                        : lerp(0.85, 1.32, saturate(abs(catchWind) * 0.65 + corner * 0.45));
+                    windPile *= clamp(driftBias, 0.75, 1.30);
+                    float presetScale = (preset == 2 || preset == 4) ? 0.65 : 1.0;
+                    float depthScale = lerp(0.55, 1.35, saturate(amount * 1.15)) *
+                                       saturate(amount * 1.35) * presetScale;
+                    float broad = Fbm3(p * float3(0.014, 0.014, 0.018) + 41.7);
+                    float rag = Fbm3(p * float3(0.065, 0.065, 0.080) + 19.3) * 0.68 +
+                                ValueNoise3(p * float3(0.24, 0.24, 0.30) + 5.1) * 0.32;
+                    float tongues = rag * rag;
+                    float isProp = 0.0;
+                    [branch] if (above < 86.0) {
+                        isProp = SkyTap(float3(p.xy - outDir * 14.0, front + 112.0)) *
+                                 (1.0 - SkyTap(float3(p.xy - outDir * 30.0, front + 30.0)));
+                        // Terrace-vs-prop disambiguation: a retaining wall continues solid
+                        // low down and open above at 130 HU behind the face; a car/crate ends.
+                        [branch] if (isProp > 0.25) {
+                            isProp *= 1.0 - SkyTap(float3(p.xy - outDir * 130.0, front + 112.0)) *
+                                            (1.0 - SkyTap(float3(p.xy - outDir * 130.0, front + 30.0)));
+                        }
+                    }
+                    float wallH = lerp(1.5, sand ? 4.0 : 5.0, broad) + tongues * (sand ? 2.5 : 3.5);
+                    float propH = lerp(sand ? 5.0 : 7.0, sand ? 14.0 : 18.0, broad) +
+                                  tongues * (sand ? 6.0 : 8.0);
+                    float baseH = lerp(wallH, propH, isProp);
+                    float cornerMul = lerp(0.85, 1.9, smoothstep(0.08, 0.92, corner));
+                    float driftHeight = clamp(baseH * cornerMul * windPile * depthScale *
+                                              lerp(1.0, 0.48, convexEdge),
+                                              1.0, lerp(14.0, 30.0, isProp));
+                    float hNorm = saturate(above / driftHeight);
+                    r.hNorm = hNorm;
+                    float grain = ValueNoise3(p * float3(0.32, 0.32, 0.40) + 11.9);
+                    float bankMask = (1.0 - smoothstep(0.45, 1.05, hNorm + (grain - 0.5) * 0.35)) *
+                                     smoothstep(-3.0, 0.5, above) *
+                                     lerp(1.0, saturate(propsOn), isProp);
+                    float propSpots = 0.0;
+                    [branch] if (propsOn > 0.01 && above > driftHeight && above < 86.0) {
+                        [branch] if (isProp > 0.25) {
+                            float spot = Fbm3(p * float3(0.07, 0.07, 0.07) + 7.7) * 0.62 +
+                                         ValueNoise3(p * float3(0.24, 0.24, 0.24) + 23.1) * 0.38;
+                            float low = 1.0 - saturate((above - driftHeight) / 38.0);
+                            float shoulder = saturate(surfNormal.z * 3.0);
+                            propSpots = smoothstep(sand ? 0.50 : 0.56, sand ? 0.70 : 0.74,
+                                                   spot + 0.10 * low + 0.14 * shoulder) *
+                                        (sand ? 0.65 : 0.38) * propsOn *
+                                        smoothstep(0.25, 0.90, isProp);
+                            // Sheer-wall clean gate: snow rests on upward-leaning prop shoulders,
+                            // never smudging flat vertical walls.
+                            if (!sand)
+                                propSpots *= smoothstep(0.06, 0.24, surfNormal.z);
+                        }
+                    }
+                    r.bankMask = max(bankMask, propSpots) * frontOpen;
+                    float haloH = min(sand ? 10.0 : 12.0, 1.0 + driftHeight * 0.6);
+                    r.haloMask = smoothstep(0.58, 0.96, hNorm) *
+                                 (1.0 - smoothstep(0.0, haloH, above - driftHeight)) *
+                                 (0.40 + 0.60 * rag) * frontOpen * saturate(amount * 1.2);
+                }
+            }
+        }
+    }
+    return r;
+}
+
+// Adapted from Wockstajit/SourceMVM PR #243 (MIT License, Copyright (c) 2026 Wockstajit).
+// Tilts banked wall-base snow/sand normals upward so drifts catch directional sunlight cleanly.
+float3 BankedDriftNormal(float3 surfNormal, float2 outDir, float hNorm, float corner,
+                         float bankWeight, bool sand) {
+    float footUp = lerp(0.88, sand ? 0.72 : 0.76, smoothstep(0.0, 0.22, hNorm));
+    float bankUp = lerp(footUp, sand ? 0.42 : 0.48, smoothstep(0.18, 0.95, hNorm));
+    bankUp = min(bankUp * lerp(1.0, 1.10, corner), 0.94);
+    float horiz = sqrt(saturate(1.0 - bankUp * bankUp));
+    float3 bankN = normalize(float3(outDir * horiz, bankUp));
+    float crestFade = 1.0 - smoothstep(0.82, 1.0, hNorm) * 0.55;
+    return normalize(lerp(surfNormal, bankN, saturate(bankWeight * 1.25) * crestFade));
 }
 
 float3 SkyReflection(float3 r) {
@@ -815,58 +1262,150 @@ float PuddleAmount(float3 p, float3 n, float coat, float open, float cavity) {
     return smoothstep(0.0, 0.35, depth) * flat * open;
 }
 
-float2 Rot2(float2 v, float c, float s) {
-    return float2(v.x * c - v.y * s, v.x * s + v.y * c);
-}
-
-float2 RippleSlope(float2 xy, float time, float rate, bool hq) {
-    static const float scales[4] = {14.3, 19.7, 26.9, 9.7};
-    static const float cosA[4] = {1.0, 0.42666, -0.67361, -0.73305};
-    static const float sinA[4] = {0.0, 0.90441, 0.73909, -0.68018};
-    static const float maxR[4] = {6.2, 8.2, 10.5, 4.2};
-    static const float waveW[4] = {1.35, 1.65, 2.0, 0.95};
-    static const float amp[4] = {1.0, 0.82, 0.65, 0.55};
-    int layers = hq ? 4 : 3;
-    float2 slope = float2(0.0, 0.0);
-    [loop] for (int layer = 0; layer < layers; ++layer) {
-        float sc = scales[layer];
-        float2 rxy = Rot2(xy, cosA[layer], sinA[layer]);
-        float2 q = rxy / sc;
-        float2 base = floor(q - 0.5);
-        float2 layerSlope = float2(0.0, 0.0);
-        [unroll] for (int oy = 0; oy < 2; ++oy) {
-            [unroll] for (int ox = 0; ox < 2; ++ox) {
-                float2 cell = base + float2(ox, oy);
-                float h = Hash3(float3(cell, layer * 17.3 + 1.1));
-                float h2 = Hash3(float3(cell, layer * 17.3 + 6.7));
-                float2 center = (cell + 0.18 + 0.64 * float2(h, h2)) * sc;
-                float phase = frac(time * rate * lerp(0.82, 1.18, h) + h * 7.13 + h2 * 3.71);
-                float2 d = rxy - center;
-                float dist = length(d);
-                float r = dist - phase * maxR[layer];
-                float w = waveW[layer];
-                float u = r / w;
-                if (abs(u) < 2.6) {
-                    float env = exp(-u * u);
-                    float k = 2.1;
-                    float ds = ((-2.0 * u / w) * cos(k * r) - k * sin(k * r)) * env;
-                    float fade = smoothstep(0.0, 0.08, phase) * (1.0 - phase) * (1.0 - phase);
-                    layerSlope += (d / max(dist, 1e-3)) * (ds * fade * amp[layer]);
-                }
+// Adapted from Wockstajit/SourceMVM PR #243 (MIT License, Copyright (c) 2026 Wockstajit).
+// Non-circular, stochastically sparse capillary ripples: skips ~68% of cell cycles for faster
+// ALU and natural sparsity, breaks circularity with 2/3/5-lobe harmonic wobble and broken
+// crest arcs, and early-outs completely once footprint >= 0.6.
+float2 RainImpulse(float2 uv, float footprint, float time) {
+    float2 gradient = float2(0.0, 0.0);
+    [branch] if (footprint < 0.6) {
+        float2 base = floor(uv);
+        [loop] for (int y = -1; y <= 1; ++y) {
+            [loop] for (int x = -1; x <= 1; ++x) {
+                float2 cell = base + float2(x, y);
+                float seed = Hash3(float3(cell, 13.7));
+                float speed = 0.68 + 0.38 * Hash3(float3(cell + 19.3, 16.8));
+                float cycle = time * speed * 1.35 + seed * 19.0;
+                float age = frac(cycle);
+                float event = floor(cycle);
+                if (Hash3(float3(cell, event * 1.73 + 11.7)) < 0.68) continue;
+                float2 center = cell + 0.18 +
+                                0.64 * float2(Hash3(float3(cell, event)),
+                                              Hash3(float3(cell + 47.0, event)));
+                float2 q = uv - center;
+                float r = length(q);
+                float ang = r > 1e-4 ? atan2(q.y, q.x) : 0.0;
+                float s1 = seed * 6.2831853;
+                float s2 = Hash3(float3(cell + 31.0, event)) * 6.2831853;
+                float wob = 1.0 + 0.14 * sin(2.0 * ang + s1) + 0.11 * sin(3.0 * ang - s2) +
+                            0.07 * cos(5.0 * ang + s1 * 1.7);
+                float rw = r * wob;
+                float wave = rw - age * 0.68;
+                float envelope = (1.0 - smoothstep(0.26, 0.72, age)) * smoothstep(0.0, 0.035, age);
+                float band = max(0.045, footprint * 0.7);
+                float arcBreak = smoothstep(0.16, 0.84,
+                                            0.52 + 0.48 * sin(3.0 * ang + s2 + age * 4.0));
+                float ring = -wave / band * exp(-wave * wave / (band * band)) * envelope * arcBreak;
+                float bead = exp(-dot(q, q) / 0.005) * exp(-age * 11.0);
+                gradient += q / max(r, 0.001) * (ring * 0.22 + bead * 0.28);
             }
         }
-        slope += Rot2(layerSlope, cosA[layer], -sinA[layer]);
+        gradient *= (1.0 - smoothstep(0.15, 0.6, footprint));
     }
-    return slope;
+    return gradient;
+}
+
+// Adapted from Wockstajit/SourceMVM PR #243 (MIT License, Copyright (c) 2026 Wockstajit).
+// Continuous 3x3 metaball droplet-to-clump coalescence in wet/dry transition fringes under
+// eaves and doorways (strictly gated to localWet in (0.02, 0.90) and dist < 700 HU).
+float RainDropCoalesce(float3 p, float localWet, float clumpBias, float dist) {
+    float result = localWet;
+    [branch] if (localWet > 0.02 && localWet < 0.90 && dist < 700.0) {
+        float fade = 1.0 - smoothstep(460.0, 700.0, dist);
+        float2 u = p.xy * 0.24;
+        float2 base = floor(u);
+        float metaball = 0.0;
+        [loop] for (int y = -1; y <= 1; ++y) {
+            [loop] for (int x = -1; x <= 1; ++x) {
+                float2 cell = base + float2(x, y);
+                float h1 = Hash3(float3(cell, 17.3));
+                float h2 = Hash3(float3(cell + 29.1, 5.7));
+                float arrival = lerp(h1, 1.0 - clumpBias, 0.44) * 0.72;
+                float growth = saturate((localWet - arrival) / max(1.0 - arrival, 0.15));
+                if (growth <= 0.0) continue;
+                float2 ctr = cell + 0.16 + 0.68 * float2(h1, h2);
+                float2 d = u - ctr;
+                float r = length(d);
+                float ang = r > 1e-4 ? atan2(d.y, d.x) : 0.0;
+                float wob = 1.0 + 0.16 * sin(3.0 * ang + h1 * 19.0) +
+                            0.08 * cos(5.0 * ang - h2 * 13.0);
+                float rad = lerp(0.14, 0.74, pow(growth, 0.85));
+                float wick = 1.0 - smoothstep(rad * 0.35, rad, r * wob);
+                metaball += wick * (0.68 + 0.55 * growth);
+            }
+        }
+        float2 su = p.xy * 0.55;
+        float2 sc = floor(su);
+        float sh1 = Hash3(float3(sc, 41.2));
+        float sh2 = Hash3(float3(sc + 13.7, 9.4));
+        float sArr = lerp(sh1, 1.0 - clumpBias, 0.35) * 0.8;
+        float sGrow = saturate((localWet - sArr) / 0.35);
+        float speck = (1.0 - smoothstep(0.08, 0.32 * sGrow + 0.05,
+                                        length(su - (sc + 0.2 + 0.6 * float2(sh1, sh2))))) * sGrow;
+        float coal = smoothstep(0.42, 0.92, metaball + speck * 0.5);
+        result = lerp(localWet, coal, fade);
+    }
+    return result;
+}
+
+// Clean-room sloped and vertical surface rain runoff streaks: gravity-aligned rivulets
+// streaming downhill along pitched roofs, ramps, and wet facades. Returns float3(streakMask,
+// crossSlopeTilt, downSlopeTilt), distance-faded past 680 HU.
+float3 RainRunoffStreaks(float3 p, float3 surfNormal, float time, float wet, float dist) {
+    float3 outStreak = float3(0.0, 0.0, 0.0);
+    float slopeMask = smoothstep(0.95, 0.35, surfNormal.z) *
+                      smoothstep(-0.35, -0.05, surfNormal.z);
+    [branch] if (slopeMask > 0.01 && wet > 0.04 && dist < 680.0) {
+        float fade = (1.0 - smoothstep(420.0, 680.0, dist)) * slopeMask *
+                     smoothstep(0.04, 0.25, wet);
+        float2 hN = surfNormal.xy;
+        float hLen = max(length(hN), 1e-3);
+        float2 outXY = hN / hLen;
+        float2 sideXY = float2(-outXY.y, outXY.x);
+        float across = dot(p.xy, sideXY);
+        float3 downVec = float3(0.0, 0.0, -1.0) - surfNormal * (-surfNormal.z);
+        float downLen = length(downVec);
+        float3 downDir = downLen > 1e-3 ? (downVec / downLen) : float3(0.0, 0.0, -1.0);
+        float downCoord = dot(p, downDir);
+        float flowRate = lerp(18.0, 44.0, saturate(1.0 - surfNormal.z)) * (0.65 + 0.35 * styleA.y);
+        float meander = (ValueNoise3(float3(across * 0.08, downCoord * 0.035, 3.1)) - 0.5) * 4.5;
+        float lane = (across + meander) * 0.28;
+        float laneId = floor(lane);
+        float laneF = frac(lane) - 0.5;
+        float laneSeed = Hash3(float3(laneId, floor(downCoord * 0.018), 51.3));
+        float pulse = ValueNoise3(float3(laneId * 1.7, (downCoord - time * flowRate) * 0.045,
+                                         laneSeed * 7.0));
+        float finePulse = ValueNoise3(float3((across + meander * 0.5) * 0.55,
+                                             (downCoord - time * flowRate * 1.35) * 0.09, 19.7));
+        float rivulet = (1.0 - smoothstep(0.08, 0.28, abs(laneF))) * smoothstep(0.46, 0.78, pulse);
+        float trickle = smoothstep(0.60, 0.86, finePulse) * 0.55;
+        float streak = saturate(max(rivulet, trickle)) * fade;
+        float crossTilt = clamp(-laneF * 4.2, -1.0, 1.0) * rivulet * fade;
+        float downTilt = (finePulse - 0.5) * 0.6 * streak;
+        outStreak = float3(streak, crossTilt, downTilt);
+    }
+    return outStreak;
 }
 
 float3 ApplyWetness(float3 baseColor, float3 surfPos, float3 surfNormal, float3 viewDir,
-                    float coat, float open, float cavity, float footprint) {
+                    float coat, float open, float cavity, float footprint, float hitDist) {
     float upMask = smoothstep(0.28, 0.78, surfNormal.z);
-    float wet = saturate(coat * 3.0) * open * lerp(0.3, 1.0, upMask);
+    float openWet = open;
+    [branch] if (upMask > 0.35 && open > 0.02 && open < 0.90 && hitDist < 700.0) {
+        float clumpBias = Fbm3(float3(surfPos.xy * 0.042, 6.1));
+        openWet = RainDropCoalesce(surfPos, open, clumpBias, hitDist);
+    }
+    float wet = saturate(coat * 3.0) * openWet * lerp(0.32, 1.0, upMask);
+    // Patchy vertical/sloped wall wetness instead of one uniform darkened sheet.
+    [branch] if (surfNormal.z < 0.65 && wet > 0.001) {
+        float blot = Fbm3(surfPos * float3(0.03, 0.03, 0.011) + 71.3) * 0.65 +
+                     ValueNoise3(surfPos * float3(0.11, 0.11, 0.035) + 8.1) * 0.35;
+        wet *= lerp(0.22, 1.0, smoothstep(0.40, 0.64, blot));
+    }
     if (wet <= 0.001) return baseColor;
     bool hq = qualityInfo.x > 0.5;
 
+    float3 runoff = RainRunoffStreaks(surfPos, surfNormal, windTime.z, wet, hitDist);
     float luma = dot(baseColor, float3(0.2126, 0.7152, 0.0722));
     float maxC = max(baseColor.r, max(baseColor.g, baseColor.b));
     float minC = min(baseColor.r, min(baseColor.g, baseColor.b));
@@ -877,31 +1416,56 @@ float3 ApplyWetness(float3 baseColor, float3 surfPos, float3 surfNormal, float3 
     float3 soaked = lerp(float3(luma, luma, luma), baseColor, 1.0 + 0.16 * wet * (1.0 - snowGround));
     float soakDark = lerp(0.58, 0.88, snowGround);
     float3 color = soaked * lerp(1.0, soakDark, saturate(wet * dampVar));
+    color *= 1.0 - runoff.x * 0.18;
 
-    float nv = saturate(dot(surfNormal, viewDir));
+    float3 wetNormal = surfNormal;
+    if (runoff.x > 0.005) {
+        float2 hN = surfNormal.xy;
+        float hLen = max(length(hN), 1e-3);
+        float3 sideAxis = float3(-hN.y / hLen, hN.x / hLen, 0.0);
+        float3 downVec = float3(0.0, 0.0, -1.0) - surfNormal * (-surfNormal.z);
+        float downLen = length(downVec);
+        float3 downAxis = downLen > 1e-3 ? (downVec / downLen) : float3(0.0, 0.0, -1.0);
+        wetNormal = normalize(wetNormal + (sideAxis * runoff.y + downAxis * runoff.z) * 0.35);
+    }
+
+    float stir = saturate(styleA.y) * openWet * upMask;
+    float2 rainSlope = float2(0.0, 0.0);
+    [branch] if (stir > 0.001) {
+        float scale0 = 0.065;
+        rainSlope = RainImpulse(surfPos.xy * scale0, footprint * scale0, windTime.z);
+        if (hq) {
+            float scale1 = 0.105;
+            rainSlope += RainImpulse(surfPos.xy * scale1 + float2(17.3, -9.1),
+                                     footprint * scale1, windTime.z * 1.12 + 4.7) * 0.55;
+        }
+        rainSlope *= stir;
+        wetNormal = normalize(wetNormal + float3(rainSlope * 0.48, 0.0));
+    }
+
+    float nv = saturate(dot(wetNormal, viewDir));
     float film = 0.025 + 0.975 * pow(1.0 - nv, 5.0);
     float3 sun = normalize(sunDir.xyz);
     float3 halfVec = normalize(sun + viewDir);
-    float nh = saturate(dot(surfNormal, halfVec));
+    float nh = saturate(dot(wetNormal, halfVec));
     float specSheen = (pow(nh, 42.0) * 0.26 + pow(nh, 140.0) * 0.45) * lit;
-    color += SkyReflection(reflect(-viewDir, surfNormal)) * film * wet * upMask * (0.42 * dampVar) *
+    float sheenMask = saturate(wet * upMask + runoff.x * 0.65);
+    color += SkyReflection(reflect(-viewDir, wetNormal)) * film * sheenMask * (0.42 * dampVar) *
                  lerp(1.0, 0.45, snowGround) +
-             sunColor.rgb * specSheen * wet * upMask * dampVar * lerp(1.0, 0.65, snowGround);
+             sunColor.rgb * specSheen * sheenMask * dampVar * lerp(1.0, 0.65, snowGround);
 
-    float puddle = PuddleAmount(surfPos, surfNormal, coat, open, cavity) * lerp(1.0, 0.22, snowGround);
+    float puddle = PuddleAmount(surfPos, surfNormal, coat, openWet, cavity) *
+                   lerp(1.0, 0.22, snowGround);
     float meniscus = smoothstep(0.0, 0.25, puddle) * (1.0 - smoothstep(0.25, 0.65, puddle));
     color *= lerp(1.0, lerp(0.86, 0.96, snowGround), meniscus);
 
-    float rainRate = 0.7 + 0.65 * styleA.y;
     if (puddle > 0.001) {
-        float stir = (1.0 - saturate(footprint / 1.3)) * saturate(styleA.y) * open;
-        float2 slope = stir > 0.001 ? RippleSlope(surfPos.xy, windTime.z, rainRate, hq) * stir
-                                    : float2(0.0, 0.0);
-        float3 pn = normalize(float3(-slope * 0.24, 1.0));
+        float3 pn = normalize(float3(rainSlope * 0.85, 1.0));
         float pnv = saturate(dot(pn, viewDir));
         float fresnel = 0.02 + 0.98 * pow(1.0 - pnv, 5.0);
         float4 mirror = PuddleReflection(surfPos, reflect(-viewDir, pn), footprint);
-        float3 water = baseColor * lerp(lerp(0.56, 0.84, snowGround), lerp(0.44, 0.78, snowGround), puddle);
+        float3 water = baseColor * lerp(lerp(0.56, 0.84, snowGround),
+                                        lerp(0.44, 0.78, snowGround), puddle);
         float mirrorStr = fresnel * lerp(1.0, 0.35, snowGround);
         float3 pool = lerp(water, mirror.rgb * lerp(lit, 1.0, mirror.a), mirrorStr);
         color = lerp(color, pool, puddle);
@@ -1001,74 +1565,77 @@ float3 ApplySurfaceCoating(float3 baseColor, float3 surfPos, float3 surfNormal, 
     if (heroMask >= 0.999) return baseColor;
 
     float2 uv = MapUV(surfPos.xy);
-    float open = (preset == 5) ? SkyOpenAt(uv, surfPos.z) : CoverOpenAt(surfPos);
     float invFullH = tileGlobalInfo.w > 0.5 ? (1.0 / tileGlobalInfo.w) : screenInfo.w;
     float footprint = hitDist * 2.0 * invFullH;
 #if ENV_COAT_WET
-    if (preset == 5)
-        return lerp(ApplyWetness(baseColor, surfPos, surfNormal, viewDir, coat, open, cavity,
-                                 footprint),
+    if (preset == 5) {
+        float wetOpen = SoakedOpenAt(surfPos);
+        return lerp(ApplyWetness(baseColor, surfPos, surfNormal, viewDir, coat, wetOpen, cavity,
+                                 footprint, hitDist),
                     baseColor, heroMask);
+    }
 #endif
 #if !ENV_COAT_SOLID
     return baseColor;
 #else
-    float upMask = smoothstep(0.28, 0.78, surfNormal.z);
+    float open = CoverOpenAt(surfPos);
+    bool sandy = (preset == 1 || preset == 2);
+    bool hasDrift = (preset == 6 || preset == 1 || preset == 2 || preset == 4);
+    float noise = Fbm3(surfPos * 0.0085);
+    float upMask = DepositSlope(surfNormal.z, sandy, noise);
 
     float amount = coat * lerp(1.0, DriftAt(uv), DriftShaping());
-    float bankMax = BankHeight(preset);
     float2 away = float2(0.0, 0.0);
     float enclosedHere = 0.0;
-    if (bankMax > 0.0) {
+    if (hasDrift) {
         enclosedHere = EnclosureDir(surfPos.xy, away);
         amount *= 1.0 + 0.35 * smoothstep(0.15, 0.4, enclosedHere) +
                   0.6 * smoothstep(0.38, 0.62, enclosedHere);
     }
     if (open < 0.75)
-        open = max(open, 0.75 * ShelterCreep(surfPos, bankMax > 0.0 ? enclosedHere
-                                                                    : Enclosure(surfPos.xy)));
+        open = max(open, 0.75 * ShelterCreep(surfPos, hasDrift ? enclosedHere
+                                                               : Enclosure(surfPos.xy)));
+
+    float4 localAir = WindAt(surfPos);
+    float2 localWindXY = length(localAir.xy) > 2.0 ? localAir.xy : windTime.xy;
+    float localWindLen = length(localWindXY);
+    float2 windDir = localWindLen > 1.0 ? (localWindXY / localWindLen) : float2(1.0, 0.0);
+    float propsOn = 1.0;
+
+    float floorZ = CoatingFloorHeight(surfPos, surfNormal);
+    SurfaceClass sc = ClassifyCoatingSurface(surfPos, surfNormal, floorZ, sandy, propsOn);
 
     float top = 0.0;
     if (upMask * open > 0.0) {
-        float noise = Fbm3(surfPos * 0.0085);
-        top = saturate(amount * 1.45) * lerp(0.82, 1.12, noise) * upMask * open;
+        top = saturate(amount * 1.45) * lerp(0.82, 1.12, noise) * upMask * open *
+              sc.topMask * sc.roofMod;
     }
     float fine = 1.0 - saturate(footprint / 4.0);
-    bool sandy = (preset == 1 || preset == 2);
     if (fine > 0.0 && top > 0.0 && (sandy || top < 1.0))
         top *= 1.0 + (Fbm3(float3(surfPos.xy * 0.07, 3.1)) - 0.5) * 0.5 * fine * (1.0 - top);
-    if (preset == 1 || preset == 2)
+    if (sandy)
         top *= 1.0 - 0.15 * smoothstep(0.35, 0.7, ValueNoise3(float3(surfPos.xy * 0.0045, 11.0)));
     top = saturate(top);
 
-    float wall = 0.0;
-    float steep = 1.0 - smoothstep(0.2, 0.5, surfNormal.z);
-    if (bankMax > 0.0 && steep > 0.001) {
-        float2 nxy = surfNormal.xy / max(length(surfNormal.xy), 1e-3);
-        float2 outDir = normalize(nxy + away * 0.5 + 1e-5);
-        float2 outXY = surfPos.xy + outDir * 28.0;
-        float2 outUV = MapUV(outXY);
-        float floorZ = SampleFloorBelowSmooth(float3(outXY, surfPos.z));
-        float outOpen = max(SkyOpenAt(outUV, floorZ + 8.0),
-                            SkyOpenAt(MapUV(surfPos.xy + outDir * 52.0), floorZ + 8.0));
-        float floorNear = SampleFloorBelowSmooth(float3(surfPos.xy + outDir * 6.0, surfPos.z));
-        float above = surfPos.z - max(floorZ, min(floorNear, floorZ + 16.0));
-        float bankDrift = lerp(1.0, DriftAt(outUV), DriftShaping());
-        float shape = 0.7 + 0.3 * saturate((enclosedHere - 0.2) / 0.3) +
-                      0.9 * saturate((enclosedHere - 0.5) / 0.3);
-        float bank = bankMax * saturate(coat * bankDrift * 1.4 - 0.1) * min(bankDrift, 1.3) *
-                     shape;
-        float bankLine = bank * (0.8 + 0.4 * ValueNoise3(float3(surfPos.xy * 0.012, 5.0)));
-        float footDepth = BlanketDepth(preset, coat * bankDrift) * outOpen;
-        float aboveTop = above - footDepth;
-        float edge = 2.0 + footprint * 1.5;
-        float h = saturate(aboveTop / max(bankLine + edge, 1.0));
-        wall = steep * outOpen * smoothstep(-10.0, -4.0, above) *
-               (1.0 - h * h * (3.0 - 2.0 * h)) * saturate(bank / 2.0);
-        wall = max(wall, steep * outOpen * smoothstep(-10.0, -4.0, above) *
-                             (1.0 - smoothstep(footDepth + 1.0, footDepth + 3.0 + edge, above)) *
-                             smoothstep(0.5, 2.0, footDepth));
+    WallDriftResult wd;
+    wd.bankMask = 0.0;
+    wd.haloMask = 0.0;
+    wd.hNorm = 1.0;
+    wd.corner = 0.0;
+    wd.outDir = float2(1.0, 0.0);
+    wd.above = 1e4;
+    wd.frontOpen = 0.0;
+    if (hasDrift && abs(surfNormal.z) < 0.72) {
+        wd = ComputeWallDrift(surfPos, surfNormal, amount, enclosedHere, windDir, sandy,
+                              propsOn, preset);
     }
+    float wall = wd.bankMask * saturate(amount * 1.45);
+    float bankWeight = wall * smoothstep(0.72, 0.30, surfNormal.z);
+    float floorBank = (hasDrift && surfNormal.z >= 0.60 && enclosedHere > 0.10)
+                          ? saturate(smoothstep(0.10, 0.68, enclosedHere)) *
+                                smoothstep(0.60, 0.82, surfNormal.z)
+                          : 0.0;
+    float wallHalo = hasDrift ? wd.haloMask : 0.0;
 
     float3 trailPos = surfPos;
     float rimOcc = 0.0;
@@ -1137,6 +1704,12 @@ float3 ApplySurfaceCoating(float3 baseColor, float3 surfPos, float3 surfNormal, 
         trailHere = TrailAt(trailPos);
     float3 trail = trailHere * upMask;
     float tread = trail.x;
+    // Spatial refill breakup as aging footprints drift shut in snowfall/wind.
+    if (tread > 0.001 && tread < 0.99) {
+        float refillFrac = 1.0 - tread;
+        float pocket = ValueNoise3(float3(trailPos.xy * 0.06, 17.3));
+        tread = saturate(tread * (1.0 + 0.18 * pocket) - 0.14 * refillFrac * (1.0 - pocket));
+    }
     float lumps = (trail.y > 0.0) ? Fbm3(float3(surfPos.xy * 0.09, 21.0)) : 0.5;
     float churn = trail.y;
     float churnGaps = 1.0 - 0.35 * churn * smoothstep(0.35, 0.65, 1.0 - lumps);
@@ -1162,10 +1735,19 @@ float3 ApplySurfaceCoating(float3 baseColor, float3 surfPos, float3 surfNormal, 
     float covIn = max(buried, top * groundAtSoles);
     float cov = lerp(covOut, covIn, inHero) * (1.0 - 0.25 * tread) * churnGaps;
     solid = max(lerp(solid, max(buried, solid * groundAtSoles), inHero), 0.0);
-    if (max(cov, solid) <= 0.001) return baseColor;
+
+    float3 workingBase = baseColor;
+    if (wallHalo > 0.01 && cov < 0.95 && inHero < 0.5) {
+        float baseLuma = dot(baseColor, float3(0.2126, 0.7152, 0.0722));
+        float haloGain = lerp(0.35, 1.05, saturate(pow(saturate(baseLuma / 0.32), 0.65)));
+        float3 haloTint = sandy ? float3(0.76, 0.62, 0.42) : float3(0.88, 0.92, 0.98);
+        workingBase = lerp(workingBase, lerp(workingBase, haloTint * haloGain, sandy ? 0.42 : 0.36),
+                           wallHalo * (1.0 - cov) * 0.55);
+    }
+    if (max(cov, solid) <= 0.001) return workingBase;
 
     if (preset == 3)
-        return lerp(baseColor, baseColor * 0.85, cov * 0.82);
+        return lerp(workingBase, workingBase * 0.85, cov * 0.82);
 
     float3 coatAlbedo = thinColor.rgb;
     if (preset == 1 || preset == 2) coatAlbedo = float3(0.76, 0.62, 0.42);
@@ -1193,14 +1775,55 @@ float3 ApplySurfaceCoating(float3 baseColor, float3 surfPos, float3 surfNormal, 
     float3 chroma = clamp(colorAround / max(lumaAround, 1e-3), 0.0, 2.0);
     float3 lightTint = lerp(float3(1.0, 1.0, 1.0), chroma, 0.3);
 
-    float2 wdir = coatingInfo.z > 1.0 ? windTime.xy / coatingInfo.z : float2(1.0, 0.0);
+    float2 wdir = windDir;
     float2 perp = float2(-wdir.y, wdir.x);
     float shadeMul = 1.0;
     float3 add = float3(0.0, 0.0, 0.0);
+
+    // MIT PR #243 BankedDriftNormal + FloorWallGradient + DriftWindRipples shading.
+    float3 coatNormal = bankWeight > 0.02
+        ? BankedDriftNormal(surfNormal, wd.outDir, wd.hNorm, wd.corner, bankWeight, sandy)
+        : normalize(lerp(surfNormal, float3(0.0, 0.0, 1.0),
+                         cov * (surfNormal.z > 0.5 ? 0.45 : 0.10)));
+    [branch] if (floorBank > 0.04 && surfNormal.z >= 0.60) {
+        float3 wg = FloorWallGradient(surfPos + float3(0.0, 0.0, 8.0));
+        if (wg.z > 0.02) {
+            float tiltMag = smoothstep(0.15, 0.95, floorBank) * wg.z * (sandy ? 0.46 : 0.54);
+            coatNormal = normalize(coatNormal + float3(wg.xy * tiltMag, 0.0));
+        }
+    }
+    if (preset == 6 || sandy) {
+        float2 ripLean = DriftWindRipples(surfPos, wdir, sandy, footprint) *
+                         saturate(max(upMask, bankWeight) * (0.55 + 0.65 * max(floorBank, bankWeight)));
+        coatNormal = normalize(coatNormal + float3(ripLean, 0.0));
+    }
+    {
+        float3 sun = normalize(sunDir.xyz);
+        float flatSun = max(dot(surfNormal, sun), 0.15);
+        float bankSun = saturate(dot(coatNormal, sun));
+        float skyLift = 0.72 + 0.28 * saturate(coatNormal.z);
+        float bankRel = clamp(bankSun / flatSun, 0.55, 1.55);
+        float bankShade = lerp(skyLift, bankRel,
+                               smoothstep(0.35, 0.85, light) * saturate(sun.z * 3.0) * 0.7);
+        shadeMul *= lerp(1.0, bankShade, saturate(max(bankWeight, floorBank * 0.65)));
+        if (!sandy && bankWeight > 0.05) {
+            float crestLip = smoothstep(0.55, 0.88, wd.hNorm) *
+                             (1.0 - smoothstep(0.88, 1.0, wd.hNorm));
+            shadeMul += 0.08 * bankSun * crestLip * bankWeight;
+        }
+        float crease = max(bankWeight * (1.0 - smoothstep(0.0, 0.35, wd.hNorm)),
+                           smoothstep(0.65, 1.0, floorBank));
+        if (crease > 0.01) {
+            float3 creaseTint = sandy ? float3(0.96, 0.91, 0.83) : float3(0.88, 0.93, 1.02);
+            coatAlbedo *= lerp(float3(1.0, 1.0, 1.0), creaseTint, crease * 0.40);
+            coatAlbedo *= 1.0 - (sandy ? 0.14 : 0.09) * wd.corner * crease;
+        }
+    }
+
     if (preset == 6) {
-        shadeMul = 0.95 + 0.1 * ValueNoise3(float3(surfPos.xy * 0.02, 1.0));
+        shadeMul *= 0.95 + 0.1 * ValueNoise3(float3(surfPos.xy * 0.02, 1.0));
         lightTint *= lerp(float3(0.86, 0.92, 1.06), float3(1.0, 1.0, 1.0), saturate(light));
-    } else if (preset == 1 || preset == 2) {
+    } else if (sandy) {
         float warp = Fbm3(float3(surfPos.xy * 0.008, 2.0)) * 9.0;
         float p1 = dot(surfPos.xy, wdir) / 5.5 + warp;
         float p2 = dot(surfPos.xy, normalize(wdir + perp * 0.35)) / 7.3 + warp * 0.6;
@@ -1209,15 +1832,15 @@ float3 ApplySurfaceCoating(float3 baseColor, float3 surfPos, float3 surfNormal, 
         float sunAlong = dot(normalize(sunDir.xy + 1e-4), wdir);
         float ripple = (1.0 - saturate((footprint - 0.15) / 0.45)) *
                        smoothstep(0.3, 0.65, Fbm3(float3(surfPos.xy * 0.006, 9.0)));
-        shadeMul = 1.0 + 0.04 * wave * sunAlong * ripple * upMask +
-                   0.1 * (Fbm3(float3(surfPos.xy * 0.015, 4.0)) - 0.5);
+        shadeMul *= 1.0 + 0.04 * wave * sunAlong * ripple * upMask +
+                    0.1 * (Fbm3(float3(surfPos.xy * 0.015, 4.0)) - 0.5);
     } else if (preset == 4) {
         float fleck = RoundSpeck(surfPos, 5.0, 0.25, footprint, 29.0);
-        shadeMul = lerp(1.0, 0.6, fleck) * (0.9 + 0.2 * Fbm3(float3(surfPos.xy * 0.02, 6.0)));
+        shadeMul *= lerp(1.0, 0.6, fleck) * (0.9 + 0.2 * Fbm3(float3(surfPos.xy * 0.02, 6.0)));
     }
 
-    if ((preset == 6 || preset == 1 || preset == 2) && upMask > 0.0 && OnMap(uv)) {
-        float speed = length(fluidState.SampleLevel(linearClamp, uv, 0).xy);
+    if ((preset == 6 || sandy) && upMask > 0.0 && OnMap(uv)) {
+        float speed = length(localAir.xy);
         float gust = saturate((speed - 120.0) / 380.0);
         if (gust > 0.01) {
             float travel = windTime.z * coatingInfo.z * 0.9 * 0.006;
@@ -1254,7 +1877,7 @@ float3 ApplySurfaceCoating(float3 baseColor, float3 surfPos, float3 surfNormal, 
     float rim = saturate(tread * (1.0 - tread) * 4.0) * (1.0 - tread);
     coated *= lerp(1.0, (preset == 6) ? 0.9 : 0.92, tread) * (1.0 + 0.08 * rim) *
               (1.0 + churn * (lumps - 0.5) * 0.25);
-    return lerp(baseColor, coated, saturate(max(cov * 0.9, solid)));
+    return lerp(workingBase, coated, saturate(max(cov * 0.9, solid)));
 #endif
 }
 
@@ -1266,7 +1889,7 @@ float SampleVolumeAt(float3 q, float floorZ, bool noisy, out float3 outTint, out
     if (!OnMap(uv)) return 0.0;
 
     int preset = int(styleA.x + 0.5);
-    float4 air = fluidState.SampleLevel(linearClamp, uv, 0);
+    float4 air = WindAt(q);
     bool solidInterior = preset > 0 && air.w > 0.65;
 
     float intensity = styleA.y;
@@ -1904,7 +2527,9 @@ float4 EnvCompositePS(FullscreenVSOut i) : SV_Target {
         float2 suv = MapUV(atPos.xy);
         if (hasHaze && sunDir.w > 0.5 && styleB.y * coatingInfo.x > 0.001 &&
             (SkyOpenAt(suv, atPos.z) > 0.001 ||
-             (OnMap(suv) && atPos.z - streetZMap.SampleLevel(linearClamp, suv, 0) < 64.0))) {
+             (OnMap(suv) &&
+              (atPos.z - streetZMap.SampleLevel(linearClamp, suv, 0) < 64.0 ||
+               SampleOpenness(suv) > 0.08)))) {
             float cavity;
             float3 depthPlane;
             float3 rawNormal = CoatingBaseNormal(at, depth, atPos, -rayDir, cavity, depthPlane);

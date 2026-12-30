@@ -2403,6 +2403,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         anim_.bar_drag = 0;
         anim_.pan_button = -1;
         anim_.pan_active = false;
+        anim_scroll_follow_.reset();
     }
     const float track_w = track_end - kTrackX;
     const float inner_w = std::max(40.0f, track_w - 2.0f * kSidePad);
@@ -2420,6 +2421,12 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     };
     auto fit_all = [&] { set_view(0.0, full); };
     set_view(anim_.view_start, anim_.view_end);
+    if (!anim_.pan_active && anim_.bar_drag == 0 && anim_.drag == 0) {
+        double vt0 = anim_.view_start, vt1 = anim_.view_end;
+        if (anim_scroll_follow_.update(clock.playing || anim_.replay_sync_playing, now, full, vt0,
+                                       vt1))
+            set_view(vt0, vt1);
+    }
     auto x_of = [&](double time) {
         return kTrackX + kSidePad + float((time - anim_.view_start) / span) * inner_w;
     };
@@ -5890,6 +5897,30 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             const float mx = x_of(tick + step * minor / 5.0);
             dl->AddLine(screen(mx, kRulerY + kRulerH - 3), screen(mx, kRulerY + kRulerH),
                         rail_theme::U32(55, 55, 55, 255), s);
+        }
+    }
+    {
+        const auto ps = editor_phys_shake_config();
+        static constexpr const char* kKnockNames[3]{"Rattle", "Push", "Jolt"};
+        for (std::uint32_t ki = 0; ki < ps.knock_count && ki < phys_shake_wire::kMaxKnocks; ++ki) {
+            const auto& kn = ps.knocks[ki];
+            if (kn.time < anim_.view_start || kn.time > anim_.view_end)
+                continue;
+            const float kx = x_of(kn.time);
+            const ImVec2 kc = screen(kx, kRulerY + kRulerH - 4.0f);
+            const float r = 3.2f * s;
+            const ImVec2 pts[4]{ImVec2(kc.x, kc.y - r), ImVec2(kc.x + r, kc.y),
+                                ImVec2(kc.x, kc.y + r), ImVec2(kc.x - r, kc.y)};
+            const ImU32 col = t::U32(t::key_gold);
+            dl->AddConvexPolyFilled(pts, 4, col);
+            if (ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+                std::hypot(io.MousePos.x - kc.x, io.MousePos.y - kc.y) <= 7.0f * s) {
+                char ktip[64];
+                const unsigned kind_i = std::min<unsigned>(unsigned(kn.kind), 2u);
+                std::snprintf(ktip, sizeof(ktip), "Knock \xC2\xB7 %s \xC2\xB7 %.2f s",
+                              kKnockNames[kind_i], kn.time);
+                k::ShowTooltip(ktip);
+            }
         }
     }
     const float end_x_design = x_of(double(eff_duration));

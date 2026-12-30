@@ -1027,7 +1027,7 @@ inline bool is_excluded_scene_model_path(const char* path) noexcept {
 struct DesignerNameMemo {
     struct Slot {
         std::uintptr_t ptr = 0;
-        std::uint8_t flags = 0; // bit0=valid_name, bit1=excluded_scene, bit2=ragdoll, bit3=projectile
+        std::uint8_t flags = 0; // bit0=valid_name, bit1=excluded_scene, bit2=ragdoll, bit3=projectile, bit4=map_lamp
         char name[64]{};
     };
     static constexpr std::size_t kSize = 256;
@@ -1036,6 +1036,7 @@ struct DesignerNameMemo {
     static bool is_excluded(const char* n) noexcept { return is_excluded_scene_designer_name(n); }
     static bool is_ragdoll(const char* n) noexcept { return is_ragdoll_designer_name(n); }
     static bool is_projectile(const char* n) noexcept;
+    static bool is_map_lamp(const char* n) noexcept;
 
     const Slot& lookup(std::uintptr_t name_ptr) noexcept {
         static const Slot kEmpty{};
@@ -1059,6 +1060,8 @@ struct DesignerNameMemo {
                 f |= 4u;
             if (is_projectile(slot.name))
                 f |= 8u;
+            if (is_map_lamp(slot.name))
+                f |= 16u;
             slot.flags = f;
         }
         return slot;
@@ -1343,6 +1346,175 @@ inline bool is_projectile_designer_name(const char* name) noexcept {
 
 inline bool DesignerNameMemo::is_projectile(const char* n) noexcept {
     return is_projectile_designer_name(n);
+}
+
+inline bool is_map_lamp_designer_name(const char* name) noexcept {
+    if (!name || !name[0])
+        return false;
+    static constexpr const char* kMatch[] = {
+        "c_barnlight", "light_omni2", "light_barn", "light_spot", "light_ortho",
+    };
+    for (const char* m : kMatch)
+        if (str_contains_ci(name, m))
+            return true;
+    return false;
+}
+
+inline bool DesignerNameMemo::is_map_lamp(const char* n) noexcept {
+    return is_map_lamp_designer_name(n);
+}
+
+struct MapLampEntity {
+    std::uintptr_t instance = 0;
+    void* scene_light_obj = nullptr;
+    float pos[3]{};
+    float radius = 256.0f;
+};
+
+inline bool probe_scene_light_object(std::uintptr_t base_addr, std::size_t scan_start,
+                                     std::size_t scan_ptrs, std::uintptr_t active_world,
+                                     std::uint32_t ent_handle, const float origin[3],
+                                     void*& out_obj, float& out_radius) noexcept {
+    if (!active_world || !base_addr || !scan_ptrs)
+        return false;
+    constexpr std::size_t kMaxScan = 288;
+    const std::size_t count = scan_ptrs < kMaxScan ? scan_ptrs : kMaxScan;
+    std::uintptr_t ptrs[kMaxScan]{};
+    if (!read_memory(base_addr + scan_start, ptrs, count * sizeof(std::uintptr_t)))
+        return false;
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::uintptr_t p = ptrs[i];
+        if (p < 0x10000ull || p > 0x7FFFFFFFFFFFull || (p & 7u) != 0u)
+            continue;
+        std::uintptr_t obj_world = 0;
+        if (!read_value(p + dolly::map_edit_runtime::kObjectWorld, obj_world) ||
+            obj_world != active_world)
+            continue;
+        bool matched = false;
+        std::uint32_t obj_owner = 0;
+        if (ent_handle != 0 &&
+            read_value(p + dolly::map_edit_runtime::kObjectOwner, obj_owner) &&
+            obj_owner == ent_handle) {
+            matched = true;
+        }
+        if (!matched) {
+            float desc_pos[3]{};
+            if (read_memory(p + dolly::map_edit_runtime::kObjectLightDesc + 0x98, desc_pos,
+                            sizeof(desc_pos)) &&
+                std::isfinite(desc_pos[0]) && std::isfinite(desc_pos[1]) &&
+                std::isfinite(desc_pos[2])) {
+                const float dx = desc_pos[0] - origin[0];
+                const float dy = desc_pos[1] - origin[1];
+                const float dz = desc_pos[2] - origin[2];
+                if (dx * dx + dy * dy + dz * dz <= 64.0f * 64.0f)
+                    matched = true;
+            }
+        }
+        if (!matched) {
+            float mat[3][4]{};
+            if (read_memory(p + dolly::map_edit_runtime::kObjectPropMatrix, mat, sizeof(mat)) &&
+                std::isfinite(mat[0][3]) && std::isfinite(mat[1][3]) &&
+                std::isfinite(mat[2][3])) {
+                const float dx = mat[0][3] - origin[0];
+                const float dy = mat[1][3] - origin[1];
+                const float dz = mat[2][3] - origin[2];
+                if (dx * dx + dy * dy + dz * dz <= 64.0f * 64.0f)
+                    matched = true;
+            }
+        }
+        if (!matched)
+            continue;
+        out_obj = reinterpret_cast<void*>(p);
+        float range = 0.0f;
+        if (read_value(p + dolly::map_edit_runtime::kObjectLightDesc + 0x1C, range) &&
+            std::isfinite(range) && range >= 8.0f && range <= 16384.0f) {
+            out_radius = range;
+        }
+        return true;
+    }
+    return false;
+}
+
+// Walks CGameEntitySystem for live map light entities (C_BarnLight, light_omni2,
+// light_barn, light_spot, light_ortho) using fault-safe ReadProcessMemory reads.
+inline bool walk_map_lamp_entities(std::uintptr_t entity_system, const Offsets& offsets,
+                                   void* active_world, std::vector<MapLampEntity>& out,
+                                   std::size_t max_candidates = 512) noexcept {
+    out.clear();
+    if (!entity_system || !offsets.scene_node || !offsets.origin)
+        return false;
+    constexpr unsigned chunk_count = 0x40;
+    constexpr unsigned chunk_slots = 512;
+    constexpr std::size_t stride = dolly::reviewed::FollowTarget::IDENTITY_STRIDE;
+    constexpr std::size_t handle_off = dolly::reviewed::FollowTarget::IDENTITY_HANDLE;
+    std::vector<unsigned char> chunk_buf;
+    try {
+        chunk_buf.resize(chunk_slots * stride);
+    } catch (...) {
+        return false;
+    }
+    const auto world_addr = reinterpret_cast<std::uintptr_t>(active_world);
+    DesignerNameMemo memo{};
+    for (unsigned chunk_index = 0; chunk_index < chunk_count; ++chunk_index) {
+        std::uintptr_t chunk = 0;
+        if (!read_value(entity_system + 8 * chunk_index, chunk) || !chunk)
+            continue;
+        if (!read_memory(chunk, chunk_buf.data(), chunk_buf.size()))
+            continue;
+        for (unsigned slot = 0; slot < chunk_slots; ++slot) {
+            const unsigned char* entry = chunk_buf.data() + stride * slot;
+            std::uintptr_t instance = 0;
+            std::memcpy(&instance, entry, sizeof(instance));
+            if (!instance)
+                continue;
+            std::uintptr_t name_ptr = 0;
+            std::memcpy(&name_ptr, entry + 0x20, sizeof(name_ptr));
+            const auto& cached = memo.lookup(name_ptr);
+            if ((cached.flags & 16u) == 0)
+                continue;
+            const std::uintptr_t identity = chunk + stride * slot;
+            std::uintptr_t backlink = 0;
+            if (!read_value(instance + dolly::reviewed::FollowTarget::ENTITY_IDENTITY, backlink) ||
+                backlink != identity)
+                continue;
+            std::uintptr_t node = 0, owner = 0;
+            if (!read_value(instance + offsets.scene_node, node) || !node ||
+                !read_value(node + offsets.owner, owner) || owner != instance)
+                continue;
+            float origin[3]{};
+            if (!read_memory(node + offsets.origin, origin, sizeof(origin)) ||
+                !std::isfinite(origin[0]) || !std::isfinite(origin[1]) ||
+                !std::isfinite(origin[2]))
+                continue;
+            const float mag2 = origin[0] * origin[0] + origin[1] * origin[1] + origin[2] * origin[2];
+            if (mag2 > 1e12f)
+                continue;
+            std::uint32_t ent_handle = 0;
+            std::memcpy(&ent_handle, entry + handle_off, sizeof(ent_handle));
+
+            MapLampEntity lamp{};
+            lamp.instance = instance;
+            for (int a = 0; a < 3; ++a)
+                lamp.pos[a] = origin[a];
+            lamp.radius = 256.0f;
+            if (world_addr) {
+                if (!probe_scene_light_object(instance, 0x200, 288, world_addr, ent_handle, origin,
+                                              lamp.scene_light_obj, lamp.radius)) {
+                    probe_scene_light_object(node, 0x80, 64, world_addr, ent_handle, origin,
+                                             lamp.scene_light_obj, lamp.radius);
+                }
+            }
+            try {
+                out.push_back(lamp);
+            } catch (...) {
+                out.clear();
+                return false;
+            }
+            if (max_candidates > 0 && out.size() >= max_candidates)
+                return true;
+        }
+    }
+    return !out.empty();
 }
 
 // Walks live Deadlock projectile entities without requiring a CModel (many

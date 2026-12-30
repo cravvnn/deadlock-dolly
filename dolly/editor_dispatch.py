@@ -1267,6 +1267,7 @@ def _scene_rig_clip(app, event, publish):
         pose = rig_pose.without_leg_pins(pose)
     app.project = picks.set_rig_pose(
         app.project, index, _preserve_bind_mode(base_pose, rig_pose.with_clip(pose, clip)))
+    _refresh_active_clip_events(app, only_uid=getattr(current[index], "uid", 0))
     message = None
     if previous.get("clip_id") != identity:
         message = f"{label} plays {_scene_clip_name(path)}."
@@ -1917,9 +1918,28 @@ def _set_camera_shake(app, event, publish):
     current = getattr(app.project, "cinema", cinema.CINEMA_DEFAULT)
     updated = replace(current, shake_preset=preset, shake_intensity=round(intensity, 4) + 0.0,
                       shake_speed=round(speed, 4) + 0.0, shake_seed=int(seed))
+    from . import editor_publication, phys_shake_wire as psw
+    cur_phys = getattr(app.project, "physical_shake", psw.PHYSICAL_SHAKE_DEFAULT)
+    if not isinstance(cur_phys, psw.PhysicalShakeConfig):
+        cur_phys = psw.PHYSICAL_SHAKE_DEFAULT
+    recipe = psw.physical_recipe(preset)
+    synced_phys = replace(
+        recipe,
+        enabled=(preset != "off" and intensity > 0.0),
+        amount=(round(intensity, 4) + 0.0 if preset != "off" else 0.0),
+        seed=int(seed),
+        apply_mask=cur_phys.apply_mask,
+        knocks=cur_phys.knocks,
+    ).validate()
     message = ("Camera shake off." if preset == "off"
                else f"Camera shake: {cinema.SHAKE_LABELS[preset]}.")
-    _cinema_commit(app, publish, updated, message, "shake")
+    updated.validate()
+    if updated == current and synced_phys == cur_phys:
+        publish()
+        return
+    app.project = replace(app.project, cinema=updated, physical_shake=synced_phys)
+    _scene_changed(app, publish, message, merge_key="cinema:shake")
+    editor_publication.publish_phys_shake(app, force=True)
 
 
 def _set_camera_shake_key(app, op, event, publish):
@@ -2592,6 +2612,7 @@ def _scene_anim_timeline(app, event, publish):
         clamped = min(duration, max(0.0, value))
         app._anim_playhead = round(clamped, 4) + 0.0
         app._anim_playhead_epoch = (int(getattr(app, "_anim_playhead_epoch", 0) or 0) + 1) & 0xFFFFFFFF
+        _refresh_active_clip_events(app)
         publish()
         return
     if op == 0:
@@ -4364,7 +4385,10 @@ _COLLAB_LOCAL_ACTIONS = frozenset({
     "scene_anim_fx_favorite", "scene_anim_audio", "scene_open_face_capture",
     "object_picker_open", "object_picker_cancel", "object_select",
 }) | frozenset(DEMO_WORKSPACE_ACTIONS)
-_COLLAB_LOCAL_OPS = {"scene_anim_timeline": frozenset({1, 3}), "scene_anim_camera": frozenset({0})}
+_COLLAB_LOCAL_OPS = {
+    "scene_anim_timeline": frozenset({1, 3}),
+    "scene_anim_camera": frozenset({0}),
+}
 _COLLAB_CAMERA_ACTIONS = frozenset({
     "capture", "replace", "replace_time", "set_camera_interpolation",
     "delete_camera", "clear_camera_path", "reset_camera_path", "set_camera_time",
@@ -4377,9 +4401,11 @@ _COLLAB_CAMERA_ACTIONS = frozenset({
     "set_camera_look_at", "set_camera_focus_target", "set_camera_shake",
     "pip_camera_edit", "apply_camera_rig",
     "set_wave2_camera", "move_spline_node", "set_cut_attach",
+    "set_pov_smoothing", "set_physical_shake", "set_projectile_follow_v2",
+    "unified_timeline_history",
 })
 _COLLAB_VIEWER_ONLY_BLOCKED = frozenset({
-    "start_video", "take_screenshot", "export_blender",
+    "start_video", "take_screenshot", "export_blender", "export_vnmclip_mod",
     "set_video_fps", "set_video_bitrate", "set_video_encoder", "set_video_fixed_step",
     "set_video_speed", "set_video_depth", "set_video_depth_exr",
     "set_video_shutter_samples", "set_video_shutter_angle",
@@ -4443,6 +4469,7 @@ def collab_stage_edit(action, event=None) -> bool:
             or action in RAGDOLL_SETTLE_ACTIONS
             or (action in POST_FX_ACTIONS and action != "browse_post_fx_lut")
             or action == "set_post_fx_optics"
+            or action == "map_edit_action"
             or (action in FX_FILTER_ACTIONS and action != "set_fx_solo"))
 
 
@@ -5079,6 +5106,33 @@ def _demo_workspace_action(app, event, bridge, publish):
 
 
 def dispatch(app, event, bridge, *, publish):
+    action = event["action"]
+    domains = _unified_undo_domains_for(action, event)
+    if not domains:
+        return _dispatch_inner(app, event, bridge, publish=publish)
+    before = {d: _capture_domain_slice(app, d) for d in domains}
+    result = _dispatch_inner(app, event, bridge, publish=publish)
+    if result is False:
+        return result
+    changed = []
+    for d in domains:
+        after = _capture_domain_slice(app, d)
+        if after != before[d]:
+            changed.append((d, before[d], after))
+    if changed:
+        coord = unified_undo_coordinator(app)
+        app._unified_undo_touched = True
+        if len(changed) > 1:
+            with coord.group():
+                for d, b_val, a_val in changed:
+                    coord.record(d, label=action, before=b_val, after=a_val)
+        else:
+            d, b_val, a_val = changed[0]
+            coord.record(d, label=action, before=b_val, after=a_val)
+    return result
+
+
+def _dispatch_inner(app, event, bridge, *, publish):
     action = event["action"]
     _collab_guard(app, action, event)
     previous = getattr(app, "_history_edit_group", None)
@@ -5755,6 +5809,18 @@ def _dispatch(app, event, bridge, *, publish):
         _dispatch_film_strip_action(app, event, bridge, publish)
     elif action == "set_optical_still_config":
         _dispatch_optical_still_action(app, event, bridge, publish)
+    elif action == "set_pov_smoothing":
+        _dispatch_set_pov_smoothing(app, event, bridge, publish)
+    elif action == "set_physical_shake":
+        _dispatch_set_physical_shake(app, event, bridge, publish)
+    elif action == "set_projectile_follow_v2":
+        _dispatch_set_projectile_follow_v2(app, event, bridge, publish)
+    elif action == "map_edit_action":
+        _dispatch_map_edit_action(app, event, bridge, publish)
+    elif action == "export_vnmclip_mod":
+        _dispatch_export_vnmclip_mod(app, event, bridge, publish)
+    elif action == "unified_timeline_history":
+        _dispatch_unified_timeline_history(app, event, bridge, publish)
     elif action == "object_picker_open":
         _object_picker_open(app, bridge, publish)
     elif action == "object_picker_cancel":
@@ -8506,6 +8572,877 @@ def _dispatch_optical_still_action(app, event: dict, bridge, publish) -> None:
         if bridge is not None and callable(getattr(bridge, "clear_optical_still", None)):
             bridge.clear_optical_still()
         app.status_text.set("Optical still projection override cleared.")
+    publish()
+
+
+# ---------------------------------------------------------------------------
+# Stage Clip Events evaluation (CNmBodyGroupEvent / CNmClothEvent)
+# ---------------------------------------------------------------------------
+
+
+def _cached_clip_events(app, archive, clip_path: str):
+    if archive is None or not clip_path:
+        return None
+    cache = getattr(app, "_clip_events_cache", None)
+    if not isinstance(cache, dict):
+        cache = {}
+        app._clip_events_cache = cache
+    key = (id(archive), str(clip_path))
+    if key in cache:
+        return cache[key]
+    events = vpk_clip_events.read_clip_events(archive, clip_path)
+    if len(cache) >= 256:
+        cache.clear()
+    cache[key] = events
+    return events
+
+
+def evaluate_stage_clip_events(
+    app,
+    uid: int,
+    time_s: float | None = None,
+    *,
+    archive=None,
+) -> vpk_clip_events.ActiveClipEventState:
+    """Evaluate active clip bodygroup and cloth events for Stage hero ``uid`` at ``time_s``."""
+    proj = getattr(app, "project", None)
+    if proj is None or not uid:
+        return vpk_clip_events.ActiveClipEventState(0.0, {}, {})
+    t = _anim_playhead(app) if time_s is None else float(time_s)
+    if not math.isfinite(t):
+        t = 0.0
+
+    timeline = getattr(proj, "anim_timeline", None) or {}
+    strips = timeline.get("clips", ()) if isinstance(timeline, dict) else ()
+    active_strip = None
+    for strip in strips:
+        if not isinstance(strip, dict) or int(strip.get("uid", 0) or 0) != int(uid):
+            continue
+        s0 = float(strip.get("start_s", 0.0) or 0.0)
+        s1 = s0 + float(strip.get("duration_s", 0.0) or 0.0)
+        if s0 - 1e-6 <= t <= s1 + 1e-6:
+            if active_strip is None or s0 >= float(active_strip.get("start_s", 0.0) or 0.0):
+                active_strip = strip
+
+    clip_path = ""
+    clip_t = 0.0
+    loop = True
+    if active_strip is not None:
+        clip_path = active_strip.get("path") or _scene_clip_path(app, active_strip.get("clip_id")) or ""
+        trim = float(active_strip.get("trim_in_s", 0.0) or 0.0)
+        speed = float(active_strip.get("speed", 1.0) or 1.0)
+        start_s = float(active_strip.get("start_s", 0.0) or 0.0)
+        clip_t = trim + max(0.0, t - start_s) * max(0.0, speed)
+        loop = bool(active_strip.get("loop", True))
+    else:
+        for obj in getattr(proj, "objects", None) or ():
+            if int(getattr(obj, "uid", 0) or 0) == int(uid):
+                clip = rig_pose.clip_of(getattr(obj, "rig_pose", None))
+                if clip:
+                    clip_path = clip.get("path") or _scene_clip_path(app, clip.get("clip_id")) or ""
+                    clip_t = float(clip.get("time", 0.0) or 0.0)
+                    loop = bool(clip.get("loop", True))
+                break
+
+    if not clip_path:
+        return vpk_clip_events.ActiveClipEventState(0.0, {}, {})
+
+    if archive is not None:
+        eff_archive = archive
+    else:
+        try:
+            eff_archive = _stage_archive(app)
+        except Exception:  # noqa: BLE001 - optional stock archive lookup
+            eff_archive = None
+    events = _cached_clip_events(app, eff_archive, clip_path)
+    if events is None:
+        return vpk_clip_events.ActiveClipEventState(0.0, {}, {})
+    if events.duration_s > 0.0:
+        clip_t = (clip_t % events.duration_s) if loop else max(0.0, min(events.duration_s, clip_t))
+    return vpk_clip_events.evaluate_clip_events_at_time(events, clip_t)
+
+
+def _refresh_active_clip_events(app, *, only_uid: int = 0) -> None:
+    proj = getattr(app, "project", None)
+    if proj is None:
+        return
+    try:
+        archive = _stage_archive(app)
+    except Exception:  # noqa: BLE001 - optional stock archive lookup
+        return
+    if archive is None:
+        return
+    store = getattr(app, "_active_clip_events", None)
+    if not isinstance(store, dict):
+        store = {}
+        app._active_clip_events = store
+    objects = getattr(proj, "objects", None) or ()
+    for obj in objects:
+        uid = int(getattr(obj, "uid", 0) or 0)
+        if not uid or (only_uid and uid != int(only_uid)):
+            continue
+        if not getattr(obj, "is_character", False):
+            continue
+        try:
+            state = evaluate_stage_clip_events(app, uid, archive=archive)
+            if state.body_groups or state.cloth_enabled is not None or state.active_cloth_effects:
+                store[uid] = state
+            else:
+                store.pop(uid, None)
+        except Exception:  # noqa: BLE001 - best-effort runtime cache
+            pass
+
+
+# ---------------------------------------------------------------------------
+# Wave D1 + C8-1 + Map Edit Actions (279..284) & Unified Undo Coordinator
+# ---------------------------------------------------------------------------
+
+_UNIFIED_CAMERA_ACTIONS = frozenset({
+    "capture", "replace", "replace_time", "set_camera_interpolation",
+    "delete_camera", "clear_camera_path", "reset_camera_path",
+    "set_camera_time", "set_camera_roll", "set_camera_position",
+    "set_camera_curve_value", "set_camera_position_tangents",
+    "set_camera_ease", "set_framing",
+    "set_attach_target", "set_attach_point", "set_attach_offsets",
+    "set_attach_smoothing", "set_attach_hide", "attach_cycle_target",
+    "attach_cycle_point", "attach_reset", "set_attach_bone",
+    "set_source_blend", "set_attach_vertical_aim_lock", "set_attach_dead_eyes",
+    "set_camera_look_at", "set_camera_focus_target", "set_camera_shake",
+    "pip_camera_edit", "apply_camera_rig",
+    "set_wave2_camera", "move_spline_node", "set_cut_attach",
+    "set_pov_smoothing", "set_physical_shake",
+})
+_UNIFIED_STAGE_ACTIONS = frozenset({
+    "object_place", "object_delete", "object_transform",
+    "scene_ragdoll_settle", "scene_pose_library_v2",
+    "set_post_fx_optics", "reset_atmosphere",
+}) | frozenset(WEATHER_FIELDS) | frozenset(SURFACE_ACTIONS) | frozenset(ATMOSPHERE_ACTIONS) \
+   | frozenset(ATMOSPHERE_EXTRA_ACTIONS) | frozenset(POST_FX_ACTIONS) | frozenset(FX_FILTER_ACTIONS)
+_UNIFIED_STAGE_NON_EDIT = frozenset({
+    "scene_sandbox_active", "scene_sandbox_select", "scene_sandbox_request_thumbnail",
+    "scene_sandbox_prewarm", "scene_sandbox_toggle_favorite", "scene_sandbox_focus_camera",
+    "browse_post_fx_lut", "set_fx_solo",
+})
+_UNIFIED_ANIM_NON_EDIT = frozenset({
+    "scene_anim_fx_favorite", "scene_open_face_capture",
+})
+
+
+def unified_undo_coordinator(app):
+    """Return (or lazily create) the app's cross-dock UnifiedUndoCoordinator."""
+    from . import edit_order
+    coord = getattr(app, "_unified_undo", None)
+    if coord is None:
+        coord = edit_order.UnifiedUndoCoordinator()
+        app._unified_undo = coord
+    return coord
+
+
+def reset_unified_undo(app) -> None:
+    """Clear the app's UnifiedUndoCoordinator when opening/resetting a project."""
+    coord = getattr(app, "_unified_undo", None)
+    if coord is not None:
+        coord.clear()
+    app._unified_undo_touched = False
+
+
+def _unified_undo_domains_for(action: str, event: dict) -> tuple[str, ...]:
+    if action in ("undo_shot", "redo_shot", "unified_timeline_history", "export_vnmclip_mod"):
+        return ()
+    if action == "map_edit_action":
+        raw_val = event.get("value", 0)
+        try:
+            op = int(raw_val) & 0xFFFF
+        except (TypeError, ValueError):
+            return ()
+        if op in (3, 4, 5, 6, 7, 8):
+            return ("map",)
+        return ()
+    if action == "set_projectile_follow_v2":
+        raw_val = event.get("value", 0)
+        try:
+            op = int(raw_val)
+        except (TypeError, ValueError):
+            return ("camera",)
+        return ("camera", "map") if op == 3 else ("camera",)
+    if action == "film_strip_action":
+        raw_val = event.get("value", 0)
+        try:
+            op = int(round(float(raw_val or 0)))
+        except (TypeError, ValueError):
+            return ()
+        return ("film",) if op in (0, 2, 3, 4, 7) else ()
+    if action in _UNIFIED_CAMERA_ACTIONS:
+        return ("camera",)
+    if action == "scene_curve_sculpt":
+        return ("camera", "anim")
+    if action in ("scene_stage_constraint", "scene_hero_take"):
+        return ("anim", "stage") if action == "scene_hero_take" else ("anim",)
+    if action.startswith("scene_anim_"):
+        if action in _UNIFIED_ANIM_NON_EDIT:
+            return ()
+        if action == "scene_anim_timeline" and _event_op(event) in (1, 3):
+            return ()
+        if action == "scene_anim_camera":
+            return () if _event_op(event) == 0 else ("camera", "anim")
+        if action == "scene_anim_clip":
+            return ("anim", "stage")
+        return ("anim",)
+    if action.startswith("scene_sandbox_"):
+        if action in _UNIFIED_STAGE_NON_EDIT:
+            return ()
+        if action in ("scene_sandbox_delete", "scene_sandbox_clear_all"):
+            return ("stage", "camera", "anim")
+        return ("stage",)
+    if action in _UNIFIED_STAGE_ACTIONS and action not in _UNIFIED_STAGE_NON_EDIT:
+        return ("stage",)
+    return ()
+
+
+def _capture_domain_slice(app, domain: str):
+    from . import map_edits, phys_shake_wire, pov_smooth_wire, proj_follow_wire
+    from .shot_history import _clone_cameras, _clone_keyframes, _clone_objects, clone_plain
+    if domain == "film":
+        return (
+            copy.deepcopy(getattr(app, "active_film", None)),
+            getattr(app, "_active_film_shot_id", None),
+        )
+    proj = getattr(app, "project", None)
+    if proj is None:
+        return None
+    if domain == "map":
+        return getattr(proj, "map_edits", map_edits.MAP_EDITS_DEFAULT)
+    if domain == "camera":
+        return (
+            _clone_keyframes(getattr(proj, "keyframes", ()) or ()),
+            _clone_cameras(getattr(proj, "cameras", ()) or ()),
+            list(getattr(proj, "camera_cuts", ()) or ()),
+            int(getattr(proj, "active_camera_id", 0) or 0),
+            getattr(proj, "interpolation", "smooth"),
+            getattr(proj, "rotation_mode", "shortest"),
+            getattr(proj, "lens_interpolation", "smooth"),
+            getattr(proj, "cinema", cinema.CINEMA_DEFAULT),
+            getattr(proj, "pov_smoothing", pov_smooth_wire.POV_SMOOTH_DEFAULT),
+            getattr(proj, "physical_shake", phys_shake_wire.PHYSICAL_SHAKE_DEFAULT),
+            getattr(proj, "proj_follow_v2", proj_follow_wire.PROJ_FOLLOW_V2_DEFAULT),
+            clone_plain(getattr(proj, "wave2_camera", None)),
+        )
+    if domain == "anim":
+        return (
+            clone_plain(getattr(proj, "anim_timeline", {}) or {}),
+            list(getattr(proj, "speed_keys", ()) or ()),
+            clone_plain(getattr(proj, "anim_audio", None)),
+        )
+    if domain == "stage":
+        return (
+            _clone_objects(getattr(proj, "objects", ()) or ()),
+            getattr(proj, "weather", None),
+            getattr(proj, "post_fx", None),
+            getattr(proj, "fx_filter", None),
+        )
+    return None
+
+
+def _restore_domain_slice(app, domain: str, snap, bridge=None) -> None:
+    from . import editor_publication
+    from .shot_history import _clone_cameras, _clone_keyframes, _clone_objects, clone_plain
+    if snap is None:
+        return
+    if domain == "film":
+        film_obj, active_shot_id = snap
+        app.active_film = copy.deepcopy(film_obj)
+        app._active_film_shot_id = active_shot_id
+        app._film_dirty = True
+        panel = getattr(app, "film_strip_panel", None)
+        if panel is not None and hasattr(panel, "set_film") and app.active_film is not None:
+            try:
+                panel.set_film(
+                    app.active_film,
+                    film_path=getattr(app, "active_film_path", None),
+                    active_shot_id=active_shot_id,
+                    dirty=True,
+                    emit=False,
+                )
+            except Exception:
+                pass
+        editor_publication.publish_film_strip(app, bridge=bridge, force=True)
+        return
+    proj = getattr(app, "project", None)
+    if proj is None:
+        return
+    if domain == "map":
+        proj.map_edits = snap
+        editor_publication.publish_map_edits(app, bridge=bridge, force=True)
+        return
+    if domain == "camera":
+        (keyframes, cameras, cuts, active_cam, interp, rot_mode, lens_interp,
+         cine, pov_cfg, phys_cfg, proj_v2, wave2_cam) = snap
+        proj.keyframes = _clone_keyframes(keyframes)
+        proj.cameras = _clone_cameras(cameras)
+        proj.camera_cuts = list(cuts)
+        proj.active_camera_id = active_cam
+        proj.interpolation = interp
+        proj.rotation_mode = rot_mode
+        proj.lens_interpolation = lens_interp
+        proj.cinema = cine
+        proj.pov_smoothing = pov_cfg
+        proj.physical_shake = phys_cfg
+        proj.proj_follow_v2 = proj_v2
+        if hasattr(proj, "wave2_camera") or wave2_cam is not None:
+            proj.wave2_camera = clone_plain(wave2_cam)
+        editor_publication.publish_phys_shake(app, bridge=bridge, force=True)
+        editor_publication.publish_pov_smooth(app, bridge=bridge, force=True)
+        editor_publication.publish_proj_follow_v2(app, bridge=bridge, force=True)
+        return
+    if domain == "anim":
+        anim_tl, speed_keys, anim_audio = snap
+        proj.anim_timeline = clone_plain(anim_tl)
+        proj.speed_keys = list(speed_keys)
+        if hasattr(proj, "anim_audio") or anim_audio is not None:
+            proj.anim_audio = clone_plain(anim_audio)
+        return
+    if domain == "stage":
+        objs, weather_s, post_fx_s, fx_filter_s = snap
+        proj.objects = _clone_objects(objs)
+        if weather_s is not None:
+            proj.weather = weather_s
+        if post_fx_s is not None:
+            proj.post_fx = post_fx_s
+        if fx_filter_s is not None:
+            proj.fx_filter = fx_filter_s
+
+
+def _dispatch_set_pov_smoothing(app, event: dict, bridge, publish) -> None:
+    """Action 279: D1-1 Zero-Phase Lookahead POV Smoothing."""
+    from . import editor_publication, pov_smooth_wire as psw
+    op = _whole(event.get("value", 0), 0, 2, "POV smoothing op")
+    pose = _scene_pose_values(event, 7)
+    current = getattr(app.project, "pov_smoothing", psw.POV_SMOOTH_DEFAULT)
+    if not isinstance(current, psw.PovSmoothConfig):
+        current = psw.POV_SMOOTH_DEFAULT
+    updated = psw.apply_editor_op(current, op, pose)
+    app.project.pov_smoothing = updated
+    if hasattr(app, "_mark_dirty"):
+        prev = getattr(app, "_history_edit_group", None)
+        app._history_edit_group = None if op == psw.OP_RESET else f"pov_smooth:{op}"
+        try:
+            app._mark_dirty()
+        finally:
+            app._history_edit_group = prev
+    if updated.enabled:
+        editor_publication.trigger_pov_smooth_sidecar(app, bridge=bridge)
+    else:
+        editor_publication.close_pov_smooth_sidecar(app)
+    editor_publication.publish_pov_smooth(app, bridge=bridge, force=True)
+    if op == psw.OP_RESET:
+        msg = "POV smoothing reset."
+    elif op == psw.OP_SET_CORE:
+        msg = (f"POV smoothing on ({round(updated.amount * 100):.0f}%, {updated.lookahead_ms:.0f} ms)."
+               if updated.enabled else "POV smoothing off.")
+    else:
+        msg = "Updated POV smoothing fine controls."
+    if hasattr(app, "status_text"):
+        app.status_text.set(msg)
+    publish()
+
+
+def _dispatch_set_physical_shake(app, event: dict, bridge, publish) -> None:
+    """Action 280: D1-2 Unified Physical Camera Shake & Timeline Knocks."""
+    from . import editor_publication, phys_shake_wire as psw
+    op = _whole(event.get("value", 0), 0, 5, "physical shake op")
+    pose = _scene_pose_values(event, 7)
+    current = getattr(app.project, "physical_shake", psw.PHYSICAL_SHAKE_DEFAULT)
+    if not isinstance(current, psw.PhysicalShakeConfig):
+        current = psw.PHYSICAL_SHAKE_DEFAULT
+    updated = psw.apply_editor_op(current, op, pose)
+    app.project.physical_shake = updated
+
+    # Keep legacy cinema shake preset synced when applying a physical recipe.
+    if op == psw.OP_APPLY_RECIPE:
+        preset_idx = max(0, min(len(cinema.SHAKE_PRESETS) - 1, int(round(pose[0]))))
+        preset_name = cinema.SHAKE_PRESETS[preset_idx]
+        cur_cinema = getattr(app.project, "cinema", cinema.CINEMA_DEFAULT)
+        if not isinstance(cur_cinema, cinema.CinemaSettings):
+            cur_cinema = cinema.CINEMA_DEFAULT
+        app.project.cinema = replace(
+            cur_cinema,
+            shake_preset=preset_name,
+            shake_intensity=round(max(0.0, min(3.0, updated.amount)), 4) + 0.0,
+            shake_seed=int(updated.seed),
+        )
+
+    merge_key = f"phys_shake:{op}" if op in (psw.OP_SET_PARAMS, psw.OP_SET_FLAGS) else None
+    if hasattr(app, "_mark_dirty"):
+        prev = getattr(app, "_history_edit_group", None)
+        app._history_edit_group = merge_key
+        try:
+            app._mark_dirty()
+        finally:
+            app._history_edit_group = prev
+    editor_publication.publish_phys_shake(app, bridge=bridge, force=True)
+    if op == psw.OP_APPLY_RECIPE:
+        preset_idx = max(0, min(len(cinema.SHAKE_PRESETS) - 1, int(round(pose[0]))))
+        preset_name = cinema.SHAKE_PRESETS[preset_idx]
+        msg = ("Physical shake off." if preset_name == "off"
+               else f"Physical shake preset: {cinema.SHAKE_LABELS[preset_name]}.")
+    elif op == psw.OP_ADD_KNOCK:
+        msg = f"Added shake knock at {pose[0]:.2f} s ({len(updated.knocks)} total)."
+    elif op == psw.OP_DELETE_KNOCK:
+        msg = f"Removed shake knock ({len(updated.knocks)} left)."
+    elif op == psw.OP_CLEAR_KNOCKS:
+        msg = "Cleared all shake knocks."
+    elif op == psw.OP_SET_FLAGS:
+        msg = "Physical shake on." if updated.enabled else "Physical shake off."
+    else:
+        msg = f"Physical shake updated (amount {updated.amount:.2f}, weight {updated.weight_kg:.1f} kg)."
+    if hasattr(app, "status_text"):
+        app.status_text.set(msg)
+    publish()
+
+
+def _dispatch_set_projectile_follow_v2(app, event: dict, bridge, publish) -> None:
+    """Action 281: D1-4 Projectile-Follow v2, Attach ADS Sub-Framing, and Invert Map."""
+    from . import editor_publication, map_edits as me, proj_follow_wire as pfw
+    op = _whole(event.get("value", 0), 0, 3, "projectile follow v2 op")
+    pose = _scene_pose_values(event, 7)
+    cur = getattr(app.project, "proj_follow_v2", pfw.PROJ_FOLLOW_V2_DEFAULT)
+    if not isinstance(cur, pfw.ProjFollowV2Settings):
+        cur = pfw.PROJ_FOLLOW_V2_DEFAULT
+    cur = cur.normalized()
+
+    if op == pfw.OP_SET_SLOTS_AND_TIMING:
+        updated = cur.updated(
+            slot_mask=int(round(pose[0])),
+            blend_in_s=float(pose[1]),
+            blend_out_s=float(pose[2]),
+            hold_s=float(pose[3]),
+            particle_fallback=bool(pose[4] >= 0.5),
+        )
+        msg = (f"Projectile follow v2 updated (slots 0x{updated.slot_mask:X}, "
+               f"blend {updated.blend_in_s:.2f}/{updated.blend_out_s:.2f} s).")
+    elif op == pfw.OP_SET_AIMING:
+        updated = cur.updated(
+            attach_aiming=bool(pose[0] >= 0.5),
+            aiming_offset=(float(pose[1]), float(pose[2]), float(pose[3])),
+            aiming_fov=float(pose[4]),
+            aiming_zoom_game=bool(pose[5] >= 0.5),
+            aiming_blend_s=float(pose[6]),
+        )
+        msg = "Attach ADS aiming framing on." if updated.attach_aiming else "Attach ADS aiming framing off."
+    elif op == pfw.OP_SET_AIMING_ROT:
+        updated = cur.updated(
+            aiming_rotate=(float(pose[0]), float(pose[1]), float(pose[2])),
+            aiming_hold_s=float(pose[3]),
+        )
+        msg = "Updated Attach ADS aiming rotation."
+    else:  # OP_SET_INVERT_MAP
+        inv = bool(pose[0] >= 0.5)
+        updated = cur.updated(invert_map=inv)
+        msg = "Invert map on." if inv else "Invert map off."
+
+    app.project.proj_follow_v2 = updated
+    cur_map = getattr(app.project, "map_edits", me.MAP_EDITS_DEFAULT)
+    if not isinstance(cur_map, me.MapEditsState):
+        cur_map = me.MAP_EDITS_DEFAULT
+    if cur_map.invert_map != updated.invert_map:
+        app.project.map_edits = replace(cur_map, invert_map=updated.invert_map).normalized()
+
+    if hasattr(app, "_mark_dirty"):
+        app._mark_dirty()
+    editor_publication.publish_proj_follow_v2(app, bridge=bridge, force=True)
+    editor_publication.publish_map_edits(app, bridge=bridge, force=True)
+    if hasattr(app, "status_text"):
+        app.status_text.set(msg)
+    publish()
+
+
+def _dispatch_map_edit_action(app, event: dict, bridge, publish) -> None:
+    """Action 282: Interactive Map Pieces & Click-to-Mute Map Lamps (ops 0..9)."""
+    from . import editor_publication, map_edits as me
+    raw_val = event.get("value", 0)
+    if (isinstance(raw_val, bool) or not isinstance(raw_val, (int, float))
+            or not math.isfinite(raw_val) or raw_val != int(raw_val) or raw_val < 0):
+        raise ValueError("Invalid map edit action value")
+    ival = int(raw_val)
+    op = ival & 0xFFFF
+    uid_hi = (ival >> 16) & 0xFFFF
+    if not 0 <= op <= me.OP_SELECT_UID:
+        raise ValueError(f"Unknown map edit op: {op}")
+
+    pose = _scene_pose_values(event, 7)
+    cur = getattr(app.project, "map_edits", me.MAP_EDITS_DEFAULT)
+    if not isinstance(cur, me.MapEditsState):
+        cur = me.MAP_EDITS_DEFAULT
+    cur = cur.normalized()
+    if not cur.map_name:
+        stage_map = str(getattr(getattr(app, "controller", None), "_stage_map", "") or "").strip()
+        if stage_map:
+            cur = replace(cur, map_name=stage_map).normalized()
+
+    persistent = False
+    msg = ""
+    if op == me.OP_TOGGLE_PIECE_PICK:
+        on = pose[0] >= 0.5
+        updated = replace(
+            cur,
+            piece_pick_mode=on,
+            lamp_pick_mode=(False if on else cur.lamp_pick_mode),
+        ).normalized()
+        msg = "Map piece pick mode on." if on else "Map piece pick mode off."
+    elif op == me.OP_TOGGLE_LAMP_PICK:
+        on = pose[0] >= 0.5
+        updated = replace(
+            cur,
+            lamp_pick_mode=on,
+            piece_pick_mode=(False if on else cur.piece_pick_mode),
+        ).normalized()
+        msg = "Map lamp pick mode on." if on else "Map lamp pick mode off."
+    elif op == me.OP_SELECT_OR_TOUCH:
+        key_lo = int(round(pose[0])) & 0xFFFFFFFF
+        key_hi = int(round(pose[1])) & 0xFFFFFFFF
+        piece_key = key_lo | (key_hi << 32)
+        kind = me.KIND_LAMP if int(round(pose[2])) == me.KIND_LAMP else me.KIND_PIECE
+        orig_pos = (float(pose[3]), float(pose[4]), float(pose[5]))
+        raw_sz = float(pose[6]) if (math.isfinite(float(pose[6])) and float(pose[6]) > 0.0) else 64.0
+        raw_int = int(round(raw_sz))
+        if raw_int >= 65536:
+            sx = float(raw_int & 0xFFFF)
+            sy = float((raw_int >> 16) & 0xFFFF)
+            szz = float((raw_int >> 32) & 0xFFFF)
+            orig_size = (sx if sx > 0.0 else 1.0, sy if sy > 0.0 else 1.0, szz if szz > 0.0 else 1.0)
+        else:
+            orig_size = (raw_sz, raw_sz, raw_sz)
+        label = str(event.get("label") or "")
+        updated = me.select_or_touch(
+            cur, orig_pos, orig_size, kind=kind, piece_key=piece_key, label=label
+        )
+        sel_row = updated.selected_row()
+        msg = f"Selected map {sel_row.kind}: {sel_row.label}." if sel_row else "Map piece limit reached."
+    elif op == me.OP_SET_HIDDEN:
+        uid = (int(round(pose[0])) & 0xFFFFFFFF) or uid_hi
+        hidden = pose[1] >= 0.5
+        updated = me.set_hidden(cur, uid, hidden)
+        persistent = (updated != cur)
+        msg = "Hid map piece." if hidden else "Unhid map piece."
+    elif op == me.OP_TRANSFORM:
+        uid = uid_hi or cur.selected_uid
+        pos = (float(pose[0]), float(pose[1]), float(pose[2]))
+        angles = (float(pose[3]), float(pose[4]), float(pose[5]))
+        scale = float(pose[6]) if (math.isfinite(float(pose[6])) and float(pose[6]) > 0.0) else 1.0
+        updated = me.transform_piece(cur, uid, pos, angles, scale)
+        persistent = (updated != cur)
+        msg = "Transformed map piece."
+    elif op == me.OP_RESET_ONE:
+        uid = (int(round(pose[0])) & 0xFFFFFFFF) or uid_hi
+        updated = me.reset_one(cur, uid)
+        persistent = (updated != cur)
+        msg = "Restored map piece to original."
+    elif op == me.OP_RESTORE_ALL_PIECES:
+        updated = me.restore_all_pieces(cur)
+        persistent = (updated != cur)
+        msg = "Restored all map pieces."
+    elif op == me.OP_TOGGLE_LAMP_MUTE:
+        key_lo = int(round(pose[0])) & 0xFFFFFFFF
+        key_hi = int(round(pose[1])) & 0xFFFFFFFF
+        piece_key = key_lo | (key_hi << 32)
+        orig_pos = (float(pose[2]), float(pose[3]), float(pose[4]))
+        rad = float(pose[5]) if (math.isfinite(float(pose[5])) and float(pose[5]) > 0.0) else 256.0
+        label = str(event.get("label") or "")
+        updated = me.toggle_lamp_mute(cur, orig_pos, rad, piece_key=piece_key, label=label)
+        persistent = (updated != cur)
+        muted_now = len([r for r in updated.rows if r.is_lamp and r.hidden])
+        msg = f"Updated map lamp mute ({muted_now} muted)."
+    elif op == me.OP_RESTORE_ALL_LAMPS:
+        updated = me.restore_all_lamps(cur)
+        persistent = (updated != cur)
+        msg = "Restored all map lamps."
+    else:  # OP_SELECT_UID
+        uid = (int(round(pose[0])) & 0xFFFFFFFF) or uid_hi
+        updated = me.select_uid(cur, uid)
+        msg = f"Selected map edit #{updated.selected_uid}." if updated.selected_uid else "Cleared map selection."
+
+    app.project.map_edits = updated
+    if persistent and hasattr(app, "_mark_dirty"):
+        merge_key = f"map_edit:transform:{updated.selected_uid}" if op == me.OP_TRANSFORM else None
+        prev = getattr(app, "_history_edit_group", None)
+        app._history_edit_group = merge_key
+        try:
+            app._mark_dirty()
+        finally:
+            app._history_edit_group = prev
+    editor_publication.publish_map_edits(app, bridge=bridge, force=True)
+    if msg and hasattr(app, "status_text"):
+        app.status_text.set(msg)
+    publish()
+
+
+def _resolve_vnmclip_export_args(app, event: dict):
+    from pathlib import Path
+    from .video_export import safe_stem
+    proj = getattr(app, "project", None)
+    if proj is None:
+        raise ValueError("Open a Stage shot before exporting an animation mod.")
+
+    raw_uid = event.get("value", 0)
+    if isinstance(raw_uid, bool) or not isinstance(raw_uid, (int, float)) or not math.isfinite(raw_uid):
+        raise ValueError("Invalid hero uid for animation mod export.")
+    hero_uid = int(round(raw_uid)) & 0xFFFFFFFF
+
+    objects = list(getattr(proj, "objects", None) or ())
+    hero = None
+    if hero_uid > 0:
+        for obj in objects:
+            if int(getattr(obj, "uid", 0) or 0) == hero_uid:
+                hero = obj
+                break
+    if hero is None:
+        sel = int(getattr(app, "_scene_selected", -1) or -1)
+        if 0 <= sel < len(objects) and getattr(objects[sel], "is_character", False):
+            hero = objects[sel]
+        else:
+            for obj in objects:
+                if getattr(obj, "is_character", False):
+                    hero = obj
+                    break
+    if hero is not None and hero_uid == 0:
+        hero_uid = int(getattr(hero, "uid", 0) or 0)
+
+    pose = event.get("pose") or ()
+    donor_clip = str(event.get("donor_clip_path") or "").strip()
+    timeline = getattr(proj, "anim_timeline", None) or {}
+    strips = [
+        s for s in (timeline.get("clips", ()) if isinstance(timeline, dict) else ())
+        if isinstance(s, dict) and (not hero_uid or int(s.get("uid", 0) or 0) == hero_uid)
+    ]
+
+    if not donor_clip and len(pose) > 0:
+        p0 = float(pose[0] or 0.0)
+        if math.isfinite(p0) and p0 > 0.0 and p0 == int(p0):
+            code = int(p0)
+            resolved = _scene_clip_path(app, code)
+            if resolved:
+                donor_clip = resolved
+            elif 0 <= code < len(strips):
+                donor_clip = strips[code].get("path") or _scene_clip_path(app, strips[code].get("clip_id")) or ""
+
+    if not donor_clip and len(pose) >= 7:
+        words = [int(pose[i]) & 0xFFFFFFFF for i in range(1, 7)]
+        if any(words[2:]):
+            raw_bytes = b"".join(w.to_bytes(4, "little") for w in words)
+            decoded = raw_bytes.split(b"\0", 1)[0].decode("utf-8", errors="ignore").strip()
+            if decoded.lower().endswith(".vnmclip_c"):
+                donor_clip = decoded
+        elif words[0] or words[1]:
+            want_hash = words[0] | (words[1] << 32)
+            gp_var = getattr(app, "game_path", None)
+            gp_hint = (gp_var.get() if hasattr(gp_var, "get") else str(gp_var or "")).strip()
+            if not gp_hint:
+                gp_hint = str(getattr(getattr(app, "app_settings", None), "game_path", "") or "").strip()
+            try:
+                from . import scene_bake, source2_assets
+                vpk = scene_bake.resolve_vpk_path(event.get("game_root") or gp_hint or None)
+                if vpk is not None and hero is not None:
+                    archive = source2_assets.StockArchive.open(vpk)
+                    model_dir = str(getattr(hero, "model", "")).replace("\\", "/").rsplit("/", 1)[0].lower()
+                    if model_dir:
+                        for entry in archive.names(prefix=model_dir + "/", suffix=".vnmclip_c"):
+                            h = 14695981039346656037
+                            for ch in entry.encode("utf-8"):
+                                h = ((h ^ ch) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+                            if h == want_hash:
+                                donor_clip = entry
+                                break
+            except Exception:
+                pass
+
+    if not donor_clip and strips:
+        first = strips[0]
+        donor_clip = first.get("path") or _scene_clip_path(app, first.get("clip_id")) or ""
+
+    if not donor_clip and hero is not None:
+        clip = rig_pose.clip_of(getattr(hero, "rig_pose", None))
+        if clip:
+            donor_clip = clip.get("path") or _scene_clip_path(app, clip.get("clip_id")) or ""
+
+    if not donor_clip:
+        raise ValueError("Select a Stage hero with a stock donor .vnmclip_c clip before exporting.")
+
+    out_raw = event.get("output_vpk_path")
+    if out_raw:
+        out_path = Path(str(out_raw))
+    else:
+        video_var = getattr(app, "video_path", None)
+        v_raw = (video_var.get() if hasattr(video_var, "get") else str(video_var or "")).strip()
+        base_dir = Path(v_raw).parent if v_raw else Path.cwd()
+        hero_stem = safe_stem(getattr(hero, "name", "") if hero is not None else f"hero_{hero_uid}")
+        clip_stem = safe_stem(Path(donor_clip).name.split(".", 1)[0])
+        out_path = base_dir / "mods" / f"{hero_stem}_{clip_stem}_dir.vpk"
+
+    game_root = event.get("game_root")
+    if not game_root:
+        gp_var = getattr(app, "game_path", None)
+        game_root = (gp_var.get() if hasattr(gp_var, "get") else str(gp_var or "")).strip()
+    if not game_root:
+        game_root = str(getattr(getattr(app, "app_settings", None), "game_path", "") or "").strip() or None
+
+    hero_label = (getattr(hero, "name", "") if hero is not None else "") or f"Hero #{hero_uid}"
+    return proj, hero_uid, hero_label, donor_clip, out_path, game_root
+
+
+def _dispatch_export_vnmclip_mod(app, event: dict, bridge, publish) -> None:
+    """Action 283: C8-1 Export Stage hero animation as a playable Deadlock .vpk mod."""
+    from pathlib import Path
+    import threading
+    from . import vnmclip_repack
+    from .shot_history import clone_project
+
+    proj, hero_uid, hero_label, donor_clip, out_path, game_root = _resolve_vnmclip_export_args(app, event)
+    snapshot = clone_project(proj) if type(proj).__name__ == "Project" else copy.deepcopy(proj)
+    if hasattr(app, "status_text"):
+        app.status_text.set(f"Exporting animation mod for {hero_label}...")
+    publish()
+
+    def _work():
+        return vnmclip_repack.export_stage_animation_mod(
+            snapshot,
+            hero_uid,
+            donor_clip,
+            out_path,
+            game_root=game_root,
+            convert_to_additive=True,
+        )
+
+    def _done(report):
+        app._last_vnmclip_report = report
+        name = Path(report.output_vpk_path).name
+        msg = (
+            f"Exported {name} ({report.frame_count}f @ {report.effective_fps:.1f} FPS, "
+            f"max rot err {report.max_rotation_error_deg:.4f} deg, .vnmskel_c excluded)."
+        )
+        if hasattr(app, "status_text"):
+            app.status_text.set(msg)
+        log_fn = getattr(app, "_log", None)
+        if callable(log_fn):
+            log_fn(msg)
+        publish()
+
+    submit = getattr(app, "_submit", None)
+    if callable(submit):
+        submit("Exporting animation mod (.vpk)", _work, _done)
+        return
+
+    def _on_ui(fn):
+        root = getattr(app, "root", None)
+        after = getattr(root, "after", None) if root is not None else None
+        if callable(after):
+            try:
+                after(0, fn)
+                return
+            except Exception:
+                pass
+        fn()
+
+    def _thread_run():
+        try:
+            report = _work()
+        except Exception as exc:  # noqa: BLE001
+            LOG.exception("Animation mod export failed")
+            err_msg = str(exc)
+            def _fail():
+                app._last_vnmclip_error = err_msg
+                if hasattr(app, "status_text"):
+                    app.status_text.set(f"Animation mod export failed: {err_msg}")
+                publish()
+            _on_ui(_fail)
+            return
+        def _ok():
+            app._last_vnmclip_error = None
+            _done(report)
+        _on_ui(_ok)
+
+    worker = threading.Thread(target=_thread_run, name="dolly-vnmclip-export", daemon=True)
+    app._vnmclip_export_thread = worker
+    worker.start()
+
+
+def _dispatch_unified_timeline_history(app, event: dict, bridge, publish) -> None:
+    """Action 284: D1-5 Unified 1-Step Cross-Dock Timeline Undo / Redo / Group."""
+    op = _whole(event.get("value", 0), 0, 3, "unified timeline history op")
+    coord = unified_undo_coordinator(app)
+
+    if op == 2:  # begin_group
+        coord.begin_group()
+        publish()
+        return
+    if op == 3:  # end_group
+        coord.end_group()
+        publish()
+        return
+
+    def _sync_shot_history():
+        sh = getattr(app, "shot_history", None)
+        proj = getattr(app, "project", None)
+        if sh is not None and hasattr(sh, "reset") and proj is not None:
+            try:
+                sh.reset(proj)
+            except Exception:
+                pass
+
+    touched = bool(getattr(app, "_unified_undo_touched", False))
+    redo = (op == 1)
+    if redo:
+        if not coord.can_redo:
+            redo_fn = getattr(app, "redo_shot", None)
+            if not touched and callable(redo_fn):
+                redo_fn()
+            elif hasattr(app, "status_text"):
+                app.status_text.set("Nothing to redo.")
+            publish()
+            return
+        step = coord.redo()
+        if step is not None and step.applied:
+            for entry in step.edits:
+                _restore_domain_slice(app, entry.domain, entry.after, bridge=bridge)
+            app.dirty = True
+            _sync_shot_history()
+            for refresh_name in ("_refresh_objects", "_refresh_project"):
+                fn = getattr(app, refresh_name, None)
+                if callable(fn):
+                    try:
+                        fn()
+                    except Exception:
+                        pass
+            joined = ", ".join(step.domains)
+            if hasattr(app, "status_text"):
+                app.status_text.set(f"Redid {joined} edit.")
+        publish()
+        return
+
+    # op == 0: undo
+    if not coord.can_undo:
+        undo_fn = getattr(app, "undo_shot", None)
+        if not touched and callable(undo_fn):
+            undo_fn()
+        elif hasattr(app, "status_text"):
+            app.status_text.set("Nothing to undo.")
+        publish()
+        return
+    step = coord.undo()
+    if step is not None and step.applied:
+        for entry in step.edits:
+            _restore_domain_slice(app, entry.domain, entry.before, bridge=bridge)
+        app.dirty = True
+        _sync_shot_history()
+        for refresh_name in ("_refresh_objects", "_refresh_project"):
+            fn = getattr(app, refresh_name, None)
+            if callable(fn):
+                try:
+                    fn()
+                except Exception:
+                    pass
+        joined = ", ".join(step.domains)
+        if hasattr(app, "status_text"):
+            app.status_text.set(f"Undid {joined} edit.")
     publish()
 
 

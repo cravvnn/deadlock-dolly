@@ -473,6 +473,7 @@ def build_export(app):
         discard_recording=lambda: app._stop_video_recording(cancel=True),
         export_blender=app._export_blender,
         cancel_blender=app._cancel_blender_export,
+        export_animation_mod=app.export_animation_mod,
         export_loop_range_changed=getattr(app, "_export_loop_range_changed", None),
         output_template_changed=getattr(app, "_output_template_changed", None),
         render_queue_actions=render_queue_gui.build_render_queue_actions(app),
@@ -540,6 +541,9 @@ def build_export(app):
         app.blender_export_button = view.blender_export_button
         app.blender_cancel_button = view.blender_cancel_button
         app.blender_status_text = view.blender_status_text
+    app.anim_mod_card = getattr(view, "anim_mod_card", None)
+    app.anim_mod_export_button = getattr(view, "anim_mod_export_button", None)
+    app.anim_mod_status_text = getattr(view, "anim_mod_status_text", None)
 
 
 def _build_desktop_film_strip_callbacks(app):

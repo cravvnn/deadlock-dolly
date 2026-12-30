@@ -1,6 +1,7 @@
 // ImGui presentation only. Called with the overlay context current and its render lock held.
 #pragma once
 #include "dolly_editor.hpp"
+#include "dolly_edit_order.hpp"
 #include "dolly_bone_picker.hpp"
 #include "dolly_rig_pose.hpp"
 #include "dolly_visualization.hpp"
@@ -151,7 +152,8 @@ public:
     static constexpr unsigned kRailTabModeStage = 12;
     static constexpr unsigned kRailTabModeCamera = 13;
     static constexpr unsigned kRailTabViewport = 14;
-    static constexpr unsigned kRailTabs = 15;
+    static constexpr unsigned kRailTabMap = 15;
+    static constexpr unsigned kRailTabs = 16;
     ImVec4 rail_tab_rect(unsigned tab) const noexcept {
         return tab < kRailTabs ? rail_tab_rects_[tab] : ImVec4();
     }
@@ -713,16 +715,16 @@ private:
     int rail_selected_ = -1;
     int rail_mode_ = 0;
     bool rail_mode_initialized_ = false;
-    std::vector<unsigned> rail_replay_left_{0, 1, 2, 3, 11, 5};
+    std::vector<unsigned> rail_replay_left_{0, 1, 2, 3, 11, 15, 5};
     std::vector<unsigned> rail_replay_right_{12, 14, 4};
     std::vector<unsigned> rail_stage_left_{6, 10, 11, 8, 7};
-    std::vector<unsigned> rail_stage_right_{13, 14, 4};
+    std::vector<unsigned> rail_stage_right_{13, 14, 15, 4};
     bool layout_loaded_from_ini_ = false;
     int section_layout_schema_ = 0;
     int rail_mode_saved_open_[2]{-1, -1};
     bool rail_mode_saved_paths_[2]{false, false};
     float rail_body_height_[kRailTabs]{654, 390, 520, 536, 399, 480, 520,
-                                       560, 444, 210, 520, 520, 65,  65,  65};
+                                       560, 444, 210, 520, 520, 65,  65,  65, 520};
     ImVec4 rail_tab_rects_[kRailTabs]{};
     ImVec4 rail_drawer_rects_[kRailTabs]{};
     float rail_chrome_alpha_ = 1.f;
@@ -1254,6 +1256,10 @@ private:
     bool reset_path_confirm_ = false;
     const char* timeline_view_id_ = nullptr;
     float timeline_view_start_ = 0, timeline_view_end_ = 0;
+    edit_order::PlaybackScrollState transport_scroll_follow_{};
+    edit_order::PlaybackScrollState curve_scroll_follow_{};
+    edit_order::PlaybackScrollState curve_anim_scroll_follow_{};
+    edit_order::PlaybackScrollState anim_scroll_follow_{};
     std::size_t timeline_fit_count_ = 0;
     double timeline_fit_first_ = 0, timeline_fit_last_ = 0;
     bool timeline_panning_ = false;

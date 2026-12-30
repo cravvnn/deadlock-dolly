@@ -10,6 +10,7 @@
 #include "dolly_scene_sandbox_runtime.hpp"
 #include "dolly_scrub_math.hpp"
 #include "dolly_flight.hpp"
+#include "dolly_map_edit_runtime.hpp"
 #include "dolly_source_axes.hpp"
 #include "dolly_viewport_pick.hpp"
 #include "dolly_weather_runtime.hpp"
@@ -1059,6 +1060,9 @@ void OverlayPanel::cancel_sandbox_interaction() noexcept {
     sandbox.fly.dz_probe_since = 0;
     sandbox.gizmo.trackball = false;
     sandbox.gizmo.surface_snap = sandbox.gizmo.surface_hit = false;
+    sandbox.map_gizmo.active = false;
+    sandbox.map_gizmo.modal = false;
+    sandbox.map_gizmo.moved_3px = false;
     sandbox.fx_browser.open = false;
     sandbox.fx_browser.rect = ImVec4();
     anim_.fx_add_override = false;
@@ -1924,6 +1928,509 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     }
     const bool studio_modal_open =
         studio_palette_open_ || studio_settings_open_ || studio_collab_open_;
+
+    // Interactive Map Pieces & Click-to-Mute Map Lamps (DLYMAP01):
+    // Works in BOTH Replay and Stage modes even when the sandbox scene is empty.
+    {
+        const auto map_edit = editor_map_edit_snapshot();
+        const bool map_piece_pick = map_edit && map_edit->piece_pick_mode;
+        const bool map_lamp_pick = map_edit && map_edit->lamp_pick_mode;
+        const map_edit_wire::Row* map_sel =
+            (map_edit && map_edit->selected_row() &&
+             map_edit->selected_row()->kind == map_edit_wire::kKindPiece)
+                ? map_edit->selected_row()
+                : nullptr;
+        auto& mg = sandbox.map_gizmo;
+        const bool map_viewport_on =
+            state.ready && !state.playing && state.horizontal_fov > 1.0 && !rail_picker_mode_ &&
+            !studio_modal_open && !camera_preview_clean() && !sandbox.viewport_pick.active() &&
+            !sandbox.fly.active && !sandbox.orbit.active &&
+            (map_piece_pick || map_lamp_pick || mg.active ||
+             (map_sel != nullptr && rail_selected_ == int(kRailTabMap)));
+        if (!map_viewport_on || cancel_requested) {
+            mg.active = false;
+            mg.modal = false;
+            mg.moved_3px = false;
+            mg.hover_valid = false;
+            mg.hover_axis = -1;
+        } else {
+            VisualizationView mview{};
+            mview.pose = state.pose;
+            mview.horizontal_fov = state.horizontal_fov;
+            mview.width = double(display_w);
+            mview.height = double(display_h);
+            mview.near_plane = 1.0;
+
+            ImDrawList* mdl = ImGui::GetBackgroundDrawList();
+            k::Scope mk_scope(d.kit);
+            k::SetFonts(rail_font_, rail_medium_, rail_small_, rail_chip_, rail_heading_,
+                        rail_font_dpi_, rail_label_, rail_font_px_);
+            k::SetScale(scale);
+
+            auto draw_wire_aabb = [&](const float mn[3], const float mx[3], ImU32 col,
+                                      float thickness) {
+                const Vec3 c[8]{
+                    {mn[0], mn[1], mn[2]}, {mx[0], mn[1], mn[2]}, {mx[0], mx[1], mn[2]},
+                    {mn[0], mx[1], mn[2]}, {mn[0], mn[1], mx[2]}, {mx[0], mn[1], mx[2]},
+                    {mx[0], mx[1], mx[2]}, {mn[0], mx[1], mx[2]},
+                };
+                ImVec2 spts[8]{};
+                bool ok[8]{};
+                for (int i = 0; i < 8; ++i)
+                    ok[i] = project_world(mview, c[i], spts[i]);
+                static constexpr int kEdges[12][2]{
+                    {0, 1}, {1, 2}, {2, 3}, {3, 0}, {4, 5}, {5, 6},
+                    {6, 7}, {7, 4}, {0, 4}, {1, 5}, {2, 6}, {3, 7},
+                };
+                for (const auto& e : kEdges)
+                    if (ok[e[0]] && ok[e[1]])
+                        mdl->AddLine(spts[e[0]], spts[e[1]], col, thickness);
+            };
+
+            auto pack_size3 = [](const float sz[3]) -> double {
+                const double sx = std::clamp(std::round(double(std::abs(sz[0]))), 0.0, 65535.0);
+                const double sy = std::clamp(std::round(double(std::abs(sz[1]))), 0.0, 65535.0);
+                const double szz = std::clamp(std::round(double(std::abs(sz[2]))), 0.0, 65535.0);
+                return sx + sy * 65536.0 + szz * 4294967296.0;
+            };
+
+            // 1) Active Map Piece 3D Gizmo / Modal G-R-S drag.
+            if (mg.active && (!map_sel || map_sel->uid != mg.uid)) {
+                mg.active = false;
+                mg.modal = false;
+                mg.moved_3px = false;
+            }
+            bool map_gizmo_consumed = false;
+            if (mg.active && map_sel) {
+                sandbox_pointer_consumed_ = true;
+                map_gizmo_consumed = true;
+                const scrub::Mods mods = scrub::FromKeys(io.KeyCtrl, io.KeyShift, io.KeyAlt);
+                if (mods.bits() != mg.mods) {
+                    mg.mods = mods.bits();
+                    mg.base_mouse = io.MousePos;
+                    for (int a = 0; a < 7; ++a)
+                        mg.base[a] = mg.live[a];
+                }
+                const auto cancel_map_drag = [&] {
+                    mg.active = false;
+                    mg.modal = false;
+                    mg.moved_3px = false;
+                };
+                const auto commit_map_drag = [&] {
+                    d.send_pose(EditorAction::MapEditAction, double(map_edit_wire::kOpTransform),
+                                {mg.live[0], mg.live[1], mg.live[2], mg.live[3], mg.live[4],
+                                 mg.live[5], std::clamp(mg.live[6], 0.05, 20.0)});
+                    mg.active = false;
+                    mg.modal = false;
+                    mg.moved_3px = false;
+                };
+                const float move_px =
+                    std::hypot(io.MousePos.x - mg.base_mouse.x, io.MousePos.y - mg.base_mouse.y);
+                if (move_px >= 3.0f * scale)
+                    mg.moved_3px = true;
+
+                if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
+                    (mg.modal && ImGui::IsMouseClicked(ImGuiMouseButton_Right))) {
+                    escape_handled_frame_ = ImGui::GetFrameCount();
+                    cancel_map_drag();
+                } else if (mg.modal &&
+                           (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
+                            ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
+                            ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))) {
+                    commit_map_drag();
+                } else if (!mg.modal && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                    commit_map_drag();
+                } else {
+                    if (mg.modal && !io.WantTextInput) {
+                        auto toggle_axis = [&](int ax) {
+                            mg.axis = (mg.axis == ax) ? -1 : ax;
+                            mg.base_mouse = io.MousePos;
+                            for (int a = 0; a < 7; ++a)
+                                mg.live[a] = mg.base[a] = mg.start[a];
+                            mg.turn = 0.0;
+                        };
+                        if (ImGui::IsKeyPressed(ImGuiKey_X, false))
+                            toggle_axis(0);
+                        else if (ImGui::IsKeyPressed(ImGuiKey_Y, false))
+                            toggle_axis(1);
+                        else if (ImGui::IsKeyPressed(ImGuiKey_Z, false))
+                            toggle_axis(2);
+                    }
+                    const double rate = scrub::GizmoRate(mods);
+                    const double dx = (double(io.MousePos.x) - double(mg.base_mouse.x)) * rate;
+                    const double dy = (double(io.MousePos.y) - double(mg.base_mouse.y)) * rate;
+                    const Vec3 origin{mg.base[0], mg.base[1], mg.base[2]};
+                    if (mg.mode == 0) {
+                        if (mg.axis >= 0 && mg.axis < 3) {
+                            Vec3 ax{};
+                            ax[std::size_t(mg.axis)] = 1.0;
+                            Vec3 delta{};
+                            if (object_move_along_axis(mview, origin, ax, dx, dy, delta)) {
+                                for (int c = 0; c < 3; ++c)
+                                    mg.live[c] = mg.base[c] + delta[c];
+                                if (mods.snap)
+                                    mg.live[mg.axis] =
+                                        scrub::Snap(mg.live[mg.axis], scrub::kGizmoSnapMove);
+                            }
+                        } else {
+                            Vec3 delta{};
+                            if (object_move_in_view_plane(mview, origin, dx, dy, delta)) {
+                                for (int c = 0; c < 3; ++c)
+                                    mg.live[c] = mg.base[c] + delta[c];
+                            }
+                        }
+                    } else if (mg.mode == 1) {
+                        ImVec2 ctr{};
+                        if (project_world(mview, origin, ctr)) {
+                            const double ang = std::atan2(-(double(io.MousePos.y) - double(ctr.y)),
+                                                          double(io.MousePos.x) - double(ctr.x));
+                            const double step = std::remainder(ang - mg.prev_angle, 6.283185307179586);
+                            mg.prev_angle = ang;
+                            mg.turn += step * (180.0 / 3.14159265358979323846) * rate;
+                            double deg = mg.turn;
+                            if (mods.snap)
+                                deg = scrub::Snap(deg, 15.0);
+                            const int rot_comp =
+                                mg.axis == 0 ? 5 : mg.axis == 1 ? 3 : 4; // X=Roll, Y=Pitch, Z/free=Yaw
+                            for (int a = 3; a < 6; ++a)
+                                mg.live[a] = mg.base[a];
+                            mg.live[rot_comp] = mg.base[rot_comp] + deg;
+                        }
+                    } else if (mg.mode == 2) {
+                        ImVec2 ctr{};
+                        if (project_world(mview, origin, ctr)) {
+                            const double cur_d = std::hypot(double(io.MousePos.x) - double(ctr.x),
+                                                            double(io.MousePos.y) - double(ctr.y));
+                            const double base_d = std::max(24.0 * double(scale), mg.start_distance);
+                            double ratio = std::clamp(cur_d / base_d, 0.05, 20.0);
+                            double sc = std::clamp(mg.base[6] * ratio, 0.05, 20.0);
+                            if (mods.snap)
+                                sc = std::clamp(scrub::Snap(sc, 0.25), 0.05, 20.0);
+                            mg.live[6] = sc;
+                        }
+                    }
+                    // Show calm Kara modal HUD badge during modal transform.
+                    if (mg.modal) {
+                        static constexpr const char* kModes[3]{"Move", "Rotate", "Scale"};
+                        static constexpr const char* kAx[3]{"X", "Y", "Z"};
+                        char hud[128];
+                        if (mg.axis >= 0 && mg.axis < 3)
+                            std::snprintf(hud, sizeof(hud),
+                                          "Map %s (%s) \xC2\xB7 Click or Enter to confirm \xC2\xB7 Esc to cancel",
+                                          kModes[std::clamp(mg.mode, 0, 2)], kAx[mg.axis]);
+                        else
+                            std::snprintf(hud, sizeof(hud),
+                                          "Map %s \xC2\xB7 X/Y/Z axis \xC2\xB7 Click to confirm \xC2\xB7 Esc to cancel",
+                                          kModes[std::clamp(mg.mode, 0, 2)]);
+                        const float tf = rail_font_dpi_ > 0.f ? (scale / rail_font_dpi_) : 1.f;
+                        if (k::ToastBanner("##map-gizmo-hud", hud, "Cancel",
+                                           ImVec2(display_w * 0.5f, top + 14.0f * scale), tf))
+                            cancel_map_drag();
+                    }
+                }
+            }
+
+            // 2) Draw selected map piece 3D wireframe bounding box & 3D Move/Rotate/Scale gizmo.
+            mg.hover_axis = -1;
+            bool hover_map_center = false;
+            if (map_sel) {
+                const bool dragging_this = mg.active && mg.uid == map_sel->uid;
+                const double cur_pos[3]{
+                    dragging_this ? mg.live[0] : double(map_sel->pos[0]),
+                    dragging_this ? mg.live[1] : double(map_sel->pos[1]),
+                    dragging_this ? mg.live[2] : double(map_sel->pos[2]),
+                };
+                const double cur_scale =
+                    std::clamp(dragging_this ? mg.live[6] : double(map_sel->scale), 0.05, 20.0);
+                const float hx = std::max(12.0f, map_sel->orig_size[0] * 0.5f) * float(cur_scale);
+                const float hy = std::max(12.0f, map_sel->orig_size[1] * 0.5f) * float(cur_scale);
+                const float hz = std::max(12.0f, map_sel->orig_size[2] * 0.5f) * float(cur_scale);
+                const float mn[3]{float(cur_pos[0]) - hx, float(cur_pos[1]) - hy,
+                                  float(cur_pos[2]) - hz};
+                const float mx[3]{float(cur_pos[0]) + hx, float(cur_pos[1]) + hy,
+                                  float(cur_pos[2]) + hz};
+                ImVec4 box_col = t::accent_default;
+                box_col.w = map_sel->hidden ? 0.45f : 0.92f;
+                draw_wire_aabb(mn, mx, t::U32(box_col), 1.85f * scale);
+
+                const Vec3 origin{cur_pos[0], cur_pos[1], cur_pos[2]};
+                ImVec2 screen_origin{};
+                if (project_world(mview, origin, screen_origin)) {
+                    const float gizmo_mult = std::clamp(sandbox.gizmo_scale, 0.5f, 2.0f);
+                    const float gscale = scale * gizmo_mult;
+                    const double length = gizmo_axis_world_length_scaled(
+                        mview, cur_pos, scale, gizmo_mult, sandbox.gizmo_constant_screen);
+                    const std::array<Vec3, 3> axes{Vec3{length, 0, 0}, Vec3{0, length, 0},
+                                                   Vec3{0, 0, length}};
+                    const std::array<ImVec4, 3> colours{t::curve_x, t::curve_y, t::curve_z};
+                    const int tool_mode = dragging_this ? mg.mode : std::clamp(d.map_piece_tool, 0, 2);
+
+                    if (tool_mode == 1) {
+                        const double ring_r = length * 0.85;
+                        constexpr int kRingSegs = 36;
+                        for (int r_axis = 0; r_axis < 3; ++r_axis) {
+                            const int u_ax = (r_axis + 1) % 3;
+                            const int v_ax = (r_axis + 2) % 3;
+                            ImVec4 rc = colours[std::size_t(r_axis)];
+                            rc.w = (dragging_this && mg.axis == r_axis) ? 1.0f : 0.78f;
+                            const ImU32 rcol = t::U32(rc);
+                            ImVec2 prev{};
+                            bool has_prev = false;
+                            for (int k_i = 0; k_i <= kRingSegs; ++k_i) {
+                                const double a =
+                                    (double(k_i) / double(kRingSegs)) * 6.283185307179586;
+                                Vec3 pt = origin;
+                                pt[std::size_t(u_ax)] += std::cos(a) * ring_r;
+                                pt[std::size_t(v_ax)] += std::sin(a) * ring_r;
+                                ImVec2 scr{};
+                                if (project_world(mview, pt, scr)) {
+                                    if (has_prev)
+                                        mdl->AddLine(prev, scr, rcol, 1.5f * scale);
+                                    prev = scr;
+                                    has_prev = true;
+                                } else {
+                                    has_prev = false;
+                                }
+                            }
+                        }
+                    }
+
+                    const float cdx = io.MousePos.x - screen_origin.x;
+                    const float cdy = io.MousePos.y - screen_origin.y;
+                    const float cdist = std::hypot(cdx, cdy);
+                    float best_sq = (kGizmoAxisBand * gscale) * (kGizmoAxisBand * gscale);
+                    ImVec2 tips[3]{};
+                    bool tip_ok[3]{};
+                    for (int ax = 0; ax < 3; ++ax) {
+                        const Vec3 tip{origin[0] + axes[ax][0], origin[1] + axes[ax][1],
+                                       origin[2] + axes[ax][2]};
+                        if (!project_world(mview, tip, tips[ax]))
+                            continue;
+                        tip_ok[ax] = true;
+                        if (!mg.active && in_scene && cdist > kGizmoCentreRadius * gscale) {
+                            const float dsq =
+                                segment_distance_sq(io.MousePos, screen_origin, tips[ax]);
+                            if (dsq <= best_sq) {
+                                best_sq = dsq;
+                                mg.hover_axis = ax;
+                            }
+                        }
+                    }
+                    if (!mg.active && in_scene && cdist <= kGizmoCentreRadius * gscale &&
+                        mg.hover_axis < 0)
+                        hover_map_center = true;
+
+                    for (int ax = 0; ax < 3; ++ax) {
+                        if (!tip_ok[ax])
+                            continue;
+                        const bool lit = (dragging_this && mg.axis == ax) || mg.hover_axis == ax;
+                        const ImU32 col = lit ? t::U32(t::text_primary) : t::U32(colours[std::size_t(ax)]);
+                        const float th = (lit ? 2.4f : 1.5f) * std::max(scale, gscale * 0.85f);
+                        mdl->AddLine(screen_origin, tips[ax], col, th);
+                        if (tool_mode == 2) {
+                            const float r = (lit ? 4.2f : 3.2f) * gscale;
+                            mdl->AddRectFilled(ImVec2(tips[ax].x - r, tips[ax].y - r),
+                                               ImVec2(tips[ax].x + r, tips[ax].y + r), col,
+                                               1.0f * scale);
+                        } else {
+                            diamond(mdl, tips[ax], (lit ? 4.0f : 3.0f) * gscale, col);
+                        }
+                    }
+                    const ImU32 ctr_ink = (hover_map_center || (dragging_this && mg.axis < 0))
+                                              ? t::U32(t::text_primary)
+                                              : t::U32(t::accent_default);
+                    mdl->AddCircleFilled(screen_origin, (hover_map_center ? 5.0f : 3.5f) * gscale,
+                                         ctr_ink, 16);
+                    mdl->AddCircle(screen_origin, 11.0f * gscale, ctr_ink, 24, 1.4f * scale);
+
+                    auto start_map_drag = [&](int mode, int axis, bool modal) {
+                        mg.active = true;
+                        mg.modal = modal;
+                        mg.moved_3px = false;
+                        mg.mode = mode;
+                        mg.axis = axis;
+                        mg.uid = map_sel->uid;
+                        mg.piece_key = map_sel->piece_key;
+                        mg.mods = scrub::FromKeys(io.KeyCtrl, io.KeyShift, io.KeyAlt).bits();
+                        mg.base_mouse = mg.start_mouse = io.MousePos;
+                        mg.turn = 0.0;
+                        const double fx = double(io.MousePos.x) - double(screen_origin.x);
+                        const double fy = double(io.MousePos.y) - double(screen_origin.y);
+                        mg.prev_angle = std::atan2(-fy, fx);
+                        mg.start_distance = std::hypot(fx, fy);
+                        for (int c = 0; c < 3; ++c) {
+                            mg.start[c] = mg.base[c] = mg.live[c] = double(map_sel->pos[c]);
+                            mg.start[c + 3] = mg.base[c + 3] = mg.live[c + 3] =
+                                double(map_sel->angles[c]);
+                        }
+                        mg.start[6] = mg.base[6] = mg.live[6] = double(map_sel->scale);
+                    };
+
+                    if (!mg.active && in_scene && !io.WantCaptureMouse &&
+                        ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+                        (mg.hover_axis >= 0 || hover_map_center)) {
+                        start_map_drag(std::clamp(d.map_piece_tool, 0, 2), mg.hover_axis, false);
+                        sandbox_pointer_consumed_ = true;
+                        map_gizmo_consumed = true;
+                    }
+
+                    // G / R / S modal drag and Del / H quick-hide on selected map piece.
+                    if (!mg.active && !io.WantTextInput && !ImGui::IsAnyItemActive() &&
+                        !sandbox.busy() && !io.KeyCtrl && !io.KeyAlt && !io.KeyShift) {
+                        if (ImGui::IsKeyPressed(ImGuiKey_G, false)) {
+                            d.map_piece_tool = 0;
+                            start_map_drag(0, -1, true);
+                        } else if (ImGui::IsKeyPressed(ImGuiKey_R, false)) {
+                            d.map_piece_tool = 1;
+                            start_map_drag(1, -1, true);
+                        } else if (ImGui::IsKeyPressed(ImGuiKey_S, false)) {
+                            d.map_piece_tool = 2;
+                            start_map_drag(2, -1, true);
+                        } else if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) ||
+                                   ImGui::IsKeyPressed(ImGuiKey_H, false)) {
+                            d.send_pose(EditorAction::MapEditAction,
+                                        double(map_edit_wire::kOpSetHidden),
+                                        {double(map_sel->uid), map_sel->hidden ? 0.0 : 1.0});
+                        }
+                    }
+                }
+            }
+
+            // 3) Piece Pick Mode raycast + hover wireframe + click select.
+            mg.hover_valid = false;
+            if (map_piece_pick && !mg.active && !map_gizmo_consumed && in_scene &&
+                display_w > 1.0f && display_h > 1.0f) {
+                std::array<double, 3> ray_dir{};
+                if (object_screen_ray(mview, double(io.MousePos.x), double(io.MousePos.y),
+                                      ray_dir)) {
+                    weather_runtime::request_surface_probe(io.MousePos.x, io.MousePos.y, display_w,
+                                                           display_h);
+                    const auto sp = weather_runtime::surface_probe_result();
+                    const float ray_o[3]{float(state.pose[0]), float(state.pose[1]),
+                                         float(state.pose[2])};
+                    const float ray_d[3]{float(ray_dir[0]), float(ray_dir[1]), float(ray_dir[2])};
+                    const float depth_w[3]{sp.world_pos[0], sp.world_pos[1], sp.world_pos[2]};
+                    map_edit_runtime::PickedCandidate cand{};
+                    bool picked_hit = false;
+#ifdef _WIN32
+                    picked_hit = map_edit_runtime::pick_piece_ray(ray_o, ray_d, sp.valid, depth_w,
+                                                                  cand);
+#else
+                    (void)ray_o;
+                    (void)ray_d;
+                    (void)depth_w;
+#endif
+                    if (picked_hit && cand.piece_key != 0u) {
+                        mg.hover_valid = true;
+                        mg.hover_key = cand.piece_key;
+                        for (int c = 0; c < 3; ++c) {
+                            mg.hover_mins[c] = cand.mins[c];
+                            mg.hover_maxs[c] = cand.maxs[c];
+                            mg.hover_orig_pos[c] = cand.orig_pos[c];
+                            mg.hover_orig_size[c] = cand.orig_size[c];
+                        }
+                        draw_wire_aabb(cand.mins, cand.maxs, t::U32(t::accent_default),
+                                       1.75f * scale);
+                        if (!io.WantCaptureMouse && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                            const double key_lo =
+                                double(std::uint32_t(cand.piece_key & 0xFFFFFFFFu));
+                            const double key_hi = double(std::uint32_t(cand.piece_key >> 32));
+                            d.send_pose(EditorAction::MapEditAction,
+                                        double(map_edit_wire::kOpSelectOrTouch),
+                                        {key_lo, key_hi, double(map_edit_wire::kKindPiece),
+                                         double(cand.orig_pos[0]), double(cand.orig_pos[1]),
+                                         double(cand.orig_pos[2]), pack_size3(cand.orig_size)});
+                            sandbox_pointer_consumed_ = true;
+                        }
+                    }
+                }
+            }
+
+            // 4) Lamp Pick Mode markers (amber = lit, dim crossed = muted) + 1-click mute toggle.
+            if (map_lamp_pick && !mg.active) {
+                map_edit_runtime::VisibleLamp lamps[128]{};
+                std::size_t lamp_n = 0;
+#ifdef _WIN32
+                const float cam_p[3]{float(state.pose[0]), float(state.pose[1]),
+                                     float(state.pose[2])};
+                const float cam_a[3]{float(state.pose[3]), float(state.pose[4]),
+                                     float(state.pose[5])};
+                lamp_n = map_edit_runtime::snapshot_visible_lamps(
+                    cam_p, cam_a, float(state.horizontal_fov), display_w, display_h, 4096.0f,
+                    lamps, std::size(lamps));
+#endif
+                int hovered_lamp = -1;
+                float best_lamp_d = 16.0f * scale;
+                for (std::size_t li = 0; li < lamp_n; ++li) {
+                    const auto& lm = lamps[li];
+                    bool muted = lm.muted;
+                    if (map_edit) {
+                        for (std::uint32_t ri = 0;
+                             ri < map_edit->count && ri < map_edit_wire::kMaxEdits; ++ri) {
+                            const auto& row = map_edit->rows[ri];
+                            if (row.kind == map_edit_wire::kKindLamp &&
+                                row.piece_key == lm.piece_key) {
+                                muted = row.hidden;
+                                break;
+                            }
+                        }
+                    }
+                    const ImVec2 pt(lm.screen_x, lm.screen_y);
+                    const float d_px = std::hypot(io.MousePos.x - pt.x, io.MousePos.y - pt.y);
+                    const bool hov = in_scene && d_px <= best_lamp_d;
+                    if (hov) {
+                        best_lamp_d = d_px;
+                        hovered_lamp = int(li);
+                    }
+                    const float rad = (hov ? 9.5f : 7.5f) * scale;
+                    ImVec4 fill = muted ? t::bg_surface : t::key_gold;
+                    fill.w = muted ? 0.72f : 0.28f;
+                    const ImU32 ring = t::U32(hov ? t::text_primary
+                                                  : (muted ? t::text_dim : t::key_gold));
+                    mdl->AddCircleFilled(pt, rad, t::U32(fill), 20);
+                    mdl->AddCircle(pt, rad, ring, 20, (hov ? 2.0f : 1.5f) * scale);
+                    if (muted) {
+                        const float cr = rad * 0.65f;
+                        mdl->AddLine(ImVec2(pt.x - cr, pt.y + cr), ImVec2(pt.x + cr, pt.y - cr),
+                                     ring, 1.5f * scale);
+                    } else {
+                        mdl->AddCircleFilled(pt, 2.5f * scale, ring, 12);
+                    }
+                }
+                if (hovered_lamp >= 0) {
+                    const auto& lm = lamps[std::size_t(hovered_lamp)];
+                    bool muted = lm.muted;
+                    if (map_edit) {
+                        for (std::uint32_t ri = 0;
+                             ri < map_edit->count && ri < map_edit_wire::kMaxEdits; ++ri) {
+                            const auto& row = map_edit->rows[ri];
+                            if (row.kind == map_edit_wire::kKindLamp &&
+                                row.piece_key == lm.piece_key) {
+                                muted = row.hidden;
+                                break;
+                            }
+                        }
+                    }
+                    k::ViewportBadge(
+                        ImGui::GetForegroundDrawList(),
+                        ImVec2(lm.screen_x + 14.0f * scale, lm.screen_y - 11.0f * scale),
+                        muted ? "Muted lamp \xC2\xB7 Click to unmute"
+                              : "Map lamp \xC2\xB7 Click to mute");
+                    if (!io.WantCaptureMouse && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                        const double key_lo = double(std::uint32_t(lm.piece_key & 0xFFFFFFFFu));
+                        const double key_hi = double(std::uint32_t(lm.piece_key >> 32));
+                        d.send_pose(EditorAction::MapEditAction,
+                                    double(map_edit_wire::kOpToggleLampMute),
+                                    {key_lo, key_hi, double(lm.pos[0]), double(lm.pos[1]),
+                                     double(lm.pos[2]), double(lm.radius)});
+                        sandbox_pointer_consumed_ = true;
+                    }
+                }
+            }
+            if (map_piece_pick || map_lamp_pick || mg.active)
+                return;
+        }
+    }
     const bool allowed =
         state.ready && !state.playing && state.horizontal_fov > 1 && !rail_picker_mode_ &&
         !studio_modal_open &&

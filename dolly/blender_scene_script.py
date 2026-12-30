@@ -13,14 +13,500 @@ Dolly's camera, rigged animated heroes, Stage props, and Stage lights in exact
 """
 from __future__ import annotations
 
+import ctypes
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 import sys
 import time
 
 SOURCE_METRES = 0.0254
+
+# ---------------------------------------------------------------------------
+# ValveResourceFormat (Source 2 Viewer, MIT License) NPR & Citadel PBR math
+# Reference: common/lighting_npr.slang, common/citadel.slang,
+#            citadel/pbr.frag.slang.
+# ---------------------------------------------------------------------------
+VRF_NPR_DIFFUSE_STEP_SHARPNESS = 0.9
+VRF_NPR_DIFFUSE_PBR_BLEND = 0.25
+VRF_NPR_DIRECT_LIGHT_WRAP = 0.8
+VRF_NPR_PRIMARY_LIGHT_CAMERA_WEIGHT = 0.35
+VRF_NPR_EXPOSURE_TARGETS = (1.0, 0.5, 0.1)
+VRF_NPR_RIM_FALLOFF = 0.7
+VRF_NPR_RIM_WRAP = 0.7
+VRF_NPR_RIM_STRENGTH = 2.0
+VRF_NPR_RIM_UP_RAMP = (0.2, 0.2)
+VRF_SELF_ILLUM_FRESNEL_EXPONENT = 5.0
+
+# Clean-room Intel oneTBB scalable_allocation_mode / command constants (public C API).
+TBBMALLOC_SET_SOFT_HEAP_LIMIT = 1
+TBBMALLOC_CLEAN_ALL_BUFFERS = 0
+TBBMALLOC_OK = 0
+DEFAULT_TBBMALLOC_SOFT_LIMIT_BYTES = 1024 * 1024 * 1024
+
+
+def vrf_npr_step(x: float, sharpness: float = VRF_NPR_DIFFUSE_STEP_SHARPNESS) -> float:
+    """MIT ValveResourceFormat ``NprStep(x, sharpness)`` from ``lighting_npr.slang``."""
+    xv = float(x)
+    s = max(0.0, min(0.9999, float(sharpness)))
+    whole = math.floor(xv)
+    fraction = xv - whole
+    exponent = 1.0 / (1.0 - s)
+    upper_half = fraction > 0.5
+    dist = (1.0 - fraction) if upper_half else fraction
+    bent = (0.5 ** (1.0 - exponent)) * (max(0.0, dist) ** exponent)
+    return whole + ((1.0 - bent) if upper_half else bent)
+
+
+def vrf_npr_direct_diffuse(
+    nol: float,
+    *,
+    wrap: float = VRF_NPR_DIRECT_LIGHT_WRAP,
+    sharpness: float = VRF_NPR_DIFFUSE_STEP_SHARPNESS,
+    pbr_blend: float = VRF_NPR_DIFFUSE_PBR_BLEND,
+) -> float:
+    """MIT ValveResourceFormat ``NprDirectDiffuse(NoL)`` from ``lighting_npr.slang``."""
+    n = float(nol)
+    w = max(1e-4, float(wrap))
+    normalization = 1.0 / (2.0 * w)
+    wrapped = max(0.0, min(1.0, 0.5 + ((w - 0.5 + n) - 0.5) * 2.0))
+    stepped = normalization * vrf_npr_step(wrapped, sharpness)
+    b = max(0.0, min(1.0, float(pbr_blend)))
+    return stepped * (1.0 - b) + max(0.0, n) * b
+
+
+def vrf_specular_color_citadel(
+    albedo: tuple[float, float, float],
+    metalness: float,
+) -> tuple[float, float, float]:
+    """MIT ValveResourceFormat ``GetSpecularColorCitadel`` from ``citadel.slang``."""
+    r, g, b = float(albedo[0]), float(albedo[1]), float(albedo[2])
+    m = max(0.0, min(1.0, float(metalness)))
+    albedo_max = max(r, g, b)
+    dark_gate = max(0.0, min(1.0, albedo_max * 25.0))
+    f0 = 0.04
+    return (
+        (f0 * (1.0 - m) + r * m) * dark_gate,
+        (f0 * (1.0 - m) + g * m) * dark_gate,
+        (f0 * (1.0 - m) + b * m) * dark_gate,
+    )
+
+
+def vrf_self_illum_fresnel_mask(
+    ndotv: float,
+    tint: tuple[float, float, float],
+    *,
+    exponent: float = VRF_SELF_ILLUM_FRESNEL_EXPONENT,
+    mask_range: tuple[float, float] = (0.0, 1.0),
+) -> tuple[float, float, float]:
+    """MIT ValveResourceFormat ``ApplySelfIllumFresnel`` mask from ``citadel/pbr.frag.slang``."""
+    fresnel = max(0.0, float(ndotv)) ** max(1e-4, float(exponent))
+    r0, r1 = float(mask_range[0]), float(mask_range[1])
+    span = r1 - r0
+    if abs(span) > 1e-8:
+        blend = max(0.0, min(1.0, (fresnel - r0) / span))
+    else:
+        blend = 1.0 if fresnel > r0 else 0.0
+    return (
+        float(tint[0]) * (1.0 - blend) + blend,
+        float(tint[1]) * (1.0 - blend) + blend,
+        float(tint[2]) * (1.0 - blend) + blend,
+    )
+
+
+def vrf_glass_beer_lambert(
+    albedo: tuple[float, float, float],
+    nov: float,
+) -> tuple[float, float, float]:
+    """MIT ValveResourceFormat ``AddGlassTransmission`` Beer-Lambert curve from ``citadel/pbr.frag.slang``."""
+    inv_nov = 1.0 / max(0.01, float(nov))
+    return (
+        min(1.0, max(0.01, float(albedo[0])) ** inv_nov),
+        min(1.0, max(0.01, float(albedo[1])) ** inv_nov),
+        min(1.0, max(0.01, float(albedo[2])) ** inv_nov),
+    )
+
+
+def vrf_is_npr_vmat(vmat: dict | None) -> bool:
+    """Return True when a Source 2 ``vmat`` dictionary enables ``F_USE_NPR_LIGHTING``."""
+    if not isinstance(vmat, dict):
+        return False
+    ip = vmat.get("IntParams")
+    if isinstance(ip, dict):
+        val = ip.get("F_USE_NPR_LIGHTING")
+        if val is not None:
+            try:
+                return int(val) != 0
+            except (TypeError, ValueError):
+                return bool(val)
+    return False
+
+
+def _load_tbbmalloc_library(dll_paths=None):
+    """Locate Blender's bundled ``tbbmalloc`` shared library cleanly without side effects."""
+    candidates: list[str] = []
+    if dll_paths is not None:
+        for p in dll_paths:
+            if p:
+                candidates.append(str(p))
+    elif os.name == "nt":
+        # Prefer the exact tbbmalloc.dll already loaded in the host process (Blender 4.2-5.x).
+        try:
+            k32 = ctypes.windll.kernel32
+            k32.GetModuleHandleW.argtypes = [ctypes.c_wchar_p]
+            k32.GetModuleHandleW.restype = ctypes.c_void_p
+            if k32.GetModuleHandleW("tbbmalloc.dll"):
+                return ctypes.CDLL("tbbmalloc.dll"), "tbbmalloc.dll"
+        except Exception:
+            pass
+        exe_dir = Path(sys.executable).resolve().parent
+        for rel in (
+            exe_dir / "blender.shared" / "tbbmalloc.dll",
+            exe_dir / "tbbmalloc.dll",
+            exe_dir.parent / "blender.shared" / "tbbmalloc.dll",
+        ):
+            if rel.is_file():
+                candidates.append(str(rel))
+    else:
+        for name in ("libtbbmalloc.so.2", "libtbbmalloc.dylib"):
+            candidates.append(name)
+
+    for cand in candidates:
+        p = Path(cand)
+        if os.name == "nt" and not p.is_file():
+            continue
+        try:
+            return ctypes.CDLL(str(cand)), str(cand)
+        except OSError:
+            continue
+    return None, ""
+
+
+def configure_tbbmalloc_soft_heap_limit(
+    limit_bytes: int | None = None,
+    *,
+    dll_paths=None,
+) -> dict:
+    """Clean-room soft heap limit via oneTBB ``scalable_allocation_mode(TBBMALLOC_SET_SOFT_HEAP_LIMIT)``.
+
+    Reduces Blender Midtown map assembly peak RSS by ~2 GB when ``tbbmalloc`` is present,
+    and safely no-ops when the allocator library is unavailable.
+    """
+    if limit_bytes is None:
+        env_mb = os.environ.get("DOLLY_TBBMALLOC_SOFT_LIMIT_MB", "").strip()
+        if env_mb:
+            try:
+                limit_bytes = max(256, int(float(env_mb))) * 1024 * 1024
+            except ValueError:
+                limit_bytes = DEFAULT_TBBMALLOC_SOFT_LIMIT_BYTES
+        else:
+            limit_bytes = DEFAULT_TBBMALLOC_SOFT_LIMIT_BYTES
+    eff_limit = max(64 * 1024 * 1024, int(limit_bytes))
+    lib, resolved = _load_tbbmalloc_library(dll_paths=dll_paths)
+    if lib is None:
+        return {"applied": False, "reason": "not_found", "limit_bytes": eff_limit, "library": ""}
+    try:
+        fn = getattr(lib, "scalable_allocation_mode", None)
+        if fn is None:
+            return {"applied": False, "reason": "missing_symbol", "limit_bytes": eff_limit, "library": resolved}
+        fn.argtypes = [ctypes.c_int, ctypes.c_ssize_t]
+        fn.restype = ctypes.c_int
+        rc = int(fn(TBBMALLOC_SET_SOFT_HEAP_LIMIT, eff_limit))
+        return {
+            "applied": (rc == TBBMALLOC_OK),
+            "rc": rc,
+            "limit_bytes": eff_limit,
+            "library": resolved,
+        }
+    except Exception as exc:
+        return {"applied": False, "reason": str(exc), "limit_bytes": eff_limit, "library": resolved}
+
+
+def release_tbbmalloc_buffers(*, dll_paths=None) -> bool:
+    """Flush free oneTBB allocator slabs back to the OS after heavy map import/culling."""
+    lib, _ = _load_tbbmalloc_library(dll_paths=dll_paths)
+    if lib is None:
+        return False
+    try:
+        fn = getattr(lib, "scalable_allocation_command", None)
+        if fn is None:
+            return False
+        fn.argtypes = [ctypes.c_int, ctypes.c_void_p]
+        fn.restype = ctypes.c_int
+        return int(fn(TBBMALLOC_CLEAN_ALL_BUFFERS, None)) == TBBMALLOC_OK
+    except Exception:
+        return False
+
+
+def detect_hard_edge_creases(
+    positions,
+    normals,
+    faces,
+    *,
+    pos_eps: float = 1e-4,
+    normal_angle_deg: float = 22.0,
+    face_angle_deg: float = 35.0,
+) -> dict:
+    """Clean-room detector for split-vertex creases, crease-angle seams, and zero-area stitch seams.
+
+    Works on raw vertex arrays without welding vertices so UVs, vertex groups, shape keys,
+    and tangents remain completely intact.
+    """
+    import numpy as np
+
+    pos = np.asarray(positions, dtype=np.float64)
+    nrm = np.asarray(normals, dtype=np.float64) if normals is not None else None
+    if pos.ndim != 2 or pos.shape[0] == 0 or not faces:
+        return {
+            "sharp_edges": set(),
+            "split_crease_edges": 0,
+            "shared_crease_edges": 0,
+            "zero_area_stitch_edges": 0,
+        }
+
+    inv_eps = 1.0 / max(1e-8, float(pos_eps))
+    qpos = np.rint(pos * inv_eps).astype(np.int64)
+    pos_id_map: dict[tuple[int, int, int], int] = {}
+    pos_ids = np.empty(pos.shape[0], dtype=np.int64)
+    for vi in range(pos.shape[0]):
+        key = (int(qpos[vi, 0]), int(qpos[vi, 1]), int(qpos[vi, 2]))
+        pid = pos_id_map.get(key)
+        if pid is None:
+            pid = len(pos_id_map)
+            pos_id_map[key] = pid
+        pos_ids[vi] = pid
+
+    per_loop_normals = nrm is not None and nrm.ndim == 2 and nrm.shape[0] != pos.shape[0]
+    cos_norm = math.cos(math.radians(max(0.5, min(179.0, float(normal_angle_deg)))))
+    cos_face = math.cos(math.radians(max(0.5, min(179.0, float(face_angle_deg)))))
+
+    def _unit(v: np.ndarray) -> np.ndarray | None:
+        ln = float(np.linalg.norm(v))
+        return (v / ln) if ln > 1e-8 else None
+
+    # Spatial undirected edge -> list of (edge_uv, n_u, n_v, face_normal, is_degenerate)
+    spatial_edges: dict[tuple[int, int], list[tuple[tuple[int, int], np.ndarray | None, np.ndarray | None, np.ndarray | None, bool]]] = {}
+    loop_cursor = 0
+    for face in faces:
+        flen = len(face)
+        if flen < 3:
+            loop_cursor += flen
+            continue
+        p0 = pos[int(face[0])]
+        # Newell / cross-product face normal & area check
+        fn_acc = np.zeros(3, dtype=np.float64)
+        for k in range(1, flen - 1):
+            e1 = pos[int(face[k])] - p0
+            e2 = pos[int(face[k + 1])] - p0
+            fn_acc += np.cross(e1, e2)
+        area2 = float(np.linalg.norm(fn_acc))
+        is_degen = area2 <= 1e-10
+        f_normal = (fn_acc / area2) if not is_degen else None
+
+        for k in range(flen):
+            u = int(face[k])
+            v = int(face[(k + 1) % flen])
+            pu, pv = int(pos_ids[u]), int(pos_ids[v])
+            if pu == pv:
+                continue
+            if nrm is not None:
+                if per_loop_normals:
+                    nu_raw = nrm[loop_cursor + k] if (loop_cursor + k) < nrm.shape[0] else None
+                    nv_raw = nrm[loop_cursor + ((k + 1) % flen)] if (loop_cursor + ((k + 1) % flen)) < nrm.shape[0] else None
+                else:
+                    nu_raw = nrm[u] if u < nrm.shape[0] else None
+                    nv_raw = nrm[v] if v < nrm.shape[0] else None
+                nu = _unit(nu_raw) if nu_raw is not None else None
+                nv = _unit(nv_raw) if nv_raw is not None else None
+            else:
+                nu = nv = None
+
+            if pu < pv:
+                skey = (pu, pv)
+                n_lo, n_hi = nu, nv
+            else:
+                skey = (pv, pu)
+                n_lo, n_hi = nv, nu
+            ekey = (u, v) if u < v else (v, u)
+            spatial_edges.setdefault(skey, []).append((ekey, n_lo, n_hi, f_normal, is_degen))
+        loop_cursor += flen
+
+    sharp_edges: set[tuple[int, int]] = set()
+    split_count = 0
+    shared_count = 0
+    stitch_count = 0
+
+    for entries in spatial_edges.values():
+        if len(entries) < 2:
+            continue
+        has_degen = any(e[4] for e in entries)
+        real_entries = [e for e in entries if not e[4]]
+
+        # Zero-area stitch seam: a degenerate triangle bridges two divergent real faces
+        # or carries a split normal discontinuity along a real edge.
+        if has_degen and real_entries:
+            stitch_sharp = False
+            for i in range(len(real_entries)):
+                fi = real_entries[i][3]
+                for j in range(i + 1, len(real_entries)):
+                    fj = real_entries[j][3]
+                    if fi is not None and fj is not None and float(np.dot(fi, fj)) < cos_face:
+                        stitch_sharp = True
+                        break
+                if stitch_sharp:
+                    break
+            if not stitch_sharp:
+                for i in range(len(entries)):
+                    for j in range(i + 1, len(entries)):
+                        for side in (1, 2):
+                            ni, nj = entries[i][side], entries[j][side]
+                            if ni is not None and nj is not None and float(np.dot(ni, nj)) < cos_norm:
+                                stitch_sharp = True
+                                break
+                        if stitch_sharp:
+                            break
+                    if stitch_sharp:
+                        break
+            if stitch_sharp:
+                for e in real_entries:
+                    if e[0] not in sharp_edges:
+                        sharp_edges.add(e[0])
+                        stitch_count += 1
+                continue
+
+        if len(real_entries) < 2:
+            continue
+
+        # Compare pairs of real faces meeting on this spatial edge.
+        for i in range(len(real_entries)):
+            ek_i, nlo_i, nhi_i, fn_i, _ = real_entries[i]
+            for j in range(i + 1, len(real_entries)):
+                ek_j, nlo_j, nhi_j, fn_j, _ = real_entries[j]
+                is_split = (ek_i != ek_j)
+                divergent = False
+                if nlo_i is not None and nlo_j is not None and float(np.dot(nlo_i, nlo_j)) < cos_norm:
+                    divergent = True
+                elif nhi_i is not None and nhi_j is not None and float(np.dot(nhi_i, nhi_j)) < cos_norm:
+                    divergent = True
+                elif fn_i is not None and fn_j is not None and float(np.dot(fn_i, fn_j)) < cos_face:
+                    divergent = True
+                if divergent:
+                    for ek in (ek_i, ek_j):
+                        if ek not in sharp_edges:
+                            sharp_edges.add(ek)
+                            if is_split:
+                                split_count += 1
+                            else:
+                                shared_count += 1
+
+    return {
+        "sharp_edges": sharp_edges,
+        "split_crease_edges": split_count,
+        "shared_crease_edges": shared_count,
+        "zero_area_stitch_edges": stitch_count,
+    }
+
+
+def _preserve_hard_edge_normals(
+    objects,
+    *,
+    pos_eps: float = 1e-4,
+    normal_angle_deg: float = 22.0,
+    face_angle_deg: float = 35.0,
+) -> dict:
+    """Mark split-vertex creases, crease seams, and zero-area stitch seams as sharp edges in Blender.
+
+    Never welds or deletes vertices, leaving UV layers, color attributes, shape keys,
+    and bone skinning weights 100% untouched.
+    """
+    import numpy as np
+
+    totals = {
+        "sharp_meshes": 0,
+        "sharp_edges_marked": 0,
+        "split_crease_edges": 0,
+        "shared_crease_edges": 0,
+        "zero_area_stitch_edges": 0,
+    }
+    seen_meshes: set[int] = set()
+    for obj in objects:
+        if getattr(obj, "type", None) != "MESH" or not getattr(obj, "data", None):
+            continue
+        mesh = obj.data
+        ptr = mesh.as_pointer()
+        if ptr in seen_meshes or mesh.get("_dolly_sharp_edges_done"):
+            continue
+        seen_meshes.add(ptr)
+        nv = len(mesh.vertices)
+        ne = len(mesh.edges)
+        np_cnt = len(mesh.polygons)
+        nl = len(mesh.loops)
+        if nv < 3 or ne == 0 or np_cnt == 0:
+            mesh["_dolly_sharp_edges_done"] = 1
+            continue
+
+        vco = np.empty(nv * 3, dtype=np.float32)
+        mesh.vertices.foreach_get("co", vco)
+        positions = vco.reshape(nv, 3)
+
+        normals = None
+        if hasattr(mesh, "corner_normals") and len(mesh.corner_normals) == nl and nl > 0:
+            cn = np.empty(nl * 3, dtype=np.float32)
+            mesh.corner_normals.foreach_get("vector", cn)
+            normals = cn.reshape(nl, 3)
+        else:
+            vn = np.empty(nv * 3, dtype=np.float32)
+            mesh.vertices.foreach_get("normal", vn)
+            normals = vn.reshape(nv, 3)
+
+        lstart = np.empty(np_cnt, dtype=np.int32)
+        ltotal = np.empty(np_cnt, dtype=np.int32)
+        mesh.polygons.foreach_get("loop_start", lstart)
+        mesh.polygons.foreach_get("loop_total", ltotal)
+        lverts = np.empty(nl, dtype=np.int32)
+        mesh.loops.foreach_get("vertex_index", lverts)
+        faces = [lverts[int(s):int(s + t)].tolist() for s, t in zip(lstart, ltotal)]
+
+        res = detect_hard_edge_creases(
+            positions,
+            normals,
+            faces,
+            pos_eps=pos_eps,
+            normal_angle_deg=normal_angle_deg,
+            face_angle_deg=face_angle_deg,
+        )
+        sharp_set = res["sharp_edges"]
+        if sharp_set:
+            everts = np.empty(ne * 2, dtype=np.int32)
+            mesh.edges.foreach_get("vertices", everts)
+            everts = everts.reshape(ne, 2)
+            attr = mesh.attributes.get("sharp_edge")
+            if attr is None:
+                attr = mesh.attributes.new(name="sharp_edge", type="BOOLEAN", domain="EDGE")
+                existing = np.zeros(ne, dtype=bool)
+            else:
+                existing = np.empty(ne, dtype=bool)
+                attr.data.foreach_get("value", existing)
+            marked = 0
+            for ei in range(ne):
+                u = int(everts[ei, 0])
+                v = int(everts[ei, 1])
+                key = (u, v) if u < v else (v, u)
+                if key in sharp_set:
+                    if not existing[ei]:
+                        existing[ei] = True
+                        marked += 1
+            if marked > 0:
+                attr.data.foreach_set("value", existing)
+                totals["sharp_meshes"] += 1
+                totals["sharp_edges_marked"] += marked
+                totals["split_crease_edges"] += res["split_crease_edges"]
+                totals["shared_crease_edges"] += res["shared_crease_edges"]
+                totals["zero_area_stitch_edges"] += res["zero_area_stitch_edges"]
+        mesh["_dolly_sharp_edges_done"] = 1
+    return totals
 
 
 def _parse_manifest_path(argv: list[str]) -> Path:
@@ -1387,6 +1873,121 @@ def _find_vtex_png(
     return cand if cand.is_file() else None
 
 
+def _create_vrf_npr_step_group():
+    """MIT ValveResourceFormat ``NprStep(x, sharpness)`` from ``common/lighting_npr.slang``."""
+    group, exists = _new_node_group(
+        "Dolly | VRF NprStep",
+        inputs=(
+            ("X", "NodeSocketFloat", 0.5),
+            ("Sharpness", "NodeSocketFloat", VRF_NPR_DIFFUSE_STEP_SHARPNESS, 0.0, 0.99),
+        ),
+        outputs=(("Result", "NodeSocketFloat"),),
+    )
+    if exists:
+        return group
+    b = _NB(group)
+    inp, out = b.node("NodeGroupInput", (-1120, 0)), b.node("NodeGroupOutput", (980, 0))
+    x_in = inp.outputs["X"]
+    sharp_c = b.m("MINIMUM", 0.99, b.m("MAXIMUM", 0.0, inp.outputs["Sharpness"], loc=(-900, -200)), loc=(-720, -200))
+    whole = b.m("FLOOR", x_in, loc=(-900, 180))
+    frac = b.m("SUBTRACT", x_in, whole, loc=(-720, 120))
+    exp = b.m("DIVIDE", 1.0, b.m("MAXIMUM", 0.01, b.m("SUBTRACT", 1.0, sharp_c, loc=(-540, -200)), loc=(-360, -200)), loc=(-180, -200))
+    upper = b.m("GREATER_THAN", frac, 0.5, loc=(-540, 220))
+    inv_frac = b.m("SUBTRACT", 1.0, frac, loc=(-540, 40))
+    dist = b.mix("FLOAT", upper, frac, inv_frac, loc=(-320, 100))
+    p_half = b.m("POWER", 0.5, b.m("SUBTRACT", 1.0, exp, loc=(0, -200)), loc=(180, -200))
+    p_dist = b.m("POWER", b.m("MAXIMUM", 0.0, dist, loc=(-120, 100)), exp, loc=(180, 100))
+    bent = b.m("MULTIPLY", p_half, p_dist, loc=(380, 0))
+    inv_bent = b.m("SUBTRACT", 1.0, bent, loc=(560, -100))
+    frac_out = b.mix("FLOAT", upper, bent, inv_bent, loc=(680, 40))
+    b.link(b.m("ADD", whole, frac_out, loc=(840, 80)), out.inputs["Result"])
+    return group
+
+
+def _create_vrf_specular_color_group():
+    """MIT ValveResourceFormat ``GetSpecularColorCitadel`` from ``common/citadel.slang``."""
+    group, exists = _new_node_group(
+        "Dolly | VRF Citadel Specular",
+        inputs=(
+            ("Albedo", "NodeSocketColor", (0.5, 0.5, 0.5, 1.0)),
+            ("Metalness", "NodeSocketFloat", 0.0, 0.0, 1.0),
+        ),
+        outputs=(("Specular Color", "NodeSocketColor"),),
+    )
+    if exists:
+        return group
+    b = _NB(group)
+    inp, out = b.node("NodeGroupInput", (-880, 0)), b.node("NodeGroupOutput", (620, 0))
+    sep = b.node("ShaderNodeSeparateColor", (-640, -160), inputs={"Color": inp.outputs["Albedo"]})
+    max_rg = b.m("MAXIMUM", sep.outputs["Red"], sep.outputs["Green"], loc=(-440, -140))
+    max_rgb = b.m("MAXIMUM", max_rg, sep.outputs["Blue"], loc=(-260, -140))
+    dark_gate = b.m("MULTIPLY", max_rgb, 25.0, loc=(-60, -140), clamp=True)
+    f0_mix = b.mix("RGBA", inp.outputs["Metalness"], (0.04, 0.04, 0.04, 1.0), inp.outputs["Albedo"], loc=(-60, 120))
+    b.link(b.v("SCALE", f0_mix, dark_gate, loc=(320, 0)), out.inputs["Specular Color"])
+    return group
+
+
+def _create_vrf_glass_transmission_group():
+    """MIT ValveResourceFormat ``AddGlassTransmission`` Beer-Lambert from ``citadel/pbr.frag.slang``."""
+    group, exists = _new_node_group(
+        "Dolly | VRF Glass Beer-Lambert",
+        inputs=(
+            ("Albedo", "NodeSocketColor", (0.85, 0.92, 0.95, 1.0)),
+            ("Normal", "NodeSocketVector", (0.0, 0.0, 0.0)),
+        ),
+        outputs=(("Transmission Color", "NodeSocketColor"),),
+    )
+    if exists:
+        return group
+    b = _NB(group)
+    inp, out = b.node("NodeGroupInput", (-1020, 0)), b.node("NodeGroupOutput", (860, 0))
+    geom = b.node("ShaderNodeNewGeometry", (-820, 260))
+    n_unit = _select_normal_or_geom(b, inp.outputs["Normal"], geom, x=-820, y=140, normalize=True)
+    nov = b.m("MAXIMUM", 0.01, b.v("DOT_PRODUCT", geom.outputs["Incoming"], n_unit, loc=(-120, 180)), loc=(60, 180))
+    inv_nov = b.m("DIVIDE", 1.0, nov, loc=(240, 180))
+    sep = b.node("ShaderNodeSeparateColor", (-120, -140), inputs={"Color": inp.outputs["Albedo"]})
+    ch_outs = {}
+    for ci, cname in enumerate(("Red", "Green", "Blue")):
+        y = -40 - ci * 140
+        clamped = b.m("MAXIMUM", 0.01, sep.outputs[cname], loc=(100, y))
+        ch_outs[cname] = b.m("MINIMUM", 1.0, b.m("POWER", clamped, inv_nov, loc=(340, y)), loc=(520, y))
+    comb = b.node("ShaderNodeCombineColor", (680, -120), inputs=ch_outs)
+    b.link(comb.outputs["Color"], out.inputs["Transmission Color"])
+    return group
+
+
+def _create_vrf_self_illum_fresnel_group():
+    """MIT ValveResourceFormat ``ApplySelfIllumFresnel`` (exponent 5.0) from ``citadel/pbr.frag.slang``."""
+    group, exists = _new_node_group(
+        "Dolly | VRF SelfIllum Fresnel",
+        inputs=(
+            ("Normal", "NodeSocketVector", (0.0, 0.0, 0.0)),
+            ("Fresnel Tint", "NodeSocketColor", (1.0, 1.0, 1.0, 1.0)),
+            ("Exponent", "NodeSocketFloat", VRF_SELF_ILLUM_FRESNEL_EXPONENT, 0.05, 32.0),
+            ("Range Min", "NodeSocketFloat", 0.0, 0.0, 1.0),
+            ("Range Max", "NodeSocketFloat", 1.0, 0.0, 1.0),
+        ),
+        outputs=(("Fresnel Mask", "NodeSocketColor"),),
+    )
+    if exists:
+        return group
+    b = _NB(group)
+    inp, out = b.node("NodeGroupInput", (-1040, 0)), b.node("NodeGroupOutput", (920, 0))
+    geom = b.node("ShaderNodeNewGeometry", (-820, 260))
+    n_unit = _select_normal_or_geom(b, inp.outputs["Normal"], geom, x=-820, y=140, normalize=True)
+    ndotv = b.m("MAXIMUM", 0.0, b.v("DOT_PRODUCT", geom.outputs["Incoming"], n_unit, loc=(-140, 160)), loc=(40, 160))
+    fresnel = b.m("POWER", ndotv, b.m("MAXIMUM", 0.01, inp.outputs["Exponent"], loc=(40, -20)), loc=(220, 100))
+    span = b.m("SUBTRACT", inp.outputs["Range Max"], inp.outputs["Range Min"], loc=(40, -200))
+    has_span = b.m("GREATER_THAN", b.m("ABSOLUTE", span, loc=(220, -200)), 1e-6, loc=(380, -200))
+    safe_span = b.mix("FLOAT", has_span, 1.0, span, loc=(380, -340))
+    smooth_b = b.m("DIVIDE", b.m("SUBTRACT", fresnel, inp.outputs["Range Min"], loc=(380, 40)), safe_span, loc=(540, 40), clamp=True)
+    step_b = b.m("GREATER_THAN", fresnel, inp.outputs["Range Min"], loc=(540, -120))
+    blend = b.mix("FLOAT", has_span, step_b, smooth_b, loc=(680, -20))
+    mask = b.mix("RGBA", blend, inp.outputs["Fresnel Tint"], (1.0, 1.0, 1.0, 1.0), loc=(780, 100))
+    b.link(mask, out.inputs["Fresnel Mask"])
+    return group
+
+
 def _upgrade_source2_materials(
     objects,
     *,
@@ -1841,6 +2442,37 @@ def _upgrade_source2_materials(
                         if sk is not None:
                             sk.default_value = v
 
+                # MIT VRF citadel/pbr.frag.slang F_SHEEN: sheen colour (tinted via tintMask) + roughness >= 0.05.
+                if bool(int_params.get("F_SHEEN")) and not is_parallax:
+                    sh_w, sh_r, sh_t = (bsdf.inputs.get(k) for k in ("Sheen Weight", "Sheen Roughness", "Sheen Tint"))
+                    sheen_png = _find_vtex_png(world_dir, str(tex_params.get("g_tSheen") or ""), map_texture_max_size, vtex_index)
+                    sheen_tint_lin = _non_trivial_tint(vec_params.get("g_vSheenColorTint1") or vec_params.get("g_vSheenColorTint"))
+                    sheen_col_sock = None
+                    sheen_rough_sock = None
+                    if sheen_png is not None:
+                        try:
+                            sh_tex = _load_tex_node(nt, sheen_png, (-420, -520))
+                            sheen_col_sock = sh_tex.outputs["Color"]
+                            sheen_rough_sock = b.m("MAXIMUM", sh_tex.outputs["Alpha"], 0.05, loc=(-180, -560))
+                        except Exception:
+                            sheen_col_sock = None
+                    if sheen_tint_lin is not None:
+                        if sheen_col_sock is not None:
+                            sheen_col_sock = b.mix("RGBA", 1.0, sheen_col_sock, sheen_tint_lin, (-160, -440), blend="MULTIPLY")
+                        elif sh_t is not None:
+                            sh_t.default_value = sheen_tint_lin
+                    if sheen_col_sock is not None and sh_t is not None:
+                        b.link(sheen_col_sock, sh_t)
+                    if sheen_rough_sock is not None and sh_r is not None:
+                        b.link(sheen_rough_sock, sh_r)
+                    elif sh_r is not None and not sh_r.is_linked:
+                        sh_vec = vec_params.get("TextureSheen1")
+                        sr_val = float(sh_vec[3]) if isinstance(sh_vec, (list, tuple)) and len(sh_vec) >= 4 else 0.5
+                        sh_r.default_value = max(0.05, min(1.0, sr_val))
+                    if sh_w is not None:
+                        sh_w.default_value = 1.0
+                    stats["sheen_wired"] = stats.get("sheen_wired", 0) + 1
+
                 em_str, em_col = bsdf.inputs.get("Emission Strength"), bsdf.inputs.get("Emission Color")
                 if not is_parallax and em_str is not None and em_col is not None:
                     em_img_name = ""
@@ -1879,6 +2511,39 @@ def _upgrade_source2_materials(
                                     em_sock = b.mix("RGBA", 1.0, em_sock, lin_tint, (-80, -340), blend="MULTIPLY")
                                 else:
                                     em_col.default_value = tuple(float(em_col.default_value[i]) * lin_tint[i] for i in range(3)) + (1.0,)
+                            # MIT VRF citadel/pbr.frag.slang ApplySelfIllumFresnel (default exponent 5.0).
+                            ft_vec = vec_params.get("g_vSelfIllumFresnelMaskTint1") or vec_params.get("g_vSelfIllumFresnelMaskTint")
+                            has_fresnel_tint = (
+                                isinstance(ft_vec, (list, tuple))
+                                and len(ft_vec) >= 3
+                                and any(float(c) < 0.98 for c in ft_vec[:3])
+                            )
+                            if has_fresnel_tint:
+                                f_exp_raw = float_params.get("g_flSelfIllumFresnelMaskExponent")
+                                f_exp = VRF_SELF_ILLUM_FRESNEL_EXPONENT if f_exp_raw is None else max(0.05, float(f_exp_raw))
+                                fr_vec = vec_params.get("g_vSelfIllumFresnelMaskRange1") or [0.0, 1.0]
+                                r_min = float(fr_vec[0]) if isinstance(fr_vec, (list, tuple)) and len(fr_vec) >= 1 else 0.0
+                                r_max = float(fr_vec[1]) if isinstance(fr_vec, (list, tuple)) and len(fr_vec) >= 2 else 1.0
+                                f_tint_lin = tuple(_srgb_to_linear(float(ft_vec[i])) for i in range(3)) + (1.0,)
+                                f_grp = _create_vrf_self_illum_fresnel_group()
+                                f_inputs = {
+                                    "Fresnel Tint": f_tint_lin,
+                                    "Exponent": f_exp,
+                                    "Range Min": r_min,
+                                    "Range Max": r_max,
+                                }
+                                nrm_si = bsdf.inputs.get("Normal")
+                                if nrm_si is not None and nrm_si.is_linked:
+                                    f_inputs["Normal"] = nrm_si.links[0].from_socket
+                                f_node = b.group(f_grp, (-240, -500), label="VRF SelfIllum Fresnel", inputs=f_inputs)
+                                if em_sock is not None:
+                                    em_sock = b.mix("RGBA", 1.0, em_sock, f_node.outputs["Fresnel Mask"], (-20, -440), blend="MULTIPLY")
+                                else:
+                                    em_sock = b.mix("RGBA", 1.0, tuple(em_col.default_value), f_node.outputs["Fresnel Mask"], (-20, -440), blend="MULTIPLY")
+                                if bc is not None and base_socket is not None:
+                                    base_socket = b.mix("RGBA", 1.0, base_socket, f_node.outputs["Fresnel Mask"], (-20, 140), blend="MULTIPLY")
+                                    b.link(base_socket, bc)
+                                stats["self_illum_fresnel_wired"] = stats.get("self_illum_fresnel_wired", 0) + 1
                             if em_sock is not None:
                                 b.link(em_sock, em_col)
                     else:
@@ -2158,10 +2823,12 @@ def _upgrade_source2_materials(
                             stats["foliage_wired"] = stats.get("foliage_wired", 0) + 1
                 elif is_glass and not is_parallax and not bool(int_params.get("F_ADDITIVE_BLEND")):
                     glass_mask_png = _find_vtex_png(world_dir, str(tex_params.get("g_tGlass") or ""), map_texture_max_size, vtex_index)
+                    glass_mask_sock = None
                     if glass_mask_png is not None and alpha_in is not None:
                         try:
                             gm_tex = _load_tex_node(nt, glass_mask_png, (-360, -220), non_color=True)
-                            b.link(b.map_range(gm_tex.outputs["Color"], 0.0, 1.0, 1.0, 0.22, (-140, -220)), alpha_in)
+                            glass_mask_sock = gm_tex.outputs["Color"]
+                            b.link(b.map_range(glass_mask_sock, 0.0, 1.0, 1.0, 0.22, (-140, -220)), alpha_in)
                         except Exception:
                             pass
                     else:
@@ -2176,6 +2843,39 @@ def _upgrade_source2_materials(
                         coat_w.default_value = 1.0
                     if rough is not None and not rough.is_linked:
                         rough.default_value = 0.06
+                    # MIT VRF citadel/pbr.frag.slang F_GLASS Beer-Lambert transmission:
+                    # pow(max(0.01, Albedo), 1.0 / max(0.01, NoV)) straight-through tinted glass.
+                    if bool(int_params.get("F_GLASS")):
+                        out_gl = next((n for n in nt.nodes if n.type == "OUTPUT_MATERIAL" and n.is_active_output), None)
+                        if out_gl is not None and out_gl.inputs["Surface"].is_linked:
+                            orig_surf_gl = out_gl.inputs["Surface"].links[0].from_socket
+                            bl_grp = _create_vrf_glass_transmission_group()
+                            bl_inputs = {}
+                            if base_socket is not None:
+                                bl_inputs["Albedo"] = base_socket
+                            elif bc is not None:
+                                bl_inputs["Albedo"] = tuple(bc.default_value)
+                            nrm_gl = bsdf.inputs.get("Normal")
+                            if nrm_gl is not None and nrm_gl.is_linked:
+                                bl_inputs["Normal"] = nrm_gl.links[0].from_socket
+                            bl_node = b.group(bl_grp, (120, -460), label="VRF Glass Beer-Lambert", inputs=bl_inputs)
+                            tr_gl = b.node("ShaderNodeBsdfTransparent", (340, -460), inputs={"Color": bl_node.outputs["Transmission Color"]})
+                            one_minus_met = (
+                                b.m("SUBTRACT", 1.0, met_in.links[0].from_socket, loc=(120, -280), clamp=True)
+                                if (met_in is not None and met_in.is_linked)
+                                else max(0.0, 1.0 - float(met_in.default_value if met_in is not None else 0.0))
+                            )
+                            trans_fac = (
+                                b.m("MULTIPLY", glass_mask_sock, b.m("MULTIPLY", one_minus_met, 0.78, loc=(240, -280)), loc=(340, -280), clamp=True)
+                                if glass_mask_sock is not None
+                                else (b.m("MULTIPLY", one_minus_met, 0.78, loc=(340, -280), clamp=True) if hasattr(one_minus_met, "node") else float(one_minus_met) * 0.78)
+                            )
+                            mix_gl = b.node(
+                                "ShaderNodeMixShader", (540, -220), label="VRF Beer-Lambert Glass Mix",
+                                inputs={"Fac": trans_fac, 1: orig_surf_gl, 2: tr_gl.outputs["BSDF"]},
+                            )
+                            b.link(mix_gl.outputs["Shader"], out_gl.inputs["Surface"])
+                            stats["glass_beer_lambert_wired"] = stats.get("glass_beer_lambert_wired", 0) + 1
 
                 if (
                     world_dir is not None and getattr(mat, "use_backface_culling", False)
@@ -2217,12 +2917,15 @@ def _import_map_ring(
     before = set(bpy.data.objects)
     bpy.ops.import_scene.gltf(filepath=str(gltf_path))
     imported = [obj for obj in bpy.data.objects if obj not in before]
+    sharp_stats = _preserve_hard_edge_normals(imported) if not shadow_shell else {}
     shader_stats = _upgrade_source2_materials(
         imported,
         pack_images=False,
         world_dir=world_dir,
         map_texture_max_size=map_texture_max_size,
     )
+    if sharp_stats:
+        shader_stats.update(sharp_stats)
 
     mesh_count = 0
     for obj in imported:
@@ -3203,7 +3906,10 @@ def _apply_local_sh2_probes_to_unlightmapped(
                 if " | BakedSH2" in mat.name or " | LocalProbe" in mat.name:
                     continue
                 ml = mat.name.casefold()
-                sh_u = str(_read_vmat_dict(mat).get("ShaderName", "")).casefold()
+                vd_p = _read_vmat_dict(mat)
+                if vrf_is_npr_vmat(vd_p) or mat.get("_dolly_npr_applied"):
+                    continue
+                sh_u = str(vd_p.get("ShaderName", "")).casefold()
                 if any(tok in ml or tok in sh_u for tok in skip_probe):
                     continue
 
@@ -3323,6 +4029,9 @@ def _apply_source2_baked_lightmaps(
                 continue
             mat_low = mat.name.casefold()
             vd_lm = _read_vmat_dict(mat)
+            if vrf_is_npr_vmat(vd_lm) or mat.get("_dolly_npr_applied"):
+                all_foliage_slots = False
+                continue
             sh_low = str(vd_lm.get("ShaderName", "")).casefold()
             ip_lm = vd_lm["IntParams"] if isinstance(vd_lm.get("IntParams"), dict) else {}
             if any(tok in mat_low for tok in ("overlay", "decal", "glass", "parallax", "sky")) or any(
@@ -3444,7 +4153,10 @@ def _apply_source2_baked_lightmaps(
                 if not mat.use_nodes or not mat.node_tree:
                     continue
                 ml = mat.name.casefold()
-                sh_u = str(_read_vmat_dict(mat).get("ShaderName", "")).casefold()
+                vd_u = _read_vmat_dict(mat)
+                if vrf_is_npr_vmat(vd_u) or mat.get("_dolly_npr_applied"):
+                    continue
+                sh_u = str(vd_u.get("ShaderName", "")).casefold()
                 if any(tok in ml or tok in sh_u for tok in skip_unlm):
                     continue
                 nt = mat.node_tree
@@ -3782,8 +4494,15 @@ def _create_hero_npr_eevee53_per_light_group(colored_ao_group, rim_group):
     shd_crisp = _mr(shd_luma, _m("SUBTRACT", 0.50, shd_hw), _m("ADD", 0.50, shd_hw))
 
     ndotl = _v("DOT_PRODUCT", n_unit, ev_d.outputs["Direction"])
-    term_hw = _m("MAXIMUM", 0.02, _m("MULTIPLY", 0.48, _m("SUBTRACT", 1.0, sharp)))
-    npr_form = _mr(ndotl, _m("SUBTRACT", 0.06, term_hw), _m("ADD", 0.06, term_hw))
+    ndotl_pos = _m("MAXIMUM", 0.0, ndotl)
+    # MIT VRF lighting_npr.slang NprDirectDiffuse: wrap=0.8, norm=1/(2*0.8)=0.625, pbrBlend=0.25.
+    npr_step_grp = _create_vrf_npr_step_group()
+    wrapped_ndotl = _m("MULTIPLY_ADD", _m("ADD", ndotl_pos, VRF_NPR_DIRECT_LIGHT_WRAP - 1.0), 2.0, 0.5, clamp=True)
+    stepped_n = b.group(npr_step_grp, _next_loc(), parent=_sec[0], inputs={
+        "X": wrapped_ndotl, "Sharpness": sharp,
+    }).outputs["Result"]
+    npr_step_norm = _m("MULTIPLY", stepped_n, 1.0 / (2.0 * VRF_NPR_DIRECT_LIGHT_WRAP))
+    npr_form = _mix("FLOAT", VRF_NPR_DIFFUSE_PBR_BLEND, npr_step_norm, ndotl_pos)
 
     light_rgb_pow = _v("SCALE", l_info.outputs["Color"], l_info.outputs["Power"])
     light_irrad = _v("SCALE", light_rgb_pow, ev_atten.outputs["Factor"])
@@ -3797,10 +4516,11 @@ def _create_hero_npr_eevee53_per_light_group(colored_ao_group, rim_group):
     trans_tint_col = _v("MULTIPLY", albedo_ao, inp.outputs["Transmissive Color"])
 
     _set_sec(fr_spec, 160.0, -80.0)
-    sep_c = b.node("ShaderNodeSeparateColor", _next_loc(), parent=_sec[0], inputs={"Color": albedo_ao})
-    max_c = _m("MAXIMUM", _m("MAXIMUM", sep_c.outputs["Red"], sep_c.outputs["Green"]), sep_c.outputs["Blue"])
-    f0_boost = _m("MINIMUM", 1.0, _m("MAXIMUM", 0.35, _m("MULTIPLY_ADD", max_c, 12.0, 0.35)))
-    f0 = _v("SCALE", _mix("RGBA", metal, (0.045, 0.045, 0.045, 1.0), albedo_lit), f0_boost)
+    # MIT VRF citadel.slang GetSpecularColorCitadel: mix(0.04, albedo, metal) * saturate(Max3(albedo) * 25).
+    vrf_spec_grp = _create_vrf_specular_color_group()
+    f0 = b.group(vrf_spec_grp, _next_loc(), parent=_sec[0], inputs={
+        "Albedo": albedo_lit, "Metalness": metal,
+    }).outputs["Specular Color"]
     ndotv = _m("MAXIMUM", 0.0, _v("DOT_PRODUCT", n_unit, geom.outputs["Incoming"]))
     spec_ao = _m("ADD", _m("SUBTRACT", _m("POWER", _m("MAXIMUM", 0.001, _m("ADD", ndotv, ao_c)), _m("MAXIMUM", 0.01, _m("MULTIPLY", rough, rough))), 1.0), ao_c, clamp=True)
     spec_w = _m("MULTIPLY", _m("MULTIPLY", ev_g.outputs["Factor"], shd_crisp), _m("MULTIPLY", spec_gate, spec_ao))
@@ -3929,13 +4649,16 @@ def _create_hero_npr_eevee_group(colored_ao_group, rim_group):
     light_hue = _v("MINIMUM", (3.0, 3.0, 3.0), _v("SCALE", l_diff, _m("DIVIDE", 1.0, lum_safe)))
 
     lum_hero = _m("MULTIPLY", lum, 2.75)
-    sharp = _m("MINIMUM", 0.85, _m("MAXIMUM", 0.0, inp.outputs["NPR Sharpness"]))
-    exp_s = _m("DIVIDE", 1.0, _m("MAXIMUM", 0.12, _m("SUBTRACT", 1.0, sharp)))
+    sharp = _m("MINIMUM", 0.94, _m("MAXIMUM", 0.0, inp.outputs["NPR Sharpness"]))
     level = _m("MULTIPLY", lum_hero, 1.0, clamp=True)
-    edge = _m("MINIMUM", level, _m("SUBTRACT", 1.0, level))
-    curve = _m("MULTIPLY", 0.5, _m("POWER", _m("MAXIMUM", 0.0, _m("MULTIPLY", 2.0, edge)), exp_s))
-    is_hi = _m("GREATER_THAN", level, 0.5)
-    shaped = _m("ADD", curve, _m("MULTIPLY", is_hi, _m("SUBTRACT", 1.0, _m("MULTIPLY", 2.0, curve))))
+    # MIT VRF lighting_npr.slang NprStep(level, sharp)
+    npr_step_grp = _create_vrf_npr_step_group()
+    npr_step_n = nodes.new("ShaderNodeGroup")
+    npr_step_n.node_tree = npr_step_grp
+    npr_step_n.location = (-200, 120)
+    links.new(level, npr_step_n.inputs["X"])
+    links.new(sharp, npr_step_n.inputs["Sharpness"])
+    shaped = npr_step_n.outputs["Result"]
 
     # Blend 72% natural lifted linear diffuse + 28% sharpness-shaped diffuse so dark street canyons never
     # crush hero midtones (Abrams coat/trousers, Seven jumpsuit), while preserving Deadlock's NPR terminator!
@@ -3981,16 +4704,14 @@ def _create_hero_npr_eevee_group(colored_ao_group, rim_group):
     links.new(albedo_ao, albedo_veil.inputs[6])
     diff_out = _v("SCALE", _v("MULTIPLY", albedo_veil.outputs[2], final_irrad), total_irrad_w)
 
-    sep_c = nodes.new("ShaderNodeSeparateColor")
-    links.new(albedo_ao, sep_c.inputs["Color"])
-    max_c = _m("MAXIMUM", _m("MAXIMUM", sep_c.outputs["Red"], sep_c.outputs["Green"]), sep_c.outputs["Blue"])
-    f0_boost = _m("MINIMUM", 1.0, _m("MAXIMUM", 0.35, _m("MULTIPLY_ADD", max_c, 12.0, 0.35)))
-    f0_mix = nodes.new("ShaderNodeMix")
-    f0_mix.data_type = "RGBA"
-    f0_mix.inputs[6].default_value = (0.045, 0.045, 0.045, 1.0)
-    links.new(metal, f0_mix.inputs[0])
-    links.new(albedo_ao, f0_mix.inputs[7])
-    f0 = _v("SCALE", f0_mix.outputs[2], f0_boost)
+    # MIT VRF citadel.slang GetSpecularColorCitadel: mix(0.04, albedo, metal) * saturate(Max3(albedo) * 25).
+    vrf_spec_grp = _create_vrf_specular_color_group()
+    spec_col_n = nodes.new("ShaderNodeGroup")
+    spec_col_n.node_tree = vrf_spec_grp
+    spec_col_n.location = (240, -180)
+    links.new(albedo_ao, spec_col_n.inputs["Albedo"])
+    links.new(metal, spec_col_n.inputs["Metalness"])
+    f0 = spec_col_n.outputs["Specular Color"]
 
     ndotv = _m("MAXIMUM", 0.0, _v("DOT_PRODUCT", n_unit, geom.outputs["Incoming"]))
     ao_c = _m("MINIMUM", 1.0, _m("MAXIMUM", 0.0, inp.outputs["Material AO"]))
@@ -4249,6 +4970,7 @@ def _apply_hero_npr_shader(
     rim_strength: float = 0.0,
     hero_name: str | None = None,
     env_tint: tuple[float, float, float] = (1.05, 0.96, 1.00),
+    only_npr_flagged: bool = False,
 ) -> dict:
     """Attach clean-room MIT ``Dolly | Deadlock Hero NPR`` dual-engine shader and outlines to all heroes.
 
@@ -4334,6 +5056,11 @@ def _apply_hero_npr_shader(
             rim_mask = 0.0 if is_trans_smoke else 1.0
             rim_mat_tint = None
             vd_h = _read_vmat_dict(mat)
+            if only_npr_flagged and not vrf_is_npr_vmat(vd_h):
+                mat_outline_info[mat.as_pointer()] = (True, outline_tint_srgb)
+                continue
+            if mat.get("_dolly_npr_applied"):
+                continue
             if vd_h:
                 ip_h = vd_h["IntParams"] if isinstance(vd_h.get("IntParams"), dict) else {}
                 if bool(ip_h.get("F_ADDITIVE_BLEND")) or bool(ip_h.get("F_UNLIT")):
@@ -4500,6 +5227,7 @@ def _apply_hero_npr_shader(
             out_node.target = "CYCLES"
             out_node.label = "Material Output (Cycles)"
             out_node.location, out_node.parent = (760, -440), fr_cyc
+            mat["_dolly_npr_applied"] = 1
             wired_cycles += 1
 
         # 3. Non-destructive Deadlock inverted-hull Solidify ink outline on opaque visible hero meshes.
@@ -4542,6 +5270,52 @@ def _apply_hero_npr_shader(
                     outlined_meshes += 1
 
     return {"hero_npr_cycles": wired_cycles, "hero_npr_eevee53": wired_eevee, "hero_npr_outlines": outlined_meshes}
+
+
+def _apply_npr_to_flagged_props(
+    scene,
+    objects,
+    *,
+    label: str = "MapProps",
+    map_col=None,
+    lightmap_dc_exr: str = "",
+    dc_pix_cache: dict | None = None,
+) -> dict:
+    """Apply VRF Deadlock NPR shading to map props & Stage props carrying ``F_USE_NPR_LIGHTING=1``."""
+    flagged_objs = []
+    for obj in objects:
+        if getattr(obj, "type", None) != "MESH" or not getattr(obj, "data", None):
+            continue
+        has_npr = False
+        for slot in obj.material_slots:
+            mat = slot.material
+            if mat is not None and not mat.get("_dolly_npr_applied") and vrf_is_npr_vmat(_read_vmat_dict(mat)):
+                has_npr = True
+                break
+        if has_npr:
+            flagged_objs.append(obj)
+
+    if not flagged_objs:
+        return {"npr_props_objects": 0, "npr_props_cycles": 0, "npr_props_eevee53": 0, "npr_props_outlines": 0}
+
+    sample_pos = flagged_objs[0].matrix_world.translation
+    env_tint = _sample_hero_sh2_env_tint(
+        scene, map_col, sample_pos, lightmap_dc_exr=lightmap_dc_exr, dc_pix_cache=dc_pix_cache
+    )
+    st = _apply_hero_npr_shader(
+        scene,
+        flagged_objs,
+        rim_strength=0.0,
+        hero_name=label,
+        env_tint=env_tint,
+        only_npr_flagged=True,
+    )
+    return {
+        "npr_props_objects": len(flagged_objs),
+        "npr_props_cycles": int(st.get("hero_npr_cycles", 0)),
+        "npr_props_eevee53": int(st.get("hero_npr_eevee53", 0)),
+        "npr_props_outlines": int(st.get("hero_npr_outlines", 0)),
+    }
 
 
 def _strip_gltf_bone_helpers(raw_imported: list) -> list:
@@ -4875,6 +5649,8 @@ def _build_heroes(
         root = bpy.data.objects.new(f"Dolly | {name}", None)
         root.empty_display_type = "ARROWS"
         root.empty_display_size = 0.4
+        if hero_uid:
+            root["dolly_uid"] = hero_uid
         heroes_col.objects.link(root)
 
         root.rotation_mode = "QUATERNION"
@@ -4961,6 +5737,7 @@ def _build_heroes(
             before = set(bpy.data.objects)
             bpy.ops.import_scene.gltf(filepath=str(glb))
             imported = _strip_gltf_bone_helpers([obj for obj in bpy.data.objects if obj not in before])
+            _preserve_hard_edge_normals(imported)
             for obj in imported:
                 if obj.type == "MESH" and (
                     obj.get("dolly_hidden_default_bodygroup")
@@ -5093,6 +5870,8 @@ def _build_stage_props(props: list[dict], props_col, *, scene_bake=None, fps: fl
         xf = baked_xforms.get(prop_uid) if prop_uid else None
         root = bpy.data.objects.new(f"DollyProp | {name}", None)
         root.rotation_mode = "QUATERNION"
+        if prop_uid:
+            root["dolly_uid"] = prop_uid
         moves = list(prop.get("moves") or [])
         if xf is not None and xf.samples:
             ratio = float(fps) / max(1e-3, bake_fps)
@@ -5157,7 +5936,9 @@ def _build_stage_props(props: list[dict], props_col, *, scene_bake=None, fps: fl
         before = set(bpy.data.objects)
         bpy.ops.import_scene.gltf(filepath=str(glb))
         imported = _strip_gltf_bone_helpers([obj for obj in bpy.data.objects if obj not in before])
+        _preserve_hard_edge_normals(imported)
         _upgrade_source2_materials(imported, pack_images=True)
+        _apply_npr_to_flagged_props(bpy.context.scene, imported, label=f"Prop_{name}")
         for obj in imported:
             _move_to_collection(obj, props_col)
             if obj.parent is None:
@@ -6059,10 +6840,262 @@ def _occlusion_cull_map(
     }
 
 
+def _build_stage_fx_emitters(
+    scene,
+    fx_cues: list[dict],
+    fx_col,
+    *,
+    uid_to_root: dict | None = None,
+    fps: float = 60.0,
+) -> dict:
+    """Create lightweight keyframed Blender Empty + optional Light emitters for Stage FX cues."""
+    import bpy
+
+    if not fx_cues:
+        return {"stage_fx_emitters": 0, "stage_fx_lights": 0}
+
+    f_start_scene = int(getattr(scene, "frame_start", 0))
+    uid_map = uid_to_root or {}
+    built_emitters = 0
+    built_lights = 0
+
+    for idx, cue in enumerate(fx_cues):
+        vpcf = str(cue.get("vpcf_path") or cue.get("path") or "").strip()
+        if not vpcf:
+            continue
+        cue_id = int(cue.get("id", idx + 1) or (idx + 1))
+        name = str(cue.get("name") or Path(vpcf).stem or f"FX_{cue_id}")
+        sf = int(cue.get("start_frame", int(round(float(cue.get("start_s", 0.0) or 0.0) * fps))))
+        ef = max(sf + 1, int(cue.get("end_frame", int(round((float(cue.get("start_s", 0.0) or 0.0) + float(cue.get("duration_s", 1.0) or 1.0)) * fps)))))
+        scale = max(0.05, float(cue.get("scale", 1.0) or 1.0))
+        cp1_r = max(0.0, float(cue.get("cp1_radius", 0.0) or 0.0))
+        attach_uid = int(cue.get("attach_uid", cue.get("uid", 0)) or 0)
+        attach_anchor = str(cue.get("attach_anchor", cue.get("anchor", "origin")) or "origin")
+
+        emp = bpy.data.objects.new(f"DollyFX | {name}", None)
+        emp.empty_display_type = "SPHERE"
+        emp.empty_display_size = max(0.15, min(2.5, (cp1_r * SOURCE_METRES) if cp1_r > 0.0 else (0.35 * scale)))
+        emp.rotation_mode = "QUATERNION"
+
+        pos = cue.get("position") or [0.0, 0.0, 0.0]
+        ang = cue.get("angles") or [0.0, 0.0, 0.0]
+        mat = _source_object_matrix_native(pos, ang, (scale, scale, scale))
+        loc, rot, scl = mat.decompose()
+        emp.location = loc
+        emp.rotation_quaternion = rot
+        emp.scale = scl
+
+        parent_root = uid_map.get(attach_uid) if attach_uid else None
+        if parent_root is not None:
+            emp.parent = parent_root
+
+        emp["dolly_vpcf"] = vpcf
+        emp["dolly_fx_id"] = cue_id
+        emp["dolly_fx_start_s"] = float(cue.get("start_s", 0.0) or 0.0)
+        emp["dolly_fx_duration_s"] = float(cue.get("duration_s", 1.0) or 1.0)
+        emp["dolly_fx_start_frame"] = sf
+        emp["dolly_fx_end_frame"] = ef
+        emp["dolly_fx_anchor"] = attach_anchor
+        emp["dolly_fx_attach_uid"] = attach_uid
+        emp["dolly_fx_cp1_radius"] = cp1_r
+        emp["dolly_fx_scale"] = scale
+        emp["dolly_fx_active"] = 1.0 if sf <= f_start_scene < ef else 0.0
+
+        pre_frame = min(f_start_scene, sf - 1) if sf > f_start_scene else None
+        if pre_frame is not None:
+            vis_frames = [pre_frame, sf, ef]
+            hid_vals = [1.0, 0.0, 1.0]
+            act_vals = [0.0, 1.0, 0.0]
+            emp.hide_viewport = True
+            emp.hide_render = True
+        else:
+            vis_frames = [sf, ef]
+            hid_vals = [0.0, 1.0]
+            act_vals = [1.0, 0.0]
+            emp.hide_viewport = False
+            emp.hide_render = False
+
+        fx_col.objects.link(emp)
+        ef_curves = _ensure_fcurves(emp, "OBJECT", f"DollyFX_{cue_id}_{name}")
+        hold_set = set(vis_frames)
+        _write_fcurve(ef_curves, "hide_viewport", 0, vis_frames, hid_vals, hold_frames=hold_set)
+        _write_fcurve(ef_curves, "hide_render", 0, vis_frames, hid_vals, hold_frames=hold_set)
+        _write_fcurve(ef_curves, '["dolly_fx_active"]', 0, vis_frames, act_vals, hold_frames=hold_set)
+        built_emitters += 1
+
+        if bool(cue.get("emit_light", False)):
+            l_energy = max(1.0, float(cue.get("light_energy", 180.0) or 180.0))
+            l_col = cue.get("light_color") or [1.0, 0.72, 0.34]
+            ldata = bpy.data.lights.new(f"DollyFXLight | {name}", type="POINT")
+            ldata.color = (float(l_col[0]), float(l_col[1]), float(l_col[2]))
+            ldata.energy = l_energy if sf <= f_start_scene < ef else 0.0
+            if hasattr(ldata, "use_shadow"):
+                ldata.use_shadow = False
+            if hasattr(ldata, "shadow_soft_size"):
+                ldata.shadow_soft_size = max(0.08, emp.empty_display_size * 0.5)
+            if hasattr(ldata, "use_custom_distance"):
+                ldata.use_custom_distance = True
+                ldata.cutoff_distance = max(2.0, (cp1_r * SOURCE_METRES * 2.0) if cp1_r > 0.0 else (6.0 * scale))
+            lobj = bpy.data.objects.new(f"DollyFXLight | {name}", ldata)
+            lobj.parent = emp
+            lobj.location = (0.0, 0.0, 0.0)
+            lobj.hide_viewport = emp.hide_viewport
+            lobj.hide_render = emp.hide_render
+            fx_col.objects.link(lobj)
+
+            lo_fc = _ensure_fcurves(lobj, "OBJECT", f"DollyFXLightObj_{cue_id}_{name}")
+            _write_fcurve(lo_fc, "hide_viewport", 0, vis_frames, hid_vals, hold_frames=hold_set)
+            _write_fcurve(lo_fc, "hide_render", 0, vis_frames, hid_vals, hold_frames=hold_set)
+            ld_fc = _ensure_fcurves(ldata, "LIGHT", f"DollyFXLightData_{cue_id}_{name}")
+            en_vals = [v * l_energy for v in act_vals]
+            _write_fcurve(ld_fc, "energy", 0, vis_frames, en_vals, hold_frames=hold_set)
+            built_lights += 1
+
+    return {"stage_fx_emitters": built_emitters, "stage_fx_lights": built_lights}
+
+
+def _vse_new_effect_strip(strips, name: str, stype: str, channel: int, frame_start: int, length: int):
+    """Cross-version (Blender 4.2 - 5.3+) VSE effect strip creator."""
+    dur = max(1, int(length))
+    try:
+        return strips.new_effect(name=name, type=stype, channel=int(channel), frame_start=int(frame_start), length=dur)
+    except TypeError:
+        return strips.new_effect(
+            name=name, type=stype, channel=int(channel), frame_start=int(frame_start), frame_end=int(frame_start) + dur
+        )
+
+
+def _setup_vse_strips(scene, vse_spec: dict, cam_obj, *, fps: float = 60.0) -> dict:
+    """Populate Blender's Video Sequence Editor (``scene.sequence_editor``) with cut-camera & Stage audio/SFX strips."""
+    if not isinstance(vse_spec, dict):
+        return {"vse_camera_strips": 0, "vse_audio_strips": 0, "vse_audio_placeholders": 0}
+    cam_strips = list(vse_spec.get("camera_strips") or [])
+    audio_strips = list(vse_spec.get("audio_strips") or [])
+    markers = list(vse_spec.get("markers") or [])
+    if not cam_strips and not audio_strips and not markers:
+        return {"vse_camera_strips": 0, "vse_audio_strips": 0, "vse_audio_placeholders": 0}
+
+    seq_ed = scene.sequence_editor or scene.sequence_editor_create()
+    strips = getattr(seq_ed, "strips", None)
+    if strips is None:
+        strips = getattr(seq_ed, "sequences", None)
+    if strips is None:
+        return {"vse_camera_strips": 0, "vse_audio_strips": 0, "vse_audio_placeholders": 0}
+
+    cam_built = 0
+    audio_built = 0
+    placeholders = 0
+    added_visual = False
+
+    for cspec in cam_strips:
+        cname = str(cspec.get("name") or "Cut")
+        cam_label = str(cspec.get("camera") or cname)
+        sf = int(cspec.get("start_frame", 0))
+        dur = max(1, int(cspec.get("duration_frames", max(1, int(cspec.get("end_frame", sf + 1)) - sf))))
+        ch = max(1, int(cspec.get("channel", 1)))
+        strip = None
+        for stype in ("TEXT", "COLOR"):
+            try:
+                strip = _vse_new_effect_strip(strips, cname, stype, ch, sf, dur)
+                break
+            except Exception:
+                strip = None
+        if strip is None:
+            continue
+        if hasattr(strip, "text"):
+            try:
+                strip.text = cam_label
+            except Exception:
+                pass
+        # Keep cut-camera guide strips muted so 3D viewport/compositor rendering is never obscured.
+        strip.mute = True
+        strip["dolly_camera"] = cam_label
+        strip["dolly_cut_start_frame"] = sf
+        strip["dolly_cut_end_frame"] = sf + dur
+        strip["dolly_blend_frames"] = int(cspec.get("blend_frames", 0))
+        if cam_obj is not None:
+            strip["dolly_camera_obj"] = cam_obj.name
+        cam_built += 1
+        added_visual = True
+
+    for aspec in audio_strips:
+        aname = str(aspec.get("name") or "Audio")
+        apath = str(aspec.get("path") or "").strip()
+        bus = str(aspec.get("bus") or "music")
+        sf = int(aspec.get("start_frame", 0))
+        dur = int(aspec.get("duration_frames", 0))
+        ch = max(2, int(aspec.get("channel", 2)))
+        vol = max(0.0, float(aspec.get("volume", 1.0)))
+        muted = bool(aspec.get("muted", False))
+        gain_db = float(aspec.get("gain_db", 0.0))
+
+        p_obj = Path(apath) if apath else None
+        if p_obj is not None and p_obj.is_file():
+            try:
+                sstrip = strips.new_sound(name=aname, filepath=str(p_obj.resolve()), channel=ch, frame_start=sf)
+                if hasattr(sstrip, "volume"):
+                    sstrip.volume = vol
+                sstrip.mute = muted
+                if hasattr(sstrip, "show_waveform"):
+                    try:
+                        sstrip.show_waveform = True
+                    except Exception:
+                        pass
+                sstrip["dolly_audio_bus"] = bus
+                sstrip["dolly_gain_db"] = gain_db
+                audio_built += 1
+                continue
+            except Exception:
+                pass
+
+        # Preserve exact timeline alignment & bus channel even when audio file is offline/unpacked.
+        ph = None
+        ph_len = max(1, dur if dur > 0 else max(1, int(round(fps))))
+        for stype in ("TEXT", "COLOR"):
+            try:
+                ph = _vse_new_effect_strip(strips, f"{aname} [{bus}]", stype, ch, sf, ph_len)
+                break
+            except Exception:
+                ph = None
+        if ph is not None:
+            if hasattr(ph, "text"):
+                try:
+                    ph.text = f"{bus.upper()}: {aname}"
+                except Exception:
+                    pass
+            ph.mute = True
+            ph["dolly_audio_path"] = apath
+            ph["dolly_audio_bus"] = bus
+            ph["dolly_gain_db"] = gain_db
+            ph["dolly_volume"] = vol
+            ph["dolly_audio_muted"] = muted
+            ph["dolly_audio_missing"] = True
+            placeholders += 1
+            added_visual = True
+
+    if added_visual and hasattr(scene.render, "use_sequencer"):
+        scene.render.use_sequencer = False
+
+    existing_markers = {(m.name, int(m.frame)) for m in scene.timeline_markers}
+    for mk in markers:
+        mf = int(mk.get("frame", 0))
+        mlbl = str(mk.get("label") or "AudioMarker")
+        if (mlbl, mf) not in existing_markers:
+            scene.timeline_markers.new(name=mlbl, frame=mf)
+            existing_markers.add((mlbl, mf))
+
+    return {
+        "vse_camera_strips": cam_built,
+        "vse_audio_strips": audio_built,
+        "vse_audio_placeholders": placeholders,
+    }
+
+
 def assemble_scene(manifest_path: Path) -> dict:
     import bpy
 
     started = time.monotonic()
+    tbb_info = configure_tbbmalloc_soft_heap_limit()
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     output_blend = Path(manifest["output_blend"]).resolve()
     output_blend.parent.mkdir(parents=True, exist_ok=True)
@@ -6122,6 +7155,7 @@ def assemble_scene(manifest_path: Path) -> dict:
         )
         ring1_meshes = sum(1 for o in map_col.all_objects if o.type == "MESH")
         ring2_meshes = sum(1 for o in shell_col.all_objects if o.type == "MESH")
+    release_tbbmalloc_buffers()
 
     if ring1_meshes > 0:
         is_indoor_shot = _verify_indoor_probe_sky_occlusion(
@@ -6152,6 +7186,17 @@ def assemble_scene(manifest_path: Path) -> dict:
         world_dir=world_dir_path,
         dc_pix_cache=dc_pix_cache,
     )
+    map_npr_stats = (
+        _apply_npr_to_flagged_props(
+            scene,
+            list(map_col.all_objects),
+            label="MapProps",
+            map_col=map_col,
+            lightmap_dc_exr=str(env_cfg.get("lightmap_dc_exr") or ""),
+            dc_pix_cache=dc_pix_cache,
+        )
+        if ring1_meshes > 0 else {}
+    )
 
     atmo_stats = _setup_volumetric_atmosphere(scene, env_cfg, scene.camera, map_col) if ring1_meshes > 0 else {}
     _update_eevee_volumetric_end(scene, env_cfg, cam_spec)
@@ -6180,6 +7225,24 @@ def assemble_scene(manifest_path: Path) -> dict:
     stage_lights_built = _build_stage_lights(
         manifest.get("lights") or [], lights_col, scene=scene, scene_bake=loaded_bake, fps=fps
     )
+    uid_to_root = {}
+    for col in (heroes_col, props_col):
+        for o in col.objects:
+            ouid = o.get("dolly_uid") if hasattr(o, "get") else None
+            if ouid:
+                uid_to_root[int(ouid)] = o
+    stage_fx_list = manifest.get("stage_fx") or []
+    stage_fx_stats = (
+        _build_stage_fx_emitters(
+            scene,
+            stage_fx_list,
+            _ensure_collection(scene, "DollyStageFX"),
+            uid_to_root=uid_to_root,
+            fps=fps,
+        )
+        if stage_fx_list else {"stage_fx_emitters": 0, "stage_fx_lights": 0}
+    )
+    vse_stats = _setup_vse_strips(scene, manifest.get("vse") or {}, scene.camera, fps=fps)
     actor_shadow_stats = _setup_actor_shadow_casting(
         scene,
         env_cfg,
@@ -6222,6 +7285,10 @@ def assemble_scene(manifest_path: Path) -> dict:
         "skybox_hdri_loaded": bool(env_cfg.get("skybox_exr")),
         "lightmap_dc_loaded": bool(env_cfg.get("lightmap_dc_exr")),
         "compositor_postprocess": bool(compositor_ready),
+        "tbbmalloc_soft_limit_applied": bool(tbb_info.get("applied", False)),
+        **map_npr_stats,
+        **stage_fx_stats,
+        **vse_stats,
         **atmo_stats,
         **hero_npr_stats,
         **actor_shadow_stats,

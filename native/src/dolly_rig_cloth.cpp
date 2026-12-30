@@ -431,6 +431,51 @@ void bind_body(const Skeleton& bind, const std::vector<BoneClass>& classes,
             rig.colliders.push_back(c);
             selections.push_back(shape.nodes);
         }
+        for (const FeTaperedCapsuleStretch& stretch : fe->tapered_capsule_stretches) {
+            if (rig.colliders.size() >= kMaxClothColliders)
+                break;
+            const int b0 = stretch.node[0] < control_bone.size() ? control_bone[stretch.node[0]] : -1;
+            const int b1 = stretch.node[1] < control_bone.size() ? control_bone[stretch.node[1]] : -1;
+            if (b0 < 0 || b1 < 0)
+                continue;
+            ClothCollider c;
+            c.bone[0] = b0;
+            c.bone[1] = b1;
+            c.radius[0] = stretch.radius[0];
+            c.radius[1] = stretch.radius[1];
+            c.mask = stretch.mask;
+            c.authored = true;
+            rig.colliders.push_back(c);
+            selections.emplace_back();
+        }
+        for (const FeSdfRigid& sdf : fe->sdf_rigids) {
+            const int bone = sdf.control < control_bone.size() ? control_bone[sdf.control] : -1;
+            if (bone < 0 || sdf.width < 2 || sdf.height < 2 || sdf.depth < 2)
+                continue;
+            const std::size_t expected =
+                std::size_t(sdf.width) * std::size_t(sdf.height) * std::size_t(sdf.depth);
+            if (sdf.distances.size() != expected)
+                continue;
+            ClothSdfCollider col;
+            col.bone = bone;
+            col.mask = sdf.mask;
+            for (int i = 0; i < 3; ++i) {
+                col.local_min[i] = sdf.local_min[i];
+                col.local_max[i] = sdf.local_max[i];
+            }
+            col.bounciness = sdf.bounciness;
+            col.width = sdf.width;
+            col.height = sdf.height;
+            col.depth = sdf.depth;
+            col.distances = sdf.distances;
+            for (std::uint16_t ctrl : sdf.nodes) {
+                const int b = ctrl < control_bone.size() ? control_bone[ctrl] : -1;
+                const int n = b >= 0 ? rig.node_of[std::size_t(b)] : -1;
+                if (n >= 0)
+                    col.allowed_nodes.push_back(std::uint16_t(n));
+            }
+            rig.sdf_colliders.push_back(std::move(col));
+        }
         for (ClothNode& node : rig.nodes) {
             const int k = bone_control[std::size_t(node.bone)];
             node.described = k >= 0;
@@ -586,6 +631,169 @@ void bind_body(const Skeleton& bind, const std::vector<BoneClass>& classes,
     rig.authored_links = !rig.links.empty();
     if (!rig.authored_links && rig.sheet_nodes)
         fit_links(bind, model, spacing, rig);
+
+    // Bind extended FeModel data: stray radii, stray boxes, self-collision layers,
+    // wind bases, authored physics scalars, and jiggle bones.
+    if (fe && !fe->empty()) {
+        rig.physics.has_gravity_scale = fe->has_default_gravity_scale;
+        rig.physics.gravity_scale = fe->default_gravity_scale;
+        rig.physics.has_windage = fe->has_windage;
+        rig.physics.windage = fe->windage;
+        rig.physics.has_wind_drag = fe->has_wind_drag;
+        rig.physics.wind_drag = fe->wind_drag;
+        rig.physics.has_vel_air_drag = fe->has_default_vel_air_drag;
+        rig.physics.vel_air_drag = fe->default_vel_air_drag;
+        rig.physics.has_exp_air_drag = fe->has_default_exp_air_drag;
+        rig.physics.exp_air_drag = fe->default_exp_air_drag;
+
+        auto ctrl_to_node = [&](std::uint16_t ctrl) -> int {
+            if (ctrl >= control_bone.size())
+                return -1;
+            const int b = control_bone[ctrl];
+            return b >= 0 ? rig.node_of[std::size_t(b)] : -1;
+        };
+
+        for (const FeAnimStrayRadius& sr : fe->anim_stray_radii) {
+            const int n0 = ctrl_to_node(sr.node[0]);
+            if (n0 < 0 || !(sr.max_dist >= 0.0f) || !std::isfinite(sr.max_dist))
+                continue;
+            ClothStrayRadius out_sr;
+            out_sr.node = std::uint16_t(n0);
+            out_sr.ref_node = ctrl_to_node(sr.node[1]);
+            out_sr.ref_bone = sr.node[1] < control_bone.size() ? control_bone[sr.node[1]] : -1;
+            out_sr.max_dist = sr.max_dist;
+            out_sr.relaxation = std::clamp(sr.relaxation, 0.0f, 1.0f);
+            rig.stray_radii.push_back(out_sr);
+        }
+
+        for (const FeNodeStrayBox& sb : fe->node_stray_boxes) {
+            const int n0 = ctrl_to_node(sb.node[0]);
+            if (n0 < 0)
+                continue;
+            ClothStrayBox out_sb;
+            out_sb.node = std::uint16_t(n0);
+            out_sb.ref_node = ctrl_to_node(sb.node[1]);
+            out_sb.ref_bone = sb.node[1] < control_bone.size() ? control_bone[sb.node[1]] : -1;
+            for (int i = 0; i < 3; ++i) {
+                out_sb.min_v[i] = std::min(sb.min_v[i], sb.max_v[i]);
+                out_sb.max_v[i] = std::max(sb.min_v[i], sb.max_v[i]);
+            }
+            out_sb.flags = sb.flags;
+            rig.stray_boxes.push_back(out_sb);
+        }
+
+        for (const FeSelfCollisionLayer& layer : fe->self_collision_layers) {
+            ClothSelfCollisionLayer out_layer;
+            out_layer.parent_reaction = std::clamp(layer.parent_reaction, 0.0f, 1.0f);
+            out_layer.flags = layer.flags;
+            for (std::uint16_t ctrl : layer.nodes) {
+                const int n = ctrl_to_node(ctrl);
+                if (n >= 0)
+                    out_layer.nodes.push_back(std::uint16_t(n));
+            }
+            if (out_layer.nodes.size() >= 2)
+                rig.self_collision_layers.push_back(std::move(out_layer));
+        }
+
+        if (!fe->dyn_node_wind_bases.empty() && !rig.nodes.empty()) {
+            rig.wind_bases.assign(rig.nodes.size(), ClothWindBasis{});
+            for (std::size_t n = 0; n < rig.nodes.size(); ++n) {
+                const int k = bone_control[std::size_t(rig.nodes[n].bone)];
+                if (k < 0 || std::uint32_t(k) < fe->static_nodes)
+                    continue;
+                const std::size_t dyn_idx = std::size_t(k) - std::size_t(fe->static_nodes);
+                if (dyn_idx >= fe->dyn_node_wind_bases.size())
+                    continue;
+                const FeWindBase& wb = fe->dyn_node_wind_bases[dyn_idx];
+                auto resolve_bone = [&](std::uint16_t ctrl) -> int {
+                    return ctrl < control_bone.size() ? control_bone[ctrl] : -1;
+                };
+                ClothWindBasis basis;
+                basis.x0 = resolve_bone(wb.x0);
+                basis.x1 = resolve_bone(wb.x1);
+                basis.y0 = resolve_bone(wb.y0);
+                basis.y1 = resolve_bone(wb.y1);
+                basis.valid = basis.x0 >= 0 && basis.x1 >= 0 && basis.y0 >= 0 && basis.y1 >= 0 &&
+                              basis.x0 != basis.x1 && basis.y0 != basis.y1;
+                rig.wind_bases[n] = basis;
+            }
+        }
+
+        // Build MIT VRF JiggleBoneSolver entries sorted by skeleton bone index
+        // so parents always precede children, plus rigid collider shapes.
+        if (!fe->jiggle_bones.empty()) {
+            struct Candidate {
+                int source_index = 0;
+                int parent_source_index = -1;
+                int bone = -1;
+                FeJiggleBone jiggle{};
+            };
+            std::vector<Candidate> candidates;
+            candidates.reserve(fe->jiggle_bones.size());
+            for (std::size_t i = 0; i < fe->jiggle_bones.size(); ++i) {
+                const FeIndexedJiggleBone& idx_jb = fe->jiggle_bones[i];
+                if (idx_jb.node < 0 || std::size_t(idx_jb.node) >= control_bone.size())
+                    continue;
+                const int b = control_bone[std::size_t(idx_jb.node)];
+                if (b < 0)
+                    continue;
+                candidates.push_back(Candidate{int(i), idx_jb.jiggle_parent, b, idx_jb.jiggle});
+            }
+            std::sort(candidates.begin(), candidates.end(),
+                      [](const Candidate& a, const Candidate& b) { return a.bone < b.bone; });
+            std::unordered_map<int, int> sorted_idx;
+            for (std::size_t i = 0; i < candidates.size(); ++i)
+                sorted_idx[candidates[i].source_index] = int(i);
+
+            std::vector<std::vector<int>> skel_children(count);
+            for (std::size_t i = 0; i < count; ++i)
+                if (bind.parents[i] >= 0 && std::size_t(bind.parents[i]) < count)
+                    skel_children[std::size_t(bind.parents[i])].push_back(int(i));
+
+            bool any_collision = false;
+            rig.jiggle_entries.reserve(candidates.size());
+            for (std::size_t i = 0; i < candidates.size(); ++i) {
+                const Candidate& c = candidates[i];
+                int parent_idx = -1;
+                const auto it = sorted_idx.find(c.parent_source_index);
+                if (it != sorted_idx.end() && it->second < int(i))
+                    parent_idx = it->second;
+                ClothJiggleEntry entry;
+                entry.bone = c.bone;
+                entry.parent = parent_idx;
+                entry.jiggle = c.jiggle;
+                // Collect descendants breadth-first (matching BoneConstraintSolver.GetDescendants).
+                std::vector<int> queue = skel_children[std::size_t(c.bone)];
+                for (std::size_t q = 0; q < queue.size(); ++q) {
+                    const int d = queue[q];
+                    entry.descendants.push_back(d);
+                    for (int ch : skel_children[std::size_t(d)])
+                        queue.push_back(ch);
+                }
+                if ((c.jiggle.flags & kJiggleCollision) != 0)
+                    any_collision = true;
+                rig.jiggle_entries.push_back(std::move(entry));
+            }
+            if (any_collision) {
+                for (const FeShape& shape : fe->shapes) {
+                    const int b =
+                        shape.control < control_bone.size() ? control_bone[shape.control] : -1;
+                    if (b < 0)
+                        continue;
+                    ClothJiggleCollider jc;
+                    jc.bone = b;
+                    for (int k = 0; k < 3; ++k) {
+                        jc.start[k] = shape.center[0][k];
+                        jc.end[k] = shape.center[1][k];
+                    }
+                    jc.start[3] = shape.radius[0];
+                    jc.end[3] = shape.radius[1];
+                    jc.collision_mask = std::int32_t(shape.mask);
+                    rig.jiggle_colliders.push_back(jc);
+                }
+            }
+        }
+    }
 
 }
 
@@ -1021,6 +1229,214 @@ void replay(Solve& solve) {
     }
 }
 
+bool sample_sdf_local(const ClothSdfCollider& sdf, const float local[3], float& out_dist,
+                      float out_grad[3]) noexcept {
+    float span[3];
+    float u[3];
+    for (int i = 0; i < 3; ++i) {
+        span[i] = sdf.local_max[i] - sdf.local_min[i];
+        if (!(span[i] > 1e-5f))
+            return false;
+        u[i] = (local[i] - sdf.local_min[i]) / span[i];
+    }
+    if (u[0] < -0.1f || u[0] > 1.1f || u[1] < -0.1f || u[1] > 1.1f || u[2] < -0.1f || u[2] > 1.1f)
+        return false;
+
+    const auto sample_grid = [&](float gx, float gy, float gz) noexcept -> float {
+        const float fx = std::clamp(gx, 0.0f, 1.0f) * float(sdf.width - 1);
+        const float fy = std::clamp(gy, 0.0f, 1.0f) * float(sdf.height - 1);
+        const float fz = std::clamp(gz, 0.0f, 1.0f) * float(sdf.depth - 1);
+        const std::uint32_t x0 = std::min(sdf.width - 1, std::uint32_t(std::floor(fx)));
+        const std::uint32_t y0 = std::min(sdf.height - 1, std::uint32_t(std::floor(fy)));
+        const std::uint32_t z0 = std::min(sdf.depth - 1, std::uint32_t(std::floor(fz)));
+        const std::uint32_t x1 = std::min(sdf.width - 1, x0 + 1);
+        const std::uint32_t y1 = std::min(sdf.height - 1, y0 + 1);
+        const std::uint32_t z1 = std::min(sdf.depth - 1, z0 + 1);
+        const float tx = fx - float(x0);
+        const float ty = fy - float(y0);
+        const float tz = fz - float(z0);
+        const auto at = [&](std::uint32_t x, std::uint32_t y, std::uint32_t z) noexcept -> float {
+            const std::size_t idx =
+                (std::size_t(z) * std::size_t(sdf.height) + std::size_t(y)) *
+                    std::size_t(sdf.width) +
+                std::size_t(x);
+            return sdf.distances[idx];
+        };
+        const float c000 = at(x0, y0, z0), c100 = at(x1, y0, z0);
+        const float c010 = at(x0, y1, z0), c110 = at(x1, y1, z0);
+        const float c001 = at(x0, y0, z1), c101 = at(x1, y0, z1);
+        const float c011 = at(x0, y1, z1), c111 = at(x1, y1, z1);
+        const float c00 = c000 + (c100 - c000) * tx;
+        const float c10 = c010 + (c110 - c010) * tx;
+        const float c01 = c001 + (c101 - c001) * tx;
+        const float c11 = c011 + (c111 - c011) * tx;
+        const float c0 = c00 + (c10 - c00) * ty;
+        const float c1 = c01 + (c11 - c01) * ty;
+        return c0 + (c1 - c0) * tz;
+    };
+
+    out_dist = sample_grid(u[0], u[1], u[2]);
+    if (!std::isfinite(out_dist))
+        return false;
+    const float eps_x = 1.0f / float(std::max<std::uint32_t>(2, sdf.width - 1));
+    const float eps_y = 1.0f / float(std::max<std::uint32_t>(2, sdf.height - 1));
+    const float eps_z = 1.0f / float(std::max<std::uint32_t>(2, sdf.depth - 1));
+    out_grad[0] = (sample_grid(u[0] + eps_x, u[1], u[2]) - sample_grid(u[0] - eps_x, u[1], u[2])) /
+                  (2.0f * eps_x * span[0]);
+    out_grad[1] = (sample_grid(u[0], u[1] + eps_y, u[2]) - sample_grid(u[0], u[1] - eps_y, u[2])) /
+                  (2.0f * eps_y * span[1]);
+    out_grad[2] = (sample_grid(u[0], u[1], u[2] + eps_z) - sample_grid(u[0], u[1], u[2] - eps_z)) /
+                  (2.0f * eps_z * span[2]);
+    return finite3(out_grad);
+}
+
+bool push_out_sdf(const Solve& solve, std::size_t n, float p[3]) noexcept {
+    const ClothRig& rig = solve.rig;
+    if (rig.sdf_colliders.empty())
+        return false;
+    const ClothNode& node = rig.nodes[n];
+    bool moved = false;
+    for (const ClothSdfCollider& sdf : rig.sdf_colliders) {
+        if (sdf.bone < 0 || std::size_t(sdf.bone) >= solve.s.world.size() || sdf.bone == node.bone)
+            continue;
+        if ((node.mask & sdf.mask) == 0)
+            continue;
+        if (!sdf.allowed_nodes.empty() &&
+            std::find(sdf.allowed_nodes.begin(), sdf.allowed_nodes.end(), std::uint16_t(n)) ==
+                sdf.allowed_nodes.end())
+            continue;
+        const BoneTransform& frame = solve.s.world[std::size_t(sdf.bone)];
+        float local[3];
+        to_frame(frame, p, local);
+        const float margin = node.radius;
+        if (local[0] < sdf.local_min[0] - margin || local[0] > sdf.local_max[0] + margin ||
+            local[1] < sdf.local_min[1] - margin || local[1] > sdf.local_max[1] + margin ||
+            local[2] < sdf.local_min[2] - margin || local[2] > sdf.local_max[2] + margin)
+            continue;
+        float dist = 0.0f;
+        float grad[3]{};
+        if (!sample_sdf_local(sdf, local, dist, grad))
+            continue;
+        const float depth = margin - dist;
+        if (!(depth > 1e-4f))
+            continue;
+        const float gl = length3(grad);
+        if (gl > 1e-5f) {
+            for (int i = 0; i < 3; ++i)
+                local[i] += (grad[i] / gl) * depth;
+            apply_frame(frame, local, p);
+            moved = true;
+        }
+    }
+    return moved;
+}
+
+bool enforce_stray_for_node(const Solve& solve, std::size_t n, float p[3],
+                            const std::vector<float>& positions) noexcept {
+    const ClothRig& rig = solve.rig;
+    if (rig.stray_radii.empty() && rig.stray_boxes.empty())
+        return false;
+    bool moved = false;
+    for (const ClothStrayRadius& sr : rig.stray_radii) {
+        if (sr.node != n || !(sr.max_dist >= 0.0f))
+            continue;
+        const float* ref = nullptr;
+        if (sr.ref_node == int(n) || sr.ref_node < 0) {
+            if (sr.ref_bone >= 0 && sr.ref_bone != rig.nodes[n].bone &&
+                std::size_t(sr.ref_bone) < solve.s.world.size())
+                ref = solve.s.world[std::size_t(sr.ref_bone)].position;
+            else
+                ref = solve.t(n);
+        } else if (std::size_t(sr.ref_node) * 3 + 2 < positions.size()) {
+            ref = &positions[std::size_t(sr.ref_node) * 3];
+        } else {
+            ref = solve.t(n);
+        }
+        float d[3];
+        sub3(p, ref, d);
+        const float dist = length3(d);
+        const float limit = sr.max_dist * solve.scale;
+        if (dist > limit && dist > 1e-5f) {
+            const float excess = (dist - limit) * sr.relaxation;
+            const float pull = excess / dist;
+            for (int i = 0; i < 3; ++i)
+                p[i] -= d[i] * pull;
+            moved = true;
+        }
+    }
+    for (const ClothStrayBox& sb : rig.stray_boxes) {
+        if (sb.node != n)
+            continue;
+        BoneTransform frame{};
+        if (sb.ref_bone >= 0 && std::size_t(sb.ref_bone) < solve.s.world.size()) {
+            frame = solve.s.world[std::size_t(sb.ref_bone)];
+        } else {
+            for (int i = 0; i < 3; ++i)
+                frame.position[i] = solve.t(n)[i];
+            frame.scale = solve.scale;
+            frame.rotation = solve.s.rest_rot[n];
+        }
+        float local[3];
+        to_frame(frame, p, local);
+        bool clamped = false;
+        for (int i = 0; i < 3; ++i) {
+            const float c = std::clamp(local[i], sb.min_v[i], sb.max_v[i]);
+            if (c != local[i]) {
+                local[i] = c;
+                clamped = true;
+            }
+        }
+        if (clamped) {
+            apply_frame(frame, local, p);
+            moved = true;
+        }
+    }
+    return moved;
+}
+
+void resolve_self_collision(const Solve& solve, std::vector<float>& positions) noexcept {
+    const ClothRig& rig = solve.rig;
+    if (rig.self_collision_layers.empty())
+        return;
+    constexpr std::size_t kMaxPairsPerLayer = 2048;
+    for (const ClothSelfCollisionLayer& layer : rig.self_collision_layers) {
+        const std::size_t m = layer.nodes.size();
+        std::size_t checked = 0;
+        for (std::size_t ia = 0; ia < m && checked < kMaxPairsPerLayer; ++ia) {
+            const std::uint16_t a = layer.nodes[ia];
+            if (a >= rig.nodes.size() || !rig.nodes[a].sheet || solve.s.kinematic[a] ||
+                rig.nodes[a].mode == ClothMode::Pinned)
+                continue;
+            const ClothNode& na = rig.nodes[a];
+            for (std::size_t ib = ia + 1; ib < m && checked < kMaxPairsPerLayer; ++ib) {
+                const std::uint16_t b = layer.nodes[ib];
+                if (b >= rig.nodes.size() || !rig.nodes[b].sheet || solve.s.kinematic[b] ||
+                    rig.nodes[b].mode == ClothMode::Pinned)
+                    continue;
+                const ClothNode& nb = rig.nodes[b];
+                if (na.parent == int(b) || nb.parent == int(a))
+                    continue;
+                if (layer.flags != 0 && (na.mask & nb.mask) == 0)
+                    continue;
+                ++checked;
+                const float min_sep = std::max(0.25f, na.radius + nb.radius) * solve.scale;
+                float* pa = &positions[std::size_t(a) * 3];
+                float* pb = &positions[std::size_t(b) * 3];
+                float d[3];
+                sub3(pb, pa, d);
+                const float dist = length3(d);
+                if (!(dist > 1e-5f) || dist >= min_sep)
+                    continue;
+                const float push = (min_sep - dist) * 0.5f / dist;
+                for (int k = 0; k < 3; ++k) {
+                    pa[k] -= d[k] * push;
+                    pb[k] += d[k] * push;
+                }
+            }
+        }
+    }
+}
+
 bool push_out(const Solve& solve, std::size_t n, float p[3]) {
     const ClothRig& rig = solve.rig;
     const std::size_t shapes = rig.colliders.size();
@@ -1100,6 +1516,8 @@ bool push_out(const Solve& solve, std::size_t n, float p[3]) {
         for (int i = 0; i < 3; ++i)
             p[i] = center[i] + out[i] / l * allowed;
     }
+    if (push_out_sdf(solve, n, p))
+        moved = true;
     return moved;
 }
 
@@ -1117,98 +1535,104 @@ void drape(Solve& solve) {
     s.drape.resize(count * 3);
     for (std::size_t k = 0; k < count * 3; ++k)
         s.drape[k] = s.position[k];
-    if (!rig.sheet_nodes)
-        return;
-    auto movable = [&](std::size_t n) { return rig.nodes[n].sheet && !s.kinematic[n]; };
     auto q = [&](std::size_t n) { return &s.drape[n * 3]; };
-    const std::size_t shapes = rig.colliders.size();
-    s.exits.assign(shapes * 3, 0.0f);
-    for (std::size_t c = 0; c < shapes; ++c) {
-        const float* shape = &s.shapes[c * 12];
-        float axis[3];
-        sub3(shape + 4, shape, axis);
-        const float axis2 = dot3(axis, axis);
-        float* exit = &s.exits[c * 3];
-        for (std::size_t n = 0; n < count; ++n) {
-            const ClothContact& contact = rig.contacts[n * shapes + c];
-            if (!contact.active || !movable(n))
-                continue;
-            const float keep = (rig.nodes[n].radius - contact.slack) * solve.scale;
-            float center[3], radius = 0.0f, out[3];
-            tapered_nearest(&s.goal[n * 3], shape, shape[3], shape + 4, shape[7], center, radius);
-            sub3(&s.goal[n * 3], center, out);
-            if (length3(out) >= 0.5f * (radius + keep))
-                continue;
-            tapered_nearest(q(n), shape, shape[3], shape + 4, shape[7], center, radius);
-            sub3(q(n), center, out);
-            if (axis2 > 1e-8f) {
-                const float along = dot3(out, axis) / axis2;
-                for (int i = 0; i < 3; ++i)
-                    out[i] -= axis[i] * along;
+    if (rig.sheet_nodes) {
+        auto movable = [&](std::size_t n) { return rig.nodes[n].sheet && !s.kinematic[n]; };
+        const std::size_t shapes = rig.colliders.size();
+        s.exits.assign(shapes * 3, 0.0f);
+        for (std::size_t c = 0; c < shapes; ++c) {
+            const float* shape = &s.shapes[c * 12];
+            float axis[3];
+            sub3(shape + 4, shape, axis);
+            const float axis2 = dot3(axis, axis);
+            float* exit = &s.exits[c * 3];
+            for (std::size_t n = 0; n < count; ++n) {
+                const ClothContact& contact = rig.contacts[n * shapes + c];
+                if (!contact.active || !movable(n))
+                    continue;
+                const float keep = (rig.nodes[n].radius - contact.slack) * solve.scale;
+                float center[3], radius = 0.0f, out[3];
+                tapered_nearest(&s.goal[n * 3], shape, shape[3], shape + 4, shape[7], center, radius);
+                sub3(&s.goal[n * 3], center, out);
+                if (length3(out) >= 0.5f * (radius + keep))
+                    continue;
+                tapered_nearest(q(n), shape, shape[3], shape + 4, shape[7], center, radius);
+                sub3(q(n), center, out);
+                if (axis2 > 1e-8f) {
+                    const float along = dot3(out, axis) / axis2;
+                    for (int i = 0; i < 3; ++i)
+                        out[i] -= axis[i] * along;
+                }
+                const float l = length3(out);
+                if (l > 1e-4f && l < radius + keep)
+                    for (int i = 0; i < 3; ++i)
+                        exit[i] += out[i] / l;
             }
-            const float l = length3(out);
-            if (l > 1e-4f && l < radius + keep)
-                for (int i = 0; i < 3; ++i)
-                    exit[i] += out[i] / l;
         }
-    }
-    auto collide = [&] {
-        if (rig.colliders.empty())
-            return;
-        for (std::size_t n = 0; n < count; ++n)
-            if (movable(n))
-                push_out(solve, n, q(n));
-    };
-    const bool shaped = !rig.colliders.empty() || !rig.links.empty();
-    for (int round = 0; shaped && round < kClothDrapePasses; ++round) {
-        collide();
-        for (int sweep = 0; sweep < kClothLinkPasses; ++sweep) {
-            for (const ClothLink& link : rig.links) {
-                const bool ma = movable(link.a), mb = movable(link.b);
-                if (!ma && !mb)
-                    continue;
-                const float wa = ma && mb ? link.weight : ma ? 1.0f : 0.0f;
-                const float wb = ma && mb ? 1.0f - link.weight : mb ? 1.0f : 0.0f;
-                float* a = q(link.a);
-                float* b = q(link.b);
-                float d[3];
-                sub3(b, a, d);
-                const float l = length3(d);
-                if (l < 1e-5f)
-                    continue;
-                float goal[3];
-                sub3(&s.goal[std::size_t(link.b) * 3], &s.goal[std::size_t(link.a) * 3], goal);
-                const float g = length3(goal);
-                const float rest = link.rest_length * solve.scale;
-                const float target = std::clamp(l, std::min(g, rest) * link.min_scale,
-                                                std::max(g, rest) * link.max_scale);
-                if (target == l)
-                    continue;
-                const float k = target / l - 1.0f;
-                for (int i = 0; i < 3; ++i) {
-                    a[i] -= d[i] * k * wa;
-                    b[i] += d[i] * k * wb;
+        auto collide = [&] {
+            if (rig.colliders.empty() && rig.sdf_colliders.empty())
+                return;
+            for (std::size_t n = 0; n < count; ++n)
+                if (movable(n))
+                    push_out(solve, n, q(n));
+        };
+        const bool shaped = !rig.colliders.empty() || !rig.sdf_colliders.empty() || !rig.links.empty();
+        for (int round = 0; shaped && round < kClothDrapePasses; ++round) {
+            collide();
+            for (int sweep = 0; sweep < kClothLinkPasses; ++sweep) {
+                for (const ClothLink& link : rig.links) {
+                    const bool ma = movable(link.a), mb = movable(link.b);
+                    if (!ma && !mb)
+                        continue;
+                    const float wa = ma && mb ? link.weight : ma ? 1.0f : 0.0f;
+                    const float wb = ma && mb ? 1.0f - link.weight : mb ? 1.0f : 0.0f;
+                    float* a = q(link.a);
+                    float* b = q(link.b);
+                    float d[3];
+                    sub3(b, a, d);
+                    const float l = length3(d);
+                    if (l < 1e-5f)
+                        continue;
+                    float goal[3];
+                    sub3(&s.goal[std::size_t(link.b) * 3], &s.goal[std::size_t(link.a) * 3], goal);
+                    const float g = length3(goal);
+                    const float rest = link.rest_length * solve.scale;
+                    const float target = std::clamp(l, std::min(g, rest) * link.min_scale,
+                                                    std::max(g, rest) * link.max_scale);
+                    if (target == l)
+                        continue;
+                    const float k = target / l - 1.0f;
+                    for (int i = 0; i < 3; ++i) {
+                        a[i] -= d[i] * k * wa;
+                        b[i] += d[i] * k * wb;
+                    }
                 }
             }
         }
+        collide();
+        const float limit = kClothMaxPush * solve.scale;
+        for (std::size_t n = 0; n < count; ++n) {
+            const float* before = solve.p(n);
+            float d[3];
+            sub3(q(n), before, d);
+            const float l = length3(d);
+            if (l > limit)
+                for (int i = 0; i < 3; ++i)
+                    q(n)[i] = before[i] + d[i] * (limit / l);
+        }
+        for (std::size_t n = 0; n < count; ++n) {
+            if (!movable(n))
+                continue;
+            const float floor =
+                s.floor + std::clamp(rig.nodes[n].radius, kClothFloorClearance, 2.0f) * solve.scale;
+            q(n)[2] = std::max(q(n)[2], floor);
+        }
     }
-    collide();
-    const float limit = kClothMaxPush * solve.scale;
-    for (std::size_t n = 0; n < count; ++n) {
-        const float* before = solve.p(n);
-        float d[3];
-        sub3(q(n), before, d);
-        const float l = length3(d);
-        if (l > limit)
-            for (int i = 0; i < 3; ++i)
-                q(n)[i] = before[i] + d[i] * (limit / l);
-    }
-    for (std::size_t n = 0; n < count; ++n) {
-        if (!movable(n))
-            continue;
-        const float floor =
-            s.floor + std::clamp(rig.nodes[n].radius, kClothFloorClearance, 2.0f) * solve.scale;
-        q(n)[2] = std::max(q(n)[2], floor);
+    resolve_self_collision(solve, s.drape);
+    if (!rig.stray_radii.empty() || !rig.stray_boxes.empty()) {
+        for (std::size_t n = 0; n < count; ++n)
+            if (rig.nodes[n].sheet && !s.kinematic[n] && rig.nodes[n].mode != ClothMode::Pinned)
+                enforce_stray_for_node(solve, n, q(n), s.drape);
     }
 }
 
@@ -1337,11 +1761,27 @@ void integrate(Solve& solve, const ClothSettings& settings, const ClothEnvironme
     const float scale = solve.scale;
     const float spring_base =
         kSpringMin + (kSpringMax - kSpringMin) * std::pow(std::clamp(settings.stiffness, 0.0f, 1.0f), 1.4f);
-    const float decay = std::exp(-(kDampingMin + (kDampingMax - kDampingMin) *
-                                                     std::clamp(settings.damping, 0.0f, 1.0f)) *
+    const float extra_vel_drag =
+        rig.physics.has_vel_air_drag ? std::clamp(rig.physics.vel_air_drag, 0.0f, 20.0f) : 0.0f;
+    const float extra_exp_drag =
+        rig.physics.has_exp_air_drag ? std::clamp(rig.physics.exp_air_drag, 0.0f, 1.0f) : 0.0f;
+    const float decay = std::exp(-(kDampingMin +
+                                   (kDampingMax - kDampingMin) *
+                                       std::clamp(settings.damping, 0.0f, 1.0f) +
+                                   extra_vel_drag) *
                                  h);
-    const float gravity = kGravity * std::clamp(settings.gravity, 0.0f, kClothStrengthMax) * scale;
+    const float gravity_scale =
+        rig.physics.has_gravity_scale ? std::clamp(rig.physics.gravity_scale, 0.0f, 4.0f) : 1.0f;
+    const float gravity =
+        kGravity * gravity_scale * std::clamp(settings.gravity, 0.0f, kClothStrengthMax) * scale;
     const float wind_amount = kWindGain * std::clamp(settings.wind, 0.0f, kClothStrengthMax);
+    const bool use_authored_wind =
+        (rig.physics.has_windage && rig.physics.windage > 1e-4f) ||
+        (rig.physics.has_wind_drag && rig.physics.wind_drag > 1e-4f);
+    const float authored_windage =
+        rig.physics.has_windage ? std::clamp(rig.physics.windage, 0.0f, 20.0f) : 0.0f;
+    const float authored_wind_drag =
+        rig.physics.has_wind_drag ? std::clamp(rig.physics.wind_drag, 0.0f, 20.0f) : 0.0f;
     const float max_swing = kClothMaxSwingDeg * kPi / 180.0f;
     const float tail_spring =
         kSpringMin + (kSpringMax - kSpringMin) *
@@ -1402,11 +1842,45 @@ void integrate(Solve& solve, const ClothSettings& settings, const ClothEnvironme
             }
         }
         const float node_decay = tail ? tail_decay : decay;
+        float wind_accel[3] = {env.wind[0] * catch_wind, env.wind[1] * catch_wind,
+                               env.wind[2] * catch_wind};
+        if (use_authored_wind && n < rig.wind_bases.size() && rig.wind_bases[n].valid) {
+            const ClothWindBasis& wb = rig.wind_bases[n];
+            const auto& world = solve.s.world;
+            if (std::size_t(wb.x0) < world.size() && std::size_t(wb.x1) < world.size() &&
+                std::size_t(wb.y0) < world.size() && std::size_t(wb.y1) < world.size()) {
+                float ex[3], ey[3];
+                sub3(world[std::size_t(wb.x1)].position, world[std::size_t(wb.x0)].position, ex);
+                sub3(world[std::size_t(wb.y1)].position, world[std::size_t(wb.y0)].position, ey);
+                float normal[3] = {ex[1] * ey[2] - ex[2] * ey[1],
+                                   ex[2] * ey[0] - ex[0] * ey[2],
+                                   ex[0] * ey[1] - ex[1] * ey[0]};
+                const float nlen = length3(normal);
+                if (nlen > 1e-5f) {
+                    for (int i = 0; i < 3; ++i)
+                        normal[i] /= nlen;
+                    const float w_scale =
+                        std::clamp(settings.wind, 0.0f, kClothStrengthMax) * gust * scale;
+                    float rel[3] = {env.wind[0] * w_scale - v[0], env.wind[1] * w_scale - v[1],
+                                    env.wind[2] * w_scale - v[2]};
+                    const float vn = dot3(rel, normal);
+                    for (int i = 0; i < 3; ++i) {
+                        const float norm_c = vn * normal[i];
+                        const float tang_c = rel[i] - norm_c;
+                        wind_accel[i] = authored_windage * norm_c + authored_wind_drag * tang_c;
+                    }
+                }
+            }
+        }
+        const float cur_speed = extra_exp_drag > 0.0f ? length3(v) : 0.0f;
+        const float exp_factor =
+            extra_exp_drag > 0.0f ? std::exp(-extra_exp_drag * cur_speed * h * 0.01f) : 1.0f;
+        const float eff_decay = node_decay * exp_factor;
         for (int i = 0; i < 3; ++i) {
-            float a = env.wind[i] * catch_wind + spring * (at[i] - p[i]);
+            float a = wind_accel[i] + spring * (at[i] - p[i]);
             if (i == 2)
                 a -= gravity;
-            v[i] = v[i] * node_decay + a * h;
+            v[i] = v[i] * eff_decay + a * h;
             p[i] += v[i] * h;
         }
         auto project = [&] {
@@ -1434,6 +1908,10 @@ void integrate(Solve& solve, const ClothSettings& settings, const ClothEnvironme
         }
         if (node.sheet && p[2] < floor)
             p[2] = floor;
+        if ((!rig.stray_radii.empty() || !rig.stray_boxes.empty()) &&
+            enforce_stray_for_node(solve, n, p, s.position) && !node.sheet) {
+            project();
+        }
         float speed2 = 0.0f;
         for (int i = 0; i < 3; ++i) {
             v[i] = (p[i] - previous[i]) / h;
@@ -1460,11 +1938,549 @@ void integrate(Solve& solve, const ClothSettings& settings, const ClothEnvironme
 
 }
 
+// -----------------------------------------------------------------------------
+// MIT ValveResourceFormat JiggleBoneSolver C++17 port
+// Ported from ValveResourceFormat (MIT License, Copyright (c) 2015
+// ValveResourceFormat Contributors): Renderer/Animation/JiggleBoneSolver.cs.
+namespace {
+
+constexpr float kJiggleMaxTimeStep = 1.0f / 20.0f;
+constexpr float kJiggleMinLenSq = 1e-12f;
+constexpr float kJiggleResetDot = -0.9f;
+
+void jiggle_cross(const float a[3], const float b[3], float out[3]) noexcept {
+    out[0] = a[1] * b[2] - a[2] * b[1];
+    out[1] = a[2] * b[0] - a[0] * b[2];
+    out[2] = a[0] * b[1] - a[1] * b[0];
+}
+
+void jiggle_safe_normalize(const float v[3], const float fallback[3], float out[3]) noexcept {
+    const float len2 = dot3(v, v);
+    if (len2 > kJiggleMinLenSq && std::isfinite(len2)) {
+        const float inv = 1.0f / std::sqrt(len2);
+        for (int i = 0; i < 3; ++i)
+            out[i] = v[i] * inv;
+        return;
+    }
+    for (int i = 0; i < 3; ++i)
+        out[i] = fallback[i];
+}
+
+Quat quat_from_basis(const float forward[3], const float left[3], const float up[3]) noexcept {
+    const float m00 = forward[0], m01 = left[0], m02 = up[0];
+    const float m10 = forward[1], m11 = left[1], m12 = up[1];
+    const float m20 = forward[2], m21 = left[2], m22 = up[2];
+    const float trace = m00 + m11 + m22;
+    Quat q{};
+    if (trace > 0.0f) {
+        const float s = std::sqrt(trace + 1.0f) * 2.0f;
+        q.w = 0.25f * s;
+        q.x = (m21 - m12) / s;
+        q.y = (m02 - m20) / s;
+        q.z = (m10 - m01) / s;
+    } else if (m00 > m11 && m00 > m22) {
+        const float s = std::sqrt(std::max(1e-12f, 1.0f + m00 - m11 - m22)) * 2.0f;
+        q.w = (m21 - m12) / s;
+        q.x = 0.25f * s;
+        q.y = (m01 + m10) / s;
+        q.z = (m02 + m20) / s;
+    } else if (m11 > m22) {
+        const float s = std::sqrt(std::max(1e-12f, 1.0f + m11 - m00 - m22)) * 2.0f;
+        q.w = (m02 - m20) / s;
+        q.x = (m01 + m10) / s;
+        q.y = 0.25f * s;
+        q.z = (m12 + m21) / s;
+    } else {
+        const float s = std::sqrt(std::max(1e-12f, 1.0f + m22 - m00 - m11)) * 2.0f;
+        q.w = (m10 - m01) / s;
+        q.x = (m02 + m20) / s;
+        q.y = (m12 + m21) / s;
+        q.z = 0.25f * s;
+    }
+    return quat_normalize(q);
+}
+
+struct JiggleGoal {
+    float sign = 1.0f;
+    float pos[3]{};
+    float forward[3]{};
+    float left[3]{};
+    float up[3]{};
+    float tip[3]{};
+};
+
+JiggleGoal make_jiggle_goal(const BoneTransform& xform, float sign, float length) noexcept {
+    JiggleGoal g{};
+    g.sign = sign;
+    const float ux[3] = {1.0f, 0.0f, 0.0f};
+    const float uy[3] = {0.0f, 1.0f, 0.0f};
+    const float uz[3] = {0.0f, 0.0f, 1.0f};
+    float ax[3], ay[3], az[3];
+    quat_rotate(xform.rotation, ux, ax);
+    quat_rotate(xform.rotation, uy, ay);
+    quat_rotate(xform.rotation, uz, az);
+    for (int i = 0; i < 3; ++i) {
+        g.pos[i] = xform.position[i];
+        g.forward[i] = sign * ax[i];
+        g.left[i] = sign * ay[i];
+        g.up[i] = sign * az[i];
+        g.tip[i] = g.pos[i] + length * g.forward[i];
+    }
+    return g;
+}
+
+BoneTransform create_jiggle_frame(const float forward[3], const JiggleGoal& goal) noexcept {
+    float goal_up[3], goal_left[3], raw_left[3], left[3], up[3];
+    for (int i = 0; i < 3; ++i) {
+        goal_up[i] = goal.sign * goal.up[i];
+        goal_left[i] = goal.sign * goal.left[i];
+    }
+    jiggle_cross(goal_up, forward, raw_left);
+    jiggle_safe_normalize(raw_left, goal_left, left);
+    jiggle_cross(forward, left, up);
+    BoneTransform out{};
+    out.rotation = quat_from_basis(forward, left, up);
+    for (int i = 0; i < 3; ++i)
+        out.position[i] = goal.pos[i];
+    out.scale = 1.0f;
+    return out;
+}
+
+bool try_clamp_val(float& value, float lo, float hi) noexcept {
+    if (value < lo) {
+        value = lo;
+        return true;
+    }
+    if (value > hi) {
+        value = hi;
+        return true;
+    }
+    return false;
+}
+
+void jiggle_closest_params(const float p0[3], const float p1[3], const float q0[3],
+                           const float q1[3], float& out_s, float& out_t) noexcept {
+    float d1[3], d2[3], plane[3], toward[3], qp[3];
+    sub3(q1, q0, d1);
+    sub3(p1, p0, d2);
+    jiggle_cross(d1, d2, plane);
+    jiggle_cross(d1, plane, toward);
+    const float denom = dot3(d2, toward);
+    float s = 0.0f;
+    if (std::fabs(denom) > kJiggleMinLenSq) {
+        sub3(q0, p0, qp);
+        s = std::clamp(dot3(qp, toward) / denom, 0.0f, 1.0f);
+    }
+    const float len2 = dot3(d1, d1);
+    float t = 0.0f;
+    if (len2 > kJiggleMinLenSq) {
+        float pt[3], diff[3];
+        for (int i = 0; i < 3; ++i)
+            pt[i] = p0[i] + s * d2[i];
+        sub3(pt, q0, diff);
+        t = std::clamp(dot3(diff, d1) / len2, 0.0f, 1.0f);
+    }
+    out_s = s;
+    out_t = t;
+}
+
+void jiggle_collide(const FeJiggleBone& jiggle, ClothJiggleState& st, const JiggleGoal& goal,
+                    const std::vector<ClothJiggleCollider>& world_colliders) noexcept {
+    const bool filter_mask = (jiggle.flags & kJiggleCollisionMask) != 0;
+    float diff[3], dir[3], signed_dir[3];
+    sub3(st.tip_pos, goal.pos, diff);
+    jiggle_safe_normalize(diff, goal.forward, dir);
+    for (int i = 0; i < 3; ++i)
+        signed_dir[i] = goal.sign * dir[i];
+    const BoneTransform bone = create_jiggle_frame(signed_dir, goal);
+    float cap_s[3], cap_e[3];
+    apply_frame(bone, jiggle.point0, cap_s);
+    apply_frame(bone, jiggle.point1, cap_e);
+    const float tip_before[3] = {st.tip_pos[0], st.tip_pos[1], st.tip_pos[2]};
+
+    for (const ClothJiggleCollider& col : world_colliders) {
+        if (filter_mask && (col.collision_mask & jiggle.collision_mask) == 0)
+            continue;
+        float cap_t = 0.0f, col_t = 0.0f;
+        jiggle_closest_params(cap_s, cap_e, col.start, col.end, cap_t, col_t);
+        float cap_pt[3], col_pt[3], sep[3], start_sep[3];
+        for (int i = 0; i < 3; ++i) {
+            cap_pt[i] = cap_s[i] + (cap_e[i] - cap_s[i]) * cap_t;
+            col_pt[i] = col.start[i] + (col.end[i] - col.start[i]) * col_t;
+        }
+        const float cap_r = jiggle.radius0 + (jiggle.radius1 - jiggle.radius0) * cap_t;
+        const float col_r = col.start[3] + (col.end[3] - col.start[3]) * col_t;
+        const float start_reach = col_r + jiggle.radius0;
+        sub3(col_pt, cap_s, start_sep);
+        if (start_reach * start_reach >= dot3(start_sep, start_sep))
+            continue;
+        sub3(cap_pt, col_pt, sep);
+        const float dist2 = dot3(sep, sep);
+        const float r_sum = cap_r + col_r;
+        if (r_sum * r_sum <= dist2 || dist2 < kJiggleMinLenSq)
+            continue;
+        const float lever = jiggle.point0[0] + (jiggle.point1[0] - jiggle.point0[0]) * cap_t;
+        if (std::fabs(lever) < 1e-6f)
+            continue;
+        const float dist = std::sqrt(dist2);
+        const float push_scale = ((r_sum - dist) / dist) * (jiggle.length / lever);
+        for (int i = 0; i < 3; ++i)
+            st.tip_pos[i] += sep[i] * push_scale;
+    }
+
+    float pushed[3];
+    sub3(st.tip_pos, tip_before, pushed);
+    const float pushed_len2 = dot3(pushed, pushed);
+    if (pushed_len2 > 1e-8f) {
+        const float d = dot3(st.tip_vel, pushed) / pushed_len2;
+        for (int i = 0; i < 3; ++i)
+            st.tip_vel[i] -= d * pushed[i];
+    }
+}
+
+void jiggle_apply_angle_range(ClothJiggleState& st, const float goal_pos[3], const float forward[3],
+                              const float side[3], const float axis[3], float min_a, float max_a,
+                              float friction, float bounce) noexcept {
+    float along[3];
+    sub3(st.tip_pos, goal_pos, along);
+    float angle = std::atan2(dot3(side, along), dot3(forward, along));
+    if (!try_clamp_val(angle, min_a, max_a))
+        return;
+    const float s = std::sin(angle), c = std::cos(angle);
+    float lim_fwd[3], lim_nrm[3];
+    for (int i = 0; i < 3; ++i) {
+        lim_fwd[i] = c * forward[i] + s * side[i];
+        lim_nrm[i] = c * side[i] - s * forward[i];
+    }
+    const float d_axis = dot3(axis, along);
+    const float d_fwd = dot3(lim_fwd, along);
+    for (int i = 0; i < 3; ++i)
+        st.tip_pos[i] = goal_pos[i] + d_axis * axis[i] + d_fwd * lim_fwd[i];
+
+    const float v_nrm = dot3(lim_nrm, st.tip_vel);
+    const float v_axis = dot3(axis, st.tip_vel);
+    const float v_fwd = dot3(lim_fwd, st.tip_vel);
+    for (int i = 0; i < 3; ++i) {
+        const float plane_v = v_axis * axis[i] + v_fwd * lim_fwd[i];
+        st.tip_acc[i] -= friction * plane_v;
+        st.tip_vel[i] = plane_v - bounce * v_nrm * lim_nrm[i];
+    }
+}
+
+void jiggle_simulate_tip(const FeJiggleBone& jiggle, ClothJiggleState& st, const JiggleGoal& goal,
+                         float dt, float stiff_scale, float damp_scale,
+                         const std::vector<ClothJiggleCollider>& world_colliders,
+                         float out_dir[3]) noexcept {
+    float acc[3] = {st.tip_acc[0], st.tip_acc[1], st.tip_acc[2] - jiggle.tip_mass};
+    st.tip_acc[0] = st.tip_acc[1] = st.tip_acc[2] = 0.0f;
+
+    if ((jiggle.flags & kJiggleFlexible) != 0) {
+        float err[3];
+        sub3(goal.tip, st.tip_pos, err);
+        const float yaw_acc = (jiggle.yaw_stiffness * stiff_scale) * dot3(goal.left, err) -
+                              (jiggle.yaw_damping * damp_scale) * dot3(goal.left, st.tip_vel);
+        const float pitch_acc = (jiggle.pitch_stiffness * stiff_scale) * dot3(goal.up, err) -
+                                (jiggle.pitch_damping * damp_scale) * dot3(goal.up, st.tip_vel);
+        for (int i = 0; i < 3; ++i)
+            acc[i] += yaw_acc * goal.left[i] + pitch_acc * goal.up[i];
+
+        if ((jiggle.flags & kJiggleLengthConstraint) == 0) {
+            const float along_acc =
+                (jiggle.along_stiffness * stiff_scale) * dot3(goal.forward, err) -
+                (jiggle.along_damping * damp_scale) * dot3(goal.forward, st.tip_vel);
+            for (int i = 0; i < 3; ++i)
+                acc[i] += along_acc * goal.forward[i];
+        }
+    }
+
+    for (int i = 0; i < 3; ++i) {
+        st.tip_vel[i] += acc[i] * dt;
+        st.tip_pos[i] += st.tip_vel[i] * dt;
+    }
+
+    if ((jiggle.flags & kJiggleCollision) != 0)
+        jiggle_collide(jiggle, st, goal, world_colliders);
+    if ((jiggle.flags & kJiggleYawConstraint) != 0)
+        jiggle_apply_angle_range(st, goal.pos, goal.forward, goal.left, goal.up, jiggle.min_yaw,
+                                 jiggle.max_yaw, jiggle.yaw_friction, jiggle.yaw_bounce);
+    if ((jiggle.flags & kJigglePitchConstraint) != 0)
+        jiggle_apply_angle_range(st, goal.pos, goal.forward, goal.up, goal.left, jiggle.min_pitch,
+                                 jiggle.max_pitch, jiggle.pitch_friction, jiggle.pitch_bounce);
+
+    float diff[3];
+    sub3(st.tip_pos, goal.pos, diff);
+    jiggle_safe_normalize(diff, goal.forward, out_dir);
+
+    if ((jiggle.flags & kJiggleAngleConstraint) != 0) {
+        const float d = std::clamp(dot3(out_dir, goal.forward), -1.0f, 1.0f);
+        const float ang = std::acos(d);
+        if (ang > jiggle.angle_limit) {
+            const float max_d = 2.0f * jiggle.length * std::sin(jiggle.angle_limit * 0.5f);
+            float away[3], away_n[3];
+            const float zero[3] = {0.0f, 0.0f, 0.0f};
+            sub3(st.tip_pos, goal.tip, away);
+            jiggle_safe_normalize(away, zero, away_n);
+            for (int i = 0; i < 3; ++i)
+                st.tip_pos[i] = goal.tip[i] + max_d * away_n[i];
+            sub3(st.tip_pos, goal.pos, diff);
+            jiggle_safe_normalize(diff, goal.forward, out_dir);
+        }
+    }
+
+    if ((jiggle.flags & kJiggleLengthConstraint) != 0) {
+        for (int i = 0; i < 3; ++i)
+            st.tip_pos[i] = goal.pos[i] + jiggle.length * out_dir[i];
+        const float radial = dot3(st.tip_vel, out_dir);
+        for (int i = 0; i < 3; ++i)
+            st.tip_vel[i] -= radial * out_dir[i];
+    }
+}
+
+void jiggle_simulate_base(const FeJiggleBone& jiggle, ClothJiggleState& st, const JiggleGoal& goal,
+                          float dt, float stiff_scale, float damp_scale,
+                          float out_pos[3]) noexcept {
+    float err[3], acc[3];
+    sub3(goal.pos, st.base_pos, err);
+    for (int i = 0; i < 3; ++i) {
+        acc[i] = st.base_acc[i] + (jiggle.base_stiffness * stiff_scale) * err[i] -
+                 (jiggle.base_damping * damp_scale) * st.base_vel[i];
+        if (i == 2)
+            acc[i] -= jiggle.base_mass;
+        st.base_vel[i] += acc[i] * dt;
+        st.base_pos[i] += st.base_vel[i] * dt;
+        st.base_acc[i] = 0.0f;
+    }
+    float offset[3];
+    sub3(st.base_pos, goal.pos, offset);
+    float loc[3] = {dot3(goal.left, offset), dot3(goal.up, offset), dot3(goal.forward, offset)};
+    const float loc_v[3] = {dot3(goal.left, st.base_vel), dot3(goal.up, st.base_vel),
+                            dot3(goal.forward, st.base_vel)};
+    if (try_clamp_val(loc[0], jiggle.base_min_left, jiggle.base_max_left))
+        for (int i = 0; i < 3; ++i)
+            st.base_acc[i] -= jiggle.base_left_friction * (loc_v[1] * goal.up[i] + loc_v[2] * goal.forward[i]);
+    if (try_clamp_val(loc[1], jiggle.base_min_up, jiggle.base_max_up))
+        for (int i = 0; i < 3; ++i)
+            st.base_acc[i] -= jiggle.base_up_friction * (loc_v[0] * goal.left[i] + loc_v[2] * goal.forward[i]);
+    if (try_clamp_val(loc[2], jiggle.base_min_forward, jiggle.base_max_forward))
+        for (int i = 0; i < 3; ++i)
+            st.base_acc[i] -= jiggle.base_forward_friction * (loc_v[0] * goal.left[i] + loc_v[1] * goal.up[i]);
+
+    for (int i = 0; i < 3; ++i) {
+        st.base_pos[i] =
+            goal.pos[i] + loc[0] * goal.left[i] + loc[1] * goal.up[i] + loc[2] * goal.forward[i];
+        st.base_vel[i] = (st.base_pos[i] - st.base_last_pos[i]) / dt;
+        st.base_last_pos[i] = st.base_pos[i];
+        out_pos[i] = st.base_pos[i];
+    }
+}
+
+BoneTransform jiggle_simulate_one(const FeJiggleBone& jiggle, ClothJiggleState& st,
+                                  const BoneTransform& goal_xform, float dt, float stiff_scale,
+                                  float damp_scale,
+                                  const std::vector<ClothJiggleCollider>& world_colliders) noexcept {
+    const float sign = (jiggle.flags & kJiggleInvertAxes) != 0 ? -1.0f : 1.0f;
+    const JiggleGoal goal = make_jiggle_goal(goal_xform, sign, jiggle.length);
+
+    const bool state_finite =
+        finite3(st.tip_pos) && finite3(st.tip_vel) && finite3(st.tip_acc) &&
+        finite3(st.base_pos) && finite3(st.base_vel) && finite3(st.base_acc) &&
+        finite3(st.base_last_pos);
+    bool flipped = false;
+    if (st.initialized && state_finite) {
+        float d[3], cur_dir[3];
+        sub3(st.tip_pos, goal.pos, d);
+        jiggle_safe_normalize(d, goal.forward, cur_dir);
+        flipped = dot3(cur_dir, goal.forward) < kJiggleResetDot;
+    }
+    if (!st.initialized || !state_finite || flipped) {
+        st = ClothJiggleState{};
+        st.initialized = true;
+        for (int i = 0; i < 3; ++i) {
+            st.base_pos[i] = goal.pos[i];
+            st.base_last_pos[i] = goal.pos[i];
+            st.tip_pos[i] = goal.tip[i];
+        }
+    }
+
+    float dir[3] = {goal.forward[0], goal.forward[1], goal.forward[2]};
+    if (dt > 0.0f) {
+        // Substep explicit Euler (<= 8 ms) to keep high-stiffness/damping assets stable.
+        constexpr float kMaxSubDt = 0.008f;
+        const int substeps = std::clamp(int(std::ceil(dt / kMaxSubDt)), 1, 8);
+        const float sub_dt = dt / float(substeps);
+        constexpr float kMaxTipSpeed = 20000.0f;
+        for (int step_i = 0; step_i < substeps; ++step_i) {
+            if ((jiggle.flags & (kJiggleFlexible | kJiggleRigid)) != 0)
+                jiggle_simulate_tip(jiggle, st, goal, sub_dt, stiff_scale, damp_scale,
+                                    world_colliders, dir);
+            for (int i = 0; i < 3; ++i) {
+                if (!std::isfinite(st.tip_vel[i]))
+                    st.tip_vel[i] = 0.0f;
+                else
+                    st.tip_vel[i] = std::clamp(st.tip_vel[i], -kMaxTipSpeed, kMaxTipSpeed);
+            }
+        }
+    } else if ((jiggle.flags & (kJiggleFlexible | kJiggleRigid)) != 0) {
+        // Frozen/paused frame: hold the current tip direction without stepping or snapping.
+        float diff[3];
+        sub3(st.tip_pos, goal.pos, diff);
+        jiggle_safe_normalize(diff, goal.forward, dir);
+    }
+
+    if (!finite3(st.tip_pos) || !finite3(dir)) {
+        st = ClothJiggleState{};
+        st.initialized = true;
+        for (int i = 0; i < 3; ++i) {
+            st.base_pos[i] = goal.pos[i];
+            st.base_last_pos[i] = goal.pos[i];
+            st.tip_pos[i] = goal.tip[i];
+            dir[i] = goal.forward[i];
+        }
+    }
+
+    float signed_dir[3] = {sign * dir[0], sign * dir[1], sign * dir[2]};
+    BoneTransform result = create_jiggle_frame(signed_dir, goal);
+    result.scale = goal_xform.scale;
+    if ((jiggle.flags & kJiggleBaseSpring) != 0) {
+        if (dt > 0.0f) {
+            constexpr float kMaxSubDt = 0.008f;
+            const int substeps = std::clamp(int(std::ceil(dt / kMaxSubDt)), 1, 8);
+            const float sub_dt = dt / float(substeps);
+            for (int step_i = 0; step_i < substeps; ++step_i)
+                jiggle_simulate_base(jiggle, st, goal, sub_dt, stiff_scale, damp_scale,
+                                     result.position);
+        } else {
+            for (int i = 0; i < 3; ++i)
+                result.position[i] = st.base_pos[i];
+        }
+    }
+    return result;
+}
+
+}  // namespace
+
+bool evaluate_jiggle_bones(const ClothRig& rig, const BoneTransform& root, float time_step,
+                           std::vector<BoneTransform>& model, ClothState& state,
+                           float stiffness_scale, float damping_scale) noexcept {
+    const std::size_t n = rig.jiggle_entries.size();
+    if (n == 0 || model.size() != rig.bone_count || !finite_transform(root) ||
+        !std::isfinite(time_step))
+        return false;
+    try {
+    if (state.jiggle_states.size() != n)
+        state.jiggle_states.assign(n, ClothJiggleState{});
+    if (time_step < 0.0f || time_step > kJiggleMaxTimeStep) {
+        for (ClothJiggleState& js : state.jiggle_states)
+            js.initialized = false;
+        return true;
+    }
+    const float clamped_dt = time_step;
+
+    const float s_scale = std::isfinite(stiffness_scale) ? std::clamp(stiffness_scale, 0.0f, 4.0f) : 1.0f;
+    const float d_scale = std::isfinite(damping_scale) ? std::clamp(damping_scale, 0.0f, 4.0f) : 1.0f;
+
+    BoneTransform frame{};
+    frame.rotation = quat_normalize(root.rotation);
+    for (int i = 0; i < 3; ++i)
+        frame.position[i] = root.position[i];
+    frame.scale = 1.0f;
+    const BoneTransform inv_frame = inverse_transform(frame);
+
+    state.jiggle_animated.resize(n);
+    state.jiggle_inv_animated.resize(n);
+    state.jiggle_has_inv.assign(n, 0);
+    for (std::size_t i = 0; i < n; ++i) {
+        const int b = rig.jiggle_entries[i].bone;
+        if (b < 0 || std::size_t(b) >= model.size() || !finite_transform(model[std::size_t(b)]))
+            continue;
+        state.jiggle_animated[i] = model[std::size_t(b)];
+        state.jiggle_inv_animated[i] = inverse_transform(state.jiggle_animated[i]);
+        state.jiggle_has_inv[i] = 1;
+    }
+
+    state.jiggle_world_colliders.resize(rig.jiggle_colliders.size());
+    auto update_world_colliders = [&] {
+        for (std::size_t c = 0; c < rig.jiggle_colliders.size(); ++c) {
+            const ClothJiggleCollider& col = rig.jiggle_colliders[c];
+            if (col.bone < 0 || std::size_t(col.bone) >= model.size())
+                continue;
+            const BoneTransform col_world = concat(frame, model[std::size_t(col.bone)]);
+            ClothJiggleCollider wc = col;
+            apply_frame(col_world, col.start, wc.start);
+            apply_frame(col_world, col.end, wc.end);
+            wc.start[3] = col.start[3] * col_world.scale;
+            wc.end[3] = col.end[3] * col_world.scale;
+            state.jiggle_world_colliders[c] = wc;
+        }
+    };
+
+    for (std::size_t i = 0; i < n; ++i) {
+        const ClothJiggleEntry& entry = rig.jiggle_entries[i];
+        if (entry.bone < 0 || std::size_t(entry.bone) >= model.size() || !state.jiggle_has_inv[i])
+            continue;
+        const BoneTransform current = model[std::size_t(entry.bone)];
+        if (!finite_transform(current))
+            continue;
+
+        if ((entry.jiggle.flags & kJiggleCollision) != 0)
+            update_world_colliders();
+
+        BoneTransform goal_model = state.jiggle_animated[i];
+        if ((entry.jiggle.flags & kJiggleGoalFromSimulatedPose) != 0) {
+            goal_model = current;
+        } else if (entry.parent >= 0 && std::size_t(entry.parent) < n &&
+                   state.jiggle_has_inv[std::size_t(entry.parent)]) {
+            const BoneTransform& sim_parent =
+                model[std::size_t(rig.jiggle_entries[std::size_t(entry.parent)].bone)];
+            goal_model =
+                concat(sim_parent, concat(state.jiggle_inv_animated[std::size_t(entry.parent)],
+                                          state.jiggle_animated[i]));
+        }
+
+        const BoneTransform goal_world = concat(frame, goal_model);
+        const BoneTransform simulated_world =
+            jiggle_simulate_one(entry.jiggle, state.jiggle_states[i], goal_world, clamped_dt,
+                                s_scale, d_scale, state.jiggle_world_colliders);
+        const BoneTransform simulated_model = concat(inv_frame, simulated_world);
+        if (!finite_transform(simulated_model))
+            continue;
+
+        const BoneTransform delta = concat(simulated_model, inverse_transform(current));
+        model[std::size_t(entry.bone)] = simulated_model;
+        for (int desc : entry.descendants) {
+            if (desc < 0 || std::size_t(desc) >= model.size())
+                continue;
+            const BoneTransform updated = concat(delta, model[std::size_t(desc)]);
+            if (finite_transform(updated))
+                model[std::size_t(desc)] = updated;
+        }
+    }
+    return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 bool apply_cloth(const ClothRig& rig, const ClothSettings& settings,
                  const ClothEnvironment& environment, const ClothStep& step,
                  const BoneTransform& root, std::vector<BoneTransform>& model,
                  ClothState& state) noexcept {
-    if (rig.empty() || !settings.enabled) {
+    ClothSettings effective = settings;
+    float event_stiffness_scale = 1.0f;
+    float event_damping_scale = 1.0f;
+    if (step.event_override) {
+        if (step.event_override->has_enabled)
+            effective.enabled = step.event_override->enabled;
+        if (std::isfinite(step.event_override->stiffness_scale)) {
+            event_stiffness_scale = std::clamp(step.event_override->stiffness_scale, 0.0f, 4.0f);
+            effective.stiffness = std::clamp(effective.stiffness * event_stiffness_scale, 0.0f, 1.0f);
+        }
+        if (std::isfinite(step.event_override->damping_scale)) {
+            event_damping_scale = std::clamp(step.event_override->damping_scale, 0.0f, 4.0f);
+            effective.damping = std::clamp(effective.damping * event_damping_scale, 0.0f, 1.0f);
+        }
+    }
+    if (rig.empty() || !effective.enabled) {
         state.reset();
         return false;
     }
@@ -1474,6 +2490,13 @@ bool apply_cloth(const ClothRig& rig, const ClothSettings& settings,
         !std::isfinite(step.dt)) {
         state.reset();
         return false;
+    }
+    if (rig.nodes.empty()) {
+        const float jdt = step.cut          ? -1.0f
+                          : effective.freeze ? 0.0f
+                                             : std::clamp(step.dt, 0.0f, kClothMaxStep);
+        return evaluate_jiggle_bones(rig, root, jdt, model, state, event_stiffness_scale,
+                                     event_damping_scale);
     }
     try {
         const std::size_t count = rig.nodes.size();
@@ -1514,7 +2537,7 @@ bool apply_cloth(const ClothRig& rig, const ClothSettings& settings,
             s.rest_rot[n] = animated.rotation;
             s.rest_scale[n] = animated.scale;
             bool kinematic = node.parent >= 0 && s.kinematic[std::size_t(node.parent)];
-            if (!kinematic && node.kind == ClothKind::Tail && !settings.tails)
+            if (!kinematic && node.kind == ClothKind::Tail && !effective.tails)
                 kinematic = true;
             if (!kinematic && step.pose)
                 kinematic = step.pose->find(node.key) != nullptr;
@@ -1549,7 +2572,7 @@ bool apply_cloth(const ClothRig& rig, const ClothSettings& settings,
             s.root[i] = base.position[i];
         if (snap) {
             s.clock = 0.0;
-            if (!settings.freeze || !s.valid) {
+            if (!effective.freeze || !s.valid) {
                 for (std::size_t n = 0; n < count; ++n) {
                     s.hold[n] = s.segment[n] = Quat{};
                     for (int i = 0; i < 3; ++i) {
@@ -1558,11 +2581,11 @@ bool apply_cloth(const ClothRig& rig, const ClothSettings& settings,
                     }
                 }
                 for (int k = 0; k < kClothSettleSteps; ++k)
-                    integrate(solve, settings, environment, kClothSubstep);
+                    integrate(solve, effective, environment, kClothSubstep);
             }
             s.valid = true;
             ++s.snaps;
-        } else if (!settings.freeze) {
+        } else if (!effective.freeze) {
             const float dt = std::clamp(step.dt, 0.0f, kClothMaxStep);
             if (dt > 0.0f) {
                 if (s.last_target.size() == count * 3)
@@ -1575,7 +2598,7 @@ bool apply_cloth(const ClothRig& rig, const ClothSettings& settings,
                     }
                 const int steps = std::max(1, int(std::ceil(dt / kClothSubstep - 1e-4f)));
                 for (int k = 0; k < steps; ++k)
-                    integrate(solve, settings, environment, dt / float(steps));
+                    integrate(solve, effective, environment, dt / float(steps));
             }
         }
         s.last_target.assign(s.target.begin(), s.target.end());
@@ -1583,7 +2606,7 @@ bool apply_cloth(const ClothRig& rig, const ClothSettings& settings,
         drape(solve);
         if (rig.sheet_nodes)
             sheet_turns(solve);
-        if (settings.freeze)
+        if (effective.freeze)
             s.settled = true;
 
         std::vector<BoneTransform>& world = s.world;
@@ -1624,6 +2647,13 @@ bool apply_cloth(const ClothRig& rig, const ClothSettings& settings,
         for (std::size_t i = 0; i < model.size(); ++i)
             if (writes(i))
                 model[i] = world[i];
+        if (!rig.jiggle_entries.empty()) {
+            const float jdt = snap             ? -1.0f
+                              : effective.freeze ? 0.0f
+                                                 : std::clamp(step.dt, 0.0f, kClothMaxStep);
+            evaluate_jiggle_bones(rig, root, jdt, model, state, event_stiffness_scale,
+                                  event_damping_scale);
+        }
         return true;
     } catch (...) {
         state.reset();
@@ -1653,6 +2683,42 @@ bool fe_index(const s2::Kv3& v, std::size_t count, std::uint16_t& out) noexcept 
         return false;
     out = std::uint16_t(i);
     return true;
+}
+
+bool fe_vec3(const s2::Kv3& v, float out[3]) noexcept {
+    if (v.type != s2::Kv3::Type::Array || v.arr.size() < 3)
+        return false;
+    for (int i = 0; i < 3; ++i)
+        if (!fe_float(v.arr[std::size_t(i)], out[i]))
+            return false;
+    return true;
+}
+
+float fe_float_or(const s2::Kv3& v, float fallback = 0.0f) noexcept {
+    float out = fallback;
+    return fe_float(v, out) ? out : fallback;
+}
+
+std::uint32_t fe_u32(const s2::Kv3& v, std::uint32_t fallback = 0u) noexcept {
+    if (v.type == s2::Kv3::Type::UInt)
+        return std::uint32_t(v.u);
+    if (v.type == s2::Kv3::Type::Int)
+        return std::uint32_t(v.i);
+    return fallback;
+}
+
+void fe_flatten_ints(const s2::Kv3& v, std::vector<std::int64_t>& out, std::size_t limit) {
+    if (out.size() >= limit)
+        return;
+    if (v.type == s2::Kv3::Type::Array) {
+        for (const s2::Kv3& item : v.arr) {
+            if (out.size() >= limit)
+                break;
+            fe_flatten_ints(item, out, limit);
+        }
+    } else if (v.type == s2::Kv3::Type::Int || v.type == s2::Kv3::Type::UInt) {
+        out.push_back(v.integer(-1));
+    }
 }
 
 bool fe_sphere(const s2::Kv3& v, float center[3], float& radius) noexcept {
@@ -1803,6 +2869,236 @@ void read_fe(const s2::Kv3& fe, ClothFeModel& out) {
             result.offsets.push_back(offset);
         }
     }
+
+    // Authored global cloth physics scalars (windage, wind drag, gravity scale, air drag).
+    if (fe_float(fe["m_flWindage"], result.windage))
+        result.has_windage = true;
+    if (fe_float(fe["m_flWindDrag"], result.wind_drag))
+        result.has_wind_drag = true;
+    if (fe_float(fe["m_flDefaultGravityScale"], result.default_gravity_scale))
+        result.has_default_gravity_scale = true;
+    if (fe_float(fe["m_flDefaultVelAirDrag"], result.default_vel_air_drag))
+        result.has_default_vel_air_drag = true;
+    if (fe_float(fe["m_flDefaultExpAirDrag"], result.default_exp_air_drag))
+        result.has_default_exp_air_drag = true;
+
+    // Anim stray radii (scalar + 4-lane SIMD blocks, deduplicated by node pair).
+    std::unordered_set<std::uint32_t> seen_stray;
+    for (const s2::Kv3& row : fe_array(fe, "m_AnimStrayRadii", kMaxFeRods).arr) {
+        FeAnimStrayRadius sr;
+        const s2::Kv3& nodes = row["nNode"];
+        const bool ok = nodes.type == s2::Kv3::Type::Array && nodes.arr.size() >= 2 &&
+                        fe_index(nodes.arr[0], count, sr.node[0]) &&
+                        fe_index(nodes.arr[1], count, sr.node[1]) &&
+                        fe_float(row["flMaxDist"], sr.max_dist) && sr.max_dist >= 0.0f;
+        if (!ok) {
+            ++result.skipped;
+            continue;
+        }
+        sr.relaxation = std::clamp(fe_float_or(row["flRelaxationFactor"], 1.0f), 0.0f, 1.0f);
+        const std::uint32_t key = (std::uint32_t(sr.node[0]) << 16) | sr.node[1];
+        if (seen_stray.insert(key).second)
+            result.anim_stray_radii.push_back(sr);
+    }
+    for (const s2::Kv3& row : fe_array(fe, "m_SimdAnimStrayRadii", kMaxFeRods).arr) {
+        std::vector<std::int64_t> flat_nodes;
+        fe_flatten_ints(row["nNode"], flat_nodes, 16);
+        const s2::Kv3& max_dists = row["flMaxDist"];
+        const s2::Kv3& relaxes = row["flRelaxationFactor"];
+        if (flat_nodes.size() < 8 || max_dists.type != s2::Kv3::Type::Array) {
+            ++result.skipped;
+            continue;
+        }
+        for (std::size_t lane = 0; lane < 4 && lane < max_dists.arr.size(); ++lane) {
+            const std::int64_t a = flat_nodes[lane];
+            const std::int64_t b = flat_nodes[4 + lane];
+            float md = 0.0f;
+            if (a < 0 || std::uint64_t(a) >= count || b < 0 || std::uint64_t(b) >= count ||
+                !fe_float(max_dists.arr[lane], md) || md < 0.0f)
+                continue;
+            FeAnimStrayRadius sr;
+            sr.node[0] = std::uint16_t(a);
+            sr.node[1] = std::uint16_t(b);
+            sr.max_dist = md;
+            sr.relaxation =
+                (relaxes.type == s2::Kv3::Type::Array && lane < relaxes.arr.size())
+                    ? std::clamp(fe_float_or(relaxes.arr[lane], 1.0f), 0.0f, 1.0f)
+                    : 1.0f;
+            const std::uint32_t key = (std::uint32_t(sr.node[0]) << 16) | sr.node[1];
+            if (seen_stray.insert(key).second)
+                result.anim_stray_radii.push_back(sr);
+        }
+    }
+
+    // Node stray boxes.
+    for (const s2::Kv3& row : fe_array(fe, "m_NodeStrayBoxes", kMaxFeRods).arr) {
+        FeNodeStrayBox sb;
+        const s2::Kv3& nodes = row["nNode"];
+        const bool ok = nodes.type == s2::Kv3::Type::Array && nodes.arr.size() >= 2 &&
+                        fe_index(nodes.arr[0], count, sb.node[0]) &&
+                        fe_index(nodes.arr[1], count, sb.node[1]) &&
+                        fe_vec3(row["vMin"], sb.min_v) && fe_vec3(row["vMax"], sb.max_v);
+        if (!ok) {
+            ++result.skipped;
+            continue;
+        }
+        sb.flags = fe_u32(row["nFlags"], 0u);
+        result.node_stray_boxes.push_back(sb);
+    }
+
+    // Tapered capsule stretch colliders (accept both singular & plural schema keys).
+    for (const char* stretch_key : {"m_TaperedCapsuleStretches", "m_TaperedCapsuleStretch"}) {
+        for (const s2::Kv3& row : fe_array(fe, stretch_key, 4096).arr) {
+            FeTaperedCapsuleStretch tc;
+            const s2::Kv3& nodes = row["nNode"];
+            const s2::Kv3& rads = row["flRadius"];
+            const bool ok = nodes.type == s2::Kv3::Type::Array && nodes.arr.size() >= 2 &&
+                            rads.type == s2::Kv3::Type::Array && rads.arr.size() >= 2 &&
+                            fe_index(nodes.arr[0], count, tc.node[0]) &&
+                            fe_index(nodes.arr[1], count, tc.node[1]) &&
+                            fe_float(rads.arr[0], tc.radius[0]) &&
+                            fe_float(rads.arr[1], tc.radius[1]) && tc.radius[0] >= 0.0f &&
+                            tc.radius[1] >= 0.0f && tc.radius[0] <= 1000.0f &&
+                            tc.radius[1] <= 1000.0f;
+            if (!ok) {
+                ++result.skipped;
+                continue;
+            }
+            tc.mask = std::uint16_t(
+                std::clamp<std::int64_t>(row["nCollisionMask"].integer(0xFFFF), 0, 0xFFFF));
+            result.tapered_capsule_stretches.push_back(tc);
+        }
+    }
+
+    // SDF rigid colliders.
+    constexpr std::size_t kMaxSdfVoxels = 1u << 18;  // 262,144 voxels cap per SDF
+    for (const s2::Kv3& row : fe_array(fe, "m_SDFRigids", 256).arr) {
+        FeSdfRigid sdf;
+        const std::int64_t w = row["m_nWidth"].integer(0);
+        const std::int64_t h = row["m_nHeight"].integer(0);
+        const std::int64_t d = row["m_nDepth"].integer(0);
+        const s2::Kv3& dists = row["m_Distances"];
+        const bool dims_ok = w >= 2 && h >= 2 && d >= 2 && w <= 256 && h <= 256 && d <= 256 &&
+                             std::uint64_t(w) * std::uint64_t(h) * std::uint64_t(d) <= kMaxSdfVoxels;
+        const bool ok = dims_ok && fe_index(row["nNode"], count, sdf.control) &&
+                        fe_vec3(row["vLocalMin"], sdf.local_min) &&
+                        fe_vec3(row["vLocalMax"], sdf.local_max) &&
+                        dists.type == s2::Kv3::Type::Array &&
+                        dists.arr.size() == std::size_t(w * h * d);
+        if (!ok) {
+            ++result.skipped;
+            continue;
+        }
+        sdf.width = std::uint32_t(w);
+        sdf.height = std::uint32_t(h);
+        sdf.depth = std::uint32_t(d);
+        sdf.bounciness = fe_float_or(row["flBounciness"], 0.0f);
+        sdf.mask = std::uint16_t(
+            std::clamp<std::int64_t>(row["nCollisionMask"].integer(0xFFFF), 0, 0xFFFF));
+        const std::int64_t map = row["nVertexMapIndex"].integer(0xFFFF);
+        if (map != 0xFFFF)
+            sdf.nodes = fe_vertex_map(fe, map, count, std::size_t(fixed));
+        sdf.distances.reserve(dists.arr.size());
+        bool valid_vals = true;
+        for (const s2::Kv3& dv : dists.arr) {
+            float val = 0.0f;
+            if (!fe_float(dv, val)) {
+                valid_vals = false;
+                break;
+            }
+            sdf.distances.push_back(val);
+        }
+        if (!valid_vals) {
+            ++result.skipped;
+            continue;
+        }
+        result.sdf_rigids.push_back(std::move(sdf));
+    }
+
+    // Self-collision layers.
+    for (const s2::Kv3& row : fe_array(fe, "m_SelfCollisionLayers", 256).arr) {
+        FeSelfCollisionLayer layer;
+        layer.name = row["m_Name"].str().substr(0, 128);
+        layer.parent_reaction = fe_float_or(row["m_flParentReaction"], 0.0f);
+        layer.flags = fe_u32(row["m_nFlags"], 0u);
+        const s2::Kv3& nodes = row["m_Nodes"];
+        if (nodes.type == s2::Kv3::Type::Array) {
+            for (const s2::Kv3& item : nodes.arr) {
+                std::uint16_t ni = 0;
+                if (fe_index(item, count, ni))
+                    layer.nodes.push_back(ni);
+            }
+        }
+        const s2::Kv3& ends = row["m_nEndIdx"];
+        if (ends.type == s2::Kv3::Type::Array) {
+            for (const s2::Kv3& item : ends.arr)
+                layer.end_idx.push_back(fe_u32(item, 0u));
+        }
+        if (!layer.nodes.empty())
+            result.self_collision_layers.push_back(std::move(layer));
+    }
+
+    // Per-dynamic-node aerodynamic wind bases.
+    for (const s2::Kv3& row : fe_array(fe, "m_DynNodeWindBases", kMaxFeControls).arr) {
+        FeWindBase wb{};
+        const bool ok = fe_index(row["nNodeX0"], count, wb.x0) &&
+                        fe_index(row["nNodeX1"], count, wb.x1) &&
+                        fe_index(row["nNodeY0"], count, wb.y0) &&
+                        fe_index(row["nNodeY1"], count, wb.y1);
+        result.dyn_node_wind_bases.push_back(ok ? wb : FeWindBase{});
+    }
+
+    // Jiggle bones (FeIndexedJiggleBone / CFeJiggleBone).
+    for (const s2::Kv3& row : fe_array(fe, "m_JiggleBones", 1024).arr) {
+        const std::uint32_t raw_node = fe_u32(row["m_nNode"], 0xFFFFFFFFu);
+        const std::uint32_t raw_parent = fe_u32(row["m_nJiggleParent"], 0xFFFFFFFFu);
+        const s2::Kv3& jb = row["m_jiggleBone"];
+        if (raw_node >= count || jb.type != s2::Kv3::Type::Object) {
+            ++result.skipped;
+            continue;
+        }
+        FeIndexedJiggleBone entry;
+        entry.node = int(raw_node);
+        entry.jiggle_parent = raw_parent == 0xFFFFFFFFu ? -1 : int(raw_parent);
+        FeJiggleBone& j = entry.jiggle;
+        j.flags = fe_u32(jb["m_nFlags"], 0u);
+        j.length = fe_float_or(jb["m_flLength"], 0.0f);
+        j.tip_mass = fe_float_or(jb["m_flTipMass"], 0.0f);
+        j.yaw_stiffness = fe_float_or(jb["m_flYawStiffness"], 0.0f);
+        j.yaw_damping = fe_float_or(jb["m_flYawDamping"], 0.0f);
+        j.pitch_stiffness = fe_float_or(jb["m_flPitchStiffness"], 0.0f);
+        j.pitch_damping = fe_float_or(jb["m_flPitchDamping"], 0.0f);
+        j.along_stiffness = fe_float_or(jb["m_flAlongStiffness"], 0.0f);
+        j.along_damping = fe_float_or(jb["m_flAlongDamping"], 0.0f);
+        j.angle_limit = fe_float_or(jb["m_flAngleLimit"], 0.0f);
+        j.min_yaw = fe_float_or(jb["m_flMinYaw"], 0.0f);
+        j.max_yaw = fe_float_or(jb["m_flMaxYaw"], 0.0f);
+        j.yaw_friction = fe_float_or(jb["m_flYawFriction"], 0.0f);
+        j.yaw_bounce = fe_float_or(jb["m_flYawBounce"], 0.0f);
+        j.min_pitch = fe_float_or(jb["m_flMinPitch"], 0.0f);
+        j.max_pitch = fe_float_or(jb["m_flMaxPitch"], 0.0f);
+        j.pitch_friction = fe_float_or(jb["m_flPitchFriction"], 0.0f);
+        j.pitch_bounce = fe_float_or(jb["m_flPitchBounce"], 0.0f);
+        j.base_mass = fe_float_or(jb["m_flBaseMass"], 0.0f);
+        j.base_stiffness = fe_float_or(jb["m_flBaseStiffness"], 0.0f);
+        j.base_damping = fe_float_or(jb["m_flBaseDamping"], 0.0f);
+        j.base_min_left = fe_float_or(jb["m_flBaseMinLeft"], 0.0f);
+        j.base_max_left = fe_float_or(jb["m_flBaseMaxLeft"], 0.0f);
+        j.base_left_friction = fe_float_or(jb["m_flBaseLeftFriction"], 0.0f);
+        j.base_min_up = fe_float_or(jb["m_flBaseMinUp"], 0.0f);
+        j.base_max_up = fe_float_or(jb["m_flBaseMaxUp"], 0.0f);
+        j.base_up_friction = fe_float_or(jb["m_flBaseUpFriction"], 0.0f);
+        j.base_min_forward = fe_float_or(jb["m_flBaseMinForward"], 0.0f);
+        j.base_max_forward = fe_float_or(jb["m_flBaseMaxForward"], 0.0f);
+        j.base_forward_friction = fe_float_or(jb["m_flBaseForwardFriction"], 0.0f);
+        j.radius0 = fe_float_or(jb["m_flRadius0"], 0.0f);
+        j.radius1 = fe_float_or(jb["m_flRadius1"], 0.0f);
+        fe_vec3(jb["m_vPoint0"], j.point0);
+        fe_vec3(jb["m_vPoint1"], j.point1);
+        j.collision_mask = std::int32_t(jb["m_nCollisionMask"].integer(0));
+        result.jiggle_bones.push_back(entry);
+    }
+
     out = std::move(result);
 }
 

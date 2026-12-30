@@ -211,7 +211,7 @@ class Drop2WireAndModelTests(unittest.TestCase):
 
     def test_mapping_bytes_and_action_ids(self):
         self.assertEqual(native_bridge.MAPPING_BYTES, 2531328)
-        self.assertEqual(ew.LAST_ACTION, 278)
+        self.assertEqual(ew.LAST_ACTION, 284)
 
     def test_replay_events_cache_progresses_and_killfeed_unpacks_player_tuples(self):
         from types import SimpleNamespace

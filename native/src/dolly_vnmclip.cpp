@@ -317,6 +317,40 @@ void encode_quat48(const Quat& input, std::uint16_t out[3]) noexcept {
     out[2] = words[2];
 }
 
+float FloatCurve::sample_time(double time_s, float duration, bool loop) const noexcept {
+    if (is_static || values.empty())
+        return static_value;
+    if (values.size() == 1 || !(duration > 0.0f) || !std::isfinite(time_s))
+        return values.front();
+    double t = time_s;
+    if (loop) {
+        t = std::fmod(t, double(duration));
+        if (t < 0.0)
+            t += double(duration);
+    } else {
+        t = std::clamp(t, 0.0, double(duration));
+    }
+    const std::size_t last = values.size() - 1;
+    const double pos = std::clamp(t / double(duration), 0.0, 1.0) * double(last);
+    const std::size_t f0 = std::min(last, std::size_t(std::floor(pos)));
+    const std::size_t f1 = std::min(last, f0 + 1);
+    const float alpha = float(pos - double(f0));
+    return values[f0] + (values[f1] - values[f0]) * alpha;
+}
+
+const FloatCurve* DecodedClip::find_float_curve(std::string_view id) const noexcept {
+    for (const FloatCurve& curve : float_curves)
+        if (curve.id == id)
+            return &curve;
+    return nullptr;
+}
+
+float DecodedClip::sample_float_curve(std::string_view id, std::uint32_t frame,
+                                      float fallback) const noexcept {
+    const FloatCurve* curve = find_float_curve(id);
+    return curve ? curve->sample(frame) : fallback;
+}
+
 bool DecodedClip::valid() const noexcept {
     return frame_count > 0 && frame_offsets.size() == frame_count && !tracks.empty() &&
            track_keys.size() == tracks.size() && track_parents.size() == tracks.size() &&
@@ -381,12 +415,84 @@ BoneTransform DecodedClip::root_motion_at(double time_s) const noexcept {
     return blend(root_motion[f0], root_motion[f1], alpha);
 }
 
-bool parse_clip_document(const s2::Kv3Doc& doc, DecodedClip& out, std::string* error) {
-    const s2::Kv3& root = doc.root;
+namespace {
+
+void parse_float_curves(const s2::Kv3Doc& doc, const s2::Kv3& root, std::uint32_t frame_count,
+                        std::vector<FloatCurve>& out) {
+    out.clear();
+    const s2::Kv3& ids = root["m_floatCurveIDs"];
+    if (ids.type != s2::Kv3::Type::Array || ids.arr.empty())
+        return;
+    const s2::Kv3& defs = root["m_floatCurveDefs"];
+    if (defs.type != s2::Kv3::Type::Array || defs.arr.size() < ids.arr.size())
+        return;
+
+    std::vector<std::uint16_t> curve_data;
+    const s2::Kv3& data_node = root["m_compressedFloatCurveData"];
+    if (data_node.type == s2::Kv3::Type::Array) {
+        curve_data.reserve(data_node.arr.size());
+        for (const s2::Kv3& item : data_node.arr) {
+            const std::int64_t raw = item.integer(0);
+            curve_data.push_back(std::uint16_t(std::clamp<std::int64_t>(raw, 0, 65535)));
+        }
+    } else if (data_node.type == s2::Kv3::Type::Blob) {
+        const std::uint8_t* bytes = doc.blob_ptr(data_node);
+        const std::size_t count = (bytes && data_node.blob_length >= 2) ? (data_node.blob_length / 2) : 0;
+        curve_data.resize(count);
+        if (count)
+            std::memcpy(curve_data.data(), bytes, count * 2);
+    }
+
+    std::vector<std::int64_t> curve_offsets;
+    const s2::Kv3& offsets_node = root["m_compressedFloatCurveOffsets"];
+    if (offsets_node.type == s2::Kv3::Type::Array) {
+        curve_offsets.reserve(offsets_node.arr.size());
+        for (const s2::Kv3& item : offsets_node.arr)
+            curve_offsets.push_back(item.integer(-1));
+    }
+
+    out.reserve(ids.arr.size());
+    std::int32_t dynamic_rank = 0;
+    for (std::size_t c = 0; c < ids.arr.size(); ++c) {
+        const s2::Kv3& def = defs.arr[c];
+        QuantRange range{};
+        if (def.type != s2::Kv3::Type::Object || !read_range(def["m_range"], range))
+            continue;
+        bool is_static = false;
+        read_bool(def["m_bIsStatic"], is_static);
+
+        FloatCurve curve;
+        curve.id = ids.arr[c].str();
+        curve.range = range;
+        curve.static_value = range.start;
+        curve.is_static = is_static;
+        curve.values.assign(frame_count, range.start);
+
+        if (!is_static) {
+            curve.dynamic_rank = dynamic_rank;
+            const std::size_t decodable = std::min<std::size_t>(frame_count, curve_offsets.size());
+            for (std::size_t f = 0; f < decodable; ++f) {
+                const std::int64_t sample_idx = curve_offsets[f] + std::int64_t(dynamic_rank);
+                if (sample_idx < 0 || std::uint64_t(sample_idx) >= curve_data.size())
+                    continue;
+                const float decoded = decode_float(curve_data[std::size_t(sample_idx)], range);
+                if (finite(decoded))
+                    curve.values[f] = decoded;
+            }
+            ++dynamic_rank;
+        }
+        out.push_back(std::move(curve));
+    }
+}
+
+bool parse_clip_object(const s2::Kv3Doc& doc, const s2::Kv3& root, DecodedClip& out,
+                       std::string* error, int depth) {
     if (root.type != s2::Kv3::Type::Object) {
         set_error(error, "clip DATA is not an object");
         return false;
     }
+    out.float_curves.clear();
+    out.secondary_animations.clear();
     out.skeleton_id = lowered(root["m_skeleton"].str());
     const std::int64_t frames = root["m_nNumFrames"].integer(-1);
     if (frames < 1 || frames > std::int64_t(kMaxFrames)) {
@@ -517,12 +623,35 @@ bool parse_clip_document(const s2::Kv3Doc& doc, DecodedClip& out, std::string* e
                 return false;
             }
     for (const auto& t : out.tracks)
-        if (!finite(t.constant_rotation.x) || !finite(t.scale.start))
-        {
+        if (!finite(t.constant_rotation.x) || !finite(t.scale.start)) {
             set_error(error, "non-finite track data");
             return false;
         }
+
+    parse_float_curves(doc, root, out.frame_count, out.float_curves);
+
+    if (depth < 4) {
+        const s2::Kv3& secondary = root["m_secondaryAnimations"];
+        if (secondary.type == s2::Kv3::Type::Array && !secondary.arr.empty()) {
+            out.secondary_animations.reserve(secondary.arr.size());
+            for (const s2::Kv3& item : secondary.arr) {
+                if (item.type != s2::Kv3::Type::Object)
+                    continue;
+                DecodedClip child;
+                child.path = out.path;
+                if (!parse_clip_object(doc, item, child, error, depth + 1))
+                    return false;
+                out.secondary_animations.push_back(std::move(child));
+            }
+        }
+    }
     return true;
+}
+
+}  // namespace
+
+bool parse_clip_document(const s2::Kv3Doc& doc, DecodedClip& out, std::string* error) {
+    return parse_clip_object(doc, doc.root, out, error, 0);
 }
 
 bool parse_clip(const std::uint8_t* data, std::size_t size, DecodedClip& out,

@@ -26,6 +26,7 @@ enum class Rail {
     Stage,
     SceneCube,
     Viewport,
+    Map,
     Count
 };
 

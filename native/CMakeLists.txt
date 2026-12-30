@@ -18,7 +18,8 @@ endif()
 
 add_library(dolly_path STATIC src/dolly_path.cpp src/dolly_effects.cpp src/dolly_attach.cpp
     src/dolly_visualization.cpp src/dolly_bone_picker.cpp src/dolly_hero_portrait.cpp
-    src/dolly_object_picker.cpp src/dolly_viewport_pick.cpp src/dolly_cinema.cpp)
+    src/dolly_object_picker.cpp src/dolly_viewport_pick.cpp src/dolly_cinema.cpp
+    src/dolly_pov_smooth.cpp)
 target_include_directories(dolly_path PUBLIC include)
 if(WIN32)
     target_link_libraries(dolly_path PUBLIC windowscodecs ole32)
@@ -306,7 +307,7 @@ if(WIN32)
 
     add_library(dolly_depth_scene STATIC src/dolly_depth_scene_win.cpp src/dolly_depth_hooks_win.cpp
         src/dolly_hdr_tap_win.cpp src/dolly_crypto_dx11.cpp src/dolly_render_class_win.cpp
-        src/dolly_player_capture.cpp)
+        src/dolly_player_capture.cpp src/dolly_map_edit_runtime_win.cpp)
     target_link_libraries(dolly_depth_scene PUBLIC dolly_depth_readback dolly_exr_writer minhook dxguid d3dcompiler)
 
     # DX11 half of the Scene sandbox catalog: lazy WIC-decoded 96x96 PNGs in a
@@ -318,7 +319,7 @@ if(WIN32)
         target_compile_options(dolly_sandbox_catalog_dx11 PRIVATE /W4 /EHsc /permissive-)
     endif()
     if(BUILD_TESTING)
-        add_executable(player_draw_slots_tests tests/player_draw_slots_tests.cpp src/dolly_crypto_dx11.cpp)
+        add_executable(player_draw_slots_tests tests/player_draw_slots_tests.cpp src/dolly_crypto_dx11.cpp src/dolly_map_edit_runtime_win.cpp)
         target_include_directories(player_draw_slots_tests PRIVATE include)
         target_link_libraries(player_draw_slots_tests PRIVATE minhook d3d11 d3dcompiler dxguid)
         add_test(NAME native_player_draw_slots_tests COMMAND player_draw_slots_tests)
@@ -984,6 +985,14 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME native_vnmclip_tests COMMAND vnmclip_tests)
     set_tests_properties(native_vnmclip_tests PROPERTIES TIMEOUT 60)
+    add_executable(vnmclip_repack_tests tests/vnmclip_repack_tests.cpp)
+    target_include_directories(vnmclip_repack_tests PRIVATE src)
+    target_link_libraries(vnmclip_repack_tests PRIVATE dolly_rig_cloth dolly_vnmclip)
+    if(MSVC)
+        target_compile_options(vnmclip_repack_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_vnmclip_repack_tests COMMAND vnmclip_repack_tests)
+    set_tests_properties(native_vnmclip_repack_tests PROPERTIES TIMEOUT 60)
     # Offline helper for tools/rig_presets.py extract (not a test): the stand-idle
     # clip's first frame and the bind skeleton of each preset model, from pak01.
     add_executable(idle_preset_extract tests/idle_preset_extract.cpp)

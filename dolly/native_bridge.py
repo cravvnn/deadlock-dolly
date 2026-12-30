@@ -306,6 +306,10 @@ class NativeBridge(MediaTransport):
         self._post_fx_sequence = 0
         self._fx_filter_sequence = 0
         self._demo_workspace_sequence = 0
+        self._phys_shake_sequence = 0
+        self._pov_smooth_sequence = 0
+        self._proj_follow_v2_sequence = 0
+        self._map_edits_sequence = 0
         self._editor_attach_sequence = 0
         self._shader_loading = False
         self._shader_loading_stage = False
@@ -1842,6 +1846,73 @@ class NativeBridge(MediaTransport):
             return self._publish_block(
                 fwire.WIRE_OFFSET, "_film_strip_sequence",
                 lambda odd: fwire.pack_film_snapshot(snapshot, sequence=odd))
+
+    def publish_wire_block(self, offset: int, payload: bytes, seq_attr: str) -> int:
+        """Write an arbitrary seqlocked wire block (magic[8] + seq u32 at +8) inside kMappingBytes."""
+        data = bytes(payload)
+        if offset < 0 or len(data) < 12 or offset + len(data) > MAPPING_BYTES:
+            raise ValueError(f"Wire block slice {offset}+{len(data)} is outside shared memory")
+        with self._lock:
+            self._check_open()
+            if offset + len(data) > len(self._mapping):
+                return 0
+            return self._publish_block(offset, seq_attr, lambda _odd: data)
+
+    def configure_phys_shake(self, settings) -> int:
+        """Publish DLYPSHK1 (Wave D1-2 Unified Physical Camera Shake & Timeline Knocks)."""
+        from . import phys_shake_wire
+        if not isinstance(settings, phys_shake_wire.PhysicalShakeConfig):
+            settings = phys_shake_wire.PHYSICAL_SHAKE_DEFAULT
+        settings.validate()
+        with self._lock:
+            self._check_open()
+            if len(self._mapping) < phys_shake_wire.OFFSET + phys_shake_wire.WIRE_BYTES:
+                return 0
+            return self._publish_block(
+                phys_shake_wire.OFFSET, "_phys_shake_sequence",
+                lambda odd: phys_shake_wire.pack(settings, sequence=odd & ~1))
+
+    def configure_pov_smooth(self, settings) -> int:
+        """Publish DLYPOVS1 (Wave D1-1 Zero-Phase Lookahead POV Smoothing config)."""
+        from . import pov_smooth_wire
+        if not isinstance(settings, pov_smooth_wire.PovSmoothConfig):
+            settings = pov_smooth_wire.POV_SMOOTH_DEFAULT
+        settings.validate()
+        with self._lock:
+            self._check_open()
+            if len(self._mapping) < pov_smooth_wire.OFFSET + pov_smooth_wire.WIRE_BYTES:
+                return 0
+            return self._publish_block(
+                pov_smooth_wire.OFFSET, "_pov_smooth_sequence",
+                lambda odd: pov_smooth_wire.pack(settings, sequence=odd & ~1))
+
+    def configure_proj_follow_v2(self, settings) -> int:
+        """Publish DLYPRJ02 (Wave D1-4 Projectile-Follow v2 & Attach ADS Sub-Framing)."""
+        from . import proj_follow_wire
+        if not isinstance(settings, proj_follow_wire.ProjFollowV2Settings):
+            settings = proj_follow_wire.PROJ_FOLLOW_V2_DEFAULT
+        normalized = settings.normalized()
+        with self._lock:
+            self._check_open()
+            if len(self._mapping) < proj_follow_wire.OFFSET + proj_follow_wire.WIRE_SIZE:
+                return 0
+            return self._publish_block(
+                proj_follow_wire.OFFSET, "_proj_follow_v2_sequence",
+                lambda odd: proj_follow_wire.pack_proj_follow_v2(normalized, seq=odd & ~1))
+
+    def configure_map_edits(self, state) -> int:
+        """Publish DLYMAP01 (Wave D1-4 Interactive Map Pieces & Click-to-Mute Map Lamps)."""
+        from . import map_edits
+        if not isinstance(state, map_edits.MapEditsState):
+            state = map_edits.MAP_EDITS_DEFAULT
+        normalized = state.normalized()
+        with self._lock:
+            self._check_open()
+            if len(self._mapping) < map_edits.OFFSET + map_edits.WIRE_SIZE:
+                return 0
+            return self._publish_block(
+                map_edits.OFFSET, "_map_edits_sequence",
+                lambda odd: map_edits.pack_map_edit_wire(normalized, seq=odd & ~1))
 
     def configure_fx_filter(self, items, fx, *, available=True, stage=False, revision=0, tick=0,
                             key=0):

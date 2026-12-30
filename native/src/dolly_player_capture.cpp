@@ -21,6 +21,7 @@
 #include "dolly_capture_timing.hpp"
 #include "dolly_hide.hpp"
 #include "dolly_scene_sandbox.hpp"
+#include "dolly_map_edit_runtime.hpp"
 #include "dolly_player_snapshot.hpp"
 #include "dolly_player_matte_capture.hpp"
 #include "dolly_player_material_matte.hpp"
@@ -473,6 +474,10 @@ std::uint32_t parentFieldOffset = 0;
 // Reserved non-zero owner tag for C_OP_RenderModels CSceneObjects proven
 // attached to a live CitadelPlayerPawn (e.g. hanging soul bag / carried urn).
 constexpr std::uint32_t kPlayerParticleOwner = 0x7F000001u;
+// Reserved non-collision owner handle for hidden interactive map pieces.
+constexpr std::uint32_t kHiddenMapPieceOwner = 0xFFFFFFFCu;
+std::atomic<bool> mapPieceHideSeen{false};
+std::atomic<std::uint32_t> mapPieceHideFrame{0};
 std::atomic<bool> sequenceStall{false};
 std::atomic<const char*> sequenceStallReason{nullptr};
 void stall_sequence(const char* reason) noexcept {
@@ -1499,7 +1504,7 @@ void remember_hide_owner(int result, std::uint32_t owner, std::uint32_t engineFr
     if (result < 0 || static_cast<unsigned>(result) >= HideSlots)
         return;
     std::uint64_t fingerprint = 0;
-    if (stageHidden.load(std::memory_order_relaxed)) {
+    if (stageHidden.load(std::memory_order_relaxed) || owner == kHiddenMapPieceOwner) {
         std::uint32_t record[8]{};
         if (scene_instance_record(static_cast<unsigned>(result), record))
             fingerprint = hide_record_fingerprint(record);
@@ -1574,10 +1579,27 @@ int hook_common(std::uintptr_t a, void* object, void* mesh, void* opaque, void* 
                 std::uint32_t* outC) {
     const auto obj = reinterpret_cast<std::uintptr_t>(object);
     ++producerCalls;
+    const auto observedOwner = value<std::uint32_t>(obj + sceneLayout.owner);
+    const auto observedFrame = frame();
     if (auto observer = poseObserver.load(std::memory_order_acquire))
-        observer(value<std::uint32_t>(obj + sceneLayout.owner), frame());
+        observer(observedOwner, observedFrame);
     if (auto observer = sceneWorldObserver.load(std::memory_order_acquire))
         observer(value<void*>(obj + 0xD0));
+    dolly::map_edit_runtime::observe_scene_object(object, observedOwner, observedFrame);
+    const bool mapPieceHidden = dolly::map_edit_runtime::is_object_hidden(object);
+    if (mapPieceHidden) {
+        mapPieceHideFrame.store(observedFrame, std::memory_order_release);
+        mapPieceHideSeen.store(true, std::memory_order_release);
+        if (!wantDrawHooks.load(std::memory_order_relaxed)) {
+            wantDrawHooks.store(true, std::memory_order_release);
+            if (hashesOk)
+                layoutRequested.store(true, std::memory_order_release);
+        }
+    } else if (mapPieceHideSeen.load(std::memory_order_relaxed)) {
+        const std::uint32_t lastHide = mapPieceHideFrame.load(std::memory_order_relaxed);
+        if (std::int32_t(observedFrame - lastHide) > 2)
+            mapPieceHideSeen.store(false, std::memory_order_release);
+    }
     // Hiding runs without a capture: remember the owner for each produced
     // instance so the draw hook can skip exactly that handle. No events, no
     // allocation, no GPU work.
@@ -1587,7 +1609,7 @@ int hook_common(std::uintptr_t a, void* object, void* mesh, void* opaque, void* 
                                             params, mode, flag, outA, outB, outC);
         const auto rawOwnerH = value<std::uint32_t>(obj + sceneLayout.owner);
         const auto efH = frame();
-        remember_hide_owner(result, rawOwnerH, efH);
+        remember_hide_owner(result, mapPieceHidden ? kHiddenMapPieceOwner : rawOwnerH, efH);
         if (gCryptoArmed.load(std::memory_order_relaxed) ||
             gHeroMatteArmed.load(std::memory_order_relaxed))
             remember_crypto_slot(result, obj, rawOwnerH, efH);
@@ -1597,9 +1619,16 @@ int hook_common(std::uintptr_t a, void* object, void* mesh, void* opaque, void* 
                                  armed.load(std::memory_order_acquire))) {
         const int result = forward_producer(original, originalSeptember, a, object, mesh, opaque,
                                             params, mode, flag, outA, outB, outC);
+        const auto ef = frame();
+        if (mapPieceHidden) {
+            remember_hide_owner(result, kHiddenMapPieceOwner, ef);
+        } else if (mapPieceHideSeen.load(std::memory_order_relaxed) && result >= 0 &&
+                   static_cast<unsigned>(result) < HideSlots) {
+            hideOwners[result].store(0, std::memory_order_release);
+        }
         if (gCryptoArmed.load(std::memory_order_relaxed) ||
             gHeroMatteArmed.load(std::memory_order_relaxed))
-            remember_crypto_slot(result, obj, value<std::uint32_t>(obj + sceneLayout.owner), frame());
+            remember_crypto_slot(result, obj, value<std::uint32_t>(obj + sceneLayout.owner), ef);
         return result;
     }
     const auto rawOwner = value<std::uint32_t>(obj + sceneLayout.owner);
@@ -1617,8 +1646,9 @@ int hook_common(std::uintptr_t a, void* object, void* mesh, void* opaque, void* 
         if (!isPlayer) {
             const int result = forward_producer(original, originalSeptember, a, object, mesh,
                                                 opaque, params, mode, flag, outA, outB, outC);
-            if (stage_hiding)
-                remember_hide_owner(result, rawOwner, engineFrame);
+            if (stage_hiding || mapPieceHidden)
+                remember_hide_owner(result, mapPieceHidden ? kHiddenMapPieceOwner : rawOwner,
+                                    engineFrame);
             if (result >= 0 && static_cast<unsigned>(result) <
                                    value<std::uint32_t>(sceneBase + sceneLayout.capacity)) {
                 const std::uint32_t empty[8]{};
@@ -1635,8 +1665,9 @@ int hook_common(std::uintptr_t a, void* object, void* mesh, void* opaque, void* 
         if (sequenceV3 && authoredReplayTime.load(std::memory_order_acquire) < 0.0) {
             const int preResult = forward_producer(original, originalSeptember, a, object, mesh,
                                                    opaque, params, mode, flag, outA, outB, outC);
-            if (stageHidden.load(std::memory_order_relaxed) != 0)
-                remember_hide_owner(preResult, rawOwner, frame());
+            if (stageHidden.load(std::memory_order_relaxed) != 0 || mapPieceHidden)
+                remember_hide_owner(preResult, mapPieceHidden ? kHiddenMapPieceOwner : rawOwner,
+                                    frame());
             return preResult;
         }
         ++producerKnownCalls;
@@ -1648,8 +1679,9 @@ int hook_common(std::uintptr_t a, void* object, void* mesh, void* opaque, void* 
         const auto engineFrame = frame();
         const int sequenceResult = forward_producer(original, originalSeptember, a, object, mesh,
                                                     opaque, params, mode, flag, outA, outB, outC);
-        if (stageHidden.load(std::memory_order_relaxed) != 0)
-            remember_hide_owner(sequenceResult, rawOwner, engineFrame);
+        if (stageHidden.load(std::memory_order_relaxed) != 0 || mapPieceHidden)
+            remember_hide_owner(sequenceResult, mapPieceHidden ? kHiddenMapPieceOwner : rawOwner,
+                                engineFrame);
         const auto stack = value<std::uintptr_t>(sceneBase + sceneLayout.stack);
         const auto base = value<std::uintptr_t>(stack + 0x18);
         const auto end = value<std::uintptr_t>(stack + 8);
@@ -1683,6 +1715,8 @@ int hook_common(std::uintptr_t a, void* object, void* mesh, void* opaque, void* 
     const int result = forward_producer(original, originalSeptember, a, object, mesh, opaque,
                                         params, mode, flag, outA, outB, outC);
     const auto engineFrame = frame();
+    if (mapPieceHidden)
+        remember_hide_owner(result, kHiddenMapPieceOwner, engineFrame);
     const auto ownerHandle = value<std::uint32_t>(obj + sceneLayout.owner);
     const auto stack = value<std::uintptr_t>(sceneBase + sceneLayout.stack);
     const auto base = value<std::uintptr_t>(stack + 0x18);
@@ -2707,12 +2741,19 @@ bool allow_draw(ID3D11DeviceContext* c, unsigned instances, unsigned first) noex
     const std::uint32_t target = hiddenHandle.load(std::memory_order_relaxed);
     const std::uint32_t other = hiddenOther.load(std::memory_order_relaxed);
     const std::uint32_t stage = stageHidden.load(std::memory_order_relaxed);
-    if (!target && !stage)
+    const std::uint32_t nowFrame = frame();
+    const std::uint32_t hideFrame = mapPieceHideFrame.load(std::memory_order_acquire);
+    const std::int32_t frameDelta = std::int32_t(nowFrame - hideFrame);
+    const bool mapHide =
+        mapPieceHideSeen.load(std::memory_order_acquire) &&
+        (frameDelta >= -2 && frameDelta <= 2);
+    if (!target && !stage && !mapHide)
         return true;
     hiddenProbeCalls.fetch_add(1, std::memory_order_relaxed);
     const bool capturing = captureActive.load(std::memory_order_acquire);
-    if (!hidingActive.load(std::memory_order_acquire) || (capturing && !stage) || !c ||
-        instances != 1)
+    const bool heroHideActive =
+        hidingActive.load(std::memory_order_acquire) && (!capturing || stage != 0);
+    if ((!heroHideActive && !mapHide) || !c || instances != 1)
         return true;
     hiddenDrawsSeen.fetch_add(1, std::memory_order_relaxed);
     ID3D11InputLayout* layout = nullptr;
@@ -2797,6 +2838,16 @@ bool allow_draw(ID3D11DeviceContext* c, unsigned instances, unsigned first) noex
         }
         (stored && readable ? stageHideVerified : stageHideUnverified)
             .fetch_add(1, std::memory_order_relaxed);
+        hiddenDrawsSkipped.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    if (mapHide && hide_owner_matches(entry, kHiddenMapPieceOwner, now)) {
+        const std::uint64_t stored = hideRecords[index].load(std::memory_order_relaxed);
+        std::uint32_t record[8]{};
+        const bool readable = stored && scene_instance_record(index, record);
+        const std::uint64_t live = readable ? hide_record_fingerprint(record) : 0;
+        if (!stage_hide_matches(entry, kHiddenMapPieceOwner, now, stored, readable, live))
+            return true;
         hiddenDrawsSkipped.fetch_add(1, std::memory_order_relaxed);
         return false;
     }

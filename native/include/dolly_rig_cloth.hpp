@@ -104,6 +104,145 @@ struct ClothCollider {
     bool authored = false;
 };
 
+struct ClothStrayRadius {
+    std::uint16_t node = 0;
+    int ref_node = -1;
+    int ref_bone = -1;
+    float max_dist = 0.0f;
+    float relaxation = 1.0f;
+};
+
+struct ClothStrayBox {
+    std::uint16_t node = 0;
+    int ref_node = -1;
+    int ref_bone = -1;
+    float min_v[3]{};
+    float max_v[3]{};
+    std::uint32_t flags = 0;
+};
+
+struct ClothSdfCollider {
+    int bone = -1;
+    std::uint16_t mask = 0xFFFF;
+    float local_min[3]{};
+    float local_max[3]{};
+    float bounciness = 0.0f;
+    std::uint32_t width = 0, height = 0, depth = 0;
+    std::vector<float> distances;
+    std::vector<std::uint16_t> allowed_nodes;
+};
+
+struct ClothSelfCollisionLayer {
+    std::vector<std::uint16_t> nodes;
+    float parent_reaction = 0.0f;
+    std::uint32_t flags = 0;
+};
+
+struct ClothWindBasis {
+    int x0 = -1, x1 = -1, y0 = -1, y1 = -1;
+    bool valid = false;
+};
+
+struct ClothPhysicsParams {
+    bool has_gravity_scale = false;
+    float gravity_scale = 1.0f;
+    bool has_windage = false;
+    float windage = 0.0f;
+    bool has_wind_drag = false;
+    float wind_drag = 0.0f;
+    bool has_vel_air_drag = false;
+    float vel_air_drag = 0.0f;
+    bool has_exp_air_drag = false;
+    float exp_air_drag = 0.0f;
+};
+
+// Jiggle bone physical flags and parameters.
+// Ported from ValveResourceFormat (MIT License, Copyright (c) 2015
+// ValveResourceFormat Contributors): RubikonPhysics/Softbody/FeModel.cs and
+// Renderer/Animation/JiggleBoneSolver.cs.
+enum FeJiggleBoneFlags : std::uint32_t {
+    kJiggleFlexible = 0x1u,
+    kJiggleRigid = 0x2u,
+    kJiggleYawConstraint = 0x4u,
+    kJigglePitchConstraint = 0x8u,
+    kJiggleAngleConstraint = 0x10u,
+    kJiggleLengthConstraint = 0x20u,
+    kJiggleBaseSpring = 0x40u,
+    kJiggleInvertAxes = 0x80u,
+    kJiggleCollision = 0x100u,
+    kJiggleCollisionMask = 0x200u,
+    kJiggleGoalFromSimulatedPose = 0x400u,
+};
+
+struct FeJiggleBone {
+    std::uint32_t flags = 0;
+    float length = 0.0f;
+    float tip_mass = 0.0f;
+    float yaw_stiffness = 0.0f;
+    float yaw_damping = 0.0f;
+    float pitch_stiffness = 0.0f;
+    float pitch_damping = 0.0f;
+    float along_stiffness = 0.0f;
+    float along_damping = 0.0f;
+    float angle_limit = 0.0f;
+    float min_yaw = 0.0f;
+    float max_yaw = 0.0f;
+    float yaw_friction = 0.0f;
+    float yaw_bounce = 0.0f;
+    float min_pitch = 0.0f;
+    float max_pitch = 0.0f;
+    float pitch_friction = 0.0f;
+    float pitch_bounce = 0.0f;
+    float base_mass = 0.0f;
+    float base_stiffness = 0.0f;
+    float base_damping = 0.0f;
+    float base_min_left = 0.0f;
+    float base_max_left = 0.0f;
+    float base_left_friction = 0.0f;
+    float base_min_up = 0.0f;
+    float base_max_up = 0.0f;
+    float base_up_friction = 0.0f;
+    float base_min_forward = 0.0f;
+    float base_max_forward = 0.0f;
+    float base_forward_friction = 0.0f;
+    float radius0 = 0.0f;
+    float radius1 = 0.0f;
+    float point0[3]{};
+    float point1[3]{};
+    std::int32_t collision_mask = 0;
+};
+
+struct FeIndexedJiggleBone {
+    int node = -1;
+    int jiggle_parent = -1;
+    FeJiggleBone jiggle{};
+};
+
+struct ClothJiggleEntry {
+    int bone = -1;
+    int parent = -1;
+    FeJiggleBone jiggle{};
+    std::vector<int> descendants;
+};
+
+struct ClothJiggleCollider {
+    int bone = -1;
+    float start[4]{};
+    float end[4]{};
+    std::int32_t collision_mask = 0;
+};
+
+struct ClothJiggleState {
+    bool initialized = false;
+    float base_pos[3]{};
+    float base_last_pos[3]{};
+    float base_vel[3]{};
+    float base_acc[3]{};
+    float tip_pos[3]{};
+    float tip_vel[3]{};
+    float tip_acc[3]{};
+};
+
 struct ClothLink {
     std::uint16_t a = 0, b = 0;
     float rest_length = 0.0f;
@@ -133,6 +272,14 @@ struct ClothRig {
     std::vector<ClothContact> contacts;
     std::vector<ClothLink> links;
     std::vector<ClothDrive> drives;
+    std::vector<ClothStrayRadius> stray_radii;
+    std::vector<ClothStrayBox> stray_boxes;
+    std::vector<ClothSdfCollider> sdf_colliders;
+    std::vector<ClothSelfCollisionLayer> self_collision_layers;
+    std::vector<ClothWindBasis> wind_bases;
+    ClothPhysicsParams physics{};
+    std::vector<ClothJiggleEntry> jiggle_entries;
+    std::vector<ClothJiggleCollider> jiggle_colliders;
     std::size_t bone_count = 0;
     std::uint32_t trees[std::size_t(ClothKind::Count)]{};
     std::uint32_t sheet_nodes = 0;
@@ -141,7 +288,7 @@ struct ClothRig {
     bool authored_links = false;
     std::uint32_t driven_nodes = 0;
 
-    bool empty() const noexcept { return nodes.empty(); }
+    bool empty() const noexcept { return nodes.empty() && jiggle_entries.empty(); }
     const ClothContact& contact(std::size_t node, std::size_t collider) const noexcept {
         return contacts[node * colliders.size() + collider];
     }
@@ -180,6 +327,42 @@ struct FeOffset {
     std::uint16_t parent = 0, child = 0;
     float alpha = -1.0f;
 };
+struct FeAnimStrayRadius {
+    std::uint16_t node[2]{};
+    float max_dist = 0.0f;
+    float relaxation = 1.0f;
+};
+struct FeNodeStrayBox {
+    std::uint16_t node[2]{};
+    float min_v[3]{};
+    float max_v[3]{};
+    std::uint32_t flags = 0;
+};
+struct FeTaperedCapsuleStretch {
+    std::uint16_t node[2]{};
+    float radius[2]{};
+    std::uint16_t mask = 0xFFFF;
+};
+struct FeSdfRigid {
+    std::uint16_t control = 0;
+    std::uint16_t mask = 0xFFFF;
+    float local_min[3]{};
+    float local_max[3]{};
+    float bounciness = 0.0f;
+    std::uint32_t width = 0, height = 0, depth = 0;
+    std::vector<float> distances;
+    std::vector<std::uint16_t> nodes;
+};
+struct FeSelfCollisionLayer {
+    std::string name;
+    std::vector<std::uint16_t> nodes;
+    float parent_reaction = 0.0f;
+    std::uint32_t flags = 0;
+    std::vector<std::uint32_t> end_idx;
+};
+struct FeWindBase {
+    std::uint16_t x0 = 0, x1 = 0, y0 = 0, y1 = 0;
+};
 struct ClothFeModel {
     std::vector<std::string> controls;
     std::vector<std::uint16_t> masks;
@@ -187,6 +370,23 @@ struct ClothFeModel {
     std::vector<FeShape> shapes;
     std::vector<FeRod> rods;
     std::vector<FeOffset> offsets;
+    std::vector<FeAnimStrayRadius> anim_stray_radii;
+    std::vector<FeNodeStrayBox> node_stray_boxes;
+    std::vector<FeTaperedCapsuleStretch> tapered_capsule_stretches;
+    std::vector<FeSdfRigid> sdf_rigids;
+    std::vector<FeSelfCollisionLayer> self_collision_layers;
+    std::vector<FeWindBase> dyn_node_wind_bases;
+    std::vector<FeIndexedJiggleBone> jiggle_bones;
+    bool has_windage = false;
+    float windage = 0.0f;
+    bool has_wind_drag = false;
+    float wind_drag = 0.0f;
+    bool has_default_gravity_scale = false;
+    float default_gravity_scale = 1.0f;
+    bool has_default_vel_air_drag = false;
+    float default_vel_air_drag = 0.0f;
+    bool has_default_exp_air_drag = false;
+    float default_exp_air_drag = 0.0f;
     std::uint32_t static_nodes = 0;
     std::uint32_t skipped = 0;
 
@@ -231,11 +431,26 @@ struct ClothState {
     std::vector<float> rot_fit;
     float floor = 0.0f;
     std::vector<float> last_target;
+    std::vector<ClothJiggleState> jiggle_states;
+    std::vector<BoneTransform> jiggle_animated;
+    std::vector<BoneTransform> jiggle_inv_animated;
+    std::vector<char> jiggle_has_inv;
+    std::vector<ClothJiggleCollider> jiggle_world_colliders;
 
     void reset() noexcept {
         valid = false;
         settled = false;
+        for (ClothJiggleState& js : jiggle_states)
+            js.initialized = false;
     }
+};
+
+// Runtime CNmClothEvent modulation override applied on top of ClothSettings.
+struct ClothEventOverride {
+    bool has_enabled = false;
+    bool enabled = true;
+    float stiffness_scale = 1.0f;
+    float damping_scale = 1.0f;
 };
 
 struct ClothEnvironment {
@@ -249,6 +464,7 @@ struct ClothStep {
     float dt = 0.0f;
     bool cut = false;
     const Pose* pose = nullptr;
+    const ClothEventOverride* event_override = nullptr;
 };
 
 inline bool cloth_shot_cut(bool shot_live, double shot, bool last_from_shot,
@@ -276,6 +492,11 @@ bool apply_cloth(const ClothRig& rig, const ClothSettings& settings,
                  const ClothEnvironment& environment, const ClothStep& step,
                  const BoneTransform& root, std::vector<BoneTransform>& model,
                  ClothState& state) noexcept;
+
+bool evaluate_jiggle_bones(const ClothRig& rig, const BoneTransform& root, float time_step,
+                           std::vector<BoneTransform>& model, ClothState& state,
+                           float stiffness_scale = 1.0f,
+                           float damping_scale = 1.0f) noexcept;
 
 Quat rotation_between(const float from[3], const float to[3]) noexcept;
 bool clamp_swing(const float rest[3], float to[3], float max_rad) noexcept;

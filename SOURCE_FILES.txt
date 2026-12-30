@@ -781,6 +781,7 @@ dolly/dialogs.py
 dolly/discord_ipc.py
 dolly/discord_presence.py
 dolly/display.py
+dolly/edit_order.py
 dolly/editing_assets.py
 dolly/editing_session.py
 dolly/editor_actions.py
@@ -828,11 +829,13 @@ dolly/hud_presets.py
 dolly/input_diagnostics.py
 dolly/keyvalues.py
 dolly/killfeed_wire.py
+dolly/kv3_writer.py
 dolly/launch_errors.py
 dolly/launcher.py
 dolly/layer_modes.py
 dolly/light_mount_wire.py
 dolly/lite_mode.py
+dolly/map_edits.py
 dolly/media_transport.py
 dolly/media_wire.py
 dolly/memory_watch.py
@@ -856,6 +859,7 @@ dolly/panorama_assets.py
 dolly/particles.py
 dolly/path.py
 dolly/paused_flight.py
+dolly/phys_shake_wire.py
 dolly/playback.py
 dolly/player_encode.py
 dolly/player_layer.py
@@ -863,8 +867,11 @@ dolly/player_pixels.py
 dolly/player_scratch.py
 dolly/pose_library.py
 dolly/post_fx.py
+dolly/pov_smooth_wire.py
+dolly/pov_smoothing.py
 dolly/preload.py
 dolly/process_job.py
+dolly/proj_follow_wire.py
 dolly/ragdoll_settle.py
 dolly/recording_session.py
 dolly/release_launcher.py
@@ -999,6 +1006,7 @@ dolly/video_export.py
 dolly/viewport_pick.py
 dolly/visualization_preview_wire.py
 dolly/visualization_wire.py
+dolly/vnmclip_repack.py
 dolly/vpk_clip_events.py
 dolly/vpk_models.py
 dolly/vpk_particle_thumbs.py
@@ -1049,6 +1057,7 @@ native/include/dolly_depth_scene.hpp
 native/include/dolly_depth_sequence.hpp
 native/include/dolly_depth_viewport.hpp
 native/include/dolly_dx11_device_sentinel.hpp
+native/include/dolly_edit_order.hpp
 native/include/dolly_editor.hpp
 native/include/dolly_effects.hpp
 native/include/dolly_encoder_error.hpp
@@ -1073,6 +1082,8 @@ native/include/dolly_light_mount_wire.hpp
 native/include/dolly_linear_accum_dx11.hpp
 native/include/dolly_lite.hpp
 native/include/dolly_live_take.hpp
+native/include/dolly_map_edit_runtime.hpp
+native/include/dolly_map_edit_wire.hpp
 native/include/dolly_map_grid.hpp
 native/include/dolly_media.hpp
 native/include/dolly_minimap_guard.hpp
@@ -1087,6 +1098,7 @@ native/include/dolly_optional_hooks.hpp
 native/include/dolly_overlay.hpp
 native/include/dolly_path.hpp
 native/include/dolly_pattern_scan.hpp
+native/include/dolly_phys_shake_wire.hpp
 native/include/dolly_player_capture.hpp
 native/include/dolly_player_capture_lifecycle.hpp
 native/include/dolly_player_material_matte.hpp
@@ -1101,7 +1113,11 @@ native/include/dolly_player_vertex_guard.hpp
 native/include/dolly_pose_bake.hpp
 native/include/dolly_post_fx_runtime.hpp
 native/include/dolly_post_fx_wire.hpp
+native/include/dolly_pov_smooth_runtime.hpp
+native/include/dolly_pov_smooth_wire.hpp
 native/include/dolly_precip_dx11.hpp
+native/include/dolly_proj_follow_runtime.hpp
+native/include/dolly_proj_follow_wire.hpp
 native/include/dolly_protocol.hpp
 native/include/dolly_render_class.hpp
 native/include/dolly_render_queue_wire.hpp
@@ -1253,6 +1269,8 @@ native/replay_server/internal/stream/session_test.go
 native/replay_server/internal/tables/tables.go
 native/replay_server/internal/tables/tables_test.go
 native/replay_server/internal/testdemo/testdemo.go
+native/replay_server/internal/views/views.go
+native/replay_server/internal/views/views_test.go
 native/replay_server/tracks/tracks.go
 native/replay_server/tracks/tracks_test.go
 native/replay_tracks/THIRD_PARTY_NOTICES.txt
@@ -1362,6 +1380,7 @@ native/src/dolly_light_mount.cpp
 native/src/dolly_linear_accum_dx11.cpp
 native/src/dolly_lite_panel.cpp
 native/src/dolly_live_take.cpp
+native/src/dolly_map_edit_runtime_win.cpp
 native/src/dolly_map_grid.cpp
 native/src/dolly_media_win.cpp
 native/src/dolly_object_picker.cpp
@@ -1379,6 +1398,7 @@ native/src/dolly_pose_bake.cpp
 native/src/dolly_post_fx_dx11.cpp
 native/src/dolly_post_fx_dx11.hpp
 native/src/dolly_post_fx_runtime_win.cpp
+native/src/dolly_pov_smooth.cpp
 native/src/dolly_precip_dx11.cpp
 native/src/dolly_rail_design.hpp
 native/src/dolly_rail_drawers.cpp
@@ -1564,6 +1584,7 @@ native/tests/video_stalled_encoder_smoke.cpp
 native/tests/viewport_pick_tests.cpp
 native/tests/visualization_tests.cpp
 native/tests/vmdl_thumb_tests.cpp
+native/tests/vnmclip_repack_tests.cpp
 native/tests/vnmclip_tests.cpp
 native/tests/weather_shader_cache_tests.cpp
 native/tests/weather_state_tests.cpp
@@ -1649,6 +1670,7 @@ tests/test_audio_inventory.py
 tests/test_audio_lipsync.py
 tests/test_audio_stems.py
 tests/test_authoring_audit_boundaries.py
+tests/test_blender_d16.py
 tests/test_blender_export.py
 tests/test_bone_picker_editor_loss.py
 tests/test_bone_picker_recovery.py
@@ -1693,6 +1715,7 @@ tests/test_drop5_replay_lift_v2.py
 tests/test_drop6_bake_blender.py
 tests/test_drop6_custom_mesh.py
 tests/test_e04_undo_and_capture.py
+tests/test_edit_order.py
 tests/test_export_hardening.py
 tests/test_export_page_layout.py
 tests/test_exr_aov.py
@@ -1710,10 +1733,12 @@ tests/test_hlae_campath.py
 tests/test_hud_ownership.py
 tests/test_hud_presets.py
 tests/test_ingame_audio_bus.py
+tests/test_kv3_writer.py
 tests/test_layer_modes.py
 tests/test_lens_rain.py
 tests/test_light_softness.py
 tests/test_linear_shutter_odt.py
+tests/test_map_edits.py
 tests/test_media_aov_wire.py
 tests/test_metadata_boundaries.py
 tests/test_mocap_retarget.py
@@ -1723,11 +1748,14 @@ tests/test_numeric_boundaries.py
 tests/test_optical_dof.py
 tests/test_output_ownership.py
 tests/test_output_templates.py
+tests/test_physical_shake.py
 tests/test_player_and_layer_hardening.py
 tests/test_player_scratch.py
 tests/test_pose_library.py
 tests/test_post_fx.py
+tests/test_pov_smoothing.py
 tests/test_process_job.py
+tests/test_proj_follow_v2.py
 tests/test_ragdoll_settle.py
 tests/test_recorder_updater.py
 tests/test_recovery_updater_boundaries.py
@@ -1777,6 +1805,7 @@ tests/test_ui_scaling_and_search.py
 tests/test_update_handoff_process.py
 tests/test_viewport_pick.py
 tests/test_visual_regressions.py
+tests/test_vnmclip_repack.py
 tests/test_vpk_clip_events.py
 tests/test_vpk_models.py
 tests/test_vpk_particle_thumbs.py
@@ -1784,7 +1813,9 @@ tests/test_vpk_sounds.py
 tests/test_vpk_thumbnails.py
 tests/test_wave1_closeout_and_sidecar.py
 tests/test_wave2_features.py
+tests/test_wave_d1_integration.py
 tests/test_weather.py
+tests/test_weather_d13.py
 tests/test_window_chrome_dialogs.py
 tests/video_workflow.py
 tests/visual_baselines/studio_dpi_baselines.json
@@ -2181,7 +2212,16 @@ tools/tla/CollabLayerMerge.tla
 tools/tla/CurveSculptUndo.cfg
 tools/tla/CurveSculptUndo.tla
 tools/tla/LICENSE.txt
+tools/tla/MapPieceEdit.cfg
+tools/tla/MapPieceEdit.mutants.json
+tools/tla/MapPieceEdit.tla
 tools/tla/README.md
+tools/tla/UnifiedEditUndo.cfg
+tools/tla/UnifiedEditUndo.mutants.json
+tools/tla/UnifiedEditUndo.tla
+tools/tla/VnmClipRepack.cfg
+tools/tla/VnmClipRepack.mutants.json
+tools/tla/VnmClipRepack.tla
 tools/tla/check.mjs
 tools/tla/modules/RecorderApi.tla
 tools/tla/package-lock.json

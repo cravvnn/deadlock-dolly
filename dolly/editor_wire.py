@@ -469,7 +469,23 @@ CURVE_SCULPT_TARGET_CAMERA = 0
 CURVE_SCULPT_TARGET_MOVE = 1
 CURVE_SCULPT_TARGET_BONE = 2
 CURVE_SCULPT_TARGET_FACE = 3
-LAST_ACTION = 278
+# Wave D1 + C8-1 + Interactive Map Editing actions (279..284):
+#   279 set_pov_smoothing: D1-1 zero-phase lookahead POV smoothing
+#   280 set_physical_shake: D1-2 unified physical shake + timeline knocks
+#   281 set_projectile_follow_v2: D1-4 ability slots 1-4, blend/hold, particle fallback, ADS, invert_map
+#   282 map_edit_action: D1-4 + interactive map pieces & map lamp mute/transform/restore
+#   283 export_vnmclip_mod: C8-1 Stage hero .vnmclip_c override .vpk export
+#   284 unified_timeline_history: D1-5 EditOrder::Clock cross-dock undo/redo/group
+WAVE_D1_C81_ACTIONS = (
+    "set_pov_smoothing",
+    "set_physical_shake",
+    "set_projectile_follow_v2",
+    "map_edit_action",
+    "export_vnmclip_mod",
+    "unified_timeline_history",
+)
+EXTRA_ACTIONS += WAVE_D1_C81_ACTIONS
+LAST_ACTION = 284
 CONFIG_SHUTTER_SAMPLES_SHIFT = 8
 CONFIG_SHUTTER_ANGLE_SHIFT = 11
 CONFIG_SHUTTER_PROFILE_SHIFT = 13

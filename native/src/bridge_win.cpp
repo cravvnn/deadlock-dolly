@@ -63,6 +63,9 @@
 #include "dolly_live_take.hpp"
 #include "dolly_rig_constraints.hpp"
 #include "dolly_vnmclip.hpp"
+#include "dolly_map_edit_runtime.hpp"
+#include "dolly_pov_smooth_runtime.hpp"
+#include "dolly_proj_follow_runtime.hpp"
 
 namespace {
 using namespace dolly;
@@ -614,6 +617,88 @@ struct PipExposureLock {
     }
 };
 PipExposureLock gPipExposureLock;
+
+// D1-5: Guarded low-FPS ragdoll preview helper. Enables
+// engine_allow_multiple_simulates_per_frame ONLY during live <60 fps replay
+// preview and strictly restores 0 during recording, host_framerate > 0, seeks,
+// fast-forward (speed > 1.01), or disconnect. Zero-cost no-op if the ConVar
+// does not exist or fails safety flags on the active game build.
+struct LowFpsRagdollPreviewGuard {
+    std::atomic_flag lock = ATOMIC_FLAG_INIT;
+    ReliefCvar sim_cvar{};
+    ReliefCvar host_fr_cvar{};
+    ReliefCvar timescale_cvar{};
+    bool tried_sim = false;
+    bool tried_host_fr = false;
+    bool tried_timescale = false;
+    bool active = false;
+    double avg_frame_ms = 16.67;
+
+    void update(bool live_replay_preview, bool recording, bool seeking, double command_speed,
+                double frame_ms) noexcept {
+        if (!gCvar)
+            return;
+        if (lock.test_and_set(std::memory_order_acquire))
+            return;
+        struct Unlock {
+            std::atomic_flag& f;
+            ~Unlock() { f.clear(std::memory_order_release); }
+        } unlock{lock};
+
+        if (!tried_sim) {
+            tried_sim = true;
+            sim_cvar.bind("engine_allow_multiple_simulates_per_frame", 1.0);
+        }
+        if (!sim_cvar.bound)
+            return;
+
+        if (!tried_host_fr) {
+            tried_host_fr = true;
+            host_fr_cvar.bind("host_framerate", 0.0);
+        }
+        if (!tried_timescale) {
+            tried_timescale = true;
+            timescale_cvar.bind("demo_timescale", 1.0);
+        }
+
+        if (std::isfinite(frame_ms) && frame_ms >= 0.5 && frame_ms <= 500.0)
+            avg_frame_ms += (frame_ms - avg_frame_ms) * 0.15;
+
+        double host_fr = 0.0;
+        if (host_fr_cvar.bound)
+            host_fr_cvar.read(host_fr);
+        double timescale = 1.0;
+        if (timescale_cvar.bound)
+            timescale_cvar.read(timescale);
+
+        const bool allowed = live_replay_preview && !recording && !seeking &&
+                             command_speed <= 1.01 && host_fr <= 1e-6 && timescale <= 1.01;
+        // Hysteresis around 60 fps (enable < ~58 fps, disable > ~61 fps) avoids
+        // per-frame ConVar writes right on the boundary.
+        const bool want_enable =
+            allowed && (active ? (avg_frame_ms > (1000.0 / 61.0))
+                               : (avg_frame_ms > (1000.0 / 58.0)));
+
+        if (want_enable && !active) {
+            if (sim_cvar.write(1.0))
+                active = true;
+        } else if (!want_enable && active) {
+            sim_cvar.write(0.0);
+            active = false;
+        }
+    }
+
+    void restore() noexcept {
+        while (lock.test_and_set(std::memory_order_acquire)) {
+        }
+        if (active && sim_cvar.bound)
+            sim_cvar.write(0.0);
+        active = false;
+        avg_frame_ms = 16.67;
+        lock.clear(std::memory_order_release);
+    }
+};
+LowFpsRagdollPreviewGuard gLowFpsRagdollGuard;
 
 // host_framerate for the next frame of a curved fixed-step take: one output
 // frame at `fps` advances the phase by map.advance(phase, 1 / fps) - phase.
@@ -3036,10 +3121,130 @@ static void apply_wave2_collision_guard(double xyz_d[3], const wave2::CameraExt&
     }
 }
 
+// Per-mode kinematic tracker for D1-2 Unified Physical Camera Shake.
+// Computes ground_speed and camera-local acceleration filtered through
+// PhysicalSpringFilter with zero heap allocations.
+struct PhysicalShakeTracker {
+    cinema::PhysicalSpringFilter spring{};
+    double prev_pos[3]{};
+    double prev_vel[3]{};
+    double prev_t = -1.0;
+    bool have_pos = false;
+    bool have_vel = false;
+    std::uint32_t mode_tag = 0;
+
+    void reset() noexcept {
+        spring.reset();
+        have_pos = false;
+        have_vel = false;
+        prev_t = -1.0;
+        mode_tag = 0;
+        for (int i = 0; i < 3; ++i) {
+            prev_pos[i] = 0.0;
+            prev_vel[i] = 0.0;
+        }
+    }
+
+    bool apply(const phys_shake_wire::Config& cfg, std::uint32_t mode_bit, double eval_t,
+               double dt_hint, double fov_deg, double xyz[3], double pyr[3]) noexcept {
+        if (!cfg.physical_mode || !cfg.active() || (cfg.apply_mask & mode_bit) == 0u ||
+            !std::isfinite(eval_t)) {
+            reset();
+            return false;
+        }
+        if (mode_tag != mode_bit) {
+            reset();
+            mode_tag = mode_bit;
+        }
+        double dt = (std::isfinite(dt_hint) && dt_hint >= 0.0 && dt_hint <= 0.5) ? dt_hint : 0.0;
+        if (prev_t >= 0.0) {
+            const double delta_t = eval_t - prev_t;
+            if (delta_t < -1e-4 || delta_t > 0.5) {
+                spring.reset();
+                have_pos = false;
+                have_vel = false;
+            } else if (delta_t > 1e-6) {
+                dt = delta_t;
+            } else {
+                dt = 0.0;
+            }
+        }
+        prev_t = eval_t;
+
+        double ground_speed = 0.0;
+        double accel_local[3]{0.0, 0.0, 0.0};
+        if (have_pos && dt > 1e-4 && dt <= 0.5) {
+            const double vel[3] = {
+                (xyz[0] - prev_pos[0]) / dt,
+                (xyz[1] - prev_pos[1]) / dt,
+                (xyz[2] - prev_pos[2]) / dt,
+            };
+            ground_speed = std::hypot(vel[0], vel[1]);
+            if (have_vel) {
+                const double acc_world[3] = {
+                    (vel[0] - prev_vel[0]) / dt,
+                    (vel[1] - prev_vel[1]) / dt,
+                    (vel[2] - prev_vel[2]) / dt,
+                };
+                double fwd[3]{}, right[3]{}, up[3]{};
+                cinema::angle_vectors(pyr[0], pyr[1], pyr[2], fwd, right, up);
+                const double raw_local[3] = {
+                    acc_world[0] * right[0] + acc_world[1] * right[1] + acc_world[2] * right[2],
+                    acc_world[0] * fwd[0] + acc_world[1] * fwd[1] + acc_world[2] * fwd[2],
+                    acc_world[0] * up[0] + acc_world[1] * up[1] + acc_world[2] * up[2],
+                };
+                spring.step(raw_local, dt, cfg.weight_kg, accel_local);
+            }
+            for (int i = 0; i < 3; ++i)
+                prev_vel[i] = vel[i];
+            have_vel = true;
+        } else if (have_pos && dt == 0.0) {
+            const double zero_acc[3]{0.0, 0.0, 0.0};
+            spring.step(zero_acc, 0.0, cfg.weight_kg, accel_local);
+        }
+        for (int i = 0; i < 3; ++i)
+            prev_pos[i] = xyz[i];
+        have_pos = true;
+
+        const auto sample =
+            cinema::evaluate_physical_shake(cfg, eval_t, fov_deg, ground_speed, accel_local);
+        cinema::apply_shake(xyz, pyr, sample);
+        return true;
+    }
+};
+
+static PhysicalShakeTracker gPathPhysShake;
+static PhysicalShakeTracker gFreecamPhysShake;
+static PhysicalShakeTracker gSpectatePhysShake;
+static PhysicalShakeTracker gPreviewPhysShake;
+static PhysicalShakeTracker gPipPhysShake;
+static pov_smooth::CausalState gPovCausalState;
+
+static int infer_ability_slot_from_name(const char* name) noexcept {
+    if (!name || !name[0])
+        return 0;
+    if (attach_runtime::str_contains_ci(name, "ability4") ||
+        attach_runtime::str_contains_ci(name, "ability_4") ||
+        attach_runtime::str_contains_ci(name, "ultimate") ||
+        attach_runtime::str_contains_ci(name, "_ult"))
+        return 4;
+    if (attach_runtime::str_contains_ci(name, "ability3") ||
+        attach_runtime::str_contains_ci(name, "ability_3"))
+        return 3;
+    if (attach_runtime::str_contains_ci(name, "ability2") ||
+        attach_runtime::str_contains_ci(name, "ability_2"))
+        return 2;
+    if (attach_runtime::str_contains_ci(name, "ability1") ||
+        attach_runtime::str_contains_ci(name, "ability_1"))
+        return 1;
+    return 0;
+}
+
 // The shot's Look-At, procedural Shake and Rack Focus on an evaluated camera
 // at shot time `time` (Anim Camera Lock and the camera-preview PiP share it).
 static void shape_with_cinema(const cinema::Settings& cine, double time, CameraPose& pose,
-                              double& focus_override) noexcept {
+                              double& focus_override, double fov_deg = 90.0,
+                              bool is_pip = false) noexcept {
     double xyz_d[3]{pose[0], pose[1], pose[2]};
     double pyr[3]{pose[3], pose[4], pose[5]};
     double target[3]{};
@@ -3049,8 +3254,16 @@ static void shape_with_cinema(const cinema::Settings& cine, double time, CameraP
             target[i] += cine.look_at_offset[std::size_t(i)];
         cinema::apply_look_at(xyz_d, pyr, target, cine.look_at_weight);
     }
-    if (cine.shake_enabled())
-        cinema::apply_shake(xyz_d, pyr, cinema::evaluate_shake_at(cine, time));
+    const auto phys_cfg = editor_phys_shake_config();
+    if (phys_cfg.physical_mode) {
+        auto& tracker = is_pip ? gPipPhysShake : gPreviewPhysShake;
+        tracker.apply(phys_cfg, phys_shake_wire::kApplyPreview, time, 1.0 / 60.0, fov_deg, xyz_d,
+                      pyr);
+    } else {
+        (is_pip ? gPipPhysShake : gPreviewPhysShake).reset();
+        if (cine.shake_enabled())
+            cinema::apply_shake(xyz_d, pyr, cinema::evaluate_shake_at(cine, time));
+    }
     if (const auto w2cam = editor_wave2_camera()) {
         if (w2cam->mod_count > 0)
             wave2::apply_camera_modifiers(*w2cam, time, xyz_d, pyr);
@@ -3248,6 +3461,35 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     // Published for the worker's seek relief: the setup hook is the only place
     // that reads the game's demo state safely, once per main view.
     gDemoSeeking.store(demo.seeking, std::memory_order_relaxed);
+    // D1-5: Guarded <60 fps live replay preview helper for ragdoll simulation.
+    {
+        const bool live_replay_preview =
+            !stage_session && demo_ok && demo.playing && !demo.paused && !demo.seeking;
+        const bool recording_now =
+            editor_recording_locks_cameras(editor_recording_status().state) ||
+            player_capture::is_capture_active() || video::fixed_step_fps() > 0 ||
+            editor_stage_fixed_step_fps() > 0;
+        double effective_speed = editor_snapshot().playback_speed;
+        if (active_command && command->wire.mode == std::uint32_t(Mode::Play)) {
+            effective_speed = (std::max)(effective_speed, double(command->wire.speed));
+            if (command->shot && command->shot->has_speed)
+                effective_speed =
+                    (std::max)(effective_speed, command->shot->speed.speed_at(phase));
+        }
+        gLowFpsRagdollGuard.update(live_replay_preview, recording_now, demo_ok && demo.seeking,
+                                   effective_speed, status.frame_interval_ms);
+    }
+    // Track un-zoomed baseline game FOV so Attach ADS (D1-4) detects hero aiming cleanly.
+    const double raw_game_fov = status.original_fov;
+    static double ads_baseline_fov = 90.0;
+    if (std::isfinite(raw_game_fov) && raw_game_fov >= 75.0 && raw_game_fov <= 125.0) {
+        if (raw_game_fov > ads_baseline_fov)
+            ads_baseline_fov = raw_game_fov;
+        else
+            ads_baseline_fov += (raw_game_fov - ads_baseline_fov) * 0.02;
+    }
+    const bool hero_zoomed_now = !stage_session && std::isfinite(raw_game_fov) &&
+                                 raw_game_fov > 5.0 && raw_game_fov < ads_baseline_fov - 4.0;
     status.tick = demo.tick;
     if (demo_ok)
         sound_capture_clock(demo.tick, demo.time);
@@ -3472,185 +3714,374 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         }
         return effective_fov;
     };
-    const auto apply_follow_projectile_override = [&]() noexcept {
-        struct ProjectileTracker {
-            bool active = false;
-            bool returning = false;
-            bool holding = false;
-            attach_runtime::SceneEntity ent{};
-            float last_origin[3]{};
-            float velocity[3]{};
-            float hold_pos[3]{};
-            float hold_ang[3]{};
-            float return_elapsed = 0.0f;
-            float hold_elapsed = 0.0f;
-            int rescan_cooldown = 0;
-            void reset() noexcept {
-                active = false;
-                returning = false;
-                holding = false;
-                return_elapsed = 0.0f;
-                hold_elapsed = 0.0f;
-                rescan_cooldown = 0;
-            }
-        };
-        static ProjectileTracker tracker;
+    const auto apply_follow_projectile_override =
+        [&](float (&view_xyz)[3], float (&view_angles)[3], float view_fov) noexcept -> bool {
+        static proj_follow_runtime::ProjectileFollowV2State prj_v2;
+        static attach_runtime::SceneEntity tracked_ent{};
+        static bool have_tracked_ent = false;
+        static int rescan_cooldown = 0;
+        static std::vector<attach_runtime::SceneEntity> proj_scratch;
+        static std::array<confetti::ActiveEffect, 256> active_eff_scratch{};
+        static std::array<std::uintptr_t, 256> baseline_eff{};
+        static std::size_t baseline_eff_count = 0;
+        static bool baseline_primed = false;
+
         const auto ed = editor_snapshot();
         const auto kf = editor_killfeed_config();
+        auto prj_cfg = editor_proj_follow_v2_config();
+        if (prj_cfg.sequence == 0)
+            prj_cfg.blend_out_s = kf.proj_return_s;
         const bool base_ok = !stage_session && view_ok && !(flags & 2) && width > 0 && height > 0 &&
                              demo_ok && !demo.seeking && ed.follow_active &&
                              kf.projectile_follow() && gCameraCache.basis != nullptr &&
                              gClient != 0;
         if (!base_ok) {
-            tracker.reset();
-            return;
+            prj_v2.reset();
+            have_tracked_ent = false;
+            rescan_cooldown = 0;
+            baseline_eff_count = 0;
+            baseline_primed = false;
+            return false;
         }
-        // Preserve a held impact frame while paused so users can inspect/screenshot impacts.
-        if (!demo.playing) {
-            if (tracker.holding) {
-                camera_view::apply(gCameraCache, view, tracker.hold_pos, tracker.hold_ang);
-                for (int i = 0; i < 3; ++i) {
-                    status.applied_pose[i] = tracker.hold_pos[i];
-                    status.applied_pose[i + 3] = tracker.hold_ang[i];
+
+        const float dt = float(std::clamp(real_delta, 1.0 / 240.0, 0.1));
+        proj_follow_runtime::CameraFrame hero_cam{};
+        for (int i = 0; i < 3; ++i) {
+            hero_cam.pos[i] = view_xyz[i];
+            hero_cam.angles[i] = view_angles[i];
+        }
+        hero_cam.fov = view_fov;
+
+        // Locate the followed hero's live origin and pawn handle from gHeroNodes.
+        float hero_origin[3]{view_xyz[0], view_xyz[1], view_xyz[2]};
+        std::uintptr_t followed_pawn = 0;
+        std::uint32_t followed_handle = 0;
+        if (const auto nodes = std::atomic_load(&gHeroNodes)) {
+            float best_d2 = 450.0f * 450.0f;
+            for (std::uint32_t hi = 0; hi < nodes->count; ++hi) {
+                const auto& h = nodes->heroes[hi];
+                float hpos[3]{};
+                if (!h.node || !read_memory(h.node + nodes->origin, hpos, sizeof(hpos)) ||
+                    !std::isfinite(hpos[0]) || !std::isfinite(hpos[1]) || !std::isfinite(hpos[2]))
+                    continue;
+                const float dx = hpos[0] - view_xyz[0];
+                const float dy = hpos[1] - view_xyz[1];
+                const float dz = hpos[2] - view_xyz[2];
+                const float d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 < best_d2) {
+                    best_d2 = d2;
+                    for (int a = 0; a < 3; ++a)
+                        hero_origin[a] = hpos[a];
+                    followed_pawn = h.pawn;
+                    followed_handle = h.handle;
                 }
             }
-            return;
         }
+
+        if (demo.playing)
+            prj_v2.observe_ability_cooldowns(nullptr, double(dt));
+
         EditorAttachConfig attach_cfg{};
-        if (!editor_attach_config(attach_cfg))
-            return;
-        const auto offsets = attach_runtime::offsets_from(attach_cfg);
-        const float dt = float(std::clamp(real_delta, 1.0 / 240.0, 0.1));
-        constexpr float kRadToDeg = 180.0f / 3.14159265358979323846f;
-        auto compute_cam_from_proj = [&](const float origin[3], const float vel[3],
-                                         float out_pos[3], float out_ang[3]) noexcept {
-            const float horiz = std::hypot(vel[0], vel[1]);
-            const float speed = std::hypot(horiz, vel[2]);
-            float fwd[3]{1.0f, 0.0f, 0.0f};
-            if (speed > 20.0f) {
-                fwd[0] = vel[0] / speed;
-                fwd[1] = vel[1] / speed;
-                fwd[2] = vel[2] / speed;
-                out_ang[0] = std::clamp(std::atan2(-vel[2], horiz) * kRadToDeg, -70.0f, 70.0f);
-                out_ang[1] = std::atan2(vel[1], vel[0]) * kRadToDeg;
-                out_ang[2] = 0.0f;
-            } else {
-                const float yaw_r = original_angles[1] * (3.14159265358979323846f / 180.0f);
-                fwd[0] = std::cos(yaw_r);
-                fwd[1] = std::sin(yaw_r);
-                fwd[2] = 0.0f;
-                out_ang[0] = std::clamp(original_angles[0], -70.0f, 70.0f);
-                out_ang[1] = original_angles[1];
-                out_ang[2] = 0.0f;
+        const bool have_attach = editor_attach_config(attach_cfg);
+        const auto offsets = have_attach ? attach_runtime::offsets_from(attach_cfg)
+                                         : attach_runtime::Offsets{};
+
+        bool active_entity_alive = false;
+        float active_origin[3]{};
+        float active_angles[3]{};
+        proj_follow_runtime::ParticleCpSample particle_sample{};
+
+        // Helper to read CP0 of an active particle effect using verified offsets.
+        auto read_effect_cp0 = [&](std::uintptr_t coll, std::uintptr_t pbase,
+                                   std::uintptr_t psize, float out_cp0[3],
+                                   std::uintptr_t& out_cp0_ent,
+                                   char norm_path[live_take::kVfxPathCap]) noexcept -> bool {
+            std::uintptr_t coll_vt = 0;
+            if (!read_value(coll, coll_vt) ||
+                !resolve_live_particle_offsets(coll_vt, pbase, psize))
+                return false;
+            const auto& po = gLiveParticleOffsets;
+            std::int32_t cp_count = 0;
+            std::uintptr_t cp_map = 0, cp_array = 0;
+            if (!read_value(coll + po.cp_count_off, cp_count) || cp_count < 1 || cp_count > 128 ||
+                !read_value(coll + po.cp_map_off, cp_map) || cp_map < 0x10000 ||
+                !read_value(coll + po.cp_array_off, cp_array) || cp_array < 0x10000)
+                return false;
+            std::uint8_t slot0 = 0xffu;
+            if (!read_value(cp_map, slot0) || slot0 == 0xffu ||
+                static_cast<std::int32_t>(slot0) >= cp_count)
+                return false;
+            const std::uintptr_t cp0_addr = cp_array + std::uintptr_t(slot0) * po.cp_stride;
+            if (!read_memory(cp0_addr, out_cp0, sizeof(float) * 3) ||
+                !std::isfinite(out_cp0[0]) || !std::isfinite(out_cp0[1]) ||
+                !std::isfinite(out_cp0[2]) || std::abs(out_cp0[0]) > 1e6f ||
+                std::abs(out_cp0[1]) > 1e6f || std::abs(out_cp0[2]) > 1e6f)
+                return false;
+            out_cp0_ent = 0;
+            if (po.cp_entity_off)
+                read_value(cp0_addr + po.cp_entity_off, out_cp0_ent);
+            if (norm_path) {
+                norm_path[0] = '\0';
+                std::uintptr_t def_handle = 0, name_slot = 0, name_ptr = 0;
+                char raw_path[256]{};
+                if (read_value(coll + po.def_off, def_handle) && def_handle >= 0x10000 &&
+                    read_value(def_handle + 0x08, name_slot) && name_slot >= 0x10000) {
+                    if (!(read_value(name_slot, name_ptr) && name_ptr >= 0x10000 &&
+                          read_cstr_seh(reinterpret_cast<const char*>(name_ptr), raw_path,
+                                        sizeof(raw_path)) &&
+                          live_take::normalize_vpcf_path(raw_path, norm_path,
+                                                         live_take::kVfxPathCap))) {
+                        if (read_cstr_seh(reinterpret_cast<const char*>(name_slot), raw_path,
+                                          sizeof(raw_path))) {
+                            live_take::normalize_vpcf_path(raw_path, norm_path,
+                                                           live_take::kVfxPathCap);
+                        }
+                    }
+                }
             }
-            out_pos[0] = origin[0] - fwd[0] * kf.proj_behind;
-            out_pos[1] = origin[1] - fwd[1] * kf.proj_behind;
-            out_pos[2] = origin[2] - fwd[2] * kf.proj_behind + kf.proj_height;
+            return true;
         };
 
-        if (tracker.active) {
-            float origin[3]{}, ang[3]{};
-            if (attach_runtime::sample_projectile_entity(offsets, tracker.ent, origin, ang)) {
-                const float raw_v[3]{(origin[0] - tracker.last_origin[0]) / dt,
-                                     (origin[1] - tracker.last_origin[1]) / dt,
-                                     (origin[2] - tracker.last_origin[2]) / dt};
-                const float alpha = 1.0f - std::exp(-dt / 0.05f);
-                for (int i = 0; i < 3; ++i) {
-                    tracker.velocity[i] += (raw_v[i] - tracker.velocity[i]) * alpha;
-                    tracker.last_origin[i] = origin[i];
+        // 1. Sample currently tracked entity or particle effect if active.
+        if (demo.playing &&
+            (prj_v2.phase == proj_follow_runtime::FollowPhase::BlendIn ||
+             prj_v2.phase == proj_follow_runtime::FollowPhase::Following)) {
+            if (prj_v2.source == proj_follow_runtime::TrackSource::EntityProjectile &&
+                have_tracked_ent && have_attach) {
+                active_entity_alive = attach_runtime::sample_projectile_entity(
+                    offsets, tracked_ent, active_origin, active_angles);
+            } else if (prj_v2.source == proj_follow_runtime::TrackSource::ParticleCpFallback &&
+                       prj_cfg.particle_fallback && prj_v2.tracked_effect_id != 0) {
+                std::uintptr_t pbase = 0, psize = 0;
+                const std::size_t n_eff = confetti::api_snapshot_active_effects(
+                    active_eff_scratch.data(), active_eff_scratch.size(), &pbase, &psize);
+                for (std::size_t ei = 0; ei < n_eff; ++ei) {
+                    if (active_eff_scratch[ei].effect != prj_v2.tracked_effect_id)
+                        continue;
+                    float cp0[3]{};
+                    std::uintptr_t cp0_ent = 0;
+                    if (read_effect_cp0(active_eff_scratch[ei].collection, pbase, psize, cp0,
+                                        cp0_ent, nullptr)) {
+                        particle_sample.valid = true;
+                        particle_sample.effect_id = prj_v2.tracked_effect_id;
+                        particle_sample.ability_slot = prj_v2.tracked_slot;
+                        for (int a = 0; a < 3; ++a)
+                            particle_sample.origin[a] = cp0[a];
+                    }
+                    break;
                 }
-                compute_cam_from_proj(origin, tracker.velocity, tracker.hold_pos, tracker.hold_ang);
-                camera_view::apply(gCameraCache, view, tracker.hold_pos, tracker.hold_ang);
-                for (int i = 0; i < 3; ++i) {
-                    status.applied_pose[i] = tracker.hold_pos[i];
-                    status.applied_pose[i + 3] = tracker.hold_ang[i];
-                }
-                return;
-            }
-            // Projectile detonated or despawned: hand off smoothly per mode.
-            tracker.active = false;
-            tracker.hold_elapsed = 0.0f;
-            tracker.return_elapsed = 0.0f;
-            if (kf.projectile_return_hero()) {
-                tracker.returning = true;
-                tracker.holding = false;
-            } else {
-                tracker.holding = true;
-                tracker.returning = false;
             }
         }
 
-        // Scan for a newly launched projectile when idle (do not abandon Hold impact).
-        const bool can_scan = !tracker.returning && !tracker.holding &&
-                              tracker.rescan_cooldown <= 0;
-        if (can_scan) {
-            tracker.rescan_cooldown = 4;
-            std::uintptr_t entity_system = 0;
-            if (attach_runtime::locate_entity_system(reinterpret_cast<HMODULE>(gClient),
-                                                     entity_system)) {
-                std::vector<attach_runtime::SceneEntity> projs;
-                if (attach_runtime::walk_projectile_entities(entity_system, offsets, projs, 64)) {
-                    const attach_runtime::SceneEntity* best = nullptr;
-                    float best_d2 = 1e18f;
-                    for (const auto& p : projs) {
-                        if (kf.proj_target != 0 && p.entity_index == kf.proj_target) {
-                            best = &p;
-                            break;
+        // 2. When Idle, periodically scan for new projectiles and particle-CP candidates.
+        proj_follow_runtime::ProjectileCandidate cands[64]{};
+        std::size_t cand_count = 0;
+        if (demo.playing && prj_v2.phase == proj_follow_runtime::FollowPhase::Idle) {
+            if (rescan_cooldown <= 0) {
+                rescan_cooldown = 4;
+                if (have_attach) {
+                    std::uintptr_t entity_system = 0;
+                    if (attach_runtime::locate_entity_system(reinterpret_cast<HMODULE>(gClient),
+                                                             entity_system) &&
+                        attach_runtime::walk_projectile_entities(entity_system, offsets,
+                                                                 proj_scratch, 64)) {
+                        for (const auto& p : proj_scratch) {
+                            if (cand_count >= 64)
+                                break;
+                            auto& dst = cands[cand_count++];
+                            dst.entity_index = p.entity_index;
+                            dst.handle = p.handle;
+                            dst.ability_slot = infer_ability_slot_from_name(p.designer_name);
+                            if (dst.ability_slot == 0 && p.model_path[0])
+                                dst.ability_slot = infer_ability_slot_from_name(p.model_path);
+                            if (dst.ability_slot > 0)
+                                prj_v2.notify_ability_cast(dst.ability_slot);
+                            for (int a = 0; a < 3; ++a) {
+                                dst.origin[a] = p.origin[a];
+                                dst.angles[a] = p.angles[a];
+                            }
+                            dst.has_velocity = false;
                         }
-                        if (kf.proj_target == 0) {
-                            const float dx = p.origin[0] - original_xyz[0];
-                            const float dy = p.origin[1] - original_xyz[1];
-                            const float dz = p.origin[2] - original_xyz[2];
+                    }
+                }
+                if (prj_cfg.particle_fallback && cand_count == 0) {
+                    std::uintptr_t pbase = 0, psize = 0;
+                    const std::size_t n_eff = confetti::api_snapshot_active_effects(
+                        active_eff_scratch.data(), active_eff_scratch.size(), &pbase, &psize);
+                    if (!baseline_primed) {
+                        baseline_eff_count =
+                            (std::min)(n_eff, baseline_eff.size());
+                        for (std::size_t i = 0; i < baseline_eff_count; ++i)
+                            baseline_eff[i] = active_eff_scratch[i].effect;
+                        std::sort(baseline_eff.begin(),
+                                  baseline_eff.begin() + std::ptrdiff_t(baseline_eff_count));
+                        baseline_primed = true;
+                    } else {
+                        float best_p_d2 = 380.0f * 380.0f;
+                        for (std::size_t ei = 0; ei < n_eff; ++ei) {
+                            const std::uintptr_t eff = active_eff_scratch[ei].effect;
+                            const std::uintptr_t coll = active_eff_scratch[ei].collection;
+                            if (eff < 0x10000 || coll < 0x10000)
+                                continue;
+                            if (std::binary_search(
+                                    baseline_eff.begin(),
+                                    baseline_eff.begin() + std::ptrdiff_t(baseline_eff_count),
+                                    eff))
+                                continue;
+                            float cp0[3]{};
+                            std::uintptr_t cp0_ent = 0;
+                            char norm_path[live_take::kVfxPathCap]{};
+                            if (!read_effect_cp0(coll, pbase, psize, cp0, cp0_ent, norm_path))
+                                continue;
+                            bool owned = false;
+                            if (followed_pawn || followed_handle) {
+                                if (cp0_ent &&
+                                    (cp0_ent == followed_pawn ||
+                                     ((cp0_ent >> 32) == 0 &&
+                                      static_cast<std::uint32_t>(cp0_ent) == followed_handle))) {
+                                    owned = true;
+                                } else {
+                                    std::uintptr_t eff_owner = 0;
+                                    if (read_value(eff + 0x50, eff_owner) && eff_owner != 0 &&
+                                        (eff_owner == followed_pawn ||
+                                         ((eff_owner >> 32) == 0 &&
+                                          static_cast<std::uint32_t>(eff_owner) ==
+                                              followed_handle))) {
+                                        owned = true;
+                                    }
+                                }
+                            }
+                            const float dx = cp0[0] - hero_origin[0];
+                            const float dy = cp0[1] - hero_origin[1];
+                            const float dz = cp0[2] - (hero_origin[2] + 48.0f);
                             const float d2 = dx * dx + dy * dy + dz * dz;
-                            if (d2 < 650.0f * 650.0f && d2 < best_d2) {
-                                best_d2 = d2;
-                                best = &p;
+                            if (!owned && d2 > best_p_d2)
+                                continue;
+                            if (!norm_path[0] ||
+                                attach_runtime::str_contains_ci(norm_path, "ambient") ||
+                                attach_runtime::str_contains_ci(norm_path, "footstep") ||
+                                attach_runtime::str_contains_ci(norm_path, "ui/"))
+                                continue;
+                            const bool is_ability_fx =
+                                attach_runtime::str_contains_ci(norm_path, "abilities/") ||
+                                attach_runtime::str_contains_ci(norm_path, "projectile") ||
+                                attach_runtime::str_contains_ci(norm_path, "missile") ||
+                                attach_runtime::str_contains_ci(norm_path, "orb");
+                            if (!is_ability_fx)
+                                continue;
+                            const int slot = infer_ability_slot_from_name(norm_path);
+                            if (slot > 0)
+                                prj_v2.notify_ability_cast(slot);
+                            if (d2 < best_p_d2) {
+                                best_p_d2 = d2;
+                                particle_sample.valid = true;
+                                particle_sample.effect_id = std::uint64_t(eff);
+                                particle_sample.ability_slot = slot;
+                                for (int a = 0; a < 3; ++a)
+                                    particle_sample.origin[a] = cp0[a];
+                                particle_sample.has_velocity = false;
                             }
                         }
-                    }
-                    if (best) {
-                        tracker.ent = *best;
-                        for (int i = 0; i < 3; ++i) {
-                            tracker.last_origin[i] = best->origin[i];
-                            tracker.velocity[i] = 0.0f;
+                        if (!particle_sample.valid) {
+                            baseline_eff_count =
+                                (std::min)(n_eff, baseline_eff.size());
+                            for (std::size_t i = 0; i < baseline_eff_count; ++i)
+                                baseline_eff[i] = active_eff_scratch[i].effect;
+                            std::sort(baseline_eff.begin(),
+                                      baseline_eff.begin() + std::ptrdiff_t(baseline_eff_count));
                         }
-                        const float pitch_r = best->angles[0] * (3.14159265358979323846f / 180.0f);
-                        const float yaw_r = best->angles[1] * (3.14159265358979323846f / 180.0f);
-                        tracker.velocity[0] = std::cos(pitch_r) * std::cos(yaw_r) * 600.0f;
-                        tracker.velocity[1] = std::cos(pitch_r) * std::sin(yaw_r) * 600.0f;
-                        tracker.velocity[2] = -std::sin(pitch_r) * 600.0f;
-                        tracker.active = true;
-                        tracker.holding = false;
-                        tracker.returning = false;
-                        compute_cam_from_proj(best->origin, tracker.velocity, tracker.hold_pos,
-                                              tracker.hold_ang);
-                        camera_view::apply(gCameraCache, view, tracker.hold_pos, tracker.hold_ang);
-                        return;
+                    }
+                }
+            } else {
+                --rescan_cooldown;
+            }
+        }
+
+        const auto out = prj_v2.step(prj_cfg, hero_cam, hero_origin, kf.proj_behind, kf.proj_height,
+                                     kf.projectile_return_hero(), kf.proj_target, dt, !demo.playing,
+                                     active_entity_alive, active_origin, active_angles, cands,
+                                     cand_count, particle_sample);
+        if (out.override_camera) {
+            if (out.source == proj_follow_runtime::TrackSource::EntityProjectile &&
+                (!have_tracked_ent || tracked_ent.entity_index != out.tracked_entity_index)) {
+                have_tracked_ent = false;
+                for (const auto& p : proj_scratch) {
+                    if (p.entity_index == out.tracked_entity_index) {
+                        tracked_ent = p;
+                        have_tracked_ent = true;
+                        break;
                     }
                 }
             }
-        } else if (tracker.rescan_cooldown > 0) {
-            --tracker.rescan_cooldown;
-        }
-
-        if (tracker.holding) {
-            tracker.hold_elapsed += dt;
-            camera_view::apply(gCameraCache, view, tracker.hold_pos, tracker.hold_ang);
-        } else if (tracker.returning) {
-            tracker.return_elapsed += dt;
-            const float dur = std::max(0.05f, kf.proj_return_s);
-            const float u = std::clamp(tracker.return_elapsed / dur, 0.0f, 1.0f);
-            const float t = u * u * (3.0f - 2.0f * u);
-            float pos[3]{}, ang[3]{};
             for (int i = 0; i < 3; ++i) {
-                pos[i] = tracker.hold_pos[i] + (original_xyz[i] - tracker.hold_pos[i]) * t;
-                const float delta =
-                    float(std::remainder(double(original_angles[i] - tracker.hold_ang[i]), 360.0));
-                ang[i] = tracker.hold_ang[i] + delta * t;
+                view_xyz[i] = out.camera.pos[i];
+                view_angles[i] = out.camera.angles[i];
+                status.applied_pose[i] = out.camera.pos[i];
+                status.applied_pose[i + 3] = out.camera.angles[i];
             }
-            camera_view::apply(gCameraCache, view, pos, ang);
-            if (u >= 1.0f)
-                tracker.returning = false;
+            camera_view::apply(gCameraCache, view, view_xyz, view_angles);
+            return true;
+        }
+        if (out.phase == proj_follow_runtime::FollowPhase::Idle)
+            have_tracked_ent = false;
+        return false;
+    };
+    const auto apply_spectate_pov_and_shake =
+        [&](float (&view_xyz)[3], float (&view_angles)[3], float view_fov, double eval_t,
+            bool proj_overrode) noexcept {
+        bool modified = false;
+        const auto pov_cfg = editor_pov_smooth_config();
+        if (!proj_overrode && !stage_session && view_ok && !(flags & 2) && width > 0 &&
+            height > 0 && demo_ok && !demo.seeking && gCameraCache.basis != nullptr &&
+            pov_cfg.active()) {
+            double replay_tick = double(demo.tick);
+            if (demo.interval > 1e-6 && std::isfinite(demo.time) && demo.time >= 0.0) {
+                const double frac_tick = demo.time / demo.interval;
+                if (std::abs(frac_tick - replay_tick) <= 4.0)
+                    replay_tick = frac_tick;
+            }
+            const double dt_s = demo.paused ? 0.0 : std::clamp(real_delta, 0.0, 0.25);
+            const double raw_ang[3]{double(view_angles[0]), double(view_angles[1]),
+                                    double(view_angles[2])};
+            const auto smoothed =
+                pov_smooth::evaluate(pov_cfg, raw_ang, replay_tick, dt_s, gPovCausalState);
+            if (std::isfinite(smoothed.pitch) && std::isfinite(smoothed.yaw) &&
+                std::isfinite(smoothed.roll)) {
+                view_angles[0] = float(smoothed.pitch);
+                view_angles[1] = float(smoothed.yaw);
+                view_angles[2] = float(smoothed.roll);
+                modified = true;
+            }
+        } else {
+            gPovCausalState.reset();
+        }
+        const auto phys_cfg = editor_phys_shake_config();
+        if (phys_cfg.physical_mode && phys_cfg.active() &&
+            (phys_cfg.apply_mask & phys_shake_wire::kApplySpectating) != 0u && view_ok &&
+            !(flags & 2) && width > 0 && height > 0 && gCameraCache.basis != nullptr) {
+            double sxyz[3]{double(view_xyz[0]), double(view_xyz[1]), double(view_xyz[2])};
+            double spyr[3]{double(view_angles[0]), double(view_angles[1]), double(view_angles[2])};
+            if (gSpectatePhysShake.apply(phys_cfg, phys_shake_wire::kApplySpectating, eval_t,
+                                         demo.paused ? 0.0 : real_delta, double(view_fov), sxyz,
+                                         spyr)) {
+                if (std::isfinite(sxyz[0]) && std::isfinite(sxyz[1]) && std::isfinite(sxyz[2]) &&
+                    std::isfinite(spyr[0]) && std::isfinite(spyr[1]) && std::isfinite(spyr[2])) {
+                    for (int i = 0; i < 3; ++i) {
+                        view_xyz[i] = float(sxyz[i]);
+                        view_angles[i] = float(std::remainder(spyr[i], 360.0));
+                    }
+                    modified = true;
+                }
+            }
+        } else {
+            gSpectatePhysShake.reset();
+        }
+        if (modified) {
+            camera_view::apply(gCameraCache, view, view_xyz, view_angles);
+            for (int i = 0; i < 3; ++i) {
+                status.applied_pose[i] = view_xyz[i];
+                status.applied_pose[i + 3] = view_angles[i];
+            }
         }
     };
     // With the game's replay UI (F9) or Stage hero view in charge, the classic
@@ -3674,8 +4105,12 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         return true;
     };
     if (!command) {
-        (void)apply_follow_fov_override();
-        apply_follow_projectile_override();
+        const float spec_fov = apply_follow_fov_override();
+        float spec_xyz[3]{original_xyz[0], original_xyz[1], original_xyz[2]};
+        float spec_ang[3]{original_angles[0], original_angles[1], original_angles[2]};
+        const bool proj_on = apply_follow_projectile_override(spec_xyz, spec_ang, spec_fov);
+        const double spec_t = (demo_ok && demo.playing) ? demo.time : now;
+        apply_spectate_pov_and_shake(spec_xyz, spec_ang, spec_fov, spec_t, proj_on);
         keep_particles = game_ui_particles();
         if (!keep_particles)
             confetti::disable();
@@ -3750,17 +4185,21 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         last_particles = {confetti_enabled, confetti_despawn, confetti_height,
                           confetti_intensity, confetti_preset};
     if (c.mode == std::uint32_t(Mode::Release)) {
-        (void)apply_follow_fov_override();
-        apply_follow_projectile_override();
+        const float rel_fov = apply_follow_fov_override();
+        float rel_xyz[3]{original_xyz[0], original_xyz[1], original_xyz[2]};
+        float rel_ang[3]{original_angles[0], original_angles[1], original_angles[2]};
+        const bool proj_on = apply_follow_projectile_override(rel_xyz, rel_ang, rel_fov);
+        const double rel_t = (demo_ok && demo.playing) ? demo.time : now;
+        apply_spectate_pov_and_shake(rel_xyz, rel_ang, rel_fov, rel_t, proj_on);
         if (view_ok && gCameraCache.basis && !(flags & 2) &&
             optical_sampler::current_config().active()) {
-            float opt_xyz[3] = {original_xyz[0], original_xyz[1], original_xyz[2]};
-            const float opt_ang[3] = {original_angles[0], original_angles[1], original_angles[2]};
-            double opt_fov = original_fov > 1.0 ? double(original_fov) : 90.0;
+            float opt_xyz[3] = {rel_xyz[0], rel_xyz[1], rel_xyz[2]};
+            const float opt_ang[3] = {rel_ang[0], rel_ang[1], rel_ang[2]};
+            double opt_fov = rel_fov > 1.0 ? double(rel_fov) : 90.0;
             const double opt_asp = original_aspect > 0.1 ? double(original_aspect) : (16.0 / 9.0);
             if (apply_optical_camera_offset(opt_xyz, opt_ang, opt_fov, opt_asp)) {
                 camera_view::apply(gCameraCache, view, opt_xyz, opt_ang);
-                if (std::abs(opt_fov - double(original_fov)) > 1e-4) {
+                if (std::abs(opt_fov - double(rel_fov)) > 1e-4) {
                     const float value = float(opt_fov);
                     std::memcpy(reinterpret_cast<void*>(view + 0x498), &value, 4);
                 }
@@ -4156,6 +4595,10 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         // rendered pose changes; no camera session, lease, recording or Replay
         // playback state is touched.
         camera_pip::MainViewSource main_source{};
+        const auto manual_phys_cfg = editor_phys_shake_config();
+        const bool manual_phys_preview =
+            manual_phys_cfg.physical_mode && manual_phys_cfg.active() &&
+            (manual_phys_cfg.apply_mask & phys_shake_wire::kApplyPreview) != 0u;
         if (panel_view && follow_fov <= 0.0 && editor_anim_camera_lock()) {
             const auto clock = scene_sandbox_runtime::anim_clock();
             const auto viz = visualization_snapshot();
@@ -4176,10 +4619,20 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
                 main_source.locked = true;
                 main_source.pose = evaluated;
                 main_source.time = time;
-                main_source.shaped = have_manual_cine && (manual_cine.look_at_enabled() ||
-                                                          manual_cine.shake_enabled());
-                if (have_manual_cine)
-                    shape_with_cinema(manual_cine, time, evaluated, manual_focus_override);
+                main_source.shaped =
+                    (have_manual_cine &&
+                     (manual_cine.look_at_enabled() || manual_cine.shake_enabled())) ||
+                    manual_phys_preview;
+                const double preview_fov =
+                    (lens > 0.0)
+                        ? ((c.flags & kAspect)
+                               ? (2.0 * 180.0 / 3.14159265358979323846 *
+                                  std::atan(lens * evaluated[6]))
+                               : (360.0 / 3.14159265358979323846 * std::atan(lens)))
+                        : (lens_pinned ? pinned_fov : double(original_fov));
+                if (have_manual_cine || manual_phys_preview)
+                    shape_with_cinema(manual_cine, time, evaluated, manual_focus_override,
+                                      preview_fov, false);
                 manual_pose = evaluated;
                 lock_lens = lens;
             }
@@ -4237,12 +4690,12 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         double pip_focus_override = -1.0;
         double pip_fov = fov;
         if (pip_frame) {
-            if (pip_target.apply_cinema && have_manual_cine)
-                shape_with_cinema(manual_cine, pip_target.time, pip_target.pose,
-                                  pip_focus_override);
             pip_fov = camera_pip::pip_horizontal_fov(pip_target.pose, pip_target.lens_scale,
                                                      pinned_fov, pinned_aspect,
                                                      (c.flags & kAspect) != 0);
+            if (pip_target.apply_cinema && (have_manual_cine || manual_phys_preview))
+                shape_with_cinema(manual_cine, pip_target.time, pip_target.pose,
+                                  pip_focus_override, pip_fov, true);
             if (!user_exposure_lock())
                 gPipExposureLock.engage();
             pip_view_now = true;
@@ -4265,6 +4718,55 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             xyz[i] = float(manual_pose[i]);
             angles[i] = float(std::remainder(manual_pose[i + 3], 360.0));
         }
+        double rendered_manual_fov = fov;
+        static proj_follow_runtime::AttachAimingState preview_ads_state;
+        if (!preview_active) {
+            preview_ads_state.reset();
+        } else if (!pip_frame) {
+            const auto prj_cfg = editor_proj_follow_v2_config();
+            if (prj_cfg.attach_aiming) {
+                proj_follow_runtime::CameraFrame base_cam{};
+                for (int i = 0; i < 3; ++i) {
+                    base_cam.pos[i] = xyz[i];
+                    base_cam.angles[i] = angles[i];
+                }
+                base_cam.fov = float(rendered_manual_fov);
+                proj_follow_runtime::CameraFrame ads_cam{};
+                const float w =
+                    preview_ads_state.step(prj_cfg, hero_zoomed_now, float(real_delta), demo.paused,
+                                           base_cam, float(raw_game_fov), ads_cam);
+                if (w > 1e-6f) {
+                    for (int i = 0; i < 3; ++i) {
+                        xyz[i] = ads_cam.pos[i];
+                        angles[i] = float(std::remainder(double(ads_cam.angles[i]), 360.0));
+                    }
+                    if (std::isfinite(ads_cam.fov) && ads_cam.fov > 1.0f && ads_cam.fov < 179.0f)
+                        rendered_manual_fov = double(ads_cam.fov);
+                }
+            } else {
+                preview_ads_state.reset();
+            }
+        }
+        if (!pip_frame && !main_source.locked && !picker_active && manual_phys_cfg.physical_mode &&
+            manual_phys_cfg.active() &&
+            (manual_phys_cfg.apply_mask & phys_shake_wire::kApplyFreecam) != 0u) {
+            double fxyz[3]{double(xyz[0]), double(xyz[1]), double(xyz[2])};
+            double fpyr[3]{double(angles[0]), double(angles[1]), double(angles[2])};
+            const double freecam_t =
+                stage_session ? gStageWeatherWall : ((demo_ok && !demo.paused) ? demo.time : now);
+            if (gFreecamPhysShake.apply(manual_phys_cfg, phys_shake_wire::kApplyFreecam, freecam_t,
+                                        real_delta, rendered_manual_fov, fxyz, fpyr)) {
+                if (std::isfinite(fxyz[0]) && std::isfinite(fxyz[1]) && std::isfinite(fxyz[2]) &&
+                    std::isfinite(fpyr[0]) && std::isfinite(fpyr[1]) && std::isfinite(fpyr[2])) {
+                    for (int i = 0; i < 3; ++i) {
+                        xyz[i] = float(fxyz[i]);
+                        angles[i] = float(std::remainder(fpyr[i], 360.0));
+                    }
+                }
+            }
+        } else {
+            gFreecamPhysShake.reset();
+        }
         if (pip_frame) {
             float pip_xyz[3], pip_angles[3];
             for (int i = 0; i < 3; ++i) {
@@ -4280,7 +4782,7 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             }
             camera_pip::publish_rendered_fov(pip_fov);
         } else {
-            double applied_fov_manual = fov;
+            double applied_fov_manual = rendered_manual_fov;
             const double asp_manual = (c.flags & kAspect) && manual_pose[6] > 0.1
                                           ? manual_pose[6]
                                           : (original_aspect > 0.1 ? double(original_aspect)
@@ -4300,10 +4802,11 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         camera_pip::note_view(pip_frame, pip_target.burst_id);
         for (int i = 0; i < 7; ++i)
             status.applied_pose[i] = manual_pose[i];
-        status.applied_fov = fov;
+        status.applied_fov = rendered_manual_fov;
         if (!pip_frame) {
             confetti::Camera confetti_camera{
-                {xyz[0], xyz[1], xyz[2]}, {angles[0], angles[1], angles[2]}, float(fov)};
+                {xyz[0], xyz[1], xyz[2]}, {angles[0], angles[1], angles[2]},
+                float(rendered_manual_fov)};
             publish_weather_clock(demo, confetti_camera, -1.0, stage_command);
             const WeatherFrameClock particles = weather_frame_clock(demo, stage_command, -1.0);
             confetti::on_frame(particles.time, particles.playing, particles.seeking,
@@ -4405,9 +4908,14 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     }
     if (c.flags & kGamePov) {
         const float pov_fov = apply_follow_fov_override();
-        apply_follow_projectile_override();
-        confetti::Camera camera{{original_xyz[0], original_xyz[1], original_xyz[2]},
-                                {original_angles[0], original_angles[1], original_angles[2]},
+        float pov_xyz[3]{original_xyz[0], original_xyz[1], original_xyz[2]};
+        float pov_ang[3]{original_angles[0], original_angles[1], original_angles[2]};
+        const bool proj_on = apply_follow_projectile_override(pov_xyz, pov_ang, pov_fov);
+        const double pov_t =
+            (c.mode == std::uint32_t(Mode::Play)) ? phase : ((demo_ok && demo.playing) ? demo.time : now);
+        apply_spectate_pov_and_shake(pov_xyz, pov_ang, pov_fov, pov_t, proj_on);
+        confetti::Camera camera{{pov_xyz[0], pov_xyz[1], pov_xyz[2]},
+                                {pov_ang[0], pov_ang[1], pov_ang[2]},
                                 pov_fov};
         publish_weather_clock(demo, camera, c.mode == std::uint32_t(Mode::Play) ? phase : -1.0,
                               stage_command);
@@ -4419,8 +4927,8 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         player_capture::set_hidden_handles(0, 0, 5);
         if (c.mode == std::uint32_t(Mode::Play)) {
             const video::CameraSample rendered{
-                {original_xyz[0], original_xyz[1], original_xyz[2]},
-                {original_angles[0], original_angles[1], original_angles[2]},
+                {pov_xyz[0], pov_xyz[1], pov_xyz[2]},
+                {pov_ang[0], pov_ang[1], pov_ang[2]},
                 pov_fov};
             video::publish_path_replay_time(true, phase, completed, &rendered);
             player_capture::publish_replay_time(phase, completed);
@@ -4444,6 +4952,7 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     // one filter would jump when two keys use different offsets on one hero.
     static std::array<AttachSmoothing, AttachTrack::max_segments> attach_smoothing;
     static std::array<AttachSampleFilters, AttachTrack::max_segments> sample_filters;
+    static proj_follow_runtime::AttachAimingState play_ads_state;
     static std::uint32_t smoothing_command = 0;
     static double smoothing_phase = 0;
     if (smoothing_command != c.command || phase < smoothing_phase) {
@@ -4451,6 +4960,8 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             filter.reset();
         for (auto& filters : sample_filters)
             filters.reset();
+        play_ads_state.reset();
+        gPathPhysShake.reset();
         smoothing_command = c.command;
     }
     smoothing_phase = phase;
@@ -4542,6 +5053,55 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         }
         applied = blend_attach_poses(applied, destination, blend_weight);
     }
+    // D1-4: Smooth Attach Aiming (ADS) sub-framing when target hero zooms/aims.
+    double ads_fov_override = 0.0;
+    {
+        const bool attach_now = (attach_segment && (attach_segment->flags & 1)) ||
+                                (arriving && (arriving->flags & 1));
+        const auto prj_cfg = editor_proj_follow_v2_config();
+        if (attach_now && prj_cfg.attach_aiming) {
+            constexpr double kPi = 3.14159265358979323846;
+            const double base_pin_fov =
+                authored_lens > 0.0
+                    ? (360.0 / kPi * std::atan(authored_lens))
+                    : (lens_pinned ? pinned_fov : (original_fov > 1.0 ? original_fov : 90.0));
+            const double base_pin_asp =
+                authored_lens > 0.0
+                    ? 1.0
+                    : (lens_pinned ? pinned_aspect
+                                   : (original_aspect > 0.01 ? original_aspect : 16.0 / 9.0));
+            const double base_fov =
+                (c.flags & kAspect)
+                    ? (2.0 * 180.0 / kPi *
+                       std::atan(std::tan(base_pin_fov * kPi / 360.0) * applied[6] / base_pin_asp))
+                    : base_pin_fov;
+            proj_follow_runtime::CameraFrame base_cam{};
+            for (int i = 0; i < 3; ++i) {
+                base_cam.pos[i] = float(applied[std::size_t(i)]);
+                base_cam.angles[i] = float(applied[std::size_t(i) + 3]);
+            }
+            base_cam.fov = (std::isfinite(base_fov) && base_fov > 1.0 && base_fov < 179.0)
+                               ? float(base_fov)
+                               : 90.0f;
+            proj_follow_runtime::CameraFrame ads_cam{};
+            const float ads_w =
+                play_ads_state.step(prj_cfg, hero_zoomed_now, float(real_delta), demo.paused,
+                                    base_cam, float(raw_game_fov), ads_cam);
+            if (ads_w > 1e-6f) {
+                CameraPose shaped = applied;
+                for (int i = 0; i < 3; ++i) {
+                    shaped[std::size_t(i)] = double(ads_cam.pos[i]);
+                    shaped[std::size_t(i) + 3] = double(ads_cam.angles[i]);
+                }
+                if (pose_valid(shaped))
+                    applied = shaped;
+                if (std::isfinite(ads_cam.fov) && ads_cam.fov > 1.0f && ads_cam.fov < 179.0f)
+                    ads_fov_override = double(ads_cam.fov);
+            }
+        } else {
+            play_ads_state.reset();
+        }
+    }
     // Cinematography, after the path and attach: Look-At turns the camera
     // toward its target (roll kept), then the procedural shake breathes on
     // top in the camera's own basis. The shot's compiled DLYSHOT4 settings
@@ -4577,7 +5137,11 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     bool rack_sampled = false;
     const auto w2cam_play = editor_wave2_camera();
     const bool w2_play_on = w2cam_play && (w2cam_play->mod_count > 0 || w2cam_play->collision_guard());
-    if (cine_on || w2_play_on) {
+    const auto phys_play_cfg = editor_phys_shake_config();
+    const bool phys_play_on =
+        phys_play_cfg.physical_mode && phys_play_cfg.active() &&
+        (phys_play_cfg.apply_mask & phys_shake_wire::kApplyPaths) != 0u;
+    if (cine_on || w2_play_on || phys_play_on) {
         double xyz_d[3]{applied[0], applied[1], applied[2]};
         double pyr[3]{applied[3], applied[4], applied[5]};
         double target[3]{};
@@ -4587,8 +5151,39 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
                 target[i] += cine.look_at_offset[std::size_t(i)];
             cinema::apply_look_at(xyz_d, pyr, target, cine.look_at_weight);
         }
-        if (cine_on && cine.shake_enabled())
-            cinema::apply_shake(xyz_d, pyr, cinema::evaluate_shake_at(cine, phase));
+        if (phys_play_cfg.physical_mode) {
+            if (phys_play_on) {
+                constexpr double kPi = 3.14159265358979323846;
+                double shake_fov = ads_fov_override;
+                if (!(shake_fov > 1.0 && shake_fov < 179.0)) {
+                    const double sp_fov =
+                        authored_lens > 0.0
+                            ? (360.0 / kPi * std::atan(authored_lens))
+                            : (lens_pinned ? pinned_fov
+                                           : (original_fov > 1.0 ? original_fov : 90.0));
+                    const double sp_asp =
+                        authored_lens > 0.0
+                            ? 1.0
+                            : (lens_pinned ? pinned_aspect
+                                           : (original_aspect > 0.01 ? original_aspect : 16.0 / 9.0));
+                    shake_fov =
+                        (c.flags & kAspect)
+                            ? (2.0 * 180.0 / kPi *
+                               std::atan(std::tan(sp_fov * kPi / 360.0) * applied[6] / sp_asp))
+                            : sp_fov;
+                }
+                if (!std::isfinite(shake_fov) || shake_fov <= 1.0 || shake_fov >= 179.0)
+                    shake_fov = 90.0;
+                gPathPhysShake.apply(phys_play_cfg, phys_shake_wire::kApplyPaths, phase,
+                                     rack_dt > 0.0 ? rack_dt : real_delta, shake_fov, xyz_d, pyr);
+            } else {
+                gPathPhysShake.reset();
+            }
+        } else {
+            gPathPhysShake.reset();
+            if (cine_on && cine.shake_enabled())
+                cinema::apply_shake(xyz_d, pyr, cinema::evaluate_shake_at(cine, phase));
+        }
         if (w2cam_play) {
             if (w2cam_play->mod_count > 0)
                 wave2::apply_camera_modifiers(*w2cam_play, phase, xyz_d, pyr);
@@ -4612,6 +5207,8 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
                                   rack_dt, cine.focus_smoothing);
             rack_sampled = true;
         }
+    } else {
+        gPathPhysShake.reset();
     }
     if (!rack_sampled)
         rack_focus.reset();
@@ -4642,6 +5239,8 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             return;
         }
     }
+    if (ads_fov_override > 1.0 && ads_fov_override < 179.0)
+        fov = ads_fov_override;
     // DOF render-graph construction reads these cvars after main-view setup.
     // Apply the same phase as XYZ/angles, using the native typed setter.
     if (!gEffects.apply(command->shot, phase)) {
@@ -5006,7 +5605,10 @@ static void release_worker_session() noexcept {
     replay_stream_release();
     player_capture::set_stage_hidden_handle(0);
     seek_relief_release();
+    gLowFpsRagdollGuard.restore();
     dense_anim_worker_tick(nullptr, false);
+    pov_smooth::worker_tick(nullptr, false);
+    map_edit_runtime::set_hero_owner_handles(nullptr, 0);
     editor_worker_tick(gMemory, false);
     visualization_worker_tick(nullptr, false);
     media_worker_tick(nullptr, false);
@@ -5258,6 +5860,7 @@ static DWORD WINAPI worker(void*) {
             }
             const bool editor_alive = now_seconds() - gHeartbeatTime.load() < 2.0;
             dense_anim_worker_tick(mapping.c_str(), editor_alive);
+            pov_smooth::worker_tick(mapping.c_str(), editor_alive);
             editor_worker_tick(gMemory, editor_alive);
             visualization_worker_tick(mapping.c_str(), editor_alive);
             media_worker_tick(mapping.c_str(), editor_alive);
@@ -5332,8 +5935,44 @@ static DWORD WINAPI worker(void*) {
                 auto heroes = std::make_shared<attach_runtime::HeroNodes>();
                 attach_runtime::publish_roster(gMemory, reinterpret_cast<HMODULE>(gClient),
                                                heroes.get());
+                std::uint32_t hero_handles[map_edit_runtime::kMaxExcludedOwners]{};
+                std::size_t hero_handle_count = 0;
+                for (std::uint32_t hi = 0;
+                     hi < heroes->count && hero_handle_count < map_edit_runtime::kMaxExcludedOwners;
+                     ++hi) {
+                    if (heroes->heroes[hi].handle)
+                        hero_handles[hero_handle_count++] = heroes->heroes[hi].handle;
+                }
+                map_edit_runtime::set_hero_owner_handles(hero_handles, hero_handle_count);
                 std::atomic_store(&gHeroNodes,
                                   std::shared_ptr<const attach_runtime::HeroNodes>(heroes));
+            }
+            static double last_lamp_scan = 0.0;
+            const auto map_edit_cfg = editor_map_edit_snapshot();
+            const double lamp_cadence = (map_edit_cfg && map_edit_cfg->lamp_pick_mode) ? 0.5 : 2.0;
+            if (gMemory && roster_now - last_lamp_scan >= lamp_cadence) {
+                last_lamp_scan = roster_now;
+                EditorAttachConfig lamp_cfg{};
+                if (editor_attach_config(lamp_cfg)) {
+                    std::uintptr_t entity_system = 0;
+                    if (attach_runtime::locate_entity_system(reinterpret_cast<HMODULE>(gClient),
+                                                             entity_system)) {
+                        const auto lamp_offsets = attach_runtime::offsets_from(lamp_cfg);
+                        const auto sb_status = scene_sandbox_runtime::status();
+                        void* active_world = reinterpret_cast<void*>(
+                            static_cast<std::uintptr_t>(sb_status.world_ptr));
+                        std::vector<attach_runtime::MapLampEntity> lamps;
+                        if (active_world && attach_runtime::walk_map_lamp_entities(
+                                entity_system, lamp_offsets, active_world, lamps,
+                                map_edit_runtime::kMaxObservedLamps)) {
+                            for (const auto& lamp : lamps) {
+                                map_edit_runtime::observe_lamp_entity(
+                                    lamp.instance, lamp.pos, lamp.radius, lamp.scene_light_obj,
+                                    active_world, 0);
+                            }
+                        }
+                    }
+                }
             }
             poll_replay_lift_worker(reinterpret_cast<HMODULE>(gClient), roster_now);
             poll_live_take_worker(reinterpret_cast<HMODULE>(gClient), roster_now);

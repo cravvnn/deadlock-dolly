@@ -492,6 +492,265 @@ def _extract_bone_keyframes(
     return root_keys, bone_keys
 
 
+_FX_LIGHT_PROFILES: tuple[tuple[tuple[str, ...], tuple[float, float, float], float], ...] = (
+    (("muzzle", "flash", "tracer", "spark", "ember"), (1.0, 0.72, 0.34), 180.0),
+    (("fire", "flame", "burn", "inferno", "explosion", "blast", "sun", "solar"), (1.0, 0.42, 0.14), 320.0),
+    (("lightning", "shock", "electric", "volt", "plasma", "arc", "laser", "beam"), (0.36, 0.78, 1.0), 280.0),
+    (("singularity", "spirit", "magic", "arcane", "nova", "void", "hex", "orb", "glow"), (0.72, 0.42, 1.0), 240.0),
+    (("heal", "regen", "poison", "acid", "toxic", "venom", "soul"), (0.28, 0.95, 0.56), 200.0),
+    (("ice", "frost", "freeze", "kelvin", "chill"), (0.48, 0.85, 1.0), 190.0),
+)
+_FX_NON_LUMINOUS_TOKENS = ("smoke", "dust", "debris", "rain", "snow", "fog", "mist", "steam", "mud", "dirt")
+_VSE_BUS_BASE_CHANNEL = {"music": 2, "voice": 3, "sfx": 4}
+
+
+def _infer_stage_fx_light(
+    vpcf_path: str,
+    name: str,
+    scale: float,
+    cp1_radius: float,
+) -> tuple[bool, list[float], float]:
+    """Classify whether a Stage FX ``.vpcf`` cue should also spawn a dynamic emitter light."""
+    haystack = f"{vpcf_path} {name}".casefold()
+    for tokens, rgb, base_energy in _FX_LIGHT_PROFILES:
+        if any(tok in haystack for tok in tokens):
+            rad_mul = max(1.0, min(4.0, (float(cp1_radius) / 128.0))) if cp1_radius > 0.0 else 1.0
+            scl_mul = max(0.25, min(6.0, float(scale) ** 1.5))
+            return True, [float(rgb[0]), float(rgb[1]), float(rgb[2])], round(base_energy * scl_mul * rad_mul, 2)
+    if any(tok in haystack for tok in _FX_NON_LUMINOUS_TOKENS):
+        return False, [1.0, 1.0, 1.0], 0.0
+    return False, [1.0, 1.0, 1.0], 0.0
+
+
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    if isinstance(val, bool):
+        return default
+    try:
+        out = float(val)
+    except (TypeError, ValueError):
+        return default
+    return out if math.isfinite(out) else default
+
+
+def _safe_vec3(val: Any) -> list[float]:
+    if not isinstance(val, (list, tuple)) or len(val) < 3:
+        return [0.0, 0.0, 0.0]
+    return [_safe_float(val[0]), _safe_float(val[1]), _safe_float(val[2])]
+
+
+def _extract_stage_fx_cues(project: Project, fps: float) -> list[dict[str, Any]]:
+    """Build Blender emitter payloads from ``project.anim_timeline['fx']`` cues."""
+    tl = project.anim_timeline if isinstance(project.anim_timeline, dict) else {}
+    raw_cues = tl.get("fx") or ()
+    if not isinstance(raw_cues, (list, tuple)):
+        return []
+    safe_fps = max(1.0, _safe_float(fps, 30.0))
+    out: list[dict[str, Any]] = []
+    for idx, cue in enumerate(raw_cues):
+        if not isinstance(cue, dict):
+            continue
+        vpcf = str(cue.get("path") or "").strip()
+        if not vpcf:
+            continue
+        cue_id = int(_safe_float(cue.get("id", idx + 1), float(idx + 1))) or (idx + 1)
+        name = str(cue.get("name") or Path(vpcf).stem or f"FX_{cue_id}").strip()
+        start_s = max(0.0, _safe_float(cue.get("start_s", 0.0), 0.0))
+        duration_s = max(0.05, _safe_float(cue.get("duration_s", 1.0), 1.0))
+        start_frame = int(round(start_s * safe_fps))
+        end_frame = max(start_frame + 1, int(round((start_s + duration_s) * safe_fps)))
+        pos = _safe_vec3(cue.get("position"))
+        ang = _safe_vec3(cue.get("angles"))
+        scale = max(0.05, _safe_float(cue.get("scale", 1.0), 1.0))
+        cp1_radius = max(0.0, _safe_float(cue.get("cp1_radius", 0.0), 0.0))
+        attach_uid = int(_safe_float(cue.get("uid", 0), 0.0))
+        attach_anchor = str(cue.get("anchor") or "origin")
+        emit_light, light_color, light_energy = _infer_stage_fx_light(vpcf, name, scale, cp1_radius)
+        out.append({
+            "id": cue_id,
+            "name": name,
+            "vpcf_path": vpcf,
+            "start_s": round(start_s, 4),
+            "duration_s": round(duration_s, 4),
+            "start_frame": start_frame,
+            "end_frame": end_frame,
+            "attach_uid": attach_uid,
+            "attach_anchor": attach_anchor,
+            "position": pos,
+            "angles": ang,
+            "scale": scale,
+            "cp1_radius": cp1_radius,
+            "track": int(_safe_float(cue.get("track", 0), 0.0)),
+            "emit_light": emit_light,
+            "light_color": light_color,
+            "light_energy": light_energy,
+        })
+    return out
+
+
+def _build_vse_spec(
+    project: Project,
+    cam_samples: list[dict[str, Any]],
+    cam_cuts: list[dict[str, Any]],
+    fps: float,
+) -> dict[str, Any]:
+    """Build timeline-aligned VSE cut-camera strips and Stage audio/SFX strips."""
+    safe_fps = max(1.0, float(fps))
+    first_frame = int(cam_samples[0].get("frame", 0)) if cam_samples else 0
+    last_frame = int(cam_samples[-1].get("frame", first_frame)) if cam_samples else first_frame
+    total_end = max(first_frame + 1, last_frame + 1)
+
+    cam_name_by_id = {int(c.id): str(c.name or f"Camera_{c.id}") for c in (project.cameras or ())}
+    camera_strips: list[dict[str, Any]] = []
+    if project.camera_cuts:
+        for idx, cut in enumerate(project.camera_cuts):
+            cam_label = cam_name_by_id.get(int(cut.cam_id), f"Cam_{int(cut.cam_id)}")
+            sf = int(round(float(cut.start_s) * safe_fps))
+            dur = max(1, int(round(float(cut.duration_s) * safe_fps)))
+            blend_f = max(0, int(round(float(getattr(cut, "blend_s", 0.0) or 0.0) * safe_fps)))
+            camera_strips.append({
+                "name": f"Cut {idx + 1:02d} | {cam_label}",
+                "camera": cam_label,
+                "cam_id": int(cut.cam_id),
+                "start_frame": sf,
+                "end_frame": sf + dur,
+                "duration_frames": dur,
+                "blend_frames": blend_f,
+                "channel": 1,
+            })
+    elif cam_cuts:
+        sorted_cuts = sorted(
+            (c for c in cam_cuts if isinstance(c, dict) and "frame" in c),
+            key=lambda c: int(c["frame"]),
+        )
+        for idx, cut in enumerate(sorted_cuts):
+            sf = int(cut["frame"])
+            ef = int(sorted_cuts[idx + 1]["frame"]) if idx + 1 < len(sorted_cuts) else total_end
+            ef = max(sf + 1, ef)
+            cam_label = str(cut.get("camera") or f"Cut_{idx + 1}")
+            camera_strips.append({
+                "name": f"Cut {idx + 1:02d} | {cam_label}",
+                "camera": cam_label,
+                "cam_id": idx,
+                "start_frame": sf,
+                "end_frame": ef,
+                "duration_frames": ef - sf,
+                "blend_frames": 0,
+                "channel": 1,
+            })
+    else:
+        default_cam = (
+            cam_name_by_id.get(int(getattr(project, "active_camera_id", 0) or 0), "DollyCamera")
+            if cam_name_by_id else "DollyCamera"
+        )
+        camera_strips.append({
+            "name": f"Cut 01 | {default_cam}",
+            "camera": default_cam,
+            "cam_id": int(getattr(project, "active_camera_id", 0) or 0),
+            "start_frame": first_frame,
+            "end_frame": total_end,
+            "duration_frames": total_end - first_frame,
+            "blend_frames": 0,
+            "channel": 1,
+        })
+
+    audio_strips: list[dict[str, Any]] = []
+    markers: list[dict[str, Any]] = []
+    audio = getattr(project, "anim_audio", None)
+    if isinstance(audio, dict):
+        bus_muted = {str(b).casefold() for b in (audio.get("bus_muted") or ())}
+        bus_solo = str(audio.get("bus_solo") or "").strip().casefold()
+
+        # Track occupied frame spans per VSE channel so clips never collide.
+        occupied: dict[int, list[tuple[int, int]]] = {}
+
+        def _alloc_channel(bus_name: str, sf: int, ef: int) -> int:
+            ch = _VSE_BUS_BASE_CHANNEL.get(bus_name, 4)
+            while True:
+                spans = occupied.get(ch, [])
+                if not any(not (ef <= a or sf >= b) for a, b in spans):
+                    occupied.setdefault(ch, []).append((sf, ef))
+                    return ch
+                ch += 1
+
+        def _append_audio(
+            name: str,
+            path: str,
+            bus: str,
+            start_s: float,
+            duration_s: float,
+            gain_db: float,
+            muted: bool,
+        ) -> None:
+            bus_low = (bus or "music").strip().casefold()
+            eff_muted = bool(muted) or (bus_low in bus_muted) or (bool(bus_solo) and bus_low != bus_solo)
+            s_val = _safe_float(start_s, 0.0)
+            d_val = max(0.0, _safe_float(duration_s, 0.0))
+            g_val = max(-60.0, min(24.0, _safe_float(gain_db, 0.0)))
+            sf = int(round(s_val * safe_fps))
+            dur_f = max(1, int(round(d_val * safe_fps))) if d_val > 0.0 else 0
+            span_end = sf + (dur_f if dur_f > 0 else max(1, total_end - sf))
+            ch = _alloc_channel(bus_low, sf, span_end)
+            vol = round(10.0 ** (g_val / 20.0), 4)
+            audio_strips.append({
+                "name": str(name or Path(path).name or "Audio"),
+                "path": str(path),
+                "bus": bus_low,
+                "start_s": round(s_val, 4),
+                "duration_s": round(d_val, 4),
+                "start_frame": sf,
+                "duration_frames": dur_f,
+                "gain_db": round(g_val, 2),
+                "volume": vol,
+                "muted": eff_muted,
+                "channel": ch,
+            })
+
+        main_path = str(audio.get("path") or "").strip()
+        if main_path:
+            _append_audio(
+                name=str(audio.get("name") or Path(main_path).name),
+                path=main_path,
+                bus=str(audio.get("bus") or "music"),
+                start_s=_safe_float(audio.get("offset_s", 0.0), 0.0),
+                duration_s=_safe_float(audio.get("duration_s", 0.0), 0.0),
+                gain_db=_safe_float(audio.get("gain_db", 0.0), 0.0),
+                muted=bool(audio.get("muted", False)),
+            )
+
+        for clip in audio.get("clips") or ():
+            if not isinstance(clip, dict):
+                continue
+            cpath = str(clip.get("path") or "").strip()
+            if not cpath:
+                continue
+            _append_audio(
+                name=str(clip.get("name") or Path(cpath).name),
+                path=cpath,
+                bus=str(clip.get("bus") or "sfx"),
+                start_s=_safe_float(clip.get("start_s", 0.0), 0.0),
+                duration_s=_safe_float(clip.get("duration_s", 0.0), 0.0),
+                gain_db=_safe_float(clip.get("gain_db", 0.0), 0.0),
+                muted=bool(clip.get("muted", False)),
+            )
+
+        for mk in audio.get("markers") or ():
+            if isinstance(mk, dict) and "time_s" in mk:
+                t_mk = _safe_float(mk["time_s"], -1.0)
+                if t_mk < 0.0:
+                    continue
+                markers.append({
+                    "frame": int(round(t_mk * safe_fps)),
+                    "label": str(mk.get("label") or "AudioMarker"),
+                })
+
+    return {
+        "fps": safe_fps,
+        "camera_strips": camera_strips,
+        "audio_strips": audio_strips,
+        "markers": markers,
+    }
+
+
 def export_project_to_blender(
     project: Project,
     destination: str | Path,
@@ -608,6 +867,8 @@ def export_project_to_blender(
             })
 
     actor_positions = _decimate_actor_positions(actor_positions, cell_u=80.0)
+    stage_fx_spec = _extract_stage_fx_cues(project, opts.fps)
+    vse_spec = _build_vse_spec(project, cam_samples, cam_cuts, opts.fps)
 
     map_slug = opts.map_name or getattr(project, "stage_map", "") or getattr(project, "map_name", "") or "dl_midtown"
     map_slug = Path(map_slug).stem or "dl_midtown"
@@ -743,6 +1004,8 @@ def export_project_to_blender(
             "heroes": heroes_spec,
             "props": props_spec,
             "lights": lights_spec,
+            "stage_fx": stage_fx_spec,
+            "vse": vse_spec,
         }
         if opts.preview_render_path:
             manifest["preview_render_path"] = str(Path(opts.preview_render_path).resolve())

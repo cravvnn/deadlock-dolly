@@ -11,6 +11,11 @@
 #include "dolly_dense_anim.hpp"
 #include "dolly_lens_rain_runtime.hpp"
 #include "dolly_lens_rain_wire.hpp"
+#include "dolly_map_edit_runtime.hpp"
+#include "dolly_map_edit_wire.hpp"
+#include "dolly_phys_shake_wire.hpp"
+#include "dolly_pov_smooth_wire.hpp"
+#include "dolly_proj_follow_wire.hpp"
 #include "dolly_shot_timing.hpp"
 #include "dolly_speed_curve.hpp"
 
@@ -30,6 +35,35 @@ std::shared_ptr<const dense_anim::DenseBundle> editor_dense_anim_snapshot() noex
 void editor_set_dense_anim_snapshot_for_test(
     std::shared_ptr<const dense_anim::DenseBundle> snapshot) noexcept {
     dense_anim_stub = std::move(snapshot);
+}
+static phys_shake_wire::Config phys_shake_stub{};
+phys_shake_wire::Config editor_phys_shake_config() noexcept {
+    return phys_shake_stub;
+}
+void editor_set_phys_shake_config_for_test(const phys_shake_wire::Config* cfg) noexcept {
+    phys_shake_stub = cfg ? *cfg : phys_shake_wire::Config{};
+}
+static pov_smooth_wire::Config pov_smooth_stub{};
+pov_smooth_wire::Config editor_pov_smooth_config() noexcept {
+    return pov_smooth_stub;
+}
+void editor_set_pov_smooth_config_for_test(const pov_smooth_wire::Config* cfg) noexcept {
+    pov_smooth_stub = cfg ? *cfg : pov_smooth_wire::Config{};
+}
+static proj_follow_wire::Config proj_follow_v2_stub{};
+proj_follow_wire::Config editor_proj_follow_v2_config() noexcept {
+    return proj_follow_v2_stub;
+}
+void editor_set_proj_follow_v2_config_for_test(const proj_follow_wire::Config* cfg) noexcept {
+    proj_follow_v2_stub = cfg ? *cfg : proj_follow_wire::Config{};
+}
+static std::shared_ptr<const map_edit_wire::Config> map_edit_stub;
+std::shared_ptr<const map_edit_wire::Config> editor_map_edit_snapshot() noexcept {
+    return map_edit_stub;
+}
+void editor_set_map_edit_snapshot_for_test(
+    std::shared_ptr<const map_edit_wire::Config> snap) noexcept {
+    map_edit_stub = std::move(snap);
 }
 } // namespace dolly
 
@@ -760,6 +794,130 @@ static void populate_kara_sample_data(bool stage_mode) {
         sfx.peaks[i] = std::uint8_t(v * 245.f);
     }
     dolly::anim_bus_stub = bus;
+
+    // Wave D1 + C8-1 + Interactive Map Editing sample state.
+    {
+        dolly::phys_shake_wire::Config ps{};
+        ps.sequence = 2u;
+        ps.enabled = true;
+        ps.match_fov = true;
+        ps.physical_mode = true;
+        ps.amount = 1.0;
+        ps.sway = 0.65;
+        ps.hands = 0.55;
+        ps.breathing = 0.35;
+        ps.steps = 0.15;
+        ps.roll = 0.35;
+        ps.weight_kg = 2.5;
+        ps.momentum = 0.30;
+        ps.seed = 1u;
+        ps.knock_count = 2u;
+        ps.knocks[0] = {1.25, 1.0, 0.45, dolly::phys_shake_wire::KnockKind::Rattle, 1u};
+        ps.knocks[1] = {3.40, 1.35, 0.55, dolly::phys_shake_wire::KnockKind::Jolt, 2u};
+        dolly::editor_set_phys_shake_config_for_test(&ps);
+        dolly::cinema_stub.shake = dolly::cinema::Shake::Handheld;
+    }
+    {
+        dolly::pov_smooth_wire::Config pov{};
+        pov.sequence = 2u;
+        pov.enabled = true;
+        pov.lookahead_ready = true;
+        pov.use_sidecar = true;
+        pov.shot_lock = true;
+        pov.amount = 0.55f;
+        pov.lookahead_ms = 140.0f;
+        pov.small_jitter = 0.50f;
+        pov.flick_guard = 0.50f;
+        pov.shot_strength = 0.80f;
+        pov.steps = 0.25f;
+        pov.landing = 0.25f;
+        pov.lean = 0.10f;
+        pov.limit_deg = 25.0f;
+        pov.sample_count = 360u;
+        dolly::editor_set_pov_smooth_config_for_test(&pov);
+    }
+    {
+        dolly::proj_follow_wire::Config prj{};
+        prj.sequence = 2u;
+        prj.slot_mask = dolly::proj_follow_wire::kSlotAll;
+        prj.particle_fallback = true;
+        prj.attach_aiming = false;
+        prj.aiming_zoom_game = true;
+        prj.invert_map = false;
+        prj.blend_in_s = 0.25f;
+        prj.blend_out_s = 0.35f;
+        prj.hold_s = 0.50f;
+        prj.aiming_fov = 0.0f;
+        prj.aiming_offset[0] = 18.0f;
+        prj.aiming_offset[1] = 12.0f;
+        prj.aiming_offset[2] = 4.0f;
+        prj.aiming_blend_s = 0.18f;
+        dolly::editor_set_proj_follow_v2_config_for_test(&prj);
+    }
+    {
+        auto map_cfg = std::make_shared<dolly::map_edit_wire::Config>();
+        map_cfg->sequence = 2u;
+        map_cfg->piece_pick_mode = false;
+        map_cfg->lamp_pick_mode = false;
+        map_cfg->gizmo_enabled = true;
+        map_cfg->count = 4u;
+        map_cfg->selected_index = 0;
+
+        auto& r0 = map_cfg->rows[0];
+        r0.uid = 1u;
+        r0.kind = dolly::map_edit_wire::kKindPiece;
+        r0.transformed = true;
+        r0.selected = true;
+        r0.orig_pos[0] = -110.f; r0.orig_pos[1] = 120.f; r0.orig_pos[2] = 48.f;
+        r0.orig_size[0] = 84.f; r0.orig_size[1] = 36.f; r0.orig_size[2] = 96.f;
+        r0.pos[0] = -92.f; r0.pos[1] = 134.f; r0.pos[2] = 48.f;
+        r0.angles[1] = 12.f;
+        r0.scale = 1.0f;
+        r0.piece_key = dolly::map_edit_wire::make_piece_key(r0.kind, r0.orig_pos, r0.orig_size);
+        std::snprintf(r0.label, sizeof(r0.label), "Archway 01");
+
+        auto& r1 = map_cfg->rows[1];
+        r1.uid = 2u;
+        r1.kind = dolly::map_edit_wire::kKindPiece;
+        r1.hidden = true;
+        r1.orig_pos[0] = 80.f; r1.orig_pos[1] = -90.f; r1.orig_pos[2] = 22.f;
+        r1.orig_size[0] = 34.f; r1.orig_size[1] = 34.f; r1.orig_size[2] = 44.f;
+        r1.pos[0] = 80.f; r1.pos[1] = -90.f; r1.pos[2] = 22.f;
+        r1.scale = 1.0f;
+        r1.piece_key = dolly::map_edit_wire::make_piece_key(r1.kind, r1.orig_pos, r1.orig_size);
+        std::snprintf(r1.label, sizeof(r1.label), "Street Bin");
+
+        auto& r2 = map_cfg->rows[2];
+        r2.uid = 3u;
+        r2.kind = dolly::map_edit_wire::kKindLamp;
+        r2.hidden = true;
+        r2.orig_pos[0] = -140.f; r2.orig_pos[1] = 160.f; r2.orig_pos[2] = 180.f;
+        r2.orig_size[0] = 256.f; r2.orig_size[1] = 256.f; r2.orig_size[2] = 256.f;
+        r2.pos[0] = -140.f; r2.pos[1] = 160.f; r2.pos[2] = 180.f;
+        r2.scale = 1.0f;
+        r2.piece_key = dolly::map_edit_wire::make_piece_key(r2.kind, r2.orig_pos, r2.orig_size);
+        std::snprintf(r2.label, sizeof(r2.label), "Lamp 1");
+
+        auto& r3 = map_cfg->rows[3];
+        r3.uid = 4u;
+        r3.kind = dolly::map_edit_wire::kKindLamp;
+        r3.hidden = true;
+        r3.orig_pos[0] = 120.f; r3.orig_pos[1] = 110.f; r3.orig_pos[2] = 175.f;
+        r3.orig_size[0] = 256.f; r3.orig_size[1] = 256.f; r3.orig_size[2] = 256.f;
+        r3.pos[0] = 120.f; r3.pos[1] = 110.f; r3.pos[2] = 175.f;
+        r3.scale = 1.0f;
+        r3.piece_key = dolly::map_edit_wire::make_piece_key(r3.kind, r3.orig_pos, r3.orig_size);
+        std::snprintf(r3.label, sizeof(r3.label), "Lamp 2");
+
+        dolly::editor_set_map_edit_snapshot_for_test(map_cfg);
+        dolly::map_edit_runtime::reset_for_test();
+        const float lamp_p0[3]{-140.f, 160.f, 180.f};
+        const float lamp_p1[3]{120.f, 110.f, 175.f};
+        const float lamp_p2[3]{20.f, -140.f, 165.f};
+        dolly::map_edit_runtime::observe_lamp_entity(0x1001u, lamp_p0, 256.f, nullptr, nullptr, 1u);
+        dolly::map_edit_runtime::observe_lamp_entity(0x1002u, lamp_p1, 256.f, nullptr, nullptr, 1u);
+        dolly::map_edit_runtime::observe_lamp_entity(0x1003u, lamp_p2, 256.f, nullptr, nullptr, 1u);
+    }
     g_state.initialized = true;
 }
 
@@ -2289,6 +2447,301 @@ static void install_kara_preview_handlers(dolly::OverlayPanel& panel) {
             break;
         case A::SceneCurveSculpt:
             break;
+        case A::SetPovSmoothing:
+            if (pose) {
+                auto cfg = dolly::editor_pov_smooth_config();
+                const auto op = std::uint32_t(std::max(0.0, value));
+                if (op == dolly::pov_smooth_wire::kOpReset) {
+                    cfg = dolly::pov_smooth_wire::Config{};
+                } else if (op == dolly::pov_smooth_wire::kOpSetCore) {
+                    cfg.enabled = (*pose)[0] >= 0.5;
+                    cfg.amount = float(std::clamp((*pose)[1], 0.0, 1.0));
+                    cfg.lookahead_ms = float(std::clamp((*pose)[2], 0.0, 600.0));
+                    cfg.shot_lock = (*pose)[3] >= 0.5;
+                    cfg.shot_strength = float(std::clamp((*pose)[4], 0.0, 1.0));
+                    cfg.limit_deg = float(std::clamp((*pose)[5], 0.0, 180.0));
+                } else if (op == dolly::pov_smooth_wire::kOpSetFine) {
+                    cfg.small_jitter = float(std::clamp((*pose)[0], 0.0, 1.0));
+                    cfg.flick_guard = float(std::clamp((*pose)[1], 0.0, 1.0));
+                    cfg.steps = float(std::clamp((*pose)[2], 0.0, 1.0));
+                    cfg.landing = float(std::clamp((*pose)[3], 0.0, 1.0));
+                    cfg.lean = float(std::clamp((*pose)[4], 0.0, 1.0));
+                }
+                cfg.sequence += 2u;
+                dolly::editor_set_pov_smooth_config_for_test(&cfg);
+            }
+            break;
+        case A::SetPhysicalShake:
+            if (pose) {
+                auto cfg = dolly::editor_phys_shake_config();
+                const auto op = std::uint32_t(std::max(0.0, value));
+                if (op == dolly::phys_shake_wire::kOpSetParams) {
+                    cfg.amount = std::clamp((*pose)[0], 0.0, 3.0);
+                    cfg.weight_kg = std::clamp((*pose)[1], 0.2, 25.0);
+                    cfg.momentum = std::clamp((*pose)[2], 0.0, 2.0);
+                    cfg.steps = std::clamp((*pose)[3], 0.0, 3.0);
+                    cfg.sway = std::clamp((*pose)[4], 0.0, 3.0);
+                    cfg.hands = std::clamp((*pose)[5], 0.0, 3.0);
+                    cfg.breathing = std::clamp((*pose)[6], 0.0, 3.0);
+                } else if (op == dolly::phys_shake_wire::kOpSetFlags) {
+                    cfg.enabled = (*pose)[0] >= 0.5;
+                    cfg.match_fov = (*pose)[1] >= 0.5;
+                    cfg.roll = std::clamp((*pose)[2], 0.0, 3.0);
+                    cfg.apply_mask = std::uint32_t(std::clamp(int((*pose)[3]), 0, 15));
+                    cfg.seed = std::uint32_t(std::clamp(int((*pose)[4]), 1, 9999));
+                } else if (op == dolly::phys_shake_wire::kOpApplyRecipe) {
+                    const int pre = std::clamp(int(std::lround((*pose)[0])), 0, 4);
+                    cfg.enabled = (pre != 0);
+                    cfg.physical_mode = (pre != 0);
+                    static constexpr double kRecAmt[5]{0.0, 1.0, 0.8, 0.9, 1.6};
+                    static constexpr double kRecWt[5]{2.5, 2.5, 4.5, 2.2, 1.2};
+                    static constexpr double kRecMom[5]{0.25, 0.30, 0.15, 0.45, 0.85};
+                    static constexpr double kRecStp[5]{0.0, 0.15, 0.0, 1.15, 0.40};
+                    cfg.amount = kRecAmt[pre];
+                    cfg.weight_kg = kRecWt[pre];
+                    cfg.momentum = kRecMom[pre];
+                    cfg.steps = kRecStp[pre];
+                } else if (op == dolly::phys_shake_wire::kOpAddKnock) {
+                    if (cfg.knock_count < dolly::phys_shake_wire::kMaxKnocks) {
+                        auto& k = cfg.knocks[cfg.knock_count++];
+                        k.time = std::clamp((*pose)[0], 0.0, 36000.0);
+                        k.kind = dolly::phys_shake_wire::KnockKind(
+                            std::clamp(int(std::lround((*pose)[1])), 0, 2));
+                        k.strength = std::clamp((*pose)[2], 0.0, 3.0);
+                        k.duration = std::clamp((*pose)[3], 0.05, 10.0);
+                        k.seed = std::uint32_t(std::clamp(int((*pose)[4]), 1, 9999));
+                    }
+                } else if (op == dolly::phys_shake_wire::kOpDeleteKnock) {
+                    const auto idx = std::uint32_t(std::max(0.0, (*pose)[0]));
+                    if (idx < cfg.knock_count) {
+                        for (std::uint32_t i = idx + 1u; i < cfg.knock_count; ++i)
+                            cfg.knocks[i - 1u] = cfg.knocks[i];
+                        --cfg.knock_count;
+                    }
+                } else if (op == dolly::phys_shake_wire::kOpClearKnocks) {
+                    cfg.knock_count = 0u;
+                }
+                cfg.sequence += 2u;
+                dolly::editor_set_phys_shake_config_for_test(&cfg);
+            }
+            break;
+        case A::SetProjectileFollowV2:
+            if (pose) {
+                auto cfg = dolly::editor_proj_follow_v2_config();
+                const auto op = std::uint32_t(std::max(0.0, value));
+                if (op == dolly::proj_follow_wire::kOpSetSlotsAndTiming) {
+                    const auto mask = std::uint32_t(std::max(0.0, (*pose)[0])) &
+                                      dolly::proj_follow_wire::kSlotAll;
+                    cfg.slot_mask = mask ? mask : dolly::proj_follow_wire::kSlotAll;
+                    cfg.blend_in_s = float(std::clamp((*pose)[1], 0.0, 5.0));
+                    cfg.blend_out_s = float(std::clamp((*pose)[2], 0.0, 5.0));
+                    cfg.hold_s = float(std::clamp((*pose)[3], 0.0, 10.0));
+                    cfg.particle_fallback = (*pose)[4] >= 0.5;
+                } else if (op == dolly::proj_follow_wire::kOpSetAiming) {
+                    cfg.attach_aiming = (*pose)[0] >= 0.5;
+                    cfg.aiming_offset[0] = float(std::clamp((*pose)[1], -500.0, 500.0));
+                    cfg.aiming_offset[1] = float(std::clamp((*pose)[2], -500.0, 500.0));
+                    cfg.aiming_offset[2] = float(std::clamp((*pose)[3], -500.0, 500.0));
+                    cfg.aiming_fov = float(std::clamp((*pose)[4], 0.0, 150.0));
+                    cfg.aiming_zoom_game = (*pose)[5] >= 0.5;
+                    cfg.aiming_blend_s = float(std::clamp((*pose)[6], 0.0, 3.0));
+                } else if (op == dolly::proj_follow_wire::kOpSetAimingRot) {
+                    cfg.aiming_rotate[0] = float(std::clamp((*pose)[0], -180.0, 180.0));
+                    cfg.aiming_rotate[1] = float(std::clamp((*pose)[1], -180.0, 180.0));
+                    cfg.aiming_rotate[2] = float(std::clamp((*pose)[2], -180.0, 180.0));
+                    cfg.aiming_hold_s = float(std::clamp((*pose)[3], 0.0, 5.0));
+                } else if (op == dolly::proj_follow_wire::kOpSetInvertMap) {
+                    cfg.invert_map = (*pose)[0] >= 0.5;
+                    if (auto cur_m = dolly::editor_map_edit_snapshot()) {
+                        auto next_m = std::make_shared<dolly::map_edit_wire::Config>(*cur_m);
+                        next_m->invert_map = cfg.invert_map;
+                        next_m->sequence += 2u;
+                        dolly::editor_set_map_edit_snapshot_for_test(next_m);
+                    }
+                }
+                cfg.sequence += 2u;
+                dolly::editor_set_proj_follow_v2_config_for_test(&cfg);
+            }
+            break;
+        case A::MapEditAction:
+            if (pose) {
+                auto cur = dolly::editor_map_edit_snapshot();
+                auto next = cur ? std::make_shared<dolly::map_edit_wire::Config>(*cur)
+                                : std::make_shared<dolly::map_edit_wire::Config>();
+                const auto op = std::uint32_t(std::max(0.0, value));
+                auto find_uid = [&](std::uint32_t uid) -> int {
+                    for (std::uint32_t i = 0; i < next->count; ++i)
+                        if (next->rows[i].uid == uid)
+                            return int(i);
+                    return -1;
+                };
+                auto find_key = [&](std::uint64_t key) -> int {
+                    for (std::uint32_t i = 0; i < next->count; ++i)
+                        if (next->rows[i].piece_key == key)
+                            return int(i);
+                    return -1;
+                };
+                auto next_map_uid = [&]() -> std::uint32_t {
+                    std::uint32_t mx = 0u;
+                    for (std::uint32_t i = 0; i < next->count; ++i)
+                        mx = std::max(mx, next->rows[i].uid);
+                    return mx + 1u;
+                };
+                if (op == dolly::map_edit_wire::kOpTogglePiecePick) {
+                    next->piece_pick_mode = (*pose)[0] >= 0.5;
+                    if (next->piece_pick_mode)
+                        next->lamp_pick_mode = false;
+                } else if (op == dolly::map_edit_wire::kOpToggleLampPick) {
+                    next->lamp_pick_mode = (*pose)[0] >= 0.5;
+                    if (next->lamp_pick_mode)
+                        next->piece_pick_mode = false;
+                } else if (op == dolly::map_edit_wire::kOpSelectUid) {
+                    const auto uid = std::uint32_t(std::max(0.0, (*pose)[0]));
+                    next->selected_index = uid ? find_uid(uid) : -1;
+                } else if (op == dolly::map_edit_wire::kOpSelectOrTouch) {
+                    const std::uint64_t key =
+                        std::uint64_t(std::uint32_t((*pose)[0])) |
+                        (std::uint64_t(std::uint32_t((*pose)[1])) << 32);
+                    int idx = find_key(key);
+                    if (idx < 0 && next->count < dolly::map_edit_wire::kMaxEdits) {
+                        idx = int(next->count++);
+                        auto& r = next->rows[std::size_t(idx)];
+                        r = {};
+                        r.piece_key = key ? key : 1ull;
+                        r.uid = next_map_uid();
+                        r.kind = std::uint8_t((*pose)[2] >= 0.5 ? 1 : 0);
+                        r.orig_pos[0] = r.pos[0] = float((*pose)[3]);
+                        r.orig_pos[1] = r.pos[1] = float((*pose)[4]);
+                        r.orig_pos[2] = r.pos[2] = float((*pose)[5]);
+                        const std::uint64_t sp = std::uint64_t(std::max(0.0, (*pose)[6]));
+                        r.orig_size[0] = float(sp & 0xFFFFu);
+                        r.orig_size[1] = float((sp >> 16) & 0xFFFFu);
+                        r.orig_size[2] = float((sp >> 32) & 0xFFFFu);
+                        r.scale = 1.0f;
+                        std::snprintf(r.label, sizeof(r.label), "Piece %u", r.uid);
+                    }
+                    next->selected_index = idx;
+                } else if (op == dolly::map_edit_wire::kOpSetHidden) {
+                    const int idx = find_uid(std::uint32_t(std::max(0.0, (*pose)[0])));
+                    if (idx >= 0)
+                        next->rows[std::size_t(idx)].hidden = (*pose)[1] >= 0.5;
+                } else if (op == dolly::map_edit_wire::kOpTransform) {
+                    if (next->selected_index >= 0 &&
+                        std::uint32_t(next->selected_index) < next->count) {
+                        auto& r = next->rows[std::size_t(next->selected_index)];
+                        for (int a = 0; a < 3; ++a) {
+                            r.pos[a] = float((*pose)[std::size_t(a)]);
+                            r.angles[a] = float((*pose)[std::size_t(3 + a)]);
+                        }
+                        r.scale = float(std::clamp((*pose)[6], 0.05, 20.0));
+                        r.transformed = true;
+                    }
+                } else if (op == dolly::map_edit_wire::kOpResetOne) {
+                    const int idx = find_uid(std::uint32_t(std::max(0.0, (*pose)[0])));
+                    if (idx >= 0) {
+                        for (std::uint32_t i = std::uint32_t(idx) + 1u; i < next->count; ++i)
+                            next->rows[i - 1u] = next->rows[i];
+                        --next->count;
+                        if (next->selected_index == idx)
+                            next->selected_index = -1;
+                        else if (next->selected_index > idx)
+                            --next->selected_index;
+                    }
+                } else if (op == dolly::map_edit_wire::kOpRestoreAllPieces) {
+                    std::uint32_t dst = 0u;
+                    for (std::uint32_t i = 0; i < next->count; ++i)
+                        if (next->rows[i].kind != dolly::map_edit_wire::kKindPiece)
+                            next->rows[dst++] = next->rows[i];
+                    next->count = dst;
+                    next->selected_index = -1;
+                } else if (op == dolly::map_edit_wire::kOpToggleLampMute) {
+                    const std::uint64_t key =
+                        std::uint64_t(std::uint32_t((*pose)[0])) |
+                        (std::uint64_t(std::uint32_t((*pose)[1])) << 32);
+                    const int idx = find_key(key);
+                    if (idx >= 0) {
+                        for (std::uint32_t i = std::uint32_t(idx) + 1u; i < next->count; ++i)
+                            next->rows[i - 1u] = next->rows[i];
+                        --next->count;
+                        if (next->selected_index == idx)
+                            next->selected_index = -1;
+                        else if (next->selected_index > idx)
+                            --next->selected_index;
+                    } else if (next->count < dolly::map_edit_wire::kMaxEdits) {
+                        auto& r = next->rows[next->count++];
+                        r = {};
+                        r.piece_key = key ? key : 1ull;
+                        r.uid = next_map_uid();
+                        r.kind = dolly::map_edit_wire::kKindLamp;
+                        r.hidden = true;
+                        r.orig_pos[0] = r.pos[0] = float((*pose)[2]);
+                        r.orig_pos[1] = r.pos[1] = float((*pose)[3]);
+                        r.orig_pos[2] = r.pos[2] = float((*pose)[4]);
+                        const float rad = float(std::max(16.0, (*pose)[5]));
+                        r.orig_size[0] = r.orig_size[1] = r.orig_size[2] = rad;
+                        r.scale = 1.0f;
+                        std::snprintf(r.label, sizeof(r.label), "Lamp %u", r.uid);
+                    }
+                } else if (op == dolly::map_edit_wire::kOpRestoreAllLamps) {
+                    std::uint32_t dst = 0u;
+                    for (std::uint32_t i = 0; i < next->count; ++i)
+                        if (next->rows[i].kind != dolly::map_edit_wire::kKindLamp)
+                            next->rows[dst++] = next->rows[i];
+                    next->count = dst;
+                    if (next->selected_index >= int(next->count))
+                        next->selected_index = -1;
+                }
+                next->sequence += 2u;
+                dolly::editor_set_map_edit_snapshot_for_test(next);
+            }
+            break;
+        case A::ExportVnmClipMod:
+            std::snprintf(snapshot.message, sizeof(snapshot.message),
+                          "Exported animation mod .vpk (preview).");
+            break;
+        case A::UnifiedTimelineHistory:
+            if (value < 0.5 && !g_state.undo_stack.empty()) {
+                CameraHistoryState cur;
+                cur.poses = g_state.cam_poses;
+                cur.times = g_state.cam_times;
+                cur.eases = g_state.cam_eases;
+                cur.ticks = g_state.cam_ticks;
+                cur.selected = snapshot.selected_camera;
+                if (dolly::shot_timing_stub)
+                    cur.speed_keys = dolly::shot_timing_stub->keys;
+                g_state.redo_stack.push_back(std::move(cur));
+                const auto prev = std::move(g_state.undo_stack.back());
+                g_state.undo_stack.pop_back();
+                g_state.cam_poses = prev.poses;
+                g_state.cam_times = prev.times;
+                g_state.cam_eases = prev.eases;
+                g_state.cam_ticks = prev.ticks;
+                snapshot.selected_camera = prev.selected;
+                camera_revision_stub += 2;
+                publish_preview_curves();
+                publish_preview_speed_timing(prev.speed_keys);
+            } else if (value >= 0.5 && !g_state.redo_stack.empty()) {
+                CameraHistoryState cur;
+                cur.poses = g_state.cam_poses;
+                cur.times = g_state.cam_times;
+                cur.eases = g_state.cam_eases;
+                cur.ticks = g_state.cam_ticks;
+                cur.selected = snapshot.selected_camera;
+                if (dolly::shot_timing_stub)
+                    cur.speed_keys = dolly::shot_timing_stub->keys;
+                g_state.undo_stack.push_back(std::move(cur));
+                const auto next = std::move(g_state.redo_stack.back());
+                g_state.redo_stack.pop_back();
+                g_state.cam_poses = next.poses;
+                g_state.cam_times = next.times;
+                g_state.cam_eases = next.eases;
+                g_state.cam_ticks = next.ticks;
+                snapshot.selected_camera = next.selected;
+                camera_revision_stub += 2;
+                publish_preview_curves();
+                publish_preview_speed_timing(next.speed_keys);
+            }
+            break;
         default:
             break;
         }
@@ -2547,10 +3000,10 @@ static int kara_overlay_preview_window() {
             if (ImGui::IsKeyPressed(ImGuiKey_F5)) {
                 ImGui::LoadIniSettingsFromMemory(
                     "[DollyUI][RailLayout]\n"
-                    "ReplayLeft=0,1,2,3,11,5\n"
+                    "ReplayLeft=0,1,2,3,11,15,5\n"
                     "ReplayRight=12,14,4\n"
                     "StageLeft=6,10,11,8,7\n"
-                    "StageRight=13,14,4\n");
+                    "StageRight=13,14,15,4\n");
                 ImGui::MarkIniSettingsDirty();
                 panel.flush_layout(true);
             }

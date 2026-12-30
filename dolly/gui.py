@@ -821,6 +821,8 @@ class DollyApp:
                               command=defer(self.export_shot_pack))
         file_menu.add_command(label="Export Stage USD (.usda)…",
                               command=defer(self.export_stage_usd))
+        file_menu.add_command(label="Export Animation Mod (.vpk)…",
+                              command=defer(self.export_animation_mod))
         file_menu.add_separator()
         file_menu.add_command(label="Exit", command=self._on_close)
         self.edit_menu = tk.Menu(self.root, tearoff=False, postcommand=self._refresh_history_menu)
@@ -3492,6 +3494,9 @@ class DollyApp:
                 if current == export_page.LAUNCH_HINT:
                     _set_var(self.blender_status_text,
                              "Ready: exports Stage or Replay shots to .blend.")
+        if getattr(self, "anim_mod_export_button", None) is not None:
+            _set_widget_state(self.anim_mod_export_button,
+                              "normal" if not active and not self.busy else "disabled")
         if processing:
             _set_var(self.video_status_text,
                      "Building Players MOV: %d frames converted (%s)." %
@@ -8297,10 +8302,11 @@ class DollyApp:
         )
 
     def _restore_shot_history(self, state, redo):
+        from .editor_dispatch import anim_audio_stop, reset_unified_undo
         prev_audio = getattr(self.project, "anim_audio", None)
         self.project = state.project
+        reset_unified_undo(self)
         if getattr(self.project, "anim_audio", None) != prev_audio:
-            from .editor_dispatch import anim_audio_stop
             anim_audio_stop(self)
         self.dirty = self.shot_history.is_dirty(self.project)
         self._native_editor_config_cache = None
@@ -8347,8 +8353,11 @@ class DollyApp:
             None, reset_fx_adopted=True, clear_wave_cache=False)
 
     def _adopt_loaded_project(self, project, file_path, *, reset_fx_adopted=False, clear_wave_cache=True):
-        from .editor_dispatch import anim_audio_stop
+        from . import editor_publication
+        from .editor_dispatch import anim_audio_stop, reset_unified_undo
         anim_audio_stop(self)
+        reset_unified_undo(self)
+        editor_publication.close_pov_smooth_sidecar(self)
         if clear_wave_cache:
             self._anim_audio_wave_cache = None
         self.project = project
@@ -8561,6 +8570,250 @@ class DollyApp:
             return False
         finally:
             self._saving_shot = False
+
+    def _anim_mod_status(self, text: str) -> None:
+        self.status_text.set(text)
+        var = getattr(self, "anim_mod_status_text", None)
+        if var is not None:
+            try:
+                var.set(text)
+            except tk.TclError:
+                pass
+
+    def _ask_animation_mod_options(self, project, game_path: str):
+        from . import rig_pose, scene_bake, source2_assets
+
+        heroes = [
+            obj for obj in (getattr(project, "objects", None) or ())
+            if getattr(obj, "is_character", False) or "heroes" in str(getattr(obj, "model", "")).lower()
+        ]
+        if not heroes:
+            raise ValueError("Place a Stage hero in the shot before exporting an Animation Mod (.vpk).")
+
+        hero_labels = [f"{obj.name or 'Hero'} (#{obj.uid})" for obj in heroes]
+        hero_by_label = dict(zip(hero_labels, heroes))
+        sel_idx = int(getattr(self, "_scene_selected", -1) or -1)
+        default_hero_label = hero_labels[0]
+        all_objs = list(getattr(project, "objects", None) or ())
+        if 0 <= sel_idx < len(all_objs):
+            chosen_obj = all_objs[sel_idx]
+            for lbl, obj in hero_by_label.items():
+                if obj.uid == chosen_obj.uid:
+                    default_hero_label = lbl
+                    break
+
+        def _candidate_clips(hero_obj) -> list[str]:
+            found: list[str] = []
+            tl = getattr(project, "anim_timeline", None) or {}
+            for strip in (tl.get("clips", ()) if isinstance(tl, dict) else ()):
+                if isinstance(strip, dict) and int(strip.get("uid", 0) or 0) == int(hero_obj.uid):
+                    cpath = str(strip.get("path") or "").strip()
+                    if cpath and cpath not in found:
+                        found.append(cpath)
+            clip_info = rig_pose.clip_of(getattr(hero_obj, "rig_pose", None))
+            if clip_info and clip_info.get("path"):
+                cpath = str(clip_info["path"]).strip()
+                if cpath and cpath not in found:
+                    found.append(cpath)
+            try:
+                vpk = scene_bake.resolve_vpk_path(game_path or None)
+                if vpk is not None:
+                    archive = source2_assets.StockArchive.open(vpk)
+                    model_dir = str(getattr(hero_obj, "model", "")).replace("\\", "/").rsplit("/", 1)[0].lower()
+                    if model_dir:
+                        for entry in archive.names(prefix=model_dir + "/", suffix=".vnmclip_c"):
+                            if entry not in found:
+                                found.append(entry)
+                            if len(found) >= 80:
+                                break
+            except Exception:
+                pass
+            return found
+
+        result_holder: dict[str, object] = {}
+        dlg = tk.Toplevel(self.root)
+        dlg.title("Export Animation Mod (.vpk)")
+        dlg.configure(bg=BG_DARK)
+        dlg.resizable(False, False)
+        dlg.transient(self.root)
+        dlg.grab_set()
+
+        frame = tk.Frame(dlg, bg=BG_DARK, padx=20, pady=18)
+        frame.pack(fill="both", expand=True)
+
+        tk.Label(
+            frame, text="Export Stage Hero Animation Mod (.vpk)",
+            bg=BG_DARK, fg=TEXT, font=(UI_FONT, 13, "bold"), anchor="w",
+        ).pack(fill="x", pady=(0, 4))
+        tk.Label(
+            frame,
+            text="Exports the selected Stage hero's animation as a playable Deadlock mod (.vpk) "
+                 "that replaces a chosen stock clip, matches original clip FPS and length, "
+                 "keeps the hero skeleton untouched, and verifies playback accuracy.",
+            bg=BG_DARK, fg=TEXT_MUTED, font=(UI_FONT, 9), justify="left", wraplength=500, anchor="w",
+        ).pack(fill="x", pady=(0, 14))
+
+        hero_var = tk.StringVar(master=dlg, value=default_hero_label)
+        initial_clips = _candidate_clips(hero_by_label[default_hero_label])
+        donor_var = tk.StringVar(master=dlg, value=initial_clips[0] if initial_clips else "")
+        default_dir = DollyApp._default_shot_save_dir(self, pack=False)
+        default_stem = safe_stem(project.name or "stage_anim")
+        out_var = tk.StringVar(master=dlg, value=str(default_dir / f"{default_stem}_mod_dir.vpk"))
+
+        def _row(label_text: str):
+            r = tk.Frame(frame, bg=BG_DARK)
+            r.pack(fill="x", pady=5)
+            tk.Label(
+                r, text=label_text, width=16, anchor="w",
+                bg=BG_DARK, fg=TEXT, font=(UI_FONT, 9, "bold"),
+            ).pack(side="left")
+            return r
+
+        r_hero = _row("Stage hero")
+        hero_combo = ttk.Combobox(
+            r_hero, textvariable=hero_var, state="readonly", width=46, values=tuple(hero_labels),
+        )
+        hero_combo.pack(side="left", fill="x", expand=True)
+
+        r_clip = _row("Replace clip")
+        clip_combo = ttk.Combobox(
+            r_clip, textvariable=donor_var, state="normal", width=46, values=tuple(initial_clips),
+        )
+        clip_combo.pack(side="left", fill="x", expand=True)
+
+        def _hero_changed(_event=None):
+            obj = hero_by_label.get(hero_var.get())
+            if obj is None:
+                return
+            clips = _candidate_clips(obj)
+            clip_combo.configure(values=tuple(clips))
+            if clips and donor_var.get().strip() not in clips:
+                donor_var.set(clips[0])
+
+        hero_combo.bind("<<ComboboxSelected>>", _hero_changed)
+
+        r_out = _row("Output VPK")
+        tk.Entry(
+            r_out, textvariable=out_var, bg=SURFACE, fg=TEXT,
+            insertbackground=TEXT, relief="flat", font=(MONO_FONT, 9),
+        ).pack(side="left", fill="x", expand=True, padx=(0, 6))
+
+        def _browse_vpk():
+            chosen = filedialog.asksaveasfilename(
+                parent=dlg,
+                title="Save Animation Mod (.vpk)",
+                initialdir=str(Path(out_var.get()).parent) if out_var.get().strip() else str(default_dir),
+                defaultextension=".vpk",
+                initialfile=Path(out_var.get()).name or f"{default_stem}_mod_dir.vpk",
+                filetypes=(("Source 2 VPK mod", "*_dir.vpk;*.vpk"), ("All files", "*.*")),
+            )
+            if chosen:
+                out_var.set(chosen)
+
+        tk.Button(
+            r_out, text="Browse...", command=_browse_vpk,
+            bg=SURFACE, fg=TEXT, relief="flat", padx=10, pady=3, font=(UI_FONT, 9),
+        ).pack(side="left")
+
+        err_var = tk.StringVar(master=dlg, value="")
+        tk.Label(
+            frame, textvariable=err_var, bg=BG_DARK, fg="#e07070",
+            font=(UI_FONT, 8), anchor="w", wraplength=500, justify="left",
+        ).pack(fill="x", pady=(4, 10))
+
+        btns = tk.Frame(frame, bg=BG_DARK)
+        btns.pack(fill="x")
+
+        def _confirm():
+            sel_hero = hero_by_label.get(hero_var.get())
+            donor = donor_var.get().strip()
+            dest = out_var.get().strip()
+            if sel_hero is None:
+                err_var.set("Choose a Stage hero.")
+                return
+            if not donor or not donor.lower().endswith(".vnmclip_c"):
+                err_var.set("Enter a valid stock donor clip path ending with .vnmclip_c.")
+                return
+            if not dest:
+                err_var.set("Choose an output .vpk file path.")
+                return
+            result_holder["hero_uid"] = int(sel_hero.uid)
+            result_holder["donor_clip_path"] = donor
+            result_holder["destination"] = Path(dest)
+            dlg.destroy()
+
+        tk.Button(
+            btns, text="Cancel", command=dlg.destroy,
+            bg=SURFACE, fg=TEXT, relief="flat", padx=14, pady=6, font=(UI_FONT, 9),
+        ).pack(side="right", padx=(8, 0))
+        tk.Button(
+            btns, text="Export Animation Mod (.vpk)", command=_confirm,
+            bg=ACCENT, fg=BG_DARK, relief="flat", padx=16, pady=6, font=(UI_FONT, 9, "bold"),
+        ).pack(side="right")
+
+        dlg.update_idletasks()
+        dlg.wait_window()
+        return result_holder if result_holder else None
+
+    def export_animation_mod(self, *, hero_uid=None, donor_clip_path=None, destination=None):
+        from . import vnmclip_repack
+
+        if self.busy:
+            self._anim_mod_status("Finish the current operation before exporting an animation mod.")
+            return False
+        try:
+            project = self._snapshot()
+        except (ValueError, RuntimeError) as exc:
+            self._anim_mod_status(str(exc))
+            return False
+
+        game_path = (self.game_path.get() or "").strip() if hasattr(self, "game_path") else ""
+        if not game_path:
+            game_path = str(getattr(self.app_settings, "game_path", "") or "")
+        if not game_path:
+            self._anim_mod_status("Set your Deadlock game folder in Settings before exporting an animation mod.")
+            return False
+
+        if hero_uid is None or donor_clip_path is None or destination is None:
+            try:
+                chosen = self._ask_animation_mod_options(project, game_path)
+            except ValueError as exc:
+                self._anim_mod_status(str(exc))
+                self._error("Export Animation Mod (.vpk)", exc)
+                return False
+            if chosen is None:
+                return False
+            hero_uid = chosen["hero_uid"]
+            donor_clip_path = chosen["donor_clip_path"]
+            destination = chosen["destination"]
+
+        target_path = Path(destination)
+        self._anim_mod_status(f"Exporting Animation Mod ({target_path.name})...")
+
+        def _work():
+            return vnmclip_repack.export_stage_animation_mod(
+                project,
+                int(hero_uid),
+                str(donor_clip_path),
+                target_path,
+                game_root=game_path,
+                convert_to_additive=True,
+            )
+
+        def _complete(report):
+            self._last_vnmclip_report = report
+            has_skel = any(vnmclip_repack.is_forbidden_skeleton_path(p) for p in report.vpk_entries)
+            skel_note = ".vnmskel_c excluded (verified)" if not has_skel else "WARNING: skeleton entry present"
+            summary = (
+                f"Exported {Path(report.output_vpk_path).name}: "
+                f"{report.frame_count} frames @ {report.effective_fps:.1f} FPS, "
+                f"max rot err {report.max_rotation_error_deg:.4f} deg, {skel_note}."
+            )
+            self._anim_mod_status(summary)
+            self._log(summary)
+
+        self._submit("Exporting animation mod (.vpk)", _work, _complete)
+        return True
 
     def freeze_replay_moment_to_stage(self, destination=None):
         if getattr(self, "_saving_shot", False):

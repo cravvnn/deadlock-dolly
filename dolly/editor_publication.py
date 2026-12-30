@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import logging
 import os
+from pathlib import Path
 import secrets
+import threading
 import time
 
 LOG = logging.getLogger("dolly.editor_session")
@@ -975,6 +977,7 @@ def configure(app):
     apply_fx_filter(app)
     publish_fx_filter(app, bridge)
     publish_demo_workspace(app, bridge)
+    publish_wave_d1(app, bridge=bridge)
     was_active = bool(getattr(app, "native_editor_active", False))
     active = bool(was_active or status.get("native_editor_active")) and bool(status.get("connected"))
     if not active and getattr(app, "_bone_picker_context", None):
@@ -1317,3 +1320,366 @@ def publish_film_strip(app, *, bridge=None, force: bool = False):
     seq = bridge.configure_film_strip(snap)
     app._native_film_bridge, app._native_film_cache = bridge, sig
     return seq
+
+
+def _resolve_wave_d1_bridge(app, bridge=None):
+    if bridge is not None:
+        return bridge
+    try:
+        resolved = _bridge(app)
+        if resolved is not None:
+            return resolved
+    except Exception:
+        pass
+    ctrl = getattr(app, "controller", None)
+    fn = getattr(ctrl, "_native_bridge", None)
+    if callable(fn):
+        try:
+            return fn()
+        except Exception:
+            return None
+    return None
+
+
+def _write_wave_d1_block(bridge, method_name: str, obj, offset: int, seq_attr: str, pack_fn):
+    fn = getattr(bridge, method_name, None)
+    if callable(fn):
+        res = fn(obj)
+        return int(res) if isinstance(res, int) and res > 0 else (0 if res is False else 2)
+    raw_fn = getattr(bridge, "publish_wire_block", None)
+    if callable(raw_fn):
+        res = raw_fn(offset, pack_fn(obj), seq_attr)
+        return int(res) if isinstance(res, int) and res > 0 else (0 if res is False else 2)
+    return 0
+
+
+def _pov_smooth_lock(app) -> threading.Lock:
+    lock = getattr(app, "_pov_smooth_lock", None)
+    if lock is None:
+        lock = threading.Lock()
+        app._pov_smooth_lock = lock
+    return lock
+
+
+def _active_replay_demo_path(app) -> Path | None:
+    ctrl = getattr(app, "controller", None)
+    if ctrl is not None and getattr(ctrl, "_stage_map", None):
+        return None
+    candidates = []
+    if ctrl is not None:
+        demo = getattr(ctrl, "_demo", None)
+        if demo:
+            candidates.append(demo)
+    demo_var = getattr(app, "demo_path", None)
+    if demo_var is not None:
+        raw = demo_var.get() if hasattr(demo_var, "get") else demo_var
+        if raw:
+            candidates.append(raw)
+    for item in candidates:
+        try:
+            p = Path(str(item).strip())
+            if p.suffix.casefold() == ".dem" and p.is_file():
+                return p
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def _desired_pov_slot(app, config) -> int:
+    slot = int(getattr(config, "target_slot", 0) or 0)
+    if slot > 0:
+        return slot
+    followed = int(getattr(app, "_followed_replay_userid", 0) or 0)
+    if followed == 0:
+        pf = getattr(getattr(app, "controller", None), "_participant_follow", None)
+        if isinstance(pf, dict):
+            followed = int(pf.get("slot") or pf.get("player_slot") or pf.get("userid") or 0)
+    return followed if followed > 0 else 0
+
+
+def _pick_pov_track(app, bundle, config):
+    tracks = getattr(bundle, "tracks", None) or {}
+    if not tracks:
+        return None
+    desired = _desired_pov_slot(app, config)
+    if desired > 0:
+        tr = tracks.get(desired)
+        return tr if (tr is not None and tr.samples) else None
+    for key in sorted(tracks):
+        if tracks[key].samples:
+            return tracks[key]
+    return None
+
+
+def close_pov_smooth_sidecar(app) -> None:
+    """Cancel any running POV lookahead extraction and close the DLYPVS01 sidecar."""
+    with _pov_smooth_lock(app):
+        app._pov_smooth_job_gen = int(getattr(app, "_pov_smooth_job_gen", 0) or 0) + 1
+        cancel = getattr(app, "_pov_smooth_cancel", None)
+        if cancel is not None:
+            cancel.set()
+            app._pov_smooth_cancel = None
+        app._pov_smooth_pending_sig = None
+        app._pov_smooth_sidecar_meta = None
+        app._pov_smooth_sidecar_sig = None
+        sidecar = getattr(app, "_pov_smooth_sidecar", None)
+        app._pov_smooth_sidecar = None
+    if sidecar is not None:
+        try:
+            sidecar.close()
+        except Exception:
+            LOG.debug("POV smoothing sidecar close failed", exc_info=True)
+
+
+def trigger_pov_smooth_sidecar(app, *, bridge=None, synchronous: bool = False) -> bool:
+    """Extract replay POV views off the UI thread and publish the DLYPVS01 sidecar."""
+    from . import pov_smooth_wire as psw, pov_smoothing as pov
+    cfg = getattr(getattr(app, "project", None), "pov_smoothing", psw.POV_SMOOTH_DEFAULT)
+    if not isinstance(cfg, psw.PovSmoothConfig):
+        cfg = psw.POV_SMOOTH_DEFAULT
+    if not cfg.enabled:
+        close_pov_smooth_sidecar(app)
+        return False
+
+    demo_path = _active_replay_demo_path(app)
+    if demo_path is None:
+        return False
+    target_bridge = _resolve_wave_d1_bridge(app, bridge)
+    token = str(getattr(target_bridge, "token", "") or "")
+    try:
+        st = demo_path.stat()
+        demo_key = (str(demo_path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return False
+
+    desired_slot = _desired_pov_slot(app, cfg)
+    authored_sig = (demo_key, token, desired_slot, tuple(sorted(cfg.to_dict().items())))
+    lock = _pov_smooth_lock(app)
+    with lock:
+        if (getattr(app, "_pov_smooth_sidecar_sig", None) == authored_sig
+                and getattr(app, "_pov_smooth_sidecar_meta", None) is not None):
+            return True
+        if not synchronous and getattr(app, "_pov_smooth_pending_sig", None) == authored_sig:
+            return True
+        prev_cancel = getattr(app, "_pov_smooth_cancel", None)
+        if prev_cancel is not None:
+            prev_cancel.set()
+        cancel = threading.Event()
+        gen = int(getattr(app, "_pov_smooth_job_gen", 0) or 0) + 1
+        app._pov_smooth_job_gen = gen
+        app._pov_smooth_cancel = cancel
+        app._pov_smooth_pending_sig = authored_sig
+
+    def _run():
+        try:
+            views_cache = getattr(app, "_pov_smooth_views_cache", None)
+            if isinstance(views_cache, tuple) and len(views_cache) == 2 and views_cache[0] == demo_key:
+                bundle = views_cache[1]
+            else:
+                bundle = pov.extract_views(demo_path, cancel_event=cancel)
+                with lock:
+                    if cancel.is_set() or getattr(app, "_pov_smooth_job_gen", 0) != gen:
+                        return
+                    app._pov_smooth_views_cache = (demo_key, bundle)
+            if cancel.is_set() or getattr(app, "_pov_smooth_job_gen", 0) != gen:
+                return
+            track = _pick_pov_track(app, bundle, cfg)
+            if track is None:
+                with lock:
+                    if getattr(app, "_pov_smooth_job_gen", 0) == gen:
+                        app._pov_smooth_sidecar_meta = None
+                        app._pov_smooth_sidecar_sig = None
+                        app._pov_smooth_pending_sig = None
+                publish_pov_smooth(app, bridge=target_bridge, force=True)
+                return
+            samples = pov.smooth_pov_track(track, cfg)
+            if cancel.is_set() or getattr(app, "_pov_smooth_job_gen", 0) != gen:
+                return
+            with lock:
+                if cancel.is_set() or getattr(app, "_pov_smooth_job_gen", 0) != gen:
+                    return
+                sidecar = getattr(app, "_pov_smooth_sidecar", None)
+                if sidecar is None or getattr(sidecar, "token", None) != token:
+                    if sidecar is not None:
+                        try:
+                            sidecar.close()
+                        except Exception:
+                            pass
+                    sidecar = pov.PovSmoothSidecar(token)
+                    app._pov_smooth_sidecar = sidecar
+                meta = sidecar.publish(samples, target_slot=track.slot, tick_rate=track.tick_rate)
+                app._pov_smooth_sidecar_meta = meta
+                app._pov_smooth_sidecar_sig = authored_sig
+                app._pov_smooth_pending_sig = None
+            publish_pov_smooth(app, bridge=target_bridge, force=True)
+        except Exception:  # noqa: BLE001 - causal fallback stays active if views extraction fails
+            LOG.debug("POV smoothing lookahead sidecar unavailable", exc_info=True)
+            with lock:
+                if getattr(app, "_pov_smooth_job_gen", 0) == gen:
+                    app._pov_smooth_pending_sig = None
+
+    if synchronous:
+        _run()
+        return True
+    worker = threading.Thread(target=_run, name="dolly-pov-smooth", daemon=True)
+    app._pov_smooth_thread = worker
+    worker.start()
+    return True
+
+
+def publish_phys_shake(app, bridge=None, *, force: bool = False) -> int:
+    """Publish DLYPSHK1 (Unified Physical Camera Shake & Timeline Knocks)."""
+    from . import phys_shake_wire as psw
+    target_bridge = _resolve_wave_d1_bridge(app, bridge)
+    if target_bridge is None:
+        return 0
+    cfg = getattr(getattr(app, "project", None), "physical_shake", psw.PHYSICAL_SHAKE_DEFAULT)
+    if not isinstance(cfg, psw.PhysicalShakeConfig):
+        cfg = psw.PHYSICAL_SHAKE_DEFAULT
+    cfg.validate()
+    if (not force
+            and getattr(app, "_native_phys_shake_bridge", None) is target_bridge
+            and getattr(app, "_native_phys_shake_cache", None) == cfg):
+        return 0
+    try:
+        seq = _write_wave_d1_block(
+            target_bridge, "configure_phys_shake", cfg,
+            psw.OFFSET, "_phys_shake_sequence",
+            lambda c: psw.pack(c, sequence=2),
+        )
+    except Exception:  # noqa: BLE001 - a closed bridge must never break an edit
+        LOG.debug("Physical shake publish deferred", exc_info=True)
+        return 0
+    if seq:
+        app._native_phys_shake_bridge = target_bridge
+        app._native_phys_shake_cache = cfg
+    return seq
+
+
+def publish_pov_smooth(app, bridge=None, *, force: bool = False) -> int:
+    """Publish DLYPOVS1 (Zero-Phase Lookahead POV Smoothing config)."""
+    from . import pov_smooth_wire as psw
+    target_bridge = _resolve_wave_d1_bridge(app, bridge)
+    if target_bridge is None:
+        return 0
+    cfg = getattr(getattr(app, "project", None), "pov_smoothing", psw.POV_SMOOTH_DEFAULT)
+    if not isinstance(cfg, psw.PovSmoothConfig):
+        cfg = psw.POV_SMOOTH_DEFAULT
+    cfg.validate()
+
+    effective = cfg
+    if cfg.enabled:
+        meta = getattr(app, "_pov_smooth_sidecar_meta", None)
+        sidecar = getattr(app, "_pov_smooth_sidecar", None)
+        token = str(getattr(target_bridge, "token", "") or "")
+        if (isinstance(meta, dict) and sidecar is not None
+                and str(meta.get("sidecar_token", "")) == token
+                and int(meta.get("sample_count", 0) or 0) > 0):
+            effective = sidecar.config_with_sidecar(cfg, meta)
+        if _active_replay_demo_path(app) is not None:
+            trigger_pov_smooth_sidecar(app, bridge=target_bridge)
+    elif getattr(app, "_pov_smooth_sidecar", None) is not None:
+        close_pov_smooth_sidecar(app)
+
+    if (not force
+            and getattr(app, "_native_pov_smooth_bridge", None) is target_bridge
+            and getattr(app, "_native_pov_smooth_cache", None) == effective):
+        return 0
+    try:
+        seq = _write_wave_d1_block(
+            target_bridge, "configure_pov_smooth", effective,
+            psw.OFFSET, "_pov_smooth_sequence",
+            lambda c: psw.pack(c, sequence=2),
+        )
+    except Exception:  # noqa: BLE001 - a closed bridge must never break an edit
+        LOG.debug("POV smoothing publish deferred", exc_info=True)
+        return 0
+    if seq:
+        app._native_pov_smooth_bridge = target_bridge
+        app._native_pov_smooth_cache = effective
+    return seq
+
+
+def publish_proj_follow_v2(app, bridge=None, *, force: bool = False) -> int:
+    """Publish DLYPRJ02 (Projectile-Follow v2 & Attach ADS Sub-Framing)."""
+    from . import proj_follow_wire as pfw
+    target_bridge = _resolve_wave_d1_bridge(app, bridge)
+    if target_bridge is None:
+        return 0
+    cfg = getattr(getattr(app, "project", None), "proj_follow_v2", pfw.PROJ_FOLLOW_V2_DEFAULT)
+    if not isinstance(cfg, pfw.ProjFollowV2Settings):
+        cfg = pfw.PROJ_FOLLOW_V2_DEFAULT
+    cfg = cfg.normalized()
+    if (not force
+            and getattr(app, "_native_proj_follow_v2_bridge", None) is target_bridge
+            and getattr(app, "_native_proj_follow_v2_cache", None) == cfg):
+        return 0
+    try:
+        seq = _write_wave_d1_block(
+            target_bridge, "configure_proj_follow_v2", cfg,
+            pfw.OFFSET, "_proj_follow_v2_sequence",
+            lambda c: pfw.pack_proj_follow_v2(c, seq=2),
+        )
+    except Exception:  # noqa: BLE001 - a closed bridge must never break an edit
+        LOG.debug("Projectile follow v2 publish deferred", exc_info=True)
+        return 0
+    if seq:
+        app._native_proj_follow_v2_bridge = target_bridge
+        app._native_proj_follow_v2_cache = cfg
+    return seq
+
+
+def publish_map_edits(app, bridge=None, *, force: bool = False) -> int:
+    """Publish DLYMAP01 (Interactive Map Pieces & Click-to-Mute Map Lamps)."""
+    from dataclasses import replace as _dc_replace
+    from . import map_edits as me
+    target_bridge = _resolve_wave_d1_bridge(app, bridge)
+    if target_bridge is None:
+        return 0
+    state = getattr(getattr(app, "project", None), "map_edits", me.MAP_EDITS_DEFAULT)
+    if not isinstance(state, me.MapEditsState):
+        state = me.MAP_EDITS_DEFAULT
+    state = state.normalized()
+    proj_v2 = getattr(getattr(app, "project", None), "proj_follow_v2", None)
+    if proj_v2 is not None and bool(getattr(proj_v2, "invert_map", False)) != bool(state.invert_map):
+        state = _dc_replace(state, invert_map=bool(proj_v2.invert_map)).normalized()
+    if not state.map_name:
+        stage_map = str(getattr(getattr(app, "controller", None), "_stage_map", "") or "").strip()
+        if stage_map:
+            state = _dc_replace(state, map_name=stage_map).normalized()
+    if (not force
+            and getattr(app, "_native_map_edits_bridge", None) is target_bridge
+            and getattr(app, "_native_map_edits_cache", None) == state):
+        return 0
+    try:
+        seq = _write_wave_d1_block(
+            target_bridge, "configure_map_edits", state,
+            me.OFFSET, "_map_edits_sequence",
+            lambda s: me.pack_map_edit_wire(s, seq=2),
+        )
+    except Exception:  # noqa: BLE001 - a closed bridge must never break an edit
+        LOG.debug("Map edits publish deferred", exc_info=True)
+        return 0
+    if seq:
+        app._native_map_edits_bridge = target_bridge
+        app._native_map_edits_cache = state
+    return seq
+
+
+def publish_wave_d1(app, bridge=None, *, force: bool = False) -> dict[str, int]:
+    """Publish all four Wave D1 wire blocks (DLYPSHK1, DLYPOVS1, DLYPRJ02, DLYMAP01)."""
+    return {
+        "phys_shake": publish_phys_shake(app, bridge=bridge, force=force),
+        "pov_smooth": publish_pov_smooth(app, bridge=bridge, force=force),
+        "proj_follow_v2": publish_proj_follow_v2(app, bridge=bridge, force=force),
+        "map_edits": publish_map_edits(app, bridge=bridge, force=force),
+    }
+
+
+def publish_all(app, bridge=None, *, force: bool = False) -> dict[str, int]:
+    """Publish Wave D1 blocks alongside session startup / full refresh."""
+    results = publish_wave_d1(app, bridge=bridge, force=force)
+    publish_killfeed(app, bridge=bridge, force=force)
+    publish_render_queue(app, bridge=bridge, force=force)
+    publish_film_strip(app, bridge=bridge, force=force)
+    return results

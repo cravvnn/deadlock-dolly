@@ -7103,13 +7103,17 @@ static void rail_regressions(const char* output, bool motion = false) {
             // Blender scene (.blend): Kara's section pattern in the Export drawer's right column.
             activate_tab(4);
             auto* exporter = find("##rail-tab4");
+            auto exporter_host = [&]() -> ImGuiWindow* {
+                auto* sc = find("##drawer-scroll");
+                return sc ? sc : exporter;
+            };
             const auto saved = snapshot;
             snapshot.camera_count = 2;
             snapshot.busy = snapshot.playing = snapshot.video_pov = false;
             snapshot.blender_exporting = false;
             frame();
             observed_actions.clear();
-            ctx->NavNextActivateId = exporter->GetID("Export .blend");
+            ctx->NavNextActivateId = exporter_host()->GetID("Export .blend");
             frame();
             require(observed_actions.size() == 1 &&
                         observed_actions[0].action == dolly::EditorAction::ExportBlenderScene,
@@ -7126,7 +7130,7 @@ static void rail_regressions(const char* output, bool motion = false) {
                 snapshot.busy = guard == 1;
                 frame();
                 observed_actions.clear();
-                ctx->NavNextActivateId = exporter->GetID("Export .blend");
+                ctx->NavNextActivateId = exporter_host()->GetID("Export .blend");
                 frame();
                 require(observed_actions.empty(), "Export .blend bypasses its playback/busy guard");
             }
@@ -7135,7 +7139,7 @@ static void rail_regressions(const char* output, bool motion = false) {
             snapshot.busy = snapshot.blender_exporting = true;
             frame();
             observed_actions.clear();
-            ctx->NavNextActivateId = exporter->GetID("Cancel Blender export");
+            ctx->NavNextActivateId = exporter_host()->GetID("Cancel Blender export");
             frame();
             require(observed_actions.size() == 1 &&
                         observed_actions[0].action == dolly::EditorAction::CancelBlenderScene,
@@ -7144,7 +7148,7 @@ static void rail_regressions(const char* output, bool motion = false) {
             frame();
             observed_actions.clear();
             // Cinema HDR EXR & AOVs disclosure sits flush inside the right column of the Replay top pill.
-            ctx->NavNextActivateId = exporter->GetID("Cinema HDR EXR & AOVs");
+            ctx->NavNextActivateId = exporter_host()->GetID("Cinema HDR EXR & AOVs");
             frame();
             frame();
             auto* aov_host = find("##drawer-scroll") ? find("##drawer-scroll") : exporter;
@@ -7381,7 +7385,7 @@ static void rail_regressions(const char* output, bool motion = false) {
         observed_actions.clear();
         snapshot.busy = false;
         activate_tab(4);
-        auto* exports = find("##rail-tab4");
+        auto* exports = find("##drawer-scroll") ? find("##drawer-scroll") : find("##rail-tab4");
         ctx->NavNextActivateId = exports->GetID("Export USD camera (.usda)");
         frame();
         require(observed_actions.size() == 1 &&

@@ -42,6 +42,9 @@ LAUNCH_HINT = "Launch a replay to export a camera."
 BLENDER_EXPORT_INFO = ("Exports the current Stage or Replay shot directly to an editable Blender (.blend) scene "
                    "for Cycles and EEVEE, including rigged heroes, shot-sliced map geometry, and a "
                    "behind-camera shadow & reflection shell. Requires Blender 4.2 LTS or newer.")
+ANIM_MOD_EXPORT_INFO = ("Exports a Stage hero's animation as a playable Deadlock override .vpk "
+                        "replacing a chosen stock clip (matches original FPS and length, keeps "
+                        "the hero skeleton untouched, and verifies playback accuracy).")
 PASSES_INFO = "Color video always records first. Ticked passes are extra takes recorded automatically after it."
 AOV_INFO = ("Scene-linear 16-bit half-float OpenEXR passes captured pre-tonemap from Deadlock DX11 "
             "for Nuke, Blender, After Effects, and DaVinci Resolve compositing.")
@@ -167,6 +170,7 @@ class ExportActions:
     discard_recording: Callable[..., object]
     export_blender: Callable[..., object] | None = None
     cancel_blender: Callable[..., object] | None = None
+    export_animation_mod: Callable[..., object] | None = None
     export_loop_range_changed: Callable[..., object] | None = None
     output_template_changed: Callable[..., object] | None = None
     render_queue_actions: object | None = None
@@ -203,6 +207,7 @@ class ExportPage:
         self._build_passes(side, state, commands)
         self._build_advanced(side, state, commands)
         self._build_blender_export(side, commands)
+        self._build_anim_mod_export(side, commands)
         page.bento(None)
         page.bind("<Destroy>", self._destroyed, add="+")
         page.watch_focus()
@@ -546,6 +551,23 @@ class ExportPage:
                                                    state="disabled")
         self.blender_status_text = tk.StringVar(master=self.page, value="Ready: exports Stage or Replay shots to .blend.")
         card.text(textvariable=self.blender_status_text, top=15)
+
+    def _build_anim_mod_export(self, side, commands):
+        self.anim_mod_card = None
+        self.anim_mod_export_button = None
+        self.anim_mod_status_text = None
+        if commands.export_animation_mod is None:
+            return
+        card = self.anim_mod_card = side.add_card("Animation Mod (.vpk)", info=ANIM_MOD_EXPORT_INFO)
+        row = card.row()
+        self.anim_mod_export_button = row.button(
+            "Export Animation Mod (.vpk)...", commands.export_animation_mod, state="normal"
+        )
+        self.anim_mod_status_text = tk.StringVar(
+            master=self.page,
+            value="Ready: exports a Stage hero animation as a playable override .vpk.",
+        )
+        card.text(textvariable=self.anim_mod_status_text, top=15)
     def sync_pass_options(self) -> None:
         try:
             depth_on = bool(self._video_depth.get())

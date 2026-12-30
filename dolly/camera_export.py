@@ -130,6 +130,73 @@ def _frame_phase(time: float, offset: float, speed: float, speed_map) -> float:
     return speed_map.shot_time(t_out) if speed_map is not None else t_out * speed
 
 
+def _resolve_physical_shake(project: Project, settings):
+    """Return active PhysicalShakeConfig if enabled for paths on project or cinema settings."""
+    from . import phys_shake_wire
+    raw = getattr(project, "physical_shake", None)
+    if raw is None:
+        raw = getattr(settings, "physical_shake", None)
+    if raw is None:
+        return None
+    cfg = raw if isinstance(raw, phys_shake_wire.PhysicalShakeConfig) else phys_shake_wire.PhysicalShakeConfig.from_dict(raw)
+    if not cfg.physical_mode or not cfg.active or not (cfg.apply_mask & phys_shake_wire.APPLY_PATHS):
+        return None
+    return cfg
+
+
+def _kinematics_for_frames(
+    positions: list[tuple[float, float, float]],
+    angles_list: list[tuple[float, float, float]],
+    phases: list[float],
+) -> tuple[list[float], list[tuple[float, float, float]]]:
+    """Derive per-frame horizontal ground speed and camera-local acceleration."""
+    n = len(positions)
+    speeds = [0.0] * n
+    accels = [(0.0, 0.0, 0.0)] * n
+    if n < 2:
+        return speeds, accels
+
+    vel = [(0.0, 0.0, 0.0)] * n
+    for i in range(n):
+        if i == 0:
+            dt = phases[1] - phases[0]
+            p0, p1 = positions[0], positions[1]
+        elif i == n - 1:
+            dt = phases[n - 1] - phases[n - 2]
+            p0, p1 = positions[n - 2], positions[n - 1]
+        else:
+            dt = phases[i + 1] - phases[i - 1]
+            p0, p1 = positions[i - 1], positions[i + 1]
+        if dt > 1e-6:
+            vx = (p1[0] - p0[0]) / dt
+            vy = (p1[1] - p0[1]) / dt
+            vz = (p1[2] - p0[2]) / dt
+            vel[i] = (vx, vy, vz)
+            speeds[i] = math.hypot(vx, vy)
+
+    for i in range(n):
+        if i == 0:
+            dt = phases[1] - phases[0]
+            v0, v1 = vel[0], vel[1]
+        elif i == n - 1:
+            dt = phases[n - 1] - phases[n - 2]
+            v0, v1 = vel[n - 2], vel[n - 1]
+        else:
+            dt = phases[i + 1] - phases[i - 1]
+            v0, v1 = vel[i - 1], vel[i + 1]
+        if dt > 1e-6:
+            ax = (v1[0] - v0[0]) / dt
+            ay = (v1[1] - v0[1]) / dt
+            az = (v1[2] - v0[2]) / dt
+            fwd, right, up = angle_vectors(*angles_list[i])
+            accels[i] = (
+                ax * right[0] + ay * right[1] + az * right[2],
+                ax * fwd[0] + ay * fwd[1] + az * fwd[2],
+                ax * up[0] + ay * up[1] + az * up[2],
+            )
+    return speeds, accels
+
+
 def sample_camera(project: Project, fps: float, speed: float = 1.0,
                   video_frames: int | None = None, speed_map=None, *,
                   shutter_plan=None) -> Take:
@@ -160,11 +227,13 @@ def sample_camera(project: Project, fps: float, speed: float = 1.0,
     frames = []
     from . import cinema, wave2_wire
     settings = getattr(project, "cinema", cinema.CINEMA_DEFAULT)
+    phys_cfg = _resolve_physical_shake(project, settings)
     shaped = settings.look_at_enabled or settings.shake_enabled
     w2_cam = getattr(project, "wave2_camera", None)
     w2_mods = list(w2_cam.get("modifiers", ())) if isinstance(w2_cam, dict) else []
     offset = _center_offset(shutter_plan, fps)
 
+    base_rows: list[tuple[int, float, float, tuple[float, float, float], tuple[float, float, float], float]] = []
     for index in range(count):
         time = index / fps
         phase = _frame_phase(time, offset, speed, speed_map)
@@ -172,15 +241,43 @@ def sample_camera(project: Project, fps: float, speed: float = 1.0,
         lens_scale = lens.evaluate(eval_t) if lens is not None else DEFAULT_LENS
         xyz = tuple(channel.evaluate(eval_t) for channel in position)
         pitch_yaw_roll = tuple(channel.evaluate(eval_t) for channel in angles)
-        if shaped:
+        fov = horizontal_fov(lens_scale, aspect.evaluate(eval_t))
+        base_rows.append((index, time, eval_t, xyz, pitch_yaw_roll, fov))
+
+    speeds: list[float] | None = None
+    accels: list[tuple[float, float, float]] | None = None
+    if phys_cfg is not None:
+        speeds, accels = _kinematics_for_frames(
+            [row[3] for row in base_rows],
+            [row[4] for row in base_rows],
+            [row[2] for row in base_rows],
+        )
+
+    for idx, (index, time, eval_t, xyz, pitch_yaw_roll, fov) in enumerate(base_rows):
+        if phys_cfg is not None and phys_cfg.physical_mode:
+            if settings.look_at_enabled:
+                target = cinema.look_at_target(project, settings, eval_t)
+                if target is not None:
+                    pitch_yaw_roll = cinema.apply_look_at(
+                        xyz, pitch_yaw_roll, target, settings.look_at_weight
+                    )
+        elif shaped:
             xyz, pitch_yaw_roll = cinema.apply_camera(project, settings, eval_t, xyz,
                                                       pitch_yaw_roll)
+        if phys_cfg is not None:
+            offsets = cinema.evaluate_physical_shake(
+                phys_cfg,
+                eval_t,
+                fov,
+                speeds[idx] if speeds is not None else 0.0,
+                accels[idx] if accels is not None else None,
+            )
+            xyz, pitch_yaw_roll = cinema.apply_shake(xyz, pitch_yaw_roll, offsets)
         if w2_mods:
             xyz, pitch_yaw_roll = wave2_wire.apply_camera_modifiers_py(
                 w2_cam, eval_t, xyz, pitch_yaw_roll
             )
-        frames.append(Frame(index, time, xyz, pitch_yaw_roll,
-                            horizontal_fov(lens_scale, aspect.evaluate(eval_t)), phase))
+        frames.append(Frame(index, time, xyz, pitch_yaw_roll, fov, eval_t))
 
     warnings = []
     if any(key.source == "attach" for key in project.keyframes):
@@ -202,10 +299,12 @@ def _sample_master(project: Project, fps: float, speed: float,
     has_lens = project.master_has_lens()
     from . import cinema
     settings = getattr(project, "cinema", cinema.CINEMA_DEFAULT)
+    phys_cfg = _resolve_physical_shake(project, settings)
     shaped = settings.look_at_enabled or settings.shake_enabled
     cache: dict = {}
     frames = []
     offset = _center_offset(shutter_plan, fps)
+    base_rows: list[tuple[int, float, float, tuple[float, float, float], tuple[float, float, float], float]] = []
     for index in range(count):
         time = index / fps
         phase = _frame_phase(time, offset, speed, speed_map)
@@ -213,11 +312,39 @@ def _sample_master(project: Project, fps: float, speed: float,
         lens_scale = pose["lens_scale"] if has_lens else DEFAULT_LENS
         xyz = tuple(pose[name] for name in POSITION_CHANNELS)
         pitch_yaw_roll = tuple(pose[name] for name in CURVE_CHANNELS)
-        if shaped:
+        fov = horizontal_fov(lens_scale, pose["aspect_ratio"])
+        base_rows.append((index, time, phase, xyz, pitch_yaw_roll, fov))
+
+    speeds: list[float] | None = None
+    accels: list[tuple[float, float, float]] | None = None
+    if phys_cfg is not None:
+        speeds, accels = _kinematics_for_frames(
+            [row[3] for row in base_rows],
+            [row[4] for row in base_rows],
+            [row[2] for row in base_rows],
+        )
+
+    for idx, (index, time, phase, xyz, pitch_yaw_roll, fov) in enumerate(base_rows):
+        if phys_cfg is not None and phys_cfg.physical_mode:
+            if settings.look_at_enabled:
+                target = cinema.look_at_target(project, settings, phase)
+                if target is not None:
+                    pitch_yaw_roll = cinema.apply_look_at(
+                        xyz, pitch_yaw_roll, target, settings.look_at_weight
+                    )
+        elif shaped:
             xyz, pitch_yaw_roll = cinema.apply_camera(project, settings, phase, xyz,
                                                       pitch_yaw_roll)
-        frames.append(Frame(index, time, xyz, pitch_yaw_roll,
-                            horizontal_fov(lens_scale, pose["aspect_ratio"]), phase))
+        if phys_cfg is not None:
+            offsets = cinema.evaluate_physical_shake(
+                phys_cfg,
+                phase,
+                fov,
+                speeds[idx] if speeds is not None else 0.0,
+                accels[idx] if accels is not None else None,
+            )
+            xyz, pitch_yaw_roll = cinema.apply_shake(xyz, pitch_yaw_roll, offsets)
+        frames.append(Frame(index, time, xyz, pitch_yaw_roll, fov, phase))
     warnings = []
     if any(key.source == "attach" for key in project.all_camera_keys()):
         warnings.append("Attach keys are currently unsupported; their markers are left out.")

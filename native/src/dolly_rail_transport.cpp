@@ -268,16 +268,17 @@ void draw_kara_cam_tag_pic(ImDrawList* dl, ImVec2 c, float s, const char* num, b
 }
 
 constexpr rail_icons::Rail kara_customise_drawer_icon(unsigned tab, bool stage_layout) noexcept {
-    constexpr rail_icons::Rail kMap[15]{
+    constexpr rail_icons::Rail kMap[16]{
         rail_icons::Rail::Camera,   rail_icons::Rail::Follow,   rail_icons::Rail::Bone,
         rail_icons::Rail::Look,     rail_icons::Rail::Export,   rail_icons::Rail::Campaths,
         rail_icons::Rail::Scene,    rail_icons::Rail::Rig,      rail_icons::Rail::Fx,
         rail_icons::Rail::Settings, rail_icons::Rail::Library,  rail_icons::Rail::Weather,
         rail_icons::Rail::Stage,    rail_icons::Rail::Camera,   rail_icons::Rail::Viewport,
+        rail_icons::Rail::Map,
     };
     if (tab == OverlayPanel::kRailTabScene && stage_layout)
         return rail_icons::Rail::SceneCube;
-    return tab < 15 ? kMap[tab] : rail_icons::Rail::Camera;
+    return tab < 16 ? kMap[tab] : rail_icons::Rail::Camera;
 }
 
 void draw_kara_customise_pic(ImDrawList* dl, ImVec2 c, float s, int part, bool on,
@@ -1442,10 +1443,20 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 timeline_view_start_ < range_min || timeline_view_end_ > range_max) {
                 timeline_view_id_ = active_view_id;
                 set_view(range_min, range_max);
+                transport_scroll_follow_.reset();
             }
             if (timeline_view_request_[1] > timeline_view_request_[0]) {
                 set_view(timeline_view_request_[0], timeline_view_request_[1]);
                 timeline_view_request_[0] = timeline_view_request_[1] = 0;
+            }
+            if (!timeline_panning_ && timeline_bar_drag_ == 0 && !timeline_ruler_scrubbing_) {
+                const bool tl_playing = shot ? state.playing : (!state.paused || state.playing);
+                double rel_t0 = double(timeline_view_start_ - range_min);
+                double rel_t1 = double(timeline_view_end_ - range_min);
+                if (transport_scroll_follow_.update(tl_playing, double(cursor_val - range_min),
+                                                    double(full_range), rel_t0, rel_t1)) {
+                    set_view(range_min + float(rel_t0), range_min + float(rel_t1));
+                }
             }
             span = std::max(1e-4f, timeline_view_end_ - timeline_view_start_);
             auto view_of_tick = [&](double tk) -> double {
@@ -2229,6 +2240,42 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     k::ShowTooltip(tip);
                     if (!state.playing && !state.attach_preview && ImGui::IsMouseClicked(0))
                         d.send(EditorAction::SeekReplayTick, double(ev.tick));
+                }
+            }
+
+            {
+                const auto ps = editor_phys_shake_config();
+                if (ps.knock_count > 0u && span > 0.0f) {
+                    static constexpr const char* kKnockNames[3]{"Rattle", "Push", "Jolt"};
+                    dl->PushClipRect(screen(kTrackX, kRulerY), screen(track_end, kRulerY + kRulerH),
+                                     true);
+                    int hov_knock = -1;
+                    for (std::uint32_t ki = 0;
+                         ki < ps.knock_count && ki < phys_shake_wire::kMaxKnocks; ++ki) {
+                        const auto& kn = ps.knocks[ki];
+                        const double kv =
+                            shot ? kn.time
+                                 : (have_info ? double(info.start_tick) : 0.0) + kn.time * rate;
+                        if (kv < double(timeline_view_start_) || kv > double(timeline_view_end_))
+                            continue;
+                        const ImVec2 kc = screen(x_of(kv), kRulerY + kRulerH - 4.0f);
+                        const float r = 3.2f * s;
+                        const ImVec2 pts[4]{ImVec2(kc.x, kc.y - r), ImVec2(kc.x + r, kc.y),
+                                            ImVec2(kc.x, kc.y + r), ImVec2(kc.x - r, kc.y)};
+                        dl->AddConvexPolyFilled(pts, 4, t::U32(t::key_gold));
+                        if (ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+                            std::hypot(io.MousePos.x - kc.x, io.MousePos.y - kc.y) <= 7.0f * s)
+                            hov_knock = int(ki);
+                    }
+                    dl->PopClipRect();
+                    if (hov_knock >= 0) {
+                        const auto& kn = ps.knocks[std::size_t(hov_knock)];
+                        const unsigned kind_i = std::min<unsigned>(unsigned(kn.kind), 2u);
+                        char ktip[64];
+                        std::snprintf(ktip, sizeof(ktip), "Knock \xC2\xB7 %s \xC2\xB7 %.2f s",
+                                      kKnockNames[kind_i], kn.time);
+                        k::ShowTooltip(ktip);
+                    }
                 }
             }
 
@@ -3248,7 +3295,8 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             "Camera", "Follow", "Bone", "Look", "Export", "Campaths",
             "Scene",  "Rig",    "FX",
             "Settings", "Library", "Weather",
-            "Stage", "Camera", "Camera viewport"
+            "Stage", "Camera", "Camera viewport",
+            "Map"
         };
         struct BuiltGroup {
             const char* head;

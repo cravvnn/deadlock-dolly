@@ -999,22 +999,64 @@ struct StageLightGPU {
     float params[4];        // cos_inner, 0, 0, 0
 };
 
+bool invert_mat4(const float m[16], float out[16]) noexcept {
+    const float a00 = m[0], a01 = m[1], a02 = m[2], a03 = m[3];
+    const float a10 = m[4], a11 = m[5], a12 = m[6], a13 = m[7];
+    const float a20 = m[8], a21 = m[9], a22 = m[10], a23 = m[11];
+    const float a30 = m[12], a31 = m[13], a32 = m[14], a33 = m[15];
+    const float b00 = a00 * a11 - a01 * a10, b01 = a00 * a12 - a02 * a10;
+    const float b02 = a00 * a13 - a03 * a10, b03 = a01 * a12 - a02 * a11;
+    const float b04 = a01 * a13 - a03 * a11, b05 = a02 * a13 - a03 * a12;
+    const float b06 = a20 * a31 - a21 * a30, b07 = a20 * a32 - a22 * a30;
+    const float b08 = a20 * a33 - a23 * a30, b09 = a21 * a32 - a22 * a31;
+    const float b10 = a21 * a33 - a23 * a31, b11 = a22 * a33 - a23 * a32;
+    const float det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
+    if (!std::isfinite(det) || std::fabs(det) <= 1e-24f) {
+        std::memset(out, 0, sizeof(float) * 16u);
+        return false;
+    }
+    const float inv = 1.0f / det;
+    out[0]  = (a11 * b11 - a12 * b10 + a13 * b09) * inv;
+    out[1]  = (a02 * b10 - a01 * b11 - a03 * b09) * inv;
+    out[2]  = (a31 * b05 - a32 * b04 + a33 * b03) * inv;
+    out[3]  = (a22 * b04 - a21 * b05 - a23 * b03) * inv;
+    out[4]  = (a12 * b08 - a10 * b11 - a13 * b07) * inv;
+    out[5]  = (a00 * b11 - a02 * b08 + a03 * b07) * inv;
+    out[6]  = (a32 * b02 - a30 * b05 - a33 * b01) * inv;
+    out[7]  = (a20 * b05 - a22 * b02 + a23 * b01) * inv;
+    out[8]  = (a10 * b10 - a11 * b08 + a13 * b06) * inv;
+    out[9]  = (a01 * b08 - a00 * b10 - a03 * b06) * inv;
+    out[10] = (a30 * b04 - a31 * b02 + a33 * b00) * inv;
+    out[11] = (a21 * b02 - a20 * b04 - a23 * b00) * inv;
+    out[12] = (a11 * b07 - a10 * b09 - a12 * b06) * inv;
+    out[13] = (a00 * b09 - a01 * b07 + a02 * b06) * inv;
+    out[14] = (a31 * b01 - a30 * b03 - a32 * b00) * inv;
+    out[15] = (a20 * b03 - a21 * b01 + a22 * b00) * inv;
+    return true;
+}
+
 struct MeshConstants {
     float view_proj[16];
+    float inv_view_proj[16];
     float world[16];
     float normal_mat[16];
     float camera_pos[4];
     float tint_rgba[4];
     float emissive_rgba[4];    // rgb, intensity
     float pbr_params[4];       // roughness, metallic, outline_width, shader_mode
-    float flags_and_lights[4]; // flags, light_count, has_tex, 0
+    float flags_and_lights[4]; // flags, light_count, has_tex, has_gpu_view
     float fog_color_alpha[4];  // fog rgb, fog alpha
     float fog_range[4];        // start, end, 0, 0
+    float viewport_rect[4];    // vp_x, vp_y, vp_w, vp_h
+    float depth_meta[4];       // tex_w, tex_h, reverse_z, has_depth_srv
+    float cam_forward[4];      // xyz, 0
     StageLightGPU lights[kMaxStageLights];
 };
 static_assert(sizeof(MeshConstants) % 16 == 0, "MeshConstants 16-byte aligned");
 
 const char* kMeshHlsl = R"(
+// Lit NPR shading equations adapted from ValveResourceFormat (Source 2 Viewer, MIT License):
+// common/lighting_npr.slang, common/citadel.slang, common/lighting.slang, citadel/pbr.frag.slang.
 Texture2D<float4> albedoTex : register(t0);
 SamplerState linearWrap : register(s0);
 
@@ -1026,6 +1068,7 @@ struct ViewData {
     float4 up;
 };
 StructuredBuffer<ViewData> gpuView : register(t1);
+Texture2D<float> sceneDepthTex : register(t2);
 
 struct StageLight {
     float4 posRadius;
@@ -1036,6 +1079,7 @@ struct StageLight {
 
 cbuffer MeshCB : register(b0) {
     row_major float4x4 viewProj;
+    row_major float4x4 invViewProj;
     row_major float4x4 worldMat;
     row_major float4x4 normalMat;
     float4 cameraPos;
@@ -1045,8 +1089,26 @@ cbuffer MeshCB : register(b0) {
     float4 flagsAndLights;
     float4 fogColorAlpha;
     float4 fogRange;
+    float4 viewportRect;
+    float4 depthMeta;
+    float4 camForward;
     StageLight lights[16];
 };
+
+static const float g_flNPRDiffuseStepSharpness = 0.9;
+static const float g_flNPRDiffusePbrBlend = 0.25;
+static const float g_flNPRDirectLightWrap = 0.8;
+static const float g_flNPRPrimaryLightCameraWeight = 0.35;
+static const float3 g_vNPRExposureTargets = float3(1.0, 0.5, 0.1);
+static const float g_flNPRExposureControlPbrBlend = 0.0;
+static const float g_flNPRRimLightFalloff = 0.7;
+static const float g_flNPRRimLightWrap = 0.7;
+static const float g_flNPRRimLightStrength = 2.0;
+static const float2 g_vNPRRimLightUpRamp = float2(0.2, 0.2);
+static const float g_flNPRRimOcclusionSampleDistance = 0.5;
+static const float g_flNPRRimOcclusionDepthToleranceMin = 2.5;
+static const float g_flNPRRimOcclusionDepthToleranceRange = 0.5;
+static const float NPR_EXPOSURE = 1.0;
 
 struct VSIn {
     float3 pos    : POSITION;
@@ -1084,6 +1146,10 @@ VSOut VSMain(VSIn inp) {
     return o;
 }
 
+float Max3(float3 v) {
+    return max(max(v.x, v.y), v.z);
+}
+
 float DistributionGGX(float ndoth, float rough) {
     float a = max(rough * rough, 0.02);
     float a2 = a * a;
@@ -1097,6 +1163,141 @@ float GeometrySchlickGGX(float ndotv, float rough) {
     return ndotv / max(ndotv * (1.0 - k) + k, 1e-5);
 }
 
+float3 GetSpecularColorCitadel(float3 albedo, float metalness) {
+    const float3 F0 = float3(0.04, 0.04, 0.04);
+    float albedoMax = Max3(albedo);
+    return lerp(F0, albedo, metalness) * saturate(albedoMax * 25.0);
+}
+
+float NprFullRoughnessShine(float rough) {
+    return saturate((0.99607843 - rough) * 255.0 + 1.0);
+}
+
+float NprStep(float x, float sharpness) {
+    float whole = floor(x);
+    float fraction = x - whole;
+    float exponent = 1.0 / max(1.0 - sharpness, 1e-4);
+    bool upperHalf = fraction > 0.5;
+    float distanceToWhole = upperHalf ? (1.0 - fraction) : fraction;
+    float bent = pow(0.5, 1.0 - exponent) * pow(max(distanceToWhole, 0.0), exponent);
+    return whole + (upperHalf ? (1.0 - bent) : bent);
+}
+
+float NprDirectDiffuse(float NoL) {
+    float normalization = 1.0 / (2.0 * g_flNPRDirectLightWrap);
+    float wrapped = saturate(0.5 + ((g_flNPRDirectLightWrap - 0.5 + NoL) - 0.5) * 2.0);
+    return lerp(normalization * NprStep(wrapped, g_flNPRDiffuseStepSharpness), NoL, g_flNPRDiffusePbrBlend);
+}
+
+float3 GetNprPrimaryLightDirection(float3 camDirWs) {
+    float3 towardsCamera = normalize(float3(-camDirWs.xy, 1e-8));
+    return normalize(lerp(float3(0.0, 0.0, 1.0), towardsCamera, g_flNPRPrimaryLightCameraWeight));
+}
+
+float3 NprRgbToXyY(float3 rgb) {
+    float X = dot(float3(0.4124, 0.3576, 0.1805), rgb);
+    float Y = dot(float3(0.2126, 0.7152, 0.0722), rgb);
+    float Z = dot(float3(0.0193, 0.1192, 0.9505), rgb);
+    float sum = X + Y + Z;
+    if (sum <= 0.0)
+        return float3(0.0, 0.0, 0.0);
+    return float3(X / sum, Y / sum, Y);
+}
+
+float3 NprXyYToRgb(float3 xyY) {
+    if (xyY.x == 0.0 || xyY.y == 0.0 || xyY.z == 0.0)
+        return float3(0.0, 0.0, 0.0);
+    float scale = xyY.z / xyY.y;
+    float X = scale * xyY.x;
+    float Y = xyY.z;
+    float Z = scale * (1.0 - xyY.x - xyY.y);
+    return max(float3(
+        3.2406 * X - 1.5372 * Y - 0.4986 * Z,
+        -0.9689 * X + 1.8758 * Y + 0.0415 * Z,
+        0.0557 * X - 0.2040 * Y + 1.0570 * Z), 0.0);
+}
+
+float3 NprControlExposure(float3 light, float3 averageXyY, float targetLuminance) {
+    float3 lightXyY = NprRgbToXyY(light);
+    if (averageXyY.z <= 0.0)
+        return light;
+    float2 chroma = lerp(averageXyY.xy, lightXyY.xy, saturate(lightXyY.z / averageXyY.z));
+    float3 controlled = NprXyYToRgb(float3(chroma, targetLuminance));
+    return lerp(controlled, light, g_flNPRExposureControlPbrBlend);
+}
+
+float NprRimUpRamp(float normalZ) {
+    float range = g_vNPRRimLightUpRamp.y - g_vNPRRimLightUpRamp.x;
+    if (range == 0.0)
+        return (normalZ > g_vNPRRimLightUpRamp.x) ? 1.0 : 0.0;
+    return saturate((normalZ - g_vNPRRimLightUpRamp.x) / range);
+}
+
+float3 GetCameraForwardWs(float4x4 invVP, float3 camPos) {
+    if (flagsAndLights.w < 0.5 && dot(camForward.xyz, camForward.xyz) > 1e-6)
+        return normalize(camForward.xyz);
+    float4 pMid = mul(invVP, float4(0.0, 0.0, 0.5, 1.0));
+    if (abs(pMid.w) > 1e-6) {
+        float3 d = (pMid.xyz / pMid.w) - camPos;
+        float len2 = dot(d, d);
+        if (len2 > 1e-8)
+            return d * rsqrt(len2);
+    }
+    return float3(1.0, 0.0, 0.0);
+}
+
+float GetNprSceneViewDepth(int2 pixel, float4x4 invVP, float3 camPos, float3 camDirWs) {
+    float2 depthSize = max(depthMeta.xy, float2(1.0, 1.0));
+    int2 maxPx = int2(depthSize - 1.0);
+    int2 clamped = clamp(pixel, int2(0, 0), maxPx);
+    float rawDepth = sceneDepthTex.Load(int3(clamped, 0));
+    bool revZ = (depthMeta.z > 0.5);
+    if ((revZ && rawDepth <= 1e-6) || (!revZ && rawDepth >= 1.0 - 1e-6))
+        return 1e6;
+    float2 uv = (float2(clamped) + 0.5) / depthSize;
+    float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    float4 wp = mul(invVP, float4(ndc.x, ndc.y, rawDepth, 1.0));
+    if (abs(wp.w) <= 1e-7)
+        return 1e6;
+    float3 worldP = wp.xyz / wp.w;
+    float viewZ = dot(worldP - camPos, camDirWs);
+    return (viewZ > 0.0) ? viewZ : 1e6;
+}
+
+float NprRimDepthOcclusion(float3 positionWs, float3 normal, float4x4 activeVP,
+                           float4x4 activeInvVP, float3 camPos, float3 camDirWs) {
+    if (depthMeta.w < 0.5)
+        return 1.0;
+    float3 stepDir = normalize(lerp(normal, float3(0.0, 0.0, 1.0), 0.5));
+    float3 samplePosition = positionWs + stepDir * g_flNPRRimOcclusionSampleDistance;
+    float4 sampleClip = mul(activeVP, float4(samplePosition, 1.0));
+    if (abs(sampleClip.w) <= 1e-6)
+        return 1.0;
+    float2 sampleNdc = sampleClip.xy / sampleClip.w;
+    float2 sampleUv = saturate(float2(sampleNdc.x * 0.5 + 0.5, 0.5 - sampleNdc.y * 0.5));
+    float2 depthSize = max(depthMeta.xy, float2(1.0, 1.0));
+    int2 samplePixel = int2(sampleUv * depthSize);
+    float surfaceDepth = max(0.0, dot(positionWs - camPos, camDirWs));
+    float sampleDepth = GetNprSceneViewDepth(samplePixel, activeInvVP, camPos, camDirWs);
+    float behind = sampleDepth - (surfaceDepth + g_flNPRRimOcclusionDepthToleranceMin);
+    return smoothstep(0.0, 1.0, saturate(behind / g_flNPRRimOcclusionDepthToleranceRange));
+}
+
+float NprRimFactor(float3 positionWs, float3 normal, float3 viewDir, float occlusion,
+                   float rimMask, float4x4 activeVP, float4x4 activeInvVP,
+                   float3 camPos, float3 camDirWs) {
+    if (rimMask <= 0.0)
+        return 0.0;
+    float wrap = g_flNPRRimLightWrap;
+    float denom = (1.0 + wrap) * (1.0 + wrap);
+    float facing = pow(saturate((wrap - dot(normal, viewDir)) / denom), g_flNPRRimLightFalloff);
+    float rim = facing * NprRimUpRamp(normal.z) * g_flNPRRimLightStrength * occlusion * rimMask;
+    if (rim <= 0.0)
+        return 0.0;
+    return rim * NprRimDepthOcclusion(positionWs, normal, activeVP, activeInvVP, camPos, camDirWs);
+}
+)"
+R"(
 float4 PSMain(VSOut inp, bool isFrontFace : SV_IsFrontFace) : SV_Target {
     float4 texSample = (flagsAndLights.z > 0.5) ? albedoTex.Sample(linearWrap, inp.uv) : float4(1.0, 1.0, 1.0, 1.0);
     float4 baseCol = texSample * tintRgba;
@@ -1110,6 +1311,8 @@ float4 PSMain(VSOut inp, bool isFrontFace : SV_IsFrontFace) : SV_Target {
     float3 N = normalize(inp.worldNormal);
     if (!isFrontFace)
         N = -N;
+    float4x4 activeVP = (flagsAndLights.w > 0.5) ? gpuView[0].viewProj : viewProj;
+    float4x4 activeInvVP = (flagsAndLights.w > 0.5) ? gpuView[0].invViewProj : invViewProj;
     float3 camPos = (flagsAndLights.w > 0.5) ? gpuView[0].cameraPos.xyz : cameraPos.xyz;
     float3 toCam = camPos - inp.worldPos;
     float camDist = length(toCam);
@@ -1125,25 +1328,107 @@ float4 PSMain(VSOut inp, bool isFrontFace : SV_IsFrontFace) : SV_Target {
     } else {
         float rough = clamp(pbrParams.x, 0.04, 1.0);
         float metal = clamp(pbrParams.y, 0.0, 1.0);
-        float3 f0 = lerp(float3(0.04, 0.04, 0.04), baseCol.rgb, metal);
-
-        // Hemisphere ambient + studio key sun light
-        float hemi = saturate(N.z * 0.5 + 0.5);
-        float3 ambient = lerp(float3(0.14, 0.13, 0.16), float3(0.32, 0.34, 0.38), hemi) * baseCol.rgb;
         float3 sunDir = normalize(float3(0.42, -0.36, 0.83));
         float sunNdotL = dot(N, sunDir);
-        float3 accum = ambient;
+        int lCount = min(int(flagsAndLights.y + 0.5), 16);
 
         if (shaderMode == 0u) {
-            // Lit NPR (Deadlock stylized wrap + soft ramp + Fresnel rim)
-            float wrap = saturate((sunNdotL + 0.35) / 1.35);
-            float ramp = smoothstep(0.12, 0.65, wrap) * 0.72 + wrap * 0.28;
-            float3 H = normalize(sunDir + V);
-            float spec = pow(saturate(dot(N, H)), lerp(48.0, 6.0, rough)) * (0.28 * (1.0 - rough * 0.6));
-            float rim = pow(1.0 - ndotv, 3.0) * (0.18 + 0.25 * saturate(sunNdotL));
-            accum += baseCol.rgb * float3(1.0, 0.96, 0.90) * (ramp * 0.85) + spec + rim * baseCol.rgb;
+            // Lit NPR (MIT ValveResourceFormat lighting_npr.slang + citadel.slang)
+            float3 camDirWs = GetCameraForwardWs(activeInvVP, camPos);
+            float shine = NprFullRoughnessShine(rough);
+            float3 specF0 = GetSpecularColorCitadel(baseCol.rgb, metal);
+            float3 diffAlbedo = baseCol.rgb - baseCol.rgb * (metal * shine);
+
+            // 6-face studio ambient cube stepped along primary light direction with xyY exposure control
+            float3 faces[6];
+            faces[0] = float3(0.25, 0.26, 0.29);
+            faces[1] = float3(0.24, 0.25, 0.28);
+            faces[2] = float3(0.38, 0.42, 0.48);
+            faces[3] = float3(0.22, 0.23, 0.26);
+            faces[4] = float3(0.23, 0.24, 0.27);
+            faces[5] = float3(0.14, 0.13, 0.15);
+            float3 avgCube = (faces[0] + faces[1] + faces[2] + faces[3] + faces[4] + faces[5]) / 6.0;
+
+            float3 primaryDir = GetNprPrimaryLightDirection(camDirWs);
+            float halfLambert = 0.5 + 0.5 * dot(primaryDir, N);
+            float lit = saturate(halfLambert * 2.0 - 0.5);
+            float stepped = NprStep(lit, g_flNPRDiffuseStepSharpness);
+
+            float3 horizontal = normalize(float3(V.xy, 1e-6));
+            float3 bounceDir = (stepped < 0.5)
+                ? lerp(float3(0.0, 0.0, -1.0), horizontal, stepped + 0.5)
+                : lerp(horizontal, float3(0.0, 0.0, 1.0), stepped - 0.5);
+            bounceDir = normalize(bounceDir);
+
+            float3 bSq = bounceDir * bounceDir;
+            float3 bounce =
+                ((bounceDir.x >= 0.0) ? faces[0] : faces[3]) * bSq.x +
+                ((bounceDir.y >= 0.0) ? faces[1] : faces[4]) * bSq.y +
+                ((bounceDir.z >= 0.0) ? faces[2] : faces[5]) * bSq.z;
+
+            float3 averageXyY = NprRgbToXyY(avgCube);
+            float upTarget = (bounceDir.z > 0.0) ? g_vNPRExposureTargets.x : g_vNPRExposureTargets.z;
+            float3 expTargets = float3(g_vNPRExposureTargets.y, g_vNPRExposureTargets.y, upTarget);
+            bounce = NprControlExposure(bounce, averageXyY, dot(expTargets, bSq) / NPR_EXPOSURE);
+
+            float sunNprDiff = NprDirectDiffuse(saturate(sunNdotL));
+            float3 sunColor = float3(1.0, 0.96, 0.90);
+            float3 diffuseDirect = sunColor * (sunNprDiff * 0.85);
+
+            float3 specAccum = float3(0.0, 0.0, 0.0);
+            if (shine > 0.0 && sunNdotL > 0.0) {
+                float3 H = normalize(sunDir + V);
+                float ndoth = max(dot(N, H), 0.0);
+                float vdoth = max(dot(V, H), 0.0);
+                float D = DistributionGGX(ndoth, rough);
+                float G = GeometrySchlickGGX(ndotv, rough) * GeometrySchlickGGX(sunNdotL, rough);
+                float3 F = specF0 + (1.0 - specF0) * pow(1.0 - vdoth, 5.0);
+                specAccum += ((D * G * F) / max(4.0 * ndotv * sunNdotL, 0.001)) * sunColor * sunNdotL * (0.65 * shine);
+            }
+
+            [loop] for (int i = 0; i < lCount; ++i) {
+                float3 toL = lights[i].posRadius.xyz - inp.worldPos;
+                float dist = length(toL);
+                float rad = max(lights[i].posRadius.w, 16.0);
+                if (dist >= rad)
+                    continue;
+                float3 L = toL / max(dist, 1e-3);
+                float fall = 1.0 - saturate(dist / rad);
+                float atten = fall * fall;
+                float cosOuter = lights[i].dirCosOuter.w;
+                if (cosOuter > -0.99) {
+                    float3 sDir = normalize(lights[i].dirCosOuter.xyz);
+                    float cosA = dot(-L, sDir);
+                    float cosInner = max(lights[i].params.x, cosOuter + 1e-4);
+                    atten *= smoothstep(cosOuter, cosInner, cosA);
+                }
+                if (atten <= 1e-4)
+                    continue;
+                float3 lCol = max(lights[i].colorInt.rgb, 0.0) * max(lights[i].colorInt.w, 0.0) * atten;
+                float ndotl = saturate(dot(N, L));
+                diffuseDirect += lCol * (NprDirectDiffuse(ndotl) * 0.65);
+                if (shine > 0.0 && ndotl > 0.0) {
+                    float3 H = normalize(L + V);
+                    float ndoth = max(dot(N, H), 0.0);
+                    float vdoth = max(dot(V, H), 0.0);
+                    float D = DistributionGGX(ndoth, rough);
+                    float G = GeometrySchlickGGX(ndotv, rough) * GeometrySchlickGGX(ndotl, rough);
+                    float3 F = specF0 + (1.0 - specF0) * pow(1.0 - vdoth, 5.0);
+                    specAccum += ((D * G * F) / max(4.0 * ndotv * ndotl, 0.001)) * lCol * ndotl * (0.75 * shine);
+                }
+            }
+
+            float3 totalDiffuseLight = diffuseDirect + bounce * 0.45;
+            float rim = NprRimFactor(inp.worldPos, N, V, 1.0, 1.0, activeVP, activeInvVP, camPos, camDirWs);
+            float3 rimLight = totalDiffuseLight * (rim * 0.35);
+            finalRgb = diffAlbedo * totalDiffuseLight + specAccum + rimLight + emissive;
         } else {
             // Lit PBR (Cook-Torrance GGX)
+            float3 f0 = lerp(float3(0.04, 0.04, 0.04), baseCol.rgb, metal);
+            float hemi = saturate(N.z * 0.5 + 0.5);
+            float3 ambient = lerp(float3(0.14, 0.13, 0.16), float3(0.32, 0.34, 0.38), hemi) * baseCol.rgb;
+            float3 accum = ambient;
+
             float ndotl = max(sunNdotL, 0.0);
             float3 H = normalize(sunDir + V);
             float ndoth = max(dot(N, H), 0.0);
@@ -1154,48 +1439,41 @@ float4 PSMain(VSOut inp, bool isFrontFace : SV_IsFrontFace) : SV_Target {
             float3 spec = (D * G * F) / max(4.0 * ndotv * ndotl, 0.001);
             float3 kD = (1.0 - F) * (1.0 - metal);
             accum += (kD * baseCol.rgb / 3.14159265 + spec) * float3(2.2, 2.1, 1.98) * ndotl;
+
+            [loop] for (int i = 0; i < lCount; ++i) {
+                float3 toL = lights[i].posRadius.xyz - inp.worldPos;
+                float dist = length(toL);
+                float rad = max(lights[i].posRadius.w, 16.0);
+                if (dist >= rad)
+                    continue;
+                float3 L = toL / max(dist, 1e-3);
+                float fall = 1.0 - saturate(dist / rad);
+                float atten = fall * fall;
+                float cosOuter = lights[i].dirCosOuter.w;
+                if (cosOuter > -0.99) {
+                    float3 sDir = normalize(lights[i].dirCosOuter.xyz);
+                    float cosA = dot(-L, sDir);
+                    float cosInner = max(lights[i].params.x, cosOuter + 1e-4);
+                    atten *= smoothstep(cosOuter, cosInner, cosA);
+                }
+                if (atten <= 1e-4)
+                    continue;
+                float3 lCol = max(lights[i].colorInt.rgb, 0.0) * max(lights[i].colorInt.w, 0.0) * atten;
+                float lNdotl = max(dot(N, L), 0.0);
+                float3 lH = normalize(L + V);
+                float lNdoth = max(dot(N, lH), 0.0);
+                float lVdoth = max(dot(V, lH), 0.0);
+                float lD = DistributionGGX(lNdoth, rough);
+                float lG = GeometrySchlickGGX(ndotv, rough) * GeometrySchlickGGX(lNdotl, rough);
+                float3 lF = f0 + (1.0 - f0) * pow(1.0 - lVdoth, 5.0);
+                float3 lSpec = (lD * lG * lF) / max(4.0 * ndotv * lNdotl, 0.001);
+                float3 lKd = (1.0 - lF) * (1.0 - metal);
+                accum += (lKd * baseCol.rgb / 3.14159265 + lSpec) * lCol * lNdotl * 1.4;
+            }
+
+            finalRgb = accum + emissive;
         }
 
-        // Dynamic Stage lights (up to 16)
-        int lCount = min(int(flagsAndLights.y + 0.5), 16);
-        [loop] for (int i = 0; i < lCount; ++i) {
-            float3 toL = lights[i].posRadius.xyz - inp.worldPos;
-            float dist = length(toL);
-            float rad = max(lights[i].posRadius.w, 16.0);
-            if (dist >= rad)
-                continue;
-            float3 L = toL / max(dist, 1e-3);
-            float fall = 1.0 - saturate(dist / rad);
-            float atten = fall * fall;
-            float cosOuter = lights[i].dirCosOuter.w;
-            if (cosOuter > -0.99) {
-                float3 sDir = normalize(lights[i].dirCosOuter.xyz);
-                float cosA = dot(-L, sDir);
-                float cosInner = max(lights[i].params.x, cosOuter + 1e-4);
-                atten *= smoothstep(cosOuter, cosInner, cosA);
-            }
-            if (atten <= 1e-4)
-                continue;
-            float3 lCol = max(lights[i].colorInt.rgb, 0.0) * max(lights[i].colorInt.w, 0.0) * atten;
-            float ndotl = max(dot(N, L), 0.0);
-            float3 H = normalize(L + V);
-            if (shaderMode == 0u) {
-                float wrap = saturate((dot(N, L) + 0.25) / 1.25);
-                float spec = pow(saturate(dot(N, H)), lerp(40.0, 6.0, rough)) * 0.22;
-                accum += lCol * (baseCol.rgb * wrap * 0.45 + spec);
-            } else {
-                float ndoth = max(dot(N, H), 0.0);
-                float vdoth = max(dot(V, H), 0.0);
-                float D = DistributionGGX(ndoth, rough);
-                float G = GeometrySchlickGGX(ndotv, rough) * GeometrySchlickGGX(ndotl, rough);
-                float3 F = f0 + (1.0 - f0) * pow(1.0 - vdoth, 5.0);
-                float3 spec = (D * G * F) / max(4.0 * ndotv * ndotl, 0.001);
-                float3 kD = (1.0 - F) * (1.0 - metal);
-                accum += (kD * baseCol.rgb / 3.14159265 + spec) * lCol * ndotl * 1.4;
-            }
-        }
-
-        finalRgb = accum + emissive;
         // Soft filmic rolloff so high stage lights never clip harshly
         finalRgb = finalRgb / (1.0 + finalRgb * 0.35);
     }
@@ -1323,6 +1601,8 @@ struct GpuState {
     ComPtr<ID3D11Texture2D> mesh_depth_tex;
     ComPtr<ID3D11DepthStencilView> mesh_dsv;
     ComPtr<ID3D11ShaderResourceView> mesh_depth_srv;
+    ComPtr<ID3D11Texture2D> scene_depth_ro_tex;
+    ComPtr<ID3D11ShaderResourceView> scene_depth_ro_srv;
     ComPtr<ID3D11Texture2D> msaa_color_tex;
     ComPtr<ID3D11RenderTargetView> msaa_color_rtv;
     ComPtr<ID3D11ShaderResourceView> msaa_color_srv;
@@ -1479,6 +1759,8 @@ void release_gpu_locked() noexcept {
     gGpu.mesh_depth_tex.Reset();
     gGpu.mesh_dsv.Reset();
     gGpu.mesh_depth_srv.Reset();
+    gGpu.scene_depth_ro_tex.Reset();
+    gGpu.scene_depth_ro_srv.Reset();
     gGpu.msaa_color_tex.Reset();
     gGpu.msaa_color_rtv.Reset();
     gGpu.msaa_color_srv.Reset();
@@ -1787,6 +2069,8 @@ bool prepare_mesh_depth_locked(ID3D11Device* device, ID3D11DeviceContext* ctx,
         gGpu.mesh_depth_tex.Reset();
         gGpu.mesh_dsv.Reset();
         gGpu.mesh_depth_srv.Reset();
+        gGpu.scene_depth_ro_tex.Reset();
+        gGpu.scene_depth_ro_srv.Reset();
         gGpu.msaa_color_tex.Reset();
         gGpu.msaa_color_rtv.Reset();
         gGpu.msaa_color_srv.Reset();
@@ -1878,11 +2162,33 @@ bool prepare_mesh_depth_locked(ID3D11Device* device, ID3D11DeviceContext* ctx,
                 gGpu.msaa_depth_srv.Reset();
             }
         }
+        if (gGpu.msaa_samples <= 1 || !gGpu.msaa_dsv) {
+            D3D11_TEXTURE2D_DESC rtd{};
+            rtd.Width = td.Width;
+            rtd.Height = td.Height;
+            rtd.MipLevels = 1;
+            rtd.ArraySize = 1;
+            rtd.Format = tex_fmt;
+            rtd.SampleDesc.Count = 1;
+            rtd.Usage = D3D11_USAGE_DEFAULT;
+            rtd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            if (SUCCEEDED(device->CreateTexture2D(&rtd, nullptr, &gGpu.scene_depth_ro_tex)) &&
+                gGpu.scene_depth_ro_tex) {
+                if (FAILED(device->CreateShaderResourceView(gGpu.scene_depth_ro_tex.Get(), &srvd,
+                                                            &gGpu.scene_depth_ro_srv))) {
+                    gGpu.scene_depth_ro_tex.Reset();
+                }
+            }
+        }
         gGpu.depth_w = td.Width;
         gGpu.depth_h = td.Height;
         gGpu.depth_fmt = tex_fmt;
     }
     ctx->CopySubresourceRegion(gGpu.mesh_depth_tex.Get(), 0, 0, 0, 0, scene_depth_tex, 0, nullptr);
+    if (gGpu.scene_depth_ro_tex) {
+        ctx->CopySubresourceRegion(gGpu.scene_depth_ro_tex.Get(), 0, 0, 0, 0, scene_depth_tex, 0,
+                                   nullptr);
+    }
     return true;
 }
 
@@ -2161,9 +2467,35 @@ ID3D11Texture2D* render_internal_locked(
     ctx->PSSetShader(gGpu.ps.Get(), nullptr, 0);
     ID3D11SamplerState* samps[1] = {gGpu.sampler.Get()};
     ctx->PSSetSamplers(0, 1, samps);
+    ID3D11ShaderResourceView* depth_rim_srv =
+        use_msaa ? gGpu.mesh_depth_srv.Get() : gGpu.scene_depth_ro_srv.Get();
     if (gpu_view_srv) {
         ctx->VSSetShaderResources(1, 1, &gpu_view_srv);
         ctx->PSSetShaderResources(1, 1, &gpu_view_srv);
+    }
+    if (depth_rim_srv) {
+        ctx->PSSetShaderResources(2, 1, &depth_rim_srv);
+    }
+
+    float explicit_inv_vp[16]{};
+    float explicit_cam_fwd[3] = {1.0f, 0.0f, 0.0f};
+    const bool has_explicit_inv = view_proj && invert_mat4(view_proj, explicit_inv_vp);
+    if (has_explicit_inv && cam_pos) {
+        const float px = explicit_inv_vp[2] * 0.5f + explicit_inv_vp[3];
+        const float py = explicit_inv_vp[6] * 0.5f + explicit_inv_vp[7];
+        const float pz = explicit_inv_vp[10] * 0.5f + explicit_inv_vp[11];
+        const float pw = explicit_inv_vp[14] * 0.5f + explicit_inv_vp[15];
+        if (std::fabs(pw) > 1e-6f) {
+            const float dx = px / pw - cam_pos[0];
+            const float dy = py / pw - cam_pos[1];
+            const float dz = pz / pw - cam_pos[2];
+            const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (len > 1e-5f) {
+                explicit_cam_fwd[0] = dx / len;
+                explicit_cam_fwd[1] = dy / len;
+                explicit_cam_fwd[2] = dz / len;
+            }
+        }
     }
 
     const std::uint32_t lc =
@@ -2183,6 +2515,8 @@ ID3D11Texture2D* render_internal_locked(
         MeshConstants cb{};
         if (view_proj)
             std::memcpy(cb.view_proj, view_proj, sizeof(cb.view_proj));
+        if (has_explicit_inv)
+            std::memcpy(cb.inv_view_proj, explicit_inv_vp, sizeof(cb.inv_view_proj));
         for (int r = 0; r < 3; ++r)
             for (int c = 0; c < 4; ++c)
                 cb.world[r * 4 + c] = tr.matrix[r][c];
@@ -2215,6 +2549,18 @@ ID3D11Texture2D* render_internal_locked(
         cb.flags_and_lights[1] = static_cast<float>(lc);
         cb.flags_and_lights[2] = gpu_mesh->tex_srv ? 1.0f : 0.0f;
         cb.flags_and_lights[3] = gpu_view_srv ? 1.0f : 0.0f;
+        cb.viewport_rect[0] = vp.TopLeftX;
+        cb.viewport_rect[1] = vp.TopLeftY;
+        cb.viewport_rect[2] = vp.Width;
+        cb.viewport_rect[3] = vp.Height;
+        cb.depth_meta[0] = static_cast<float>(gGpu.depth_w);
+        cb.depth_meta[1] = static_cast<float>(gGpu.depth_h);
+        cb.depth_meta[2] = reverse_z ? 1.0f : 0.0f;
+        cb.depth_meta[3] = (depth_rim_srv && (gpu_view_srv || has_explicit_inv)) ? 1.0f : 0.0f;
+        cb.cam_forward[0] = explicit_cam_fwd[0];
+        cb.cam_forward[1] = explicit_cam_fwd[1];
+        cb.cam_forward[2] = explicit_cam_fwd[2];
+        cb.cam_forward[3] = 0.0f;
 
         if (atmo && atmo->fog_on()) {
             cb.fog_color_alpha[0] = atmo->fog_color[0];
@@ -2273,8 +2619,8 @@ ID3D11Texture2D* render_internal_locked(
         drew_any = true;
     }
 
-    ID3D11ShaderResourceView* null_srvs[2] = {nullptr, nullptr};
-    ctx->PSSetShaderResources(0, 2, null_srvs);
+    ID3D11ShaderResourceView* null_srvs[3] = {nullptr, nullptr, nullptr};
+    ctx->PSSetShaderResources(0, 3, null_srvs);
     if (gpu_view_srv) {
         ID3D11ShaderResourceView* null_vs[1] = {nullptr};
         ctx->VSSetShaderResources(1, 1, null_vs);

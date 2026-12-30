@@ -8,6 +8,7 @@
 // evaluated, Look-At turns pitch / yaw toward the target (roll is kept), the
 // shake adds a camera-local offset and angle deltas, and rack focus drives
 // the Citadel focus distance from the camera -> target distance.
+#include "dolly_phys_shake_wire.hpp"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -147,6 +148,29 @@ void sample_shake_params(const Settings& settings, double t, double& out_intensi
 ShakeSample evaluate_shake(Shake preset, double intensity, double speed, std::uint32_t seed,
                            double t) noexcept;
 ShakeSample evaluate_shake_at(const Settings& settings, double t) noexcept;
+
+// Unified physical camera rig shake + timeline knocks (D1-2).
+// Bit-exact (< 1e-6) twin of dolly/cinema.py::evaluate_physical_shake.
+phys_shake_wire::Config physical_recipe(Shake preset) noexcept;
+ShakeSample evaluate_physical_shake(const phys_shake_wire::Config& cfg, double t,
+                                    double fov_deg = 90.0, double ground_speed = 0.0,
+                                    const double accel_local[3] = nullptr) noexcept;
+
+// Optional 3-axis 2nd-order spring-damper filter for multi-frame inertia lag ringout.
+struct PhysicalSpringFilter {
+    double pos[3]{0.0, 0.0, 0.0};
+    double vel[3]{0.0, 0.0, 0.0};
+    bool primed = false;
+    void reset() noexcept {
+        for (int i = 0; i < 3; ++i) {
+            pos[i] = 0.0;
+            vel[i] = 0.0;
+        }
+        primed = false;
+    }
+    void step(const double raw_accel[3], double dt, double weight_kg,
+              double out_accel[3]) noexcept;
+};
 void angle_vectors(double pitch, double yaw, double roll, double forward[3], double right[3],
                    double up[3]) noexcept;
 void apply_shake(double position[3], double angles[3], const ShakeSample& offsets) noexcept;

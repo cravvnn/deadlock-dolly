@@ -704,6 +704,21 @@ def _extract_skybox_exr(
     return "", exposure_bias
 
 
+def vmat_uses_npr_lighting(vmat: dict[str, Any] | None) -> bool:
+    """Return True when a Source 2 ``extras.vmat`` payload enables ``F_USE_NPR_LIGHTING``."""
+    if not isinstance(vmat, dict):
+        return False
+    ip = vmat.get("IntParams")
+    if isinstance(ip, dict):
+        val = ip.get("F_USE_NPR_LIGHTING")
+        if val is not None:
+            try:
+                return int(val) != 0
+            except (TypeError, ValueError):
+                return bool(val)
+    return False
+
+
 def _extract_missing_vmat_textures(
     exe: Path,
     game_path: Path,
@@ -714,7 +729,7 @@ def _extract_missing_vmat_textures(
 ) -> int:
     world_dir = world_gltf.parent
     extra_dir = world_dir / "extra_textures"
-    marker = extra_dir / ".vmat_extra_v2.json"
+    marker = extra_dir / ".vmat_extra_v3.json"
     if marker.is_file():
         return 0
     if not world_gltf.is_file():
@@ -742,6 +757,7 @@ def _extract_missing_vmat_textures(
         "g_tReflectionOcclusionMask",
         "g_tTintMask",
         "g_tGlass",
+        "g_tSheen",
         "g_tAmbientOcclusion",
         "g_tMetalness",
         "g_tSelfIllumMask",
@@ -876,7 +892,7 @@ def ensure_world_gltf(
                 _extract_missing_vmat_textures(exe, gp, target_vpk, world_gltf, progress=progress)
                 return ExportedWorld(slug, variant, world_gltf, world_gltf.parent, source_vpk, env)
 
-            if not (world_gltf.parent / "extra_textures" / ".vmat_extra_v2.json").is_file():
+            if not (world_gltf.parent / "extra_textures" / ".vmat_extra_v3.json").is_file():
                 exe = Path(s2v_exe) if s2v_exe is not None else source2viewer.ensure_viewer(progress=progress)
                 _extract_missing_vmat_textures(exe, gp, target_vpk, world_gltf, progress=progress)
 
@@ -2178,10 +2194,12 @@ def _write_rebatched_gltf(
             entries = cell_buckets.pop(key)
             sub_groups: dict[int, list[tuple]] = {}
             sh_name = ""
+            is_npr_mat = False
             if not drop_materials and mat_id is not None and mat_id < len(materials_src):
                 vm = ((materials_src[mat_id].get("extras") or {}).get("vmat") or {})
                 if isinstance(vm, dict):
                     sh_name = str(vm.get("ShaderName") or "").casefold()
+                    is_npr_mat = vmat_uses_npr_lighting(vm)
 
             for nid, prim_idx in entries:
                 mid = nodes_src[nid]["mesh"]
@@ -2276,7 +2294,7 @@ def _write_rebatched_gltf(
                     uv1 = _read_gltf_accessor(doc, mmaps, attrs["TEXCOORD_1"])[used, :2].astype(np.float32, copy=False)
 
                 uv2: np.ndarray | None = None
-                if not drop_materials:
+                if not drop_materials and not is_npr_mat:
                     cand_lm = (
                         "TEXCOORD_2"
                         if ("environment_blend" in sh_name or "parallax" in sh_name)
@@ -2404,6 +2422,8 @@ def _write_rebatched_gltf(
                     mesh_extras["dolly_lightmap_uv"] = 2
                 if has_blend:
                     mesh_extras["dolly_blend_weights_col"] = 1
+                if is_npr_mat:
+                    mesh_extras["dolly_npr_lighting"] = True
                 if mesh_extras:
                     mesh_doc["extras"] = mesh_extras
                 meshes_out.append(mesh_doc)

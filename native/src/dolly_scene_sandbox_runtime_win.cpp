@@ -31,6 +31,7 @@
 #include "dolly_hero_relight_dx11.hpp"
 #include "dolly_custom_mesh_dx11.hpp"
 #include "dolly_light_mount.hpp"
+#include "dolly_map_edit_runtime.hpp"
 #include "dolly_player_capture.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
 #include "dolly_weather_runtime.hpp"
@@ -1137,6 +1138,8 @@ void destroy_drag_preview(bool objects_invalid) noexcept {
 // CSceneWorld vtable slot 1 (0x14CC00) detour: drop every Dolly handle that
 // belongs to the dying world before the engine frees it.
 void __fastcall destroy_hook(void* world) {
+    if (world)
+        dolly::map_edit_runtime::on_world_destroyed(world);
     if (gReady.load(std::memory_order_acquire) && world &&
         world == gWorld.load(std::memory_order_acquire)) {
         bool locked = !gLock.test_and_set(std::memory_order_acquire);
@@ -6084,6 +6087,7 @@ void tick_on_game_thread() noexcept {
         gClothResetUid.store(0, std::memory_order_release);
     };
     auto drop_destroyed_world = [&]() noexcept {
+        dolly::map_edit_runtime::on_world_destroyed(gWorld.load(std::memory_order_acquire));
         clear_session_overrides();
         destroy_drag_preview(true);
         drop_all(true);
@@ -6094,14 +6098,37 @@ void tick_on_game_thread() noexcept {
         gWorldGeneration.fetch_add(1, std::memory_order_acq_rel);
         gHandlesGeneration = gWorldGeneration.load(std::memory_order_relaxed);
     };
+    auto sync_map_edits = [&](void* active_world) noexcept {
+        void* owned_ptrs[dolly::map_edit_runtime::kMaxExcludedObjects]{};
+        std::size_t owned_n = 0;
+        auto push_owned = [&](void* ptr) noexcept {
+            if (ptr && owned_n < dolly::map_edit_runtime::kMaxExcludedObjects)
+                owned_ptrs[owned_n++] = ptr;
+        };
+        for (std::size_t i = 0; i < gLiveCount; ++i) {
+            push_owned(gLive[i].object);
+            for (std::uint32_t f = 0; f < gLive[i].barn_count; ++f)
+                push_owned(gLive[i].barn[f]);
+            push_owned(gLive[i].drop_shadow);
+        }
+        push_owned(gDragPreview.object);
+        dolly::map_edit_runtime::set_dolly_owned_objects(owned_ptrs, owned_n);
+        const auto map_cfg = dolly::editor_map_edit_snapshot();
+        dolly::map_edit_runtime::sync_desired_with_generation(
+            map_cfg.get(), active_world, gWorldGeneration.load(std::memory_order_acquire),
+            gScene, gSyncFlags, gSetBounds, gMeshBounds);
+    };
     if (stopping) {
         clear_session_overrides();
         publish_onion(nullptr);
         gOnionCache = OnionCache{};
         void* dying = gWorld.load(std::memory_order_acquire);
+        const bool world_alive_now = dying && world_alive(dying);
+        dolly::map_edit_runtime::reset_on_disconnect(world_alive_now, gScene, gSyncFlags,
+                                                     gSetBounds, gMeshBounds);
         destroy_drag_preview(!(gDragPreview.world && gDragPreview.world == dying &&
-                               world_alive(dying)));
-        drop_all(!(dying && world_alive(dying)));
+                               world_alive_now));
+        drop_all(!world_alive_now);
         clear_plumes();
         set_look_config({}, nullptr);
         release_models();
@@ -6154,6 +6181,7 @@ void tick_on_game_thread() noexcept {
         if (gPlumeCount)
             clear_plumes();
         set_look_config({}, nullptr);
+        sync_map_edits(world);
         advance_anim_clock(advance_stage_clock());
         return;
     }
@@ -6249,6 +6277,7 @@ void tick_on_game_thread() noexcept {
         publish_plumes(&current, false);
         flush_shadow_refreshes(current, world, drag,
                                stage_step.shot_live || gAnimClockMoving || gAnimScrubbingLive);
+        sync_map_edits(world);
         return;
     }
     const bool pose_changed = pose_revision != gAppliedPoseRevision;
@@ -6453,6 +6482,7 @@ void tick_on_game_thread() noexcept {
     publish_plumes(effective);
     flush_shadow_refreshes(*effective, world, drag,
                            stage_step.shot_live || gAnimClockMoving || gAnimScrubbingLive);
+    sync_map_edits(world);
     gAppliedSequence = effective->sequence;
     gAppliedLoadRevision = revision;
     gHandlesGeneration = generation;
@@ -6488,6 +6518,8 @@ void shutdown() noexcept {
         Sleep(1);
     }
     if (acquired) {
+        dolly::map_edit_runtime::reset_on_disconnect(false, gScene, gSyncFlags, gSetBounds,
+                                                     gMeshBounds);
         destroy_drag_preview(true);
         drop_all(true);
         release_models();

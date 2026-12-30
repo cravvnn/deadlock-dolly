@@ -1,0 +1,42 @@
+[
+  {
+    "name": "unlock donor frame count",
+    "replace": [
+      [
+        "exportedFrames' = donorFrames",
+        "exportedFrames' = donorFrames + 1"
+      ]
+    ],
+    "expect": "DonorLockInvariant"
+  },
+  {
+    "name": "commit skips round-trip verify",
+    "replace": [
+      [
+        "/\\ maxErrorOk\n    /\\ eventsPreserved",
+        "/\\ TRUE"
+      ]
+    ],
+    "expect": "VerifyBeforeCommitInvariant"
+  },
+  {
+    "name": "allow vnmskel entry in staged vpk",
+    "replace": [
+      [
+        "/\\ ~hasVnmskelInput\n    /\\ stagedHasVnmskel' = FALSE",
+        "/\\ stagedHasVnmskel' = hasVnmskelInput"
+      ]
+    ],
+    "expect": "NoSkeletonExclusionInvariant"
+  },
+  {
+    "name": "leak temp vpk on rollback",
+    "replace": [
+      [
+        "/\\ phase = \"rolling_back\"\n    /\\ tempVpkExists' = FALSE",
+        "/\\ phase = \"rolling_back\"\n    /\\ tempVpkExists' = tempVpkExists"
+      ]
+    ],
+    "expect": "FailureRollbackInvariant"
+  }
+]

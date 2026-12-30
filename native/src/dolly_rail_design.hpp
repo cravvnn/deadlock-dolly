@@ -667,9 +667,36 @@ struct SandboxUiState {
 
     ViewportPickSession viewport_pick;
 
+    struct MapGizmoState {
+        bool active = false;
+        bool modal = false;
+        bool moved_3px = false;
+        int mode = 0; // 0 = Move, 1 = Rotate, 2 = Scale
+        int axis = -1;
+        int hover_axis = -1;
+        unsigned mods = 0;
+        std::uint32_t uid = 0;
+        std::uint64_t piece_key = 0;
+        double start[7]{0, 0, 0, 0, 0, 0, 1};
+        double base[7]{0, 0, 0, 0, 0, 0, 1};
+        double live[7]{0, 0, 0, 0, 0, 0, 1};
+        ImVec2 base_mouse{};
+        ImVec2 start_mouse{};
+        double turn = 0.0;
+        double prev_angle = 0.0;
+        double start_distance = 0.0;
+        bool hover_valid = false;
+        std::uint64_t hover_key = 0;
+        float hover_mins[3]{};
+        float hover_maxs[3]{};
+        float hover_orig_pos[3]{};
+        float hover_orig_size[3]{};
+    } map_gizmo;
+
     bool busy() const noexcept {
         return drag_active || gizmo.active || ring.active || ik_drag.active ||
-               face_pin_drag.active || fly.active || bone_modal.active || viewport_pick.active();
+               face_pin_drag.active || fly.active || bone_modal.active || viewport_pick.active() ||
+               map_gizmo.active;
     }
 };
 template <class Edit>
@@ -774,7 +801,7 @@ enum RailBarPart : unsigned {
     kPartCurveEase = 31,
     kPartCurveUndo = 32,
     kPartDrawerBase = 33,
-    kPartCount = 48
+    kPartCount = 49
 };
 
 inline bool rail_part_visible(std::uint64_t mask, unsigned part) noexcept {
@@ -807,6 +834,17 @@ struct RailDesignState {
     bool cam_more_open = false, look_more_open = false, look_exp_open = false;
     bool shader_curves_open = false;
     bool optical_dof_open = false;
+    bool pov_smooth_open = false;
+    bool pov_smooth_fine_open = false;
+    bool proj_follow_open = false;
+    bool proj_tuning_open = false;
+    bool proj_ads_open = false;
+    bool shake_components_open = false;
+    bool anim_mod_path_open = false;
+    int shake_knock_kind = 0;
+    int map_piece_tool = 0;
+    std::uint32_t anim_mod_hero_uid = 0;
+    char anim_mod_donor[192]{};
     bool test_killfeed_preview = false;
     int test_section_hover = -1;
 
@@ -854,6 +892,9 @@ struct RailDesignState {
         SettingsGizmos,
         ExportFilm,
         ExportQueue,
+        MapPieces,
+        MapLamps,
+        ExportAnimMod,
         Count
     };
     static constexpr std::size_t kKaraSectionCount =
@@ -909,6 +950,9 @@ struct RailDesignState {
         {"settings.gizmos",       "Viewport gizmos",   9,  0, 0, false, false, 2u},
         {"export.film",           "Film sequence",     4,  1, 1, true,  true,  3u},
         {"export.queue",          "Render queue",      4,  1, 2, true,  true,  3u},
+        {"map.pieces",            "Map pieces",        15, 0, 0, false, false, 3u},
+        {"map.lamps",             "Map lamps",         15, 0, 1, false, false, 3u},
+        {"export.anim_mod",       "Animation mod (.vpk)", 4, 1, 3, true, true, 2u},
     };
     static constexpr std::uint8_t home_tab_for(int sec, int mode) noexcept {
         if (sec == int(KaraSection::FxFilter) && mode == 0)
@@ -946,8 +990,8 @@ struct RailDesignState {
     static constexpr bool is_customizable_tab(unsigned tab, int mode = 0) noexcept {
         if (mode == 1)
             return tab == 4u || tab == 6u || tab == 7u || tab == 8u || tab == 9u || tab == 10u ||
-                   tab == 11u;
-        return tab <= 4u || tab == 11u;
+                   tab == 11u || tab == 15u;
+        return tab <= 4u || tab == 11u || tab == 15u;
     }
     static constexpr int tab_max_cols(unsigned tab, int mode = 0) noexcept {
         if (mode == 1)
@@ -955,10 +999,11 @@ struct RailDesignState {
         return (tab == 3u || tab == 4u) ? 2 : 1;
     }
     static const char* customizable_tab_name(unsigned tab) noexcept {
-        static constexpr const char* kNames[12] = {
+        static constexpr const char* kNames[16] = {
             "Camera", "Follow", "Bone", "Look", "Export", "Campaths",
-            "Scene",  "Rig",    "FX",   "Settings", "Library", "Weather"};
-        return tab < 12u ? kNames[tab] : "Drawer";
+            "Scene",  "Rig",    "FX",   "Settings", "Library", "Weather",
+            "Stage",  "Camera", "Viewport", "Map"};
+        return tab < 16u ? kNames[tab] : "Drawer";
     }
     static constexpr int rig_kara_section_for_pose(int pose_sec) noexcept {
         switch (pose_sec) {
@@ -1495,7 +1540,7 @@ struct RailDesignState {
                    (std::abs(value - target) < rest_x && std::abs(velocity) < rest_v);
         }
     };
-    static constexpr unsigned kTabs = 15;
+    static constexpr unsigned kTabs = 16;
     Spring open_spring[kTabs];
     Spring hover_spring[kTabs];
     Spring press_spring[kTabs];
@@ -1635,6 +1680,7 @@ struct RailDesignState {
             break;
         case EditorAction::UndoShot:
         case EditorAction::RedoShot:
+        case EditorAction::UnifiedTimelineHistory:
             for (auto& entry : numbers) {
                 if (!entry.second.active) {
                     entry.second.pending_until = 0;

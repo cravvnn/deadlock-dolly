@@ -246,18 +246,18 @@ class CollabWireTests(unittest.TestCase):
     def test_action_218_is_collab_command(self):
         from dolly.editor_actions import ACTION_ORDER
         names = ACTION_ORDER + editor_wire.EXTRA_ACTIONS
-        self.assertEqual(editor_wire.LAST_ACTION, 278)
-        self.assertEqual(len(names), 279)
+        self.assertEqual(editor_wire.LAST_ACTION, 284)
+        self.assertEqual(len(names), 285)
         self.assertEqual(names[218], "collab_command")
         self.assertEqual(names[217], "set_sky_tint")
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-61:-60], editor_wire.COLLAB_ACTIONS)
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-60:-56], editor_wire.EXPOSURE_AND_PLATE_ACTIONS)
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-56:-50], editor_wire.POST_FX_ACTIONS)
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-50:-46], editor_wire.FX_FILTER_ACTIONS)
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-46:-37], editor_wire.DEMO_WORKSPACE_ACTIONS)
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-37:-36], editor_wire.SPEED_ACTIONS)
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-36:-34], editor_wire.SHUTTER_ACTIONS)
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-34:-33], editor_wire.PIP_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-67:-66], editor_wire.COLLAB_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-66:-62], editor_wire.EXPOSURE_AND_PLATE_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-62:-56], editor_wire.POST_FX_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-56:-52], editor_wire.FX_FILTER_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-52:-43], editor_wire.DEMO_WORKSPACE_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-43:-42], editor_wire.SPEED_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-42:-40], editor_wire.SHUTTER_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-40:-39], editor_wire.PIP_ACTIONS)
         self.assertEqual(len(editor_wire.COLLAB_OPS), 18)
         self.assertEqual(editor_wire.COLLAB_OPS[11:], (
             "drag_lock", "copy_peer_timeline", "push_timeline_all", "set_display_name", "set_passcode",

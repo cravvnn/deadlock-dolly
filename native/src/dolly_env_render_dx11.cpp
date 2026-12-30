@@ -1,10 +1,14 @@
 // DX11 Screen-Space Volumetric Sandstorm / Ground-Fog Raymarch & Surface Coating Pass.
 //
-// Adapted from Wockstajit/SourceMVM under the MIT License:
+// Adapted from Wockstajit/SourceMVM (including PR #243) under the MIT License:
 //   Copyright (c) 2021 advancedfx.org
 //   Copyright (c) 2026 Wockstajit (SOURCE:MVM)
 // Depth-based edge-preserving normal reconstruction follows Turanszki (2019) /
-// atyuwen (2021) as adapted in SourceMVM EnvironmentCoatingShaders.h.
+// atyuwen (2021) as adapted in SourceMVM EnvironmentCoatingShaders.h; coating
+// surface classification, low-cap wall drift, screen-space corner probing, banked
+// drift normals, stochastic harmonic rain ripples, droplet coalescence, and
+// open-neighbor wall wind pull follow SourceMVM PR #243 EnvironmentClimateShaders.h
+// and EnvironmentRainSurfaceShaders.h.
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal

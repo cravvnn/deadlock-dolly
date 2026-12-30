@@ -2130,7 +2130,15 @@ void OverlayPanel::send_curve_undo_redo(std::uint32_t revision, bool redo) {
     p[0] = revision;
     clear_sandbox_override();
     clear_curve_and_anim_holds();
-    rail_design_->send(redo ? EditorAction::RedoShot : EditorAction::UndoShot, 0, &p);
+    const auto map_snap = editor_map_edit_snapshot();
+    const bool unified = (map_snap && map_snap->sequence != 0u) ||
+                         editor_phys_shake_config().sequence != 0u ||
+                         editor_pov_smooth_config().sequence != 0u ||
+                         editor_proj_follow_v2_config().sequence != 0u;
+    if (unified)
+        rail_design_->send(EditorAction::UnifiedTimelineHistory, redo ? 1.0 : 0.0, &p);
+    else
+        rail_design_->send(redo ? EditorAction::RedoShot : EditorAction::UndoShot, 0, &p);
 }
 void OverlayPanel::toggle_curve_playback(const EditorSnapshot& state, const EditorCameraList& list,
                                          const anim::Timeline* stage_tl, bool can_stage_play,
@@ -2531,9 +2539,21 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
             if (clk.running)
                 lite_shot_time_ = float(std::clamp(clk.time, shot_start, std::max(shot_start, shot_end)));
         }
+        if (!curve_panning_ && !curve_scrubbing_ && !curve_editing() && d.curve_bar_drag == 0) {
+            const bool curve_playing =
+                state.playing || (state.stage && scene_sandbox_runtime::anim_clock().playing);
+            double rel_t0 = curve_view_start_ - shot_start;
+            double rel_t1 = curve_view_end_ - shot_start;
+            if (curve_scroll_follow_.update(curve_playing, double(lite_shot_time_) - shot_start,
+                                            shot_span, rel_t0, rel_t1)) {
+                curve_view_start_ = shot_start + rel_t0;
+                curve_view_end_ = shot_start + rel_t1;
+            }
+        }
     } else {
         curve_view_start_ = 0.0;
         curve_view_end_ = std::max(0.1, double(state.duration));
+        curve_scroll_follow_.reset();
     }
 
     const auto pg = compute_curve_play_gate(state, matching, locked, cinematic_preparing_);
@@ -3553,10 +3573,13 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
         if (curve_anim_time_full_ || !(view_t1 > view_t0)) {
             view_t0 = 0.0;
             view_t1 = duration;
+            curve_anim_scroll_follow_.reset();
         } else {
             const double span = std::min(view_t1 - view_t0, duration);
             view_t0 = std::clamp(view_t0, 0.0, duration - span);
             view_t1 = view_t0 + span;
+            if (!curve_anim_panning_ && !curve_anim_scrubbing_ && d.curve_bar_drag == 0)
+                curve_anim_scroll_follow_.update(anim_now.playing, now, duration, view_t0, view_t1);
         }
         const double t0 = view_t0, view_span = std::max(1e-6, view_t1 - view_t0);
 
@@ -4611,10 +4634,13 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
     if (curve_anim_time_full_ || !(view_t1 > view_t0)) {
         view_t0 = 0;
         view_t1 = duration;
+        curve_anim_scroll_follow_.reset();
     } else {
         const double span = std::min(view_t1 - view_t0, duration);
         view_t0 = std::clamp(view_t0, 0.0, duration - span);
         view_t1 = view_t0 + span;
+        if (!curve_anim_panning_ && !curve_anim_scrubbing_ && d.curve_bar_drag == 0)
+            curve_anim_scroll_follow_.update(anim_now.playing, now, duration, view_t0, view_t1);
     }
     const double t0 = view_t0, view_span = std::max(1e-6, view_t1 - view_t0);
     std::vector<double> anim_key_times;

@@ -14,6 +14,10 @@ static void kara_overlay_spec_regressions(const char* output) {
     const auto saved_audio = dolly::anim_audio_stub;
     const auto saved_bus = dolly::anim_bus_stub;
     const auto saved_layers = dolly::editor_anim_layers_snapshot();
+    const auto saved_phys_shake = dolly::editor_phys_shake_config();
+    const auto saved_pov_smooth = dolly::editor_pov_smooth_config();
+    const auto saved_proj_v2 = dolly::editor_proj_follow_v2_config();
+    const auto saved_map_edit = dolly::editor_map_edit_snapshot();
     const auto saved_fx = dolly::fx_filter_stub;
     const auto saved_ws = dolly::demo_workspace_stub;
     const auto saved_ev_hook = dolly::preview_replay_events_hook;
@@ -137,18 +141,18 @@ static void kara_overlay_spec_regressions(const char* output) {
     io.AddMousePosEvent(-100, -100);
     settle(20);
 
-    // ---- Section 1 & 4: Replay layout (Weather restored on Replay rail; FX stays in Stage + Replay Look) ----
+    // ---- Section 1 & 4: Replay layout (Weather + Map on Replay rail; FX stays in Stage + Replay Look) ----
     require(panel.rail_mode() == 0, "Kara overlay: Replay session should start in Replay layout");
     {
-        const unsigned left_tabs[] = {0, 1, 2, 3, 11, 5};
+        const unsigned left_tabs[] = {0, 1, 2, 3, 11, 15, 5};
         const unsigned right_tabs[] = {12, 14, 4};
-        for (int i = 0; i < 6; ++i) {
+        for (int i = 0; i < 7; ++i) {
             const ImVec4 r = panel.rail_drawer_rect(left_tabs[i]);
             require(non_empty(r) && std::abs(rect_w(r) - 65.f) <= 1.5f &&
                         std::abs(rect_h(r) - 65.f) <= 1.5f && std::abs(r.y) <= 1.f,
                     "Kara Replay: top-left button missing or wrong size");
         }
-        require(panel.rail_drawer_rect(5).x < 500.f,
+        require(panel.rail_drawer_rect(5).x < 560.f,
                 "Kara Replay: Campaths did not move to the top-left rail");
         for (int i = 0; i < 3; ++i) {
             const ImVec4 r = panel.rail_drawer_rect(right_tabs[i]);
@@ -215,9 +219,10 @@ static void kara_overlay_spec_regressions(const char* output) {
     require(panel.rail_mode() == 1,
             "Kara Section 1: clicking Stage button did not transition to Stage layout");
     {
-        // Stage left edge now has 5 buttons: Scene (6), Library (10), Weather (11), FX (8), Rig (7).
+        // Stage left edge has 5 buttons: Scene (6), Library (10), Weather (11), FX (8), Rig (7).
+        // Stage right edge has 4 buttons: Camera (13), Viewport (14), Map (15), Export (4).
         const unsigned stage_left[] = {6, 10, 11, 8, 7};
-        const unsigned stage_right[] = {13, 14, 4};
+        const unsigned stage_right[] = {13, 14, 15, 4};
         for (int i = 0; i < 5; ++i) {
             const ImVec4 r = panel.rail_drawer_rect(stage_left[i]);
             require(non_empty(r) && std::abs(r.x) <= 1.f &&
@@ -230,7 +235,7 @@ static void kara_overlay_spec_regressions(const char* output) {
                         "Kara Stage: left-edge buttons do not have 5 px gaps");
             }
         }
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < 4; ++i) {
             const ImVec4 r = panel.rail_drawer_rect(stage_right[i]);
             require(non_empty(r) && std::abs(r.z - 1920.f) <= 1.5f &&
                         std::abs(rect_w(r) - 65.f) <= 1.5f &&
@@ -333,7 +338,7 @@ static void kara_overlay_spec_regressions(const char* output) {
         capture("strip_drag_03_cross");
         io.AddMouseButtonEvent(0, false);
         settle(45);
-        require(panel.rail_stage_left().size() == 4 && panel.rail_stage_right().size() == 4,
+        require(panel.rail_stage_left().size() == 4 && panel.rail_stage_right().size() == 5,
                 "Kara Section 7: dragging Scene across screen did not move it to Stage right edge");
         capture("06_stage_cross_edge_reordered");
 
@@ -360,14 +365,17 @@ static void kara_overlay_spec_regressions(const char* output) {
         reloaded->style_panel();
         reloaded->initialize_layout();
         ImGui::LoadIniSettingsFromMemory(saved_ini.data(), saved_ini.size());
-        require(reloaded->rail_stage_left().size() == 4 && reloaded->rail_stage_right().size() == 4,
+        require(reloaded->rail_stage_left().size() == 4 && reloaded->rail_stage_right().size() == 5,
                 "Kara Section 7: cross-edge Stage arrangement did not persist via INI");
-        // Legacy 4-left / 3-right save migration: inserts FX (8) right after Weather (11).
+        // Legacy 4-left / 3-right save migration: inserts FX (8) right after Weather (11)
+        // and Map (15) right before Export (4).
         ImGui::LoadIniSettingsFromMemory(
             "[DollyUI][RailLayout]\nStageLeft=6,10,11,7\nStageRight=13,14,4\n");
         require(reloaded->rail_stage_left().size() == 5 && reloaded->rail_stage_left()[2] == 11 &&
-                    reloaded->rail_stage_left()[3] == 8 && reloaded->rail_stage_left()[4] == 7,
-                "Kara FX migration: legacy 4-button StageLeft INI did not insert FX after Weather");
+                    reloaded->rail_stage_left()[3] == 8 && reloaded->rail_stage_left()[4] == 7 &&
+                    reloaded->rail_stage_right().size() == 4 &&
+                    reloaded->rail_stage_right()[2] == 15 && reloaded->rail_stage_right()[3] == 4,
+                "Kara FX+Map migration: legacy Stage INI did not insert FX and Map cleanly");
         reloaded.reset();
         ImGui::DestroyContext(ctx2);
         ImGui::SetCurrentContext(ctx);
@@ -1281,12 +1289,13 @@ static void kara_overlay_spec_regressions(const char* output) {
                     auto migrated = std::make_unique<dolly::OverlayPanel>();
                     migrated->style_panel();
                     migrated->initialize_layout();
-                    require(migrated->rail_replay_left().size() == 5 &&
+                    require(migrated->rail_replay_left().size() == 6 &&
                                 migrated->rail_replay_left()[3] == 3u &&
                                 migrated->rail_replay_left()[4] == 11u &&
+                                migrated->rail_replay_left()[5] == 15u &&
                                 migrated->rail_replay_right().size() == 4 &&
                                 migrated->rail_replay_right()[0] == 5u,
-                            "Kara INI migration: Replay Weather (11) was not inserted right after Look (3)");
+                            "Kara INI migration: Replay Weather (11) and Map (15) were not inserted right after Look (3)");
                     require(!migrated->kara_section_is_collapsed(7, 0),
                             "Kara INI migration: user's open Optical DOF was unexpectedly collapsed");
                     require(migrated->kara_section_is_collapsed(9, 0),
@@ -1470,6 +1479,240 @@ static void kara_overlay_spec_regressions(const char* output) {
             dolly::editor_set_anim_layers_snapshot_for_test(saved_layers);
         }
 
+        // 10) Wave D1 + C8-1 + Interactive Map Editing shots (1920x1080, 2560x1440, 3440x1440).
+        {
+            auto resize_capture_target = [&](unsigned w, unsigned h) {
+                io.DisplaySize = ImVec2(float(w), float(h));
+                snapshot.view_width = w;
+                snapshot.view_height = h;
+                if (!device || !output)
+                    return;
+                if (view) {
+                    view->Release();
+                    view = nullptr;
+                }
+                if (target) {
+                    target->Release();
+                    target = nullptr;
+                }
+                desc.Width = w;
+                desc.Height = h;
+                require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &target)) &&
+                            SUCCEEDED(device->CreateRenderTargetView(target, nullptr, &view)),
+                        "Wave D1 multi-res WARP target failed");
+            };
+
+            auto find_drawer_scroll = [&](unsigned tab_idx) -> ImGuiWindow* {
+                char prefix[32];
+                std::snprintf(prefix, sizeof(prefix), "##rail-tab%u/", tab_idx);
+                for (auto* win : ctx->Windows)
+                    if (win && win->Active && std::strstr(win->Name, prefix) &&
+                        std::strstr(win->Name, "##drawer-scroll"))
+                        return win;
+                return find_tab(tab_idx);
+            };
+
+            auto activate_in_tab = [&](unsigned tab_idx, const char* widget_id) {
+                if (auto* w = find_drawer_scroll(tab_idx)) {
+                    ctx->NavNextActivateId = w->GetID(widget_id);
+                    frame();
+                    settle(12);
+                }
+            };
+
+            auto scroll_drawer_ratio = [&](unsigned tab_idx, float ratio) {
+                if (auto* win = find_drawer_scroll(tab_idx)) {
+                    win->Scroll.y = win->ScrollMax.y * ratio;
+                    win->ScrollTarget.y = FLT_MAX;
+                }
+                settle(6);
+            };
+
+            auto switch_replay_dock = [&]() {
+                snapshot.stage = false;
+                panel.set_rail_mode(0, false);
+                settle(12);
+                panel.set_dock_mode(0);
+                settle(20);
+            };
+
+            panel.kara_section_reset(-1);
+            snapshot.follow_active = true;
+            switch_replay_dock();
+
+            // Shot 45: Replay top rail + open Map drawer (2 edited pieces + 2 muted lamps + Invert minimap).
+            panel.open_rail_tab(dolly::OverlayPanel::kRailTabMap, false);
+            settle(45);
+            const ImVec4 map_r_replay = panel.rail_drawer_rect(dolly::OverlayPanel::kRailTabMap);
+            require(rect_w(map_r_replay) > 360.f && rect_h(map_r_replay) > 200.f,
+                    "Wave D1: Replay Map drawer did not open");
+            capture("45_replay_map_open");
+            panel.close_rail_drawers();
+            settle(20);
+
+            // Shot 46: Stage right rail + open Map drawer (with active Edit map pieces state matching gizmo).
+            snapshot.stage = true;
+            panel.set_rail_mode(1, false);
+            settle(12);
+            {
+                auto mc = dolly::editor_map_edit_snapshot();
+                if (mc) {
+                    auto next_mc = std::make_shared<dolly::map_edit_wire::Config>(*mc);
+                    next_mc->piece_pick_mode = true;
+                    dolly::editor_set_map_edit_snapshot_for_test(next_mc);
+                }
+            }
+            panel.open_rail_tab(dolly::OverlayPanel::kRailTabMap, false);
+            settle(45);
+            const ImVec4 map_r_stage = panel.rail_drawer_rect(dolly::OverlayPanel::kRailTabMap);
+            require(rect_w(map_r_stage) > 360.f && rect_h(map_r_stage) > 200.f,
+                    "Wave D1: Stage Map drawer did not open");
+            require(map_r_stage.w < 735.f,
+                    "Wave D1: Stage Map drawer overlapped the Anim timeline at 1080p");
+            capture("46_stage_map_open");
+            panel.close_rail_drawers();
+            settle(20);
+
+            // Shot 49: Stage Export drawer with Capture (left col) + Animation mod (.vpk) (right col) expanded.
+            panel.kara_section_set_collapsed(14, false, 1); // ExportCapture
+            panel.kara_section_set_collapsed(42, false, 1); // ExportAnimMod
+            panel.open_rail_tab(dolly::OverlayPanel::kRailTabExport, false);
+            settle(45);
+            const ImVec4 exp_r = panel.rail_drawer_rect(dolly::OverlayPanel::kRailTabExport);
+            require(rect_w(exp_r) > 700.f,
+                    "C8-1: Stage Export drawer did not open with Animation mod (.vpk)");
+            capture("49_stage_export_anim_mod");
+            panel.close_rail_drawers();
+            settle(20);
+
+            // Shot 47: Replay Follow drawer with POV smoothing + Projectile follow v2 + Aiming (ADS) expanded.
+            switch_replay_dock();
+            panel.kara_section_set_collapsed(2, false, 0); // FollowPlayer
+            {
+                auto kf_v2 = dolly::editor_killfeed_config();
+                kf_v2.flags |= ::killfeed_wire::kFlagProjectileFollow;
+                dolly::editor_set_killfeed_config_for_test(&kf_v2);
+            }
+            panel.open_rail_tab(dolly::OverlayPanel::kRailTabFollow, false);
+            settle(40);
+            activate_in_tab(dolly::OverlayPanel::kRailTabFollow, "POV smoothing##follow-pov-disc");
+            activate_in_tab(dolly::OverlayPanel::kRailTabFollow,
+                            "Projectile follow##follow-proj-disc");
+            activate_in_tab(dolly::OverlayPanel::kRailTabFollow, "Aiming (ADS)##proj-ads-disc");
+            settle(30);
+            const ImVec4 follow_r = panel.rail_drawer_rect(dolly::OverlayPanel::kRailTabFollow);
+            require(follow_r.w < 795.f,
+                    "Wave D1: Replay Follow drawer overlapped bottom transport bar at 1080p");
+            capture("47_replay_follow_pov_proj_v2");
+            panel.close_rail_drawers();
+            settle(20);
+
+            // Shot 48: Replay Camera drawer with Physical Shake + Knock here expanded (plus Knock markers on ruler).
+            panel.kara_section_set_collapsed(0, false, 0); // CamShot
+            panel.kara_section_set_collapsed(1, true, 0);  // collapse CamFree so Shake + Knock stay centered
+            panel.open_rail_tab(dolly::OverlayPanel::kRailTabCamera, false);
+            settle(40);
+            activate_in_tab(dolly::OverlayPanel::kRailTabCamera,
+                            "Camera rigs and guides##cam-more");
+            activate_in_tab(dolly::OverlayPanel::kRailTabCamera, "Cinematography");
+            settle(30);
+            scroll_drawer_ratio(dolly::OverlayPanel::kRailTabCamera, 0.72f);
+            const ImVec4 cam_r = panel.rail_drawer_rect(dolly::OverlayPanel::kRailTabCamera);
+            require(cam_r.w < 795.f,
+                    "Wave D1: Replay Camera drawer overlapped bottom transport bar at 1080p");
+            capture("48_replay_camera_phys_shake");
+
+            // Multi-resolution WARP captures at 2560x1440 and 3440x1440 for brutal parity audit.
+            if (device && output) {
+                resize_capture_target(2560, 1440);
+                settle(20);
+                scroll_drawer_ratio(dolly::OverlayPanel::kRailTabCamera, 0.62f);
+                capture("52_replay_camera_shake_2560x1440");
+
+                panel.open_rail_tab(dolly::OverlayPanel::kRailTabMap, false);
+                settle(30);
+                capture("50_replay_map_2560x1440");
+
+                panel.open_rail_tab(dolly::OverlayPanel::kRailTabFollow, false);
+                settle(30);
+                scroll_drawer_ratio(dolly::OverlayPanel::kRailTabFollow, 1.0f);
+                capture("51_replay_follow_2560x1440");
+
+                snapshot.stage = true;
+                panel.set_rail_mode(1, false);
+                settle(12);
+                panel.open_rail_tab(dolly::OverlayPanel::kRailTabExport, false);
+                settle(30);
+                capture("53_stage_export_anim_mod_2560x1440");
+
+                resize_capture_target(3440, 1440);
+                settle(20);
+                panel.open_rail_tab(dolly::OverlayPanel::kRailTabMap, false);
+                settle(30);
+                capture("55_stage_map_3440x1440");
+
+                switch_replay_dock();
+                panel.open_rail_tab(dolly::OverlayPanel::kRailTabMap, false);
+                settle(30);
+                capture("54_replay_map_3440x1440");
+
+                panel.open_rail_tab(dolly::OverlayPanel::kRailTabCamera, false);
+                settle(30);
+                scroll_drawer_ratio(dolly::OverlayPanel::kRailTabCamera, 0.62f);
+                capture("56_replay_camera_shake_3440x1440");
+
+                resize_capture_target(1920, 1080);
+                settle(15);
+            }
+            panel.close_rail_drawers();
+
+            // Verify end-to-end Wave D1 + C8-1 + Map action dispatch (Actions 279..283).
+            observed_actions.clear();
+            switch_replay_dock();
+            panel.open_rail_tab(dolly::OverlayPanel::kRailTabMap, false);
+            settle(20);
+            activate_in_tab(dolly::OverlayPanel::kRailTabMap, "###map-piece-pick");
+            activate_in_tab(dolly::OverlayPanel::kRailTabMap, "Invert minimap##map-invert-minimap");
+            panel.close_rail_drawers();
+            settle(12);
+            panel.open_rail_tab(dolly::OverlayPanel::kRailTabCamera, false);
+            settle(20);
+            scroll_drawer_ratio(dolly::OverlayPanel::kRailTabCamera, 0.72f);
+            activate_in_tab(dolly::OverlayPanel::kRailTabCamera, "###cam-ps-knock-add");
+            panel.close_rail_drawers();
+            settle(12);
+            panel.open_rail_tab(dolly::OverlayPanel::kRailTabFollow, false);
+            settle(20);
+            scroll_drawer_ratio(dolly::OverlayPanel::kRailTabFollow, 0.0f);
+            activate_in_tab(dolly::OverlayPanel::kRailTabFollow,
+                            "Smooth POV camera##pov-smooth-on");
+            panel.close_rail_drawers();
+            settle(12);
+            snapshot.stage = true;
+            panel.set_rail_mode(1, false);
+            settle(12);
+            panel.open_rail_tab(dolly::OverlayPanel::kRailTabExport, false);
+            settle(20);
+            activate_in_tab(dolly::OverlayPanel::kRailTabExport, "Export .vpk##anim-mod-export");
+            auto saw_action = [&](dolly::EditorAction act) {
+                for (const auto& a : observed_actions)
+                    if (a.action == act)
+                        return true;
+                return false;
+            };
+            require(saw_action(dolly::EditorAction::SetPovSmoothing),
+                    "Wave D1: Follow POV smoothing toggle did not emit Action 279");
+            require(saw_action(dolly::EditorAction::SetPhysicalShake),
+                    "Wave D1: Camera + Knock did not emit Action 280");
+            require(saw_action(dolly::EditorAction::SetProjectileFollowV2),
+                    "Wave D1: Map Invert minimap did not emit Action 281");
+            require(saw_action(dolly::EditorAction::MapEditAction),
+                    "Wave D1: Edit map pieces did not emit Action 282");
+            require(saw_action(dolly::EditorAction::ExportVnmClipMod),
+                    "C8-1: Export .vpk did not emit Action 283");
+            panel.close_rail_drawers();
+        }
+
         panel.kara_section_reset(-1);
         panel.close_rail_drawers();
         snapshot.stage = false;
@@ -1495,6 +1738,10 @@ static void kara_overlay_spec_regressions(const char* output) {
     dolly::anim_audio_stub = saved_audio;
     dolly::anim_bus_stub = saved_bus;
     dolly::editor_set_anim_layers_snapshot_for_test(saved_layers);
+    dolly::editor_set_phys_shake_config_for_test(&saved_phys_shake);
+    dolly::editor_set_pov_smooth_config_for_test(&saved_pov_smooth);
+    dolly::editor_set_proj_follow_v2_config_for_test(&saved_proj_v2);
+    dolly::editor_set_map_edit_snapshot_for_test(saved_map_edit);
     dolly::fx_filter_stub = saved_fx;
     dolly::demo_workspace_stub = saved_ws;
     dolly::preview_replay_events_hook = saved_ev_hook;

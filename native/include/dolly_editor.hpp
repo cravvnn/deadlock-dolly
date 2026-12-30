@@ -25,6 +25,10 @@
 #include "dolly_render_queue_wire.hpp"
 #include "dolly_custom_mesh_dx11.hpp"
 #include "dolly_film_wire.hpp"
+#include "dolly_map_edit_wire.hpp"
+#include "dolly_phys_shake_wire.hpp"
+#include "dolly_pov_smooth_wire.hpp"
+#include "dolly_proj_follow_wire.hpp"
 #include "dolly_anim_layers.hpp"
 #include "dolly_dense_anim.hpp"
 #include "dolly_curve_sculpt.hpp"
@@ -464,7 +468,20 @@ enum class EditorAction : std::uint32_t {
     //       pose[1] = layer_id (0 = Base), pose[2] = bone_key_or_detail,
     //       pose[3..6] = t0, t1, t2, t3 (strength encoded via pose[0] bits 20..31 as 0..2000).
     SceneAnimLayer,
-    SceneCurveSculpt
+    SceneCurveSculpt,
+    // Wave D1 + C8-1 + Interactive Map Editing (Actions 279..284):
+    //   279 SetPovSmoothing: D1-1 zero-phase lookahead POV smoothing params.
+    //   280 SetPhysicalShake: D1-2 unified physical shake rig + timeline knocks.
+    //   281 SetProjectileFollowV2: D1-4 ability slots 1-4, blend/hold, particle-CP fallback, ADS aiming, invert_map.
+    //   282 MapEditAction: D1-4 + interactive map pieces & map lamp mute/transform/restore.
+    //   283 ExportVnmClipMod: C8-1 Stage hero .vnmclip_c override .vpk export request.
+    //   284 UnifiedTimelineHistory: D1-5 EditOrder::Clock cross-dock undo/redo/group op.
+    SetPovSmoothing,
+    SetPhysicalShake,
+    SetProjectileFollowV2,
+    MapEditAction,
+    ExportVnmClipMod,
+    UnifiedTimelineHistory
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimClipboard) == 208,
@@ -655,10 +672,16 @@ static_assert(static_cast<std::uint32_t>(EditorAction::ApplyCameraRig) == 247 &&
                   static_cast<std::uint32_t>(EditorAction::ReplaceTime) == 275 &&
                   static_cast<std::uint32_t>(EditorAction::SetCameraInterpolation) == 276 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimLayer) == 277 &&
-                  static_cast<std::uint32_t>(EditorAction::SceneCurveSculpt) == 278,
-              "Stable Wave 1, Wave 2, AOV, Cinema Craft, Drop 2..Drop 7A editor action IDs");
-constexpr EditorAction kEditorActionLast = EditorAction::SceneCurveSculpt;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 278, "Last editor action ID");
+                  static_cast<std::uint32_t>(EditorAction::SceneCurveSculpt) == 278 &&
+                  static_cast<std::uint32_t>(EditorAction::SetPovSmoothing) == 279 &&
+                  static_cast<std::uint32_t>(EditorAction::SetPhysicalShake) == 280 &&
+                  static_cast<std::uint32_t>(EditorAction::SetProjectileFollowV2) == 281 &&
+                  static_cast<std::uint32_t>(EditorAction::MapEditAction) == 282 &&
+                  static_cast<std::uint32_t>(EditorAction::ExportVnmClipMod) == 283 &&
+                  static_cast<std::uint32_t>(EditorAction::UnifiedTimelineHistory) == 284,
+              "Stable Wave 1..Drop 7A, Wave D1, and C8-1 editor action IDs");
+constexpr EditorAction kEditorActionLast = EditorAction::UnifiedTimelineHistory;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 284, "Last editor action ID");
 constexpr std::uint32_t kAnimLayerOpAdd = 0, kAnimLayerOpDelete = 1,
                         kAnimLayerOpSelect = 2, kAnimLayerOpSetMode = 3,
                         kAnimLayerOpSetMask = 4, kAnimLayerOpSetWeight = 5,
@@ -1055,6 +1078,12 @@ constexpr bool editor_action_accepts_pose(EditorAction a) noexcept {
     case A::SceneSandboxRigIkSpace:
     case A::SceneAnimLayer:
     case A::SceneCurveSculpt:
+    case A::SetPovSmoothing:
+    case A::SetPhysicalShake:
+    case A::SetProjectileFollowV2:
+    case A::MapEditAction:
+    case A::ExportVnmClipMod:
+    case A::UnifiedTimelineHistory:
         return true;
     default:
         return false;
@@ -1068,7 +1097,13 @@ static_assert(editor_action_accepts_pose(EditorAction::SetCameraEase) &&
                   editor_action_accepts_pose(EditorAction::SceneSandboxRigFacePins) &&
                   editor_action_accepts_pose(EditorAction::SceneSandboxRigIkSpace) &&
                   editor_action_accepts_pose(EditorAction::SceneAnimLayer) &&
-                  editor_action_accepts_pose(EditorAction::SceneCurveSculpt),
+                  editor_action_accepts_pose(EditorAction::SceneCurveSculpt) &&
+                  editor_action_accepts_pose(EditorAction::SetPovSmoothing) &&
+                  editor_action_accepts_pose(EditorAction::SetPhysicalShake) &&
+                  editor_action_accepts_pose(EditorAction::SetProjectileFollowV2) &&
+                  editor_action_accepts_pose(EditorAction::MapEditAction) &&
+                  editor_action_accepts_pose(EditorAction::ExportVnmClipMod) &&
+                  editor_action_accepts_pose(EditorAction::UnifiedTimelineHistory),
               "Pose-carrying editor actions must be accepted by editor_enqueue");
 constexpr std::uint32_t kThreePointRigPresets = 3;
 constexpr std::uint32_t kPoseLibOps = 3;
@@ -2133,6 +2168,15 @@ void editor_set_custom_mesh_snapshot_for_test(
     std::shared_ptr<const custom_mesh_wire::Config> snap) noexcept;
 film_wire::Snapshot editor_film_strip_snapshot() noexcept;
 void editor_set_film_strip_snapshot_for_test(const film_wire::Snapshot* snap) noexcept;
+phys_shake_wire::Config editor_phys_shake_config() noexcept;
+void editor_set_phys_shake_config_for_test(const phys_shake_wire::Config* cfg) noexcept;
+pov_smooth_wire::Config editor_pov_smooth_config() noexcept;
+void editor_set_pov_smooth_config_for_test(const pov_smooth_wire::Config* cfg) noexcept;
+proj_follow_wire::Config editor_proj_follow_v2_config() noexcept;
+void editor_set_proj_follow_v2_config_for_test(const proj_follow_wire::Config* cfg) noexcept;
+std::shared_ptr<const map_edit_wire::Config> editor_map_edit_snapshot() noexcept;
+void editor_set_map_edit_snapshot_for_test(
+    std::shared_ptr<const map_edit_wire::Config> snap) noexcept;
 SceneSandboxRuntimeStatus editor_scene_sandbox_status() noexcept;
 bool editor_camera_list(EditorCameraList& out) noexcept;
 bool editor_bones_snapshot(EditorBones& out) noexcept;

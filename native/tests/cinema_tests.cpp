@@ -309,6 +309,107 @@ void test_keyframeable_shake_round_trip() {
     }
 }
 
+void test_physical_shake_parity_and_wire() {
+    // Golden reference table matching tests/test_physical_shake.py to < 1e-12.
+    {
+        const auto cfg = physical_recipe(Shake::Handheld);
+        const auto v90 = evaluate_physical_shake(cfg, 1.25, 90.0, 0.0, nullptr);
+        const double exp90[6]{0.21149081756165186, 0.1309874487068954, -0.07905139713339696,
+                              0.11204023128129066, 0.10061020403009419, 0.030310677158188314};
+        for (int i = 0; i < 6; ++i)
+            CHECK(near(v90[std::size_t(i)], exp90[i], 1e-12));
+
+        const auto v45 = evaluate_physical_shake(cfg, 1.25, 45.0, 0.0, nullptr);
+        const double exp45[6]{0.21149081756165186, 0.1309874487068954, -0.07905139713339696,
+                              0.04640858332812889, 0.04167411102238924, 0.012555093563633983};
+        for (int i = 0; i < 6; ++i)
+            CHECK(near(v45[std::size_t(i)], exp45[i], 1e-12));
+
+        auto no_fov = cfg;
+        no_fov.match_fov = false;
+        const auto vnf = evaluate_physical_shake(no_fov, 1.25, 45.0, 0.0, nullptr);
+        for (int i = 0; i < 6; ++i)
+            CHECK(near(vnf[std::size_t(i)], exp90[i], 1e-12));
+    }
+    {
+        auto cfg = physical_recipe(Shake::Breath);
+        cfg.seed = 42;
+        const auto v = evaluate_physical_shake(cfg, 3.75, 75.0, 0.0, nullptr);
+        const double exp[6]{-0.03442643501509654, -0.07705011313065838, -0.4825125650671528,
+                            0.15006322405688377, 0.048667626420509855, 0.0013695223175109864};
+        for (int i = 0; i < 6; ++i)
+            CHECK(near(v[std::size_t(i)], exp[i], 1e-12));
+    }
+    {
+        auto cfg = physical_recipe(Shake::Walk);
+        cfg.seed = 7;
+        const double acc[3]{120.0, -85.0, 40.0};
+        const auto v = evaluate_physical_shake(cfg, 2.125, 90.0, 310.0, acc);
+        const double exp[6]{0.9604657081507725, 0.9077713465991767, -2.033515922882205,
+                            0.5909576213273803, 0.03510052757407855, 0.6929484671606826};
+        for (int i = 0; i < 6; ++i)
+            CHECK(near(v[std::size_t(i)], exp[i], 1e-12));
+    }
+    {
+        auto cfg = physical_recipe(Shake::Impact);
+        cfg.seed = 99;
+        const double acc[3]{-300.0, 260.0, -180.0};
+        const auto v = evaluate_physical_shake(cfg, 4.5, 110.0, 420.0, acc);
+        const double exp[6]{1.3166223760932905, -0.3559487527463495, 0.7452563841942642,
+                            -0.5387298169802412, 0.18273662107681443, -1.9664175560911688};
+        for (int i = 0; i < 6; ++i)
+            CHECK(near(v[std::size_t(i)], exp[i], 1e-12));
+    }
+    {
+        dolly::phys_shake_wire::Config kcfg{};
+        kcfg.enabled = true;
+        kcfg.match_fov = true;
+        kcfg.physical_mode = true;
+        kcfg.amount = 0.0;
+        kcfg.momentum = 0.0;
+        kcfg.steps = 0.0;
+        kcfg.weight_kg = 2.5;
+        kcfg.seed = 1;
+        kcfg.knock_count = 3;
+        kcfg.knocks[0] = {1.0, 1.5, 0.6, dolly::phys_shake_wire::KnockKind::Rattle, 11u};
+        kcfg.knocks[1] = {1.0, 1.2, 0.8, dolly::phys_shake_wire::KnockKind::Push, 22u};
+        kcfg.knocks[2] = {1.0, 2.0, 0.4, dolly::phys_shake_wire::KnockKind::Jolt, 33u};
+        const auto v = evaluate_physical_shake(kcfg, 1.12, 90.0, 0.0, nullptr);
+        const double exp[6]{0.3487459058924056, -2.5407125860042115, 2.9303447352485277,
+                            1.7798632677611166, -0.3835988611978029, -1.943717469181854};
+        for (int i = 0; i < 6; ++i)
+            CHECK(near(v[std::size_t(i)], exp[i], 1e-12));
+
+        // Wire encode/decode round-trip.
+        const auto w = dolly::phys_shake_wire::encode(kcfg, 10);
+        dolly::phys_shake_wire::Config back{};
+        CHECK(dolly::phys_shake_wire::decode(w, back));
+        CHECK(back.sequence == 10 && back.knock_count == 3 &&
+              back.knocks[2].kind == dolly::phys_shake_wire::KnockKind::Jolt);
+    }
+    {
+        PhysicalSpringFilter sf;
+        double out[3]{};
+        const double a0[3]{100.0, -50.0, 25.0};
+        const double a1[3]{300.0, 150.0, -100.0};
+        const double a2[3]{0.0, 0.0, 0.0};
+        sf.step(a0, 0.0, 3.0, out);
+        CHECK(near(out[0], 100.0) && near(out[1], -50.0) && near(out[2], 25.0));
+        sf.step(a1, 1.0 / 60.0, 3.0, out);
+        CHECK(near(out[0], 110.93671632761864, 1e-11) &&
+              near(out[1], -39.06328367238136, 1e-11) &&
+              near(out[2], 18.16455229523835, 1e-11));
+        sf.step(a1, 1.0 / 60.0, 3.0, out);
+        CHECK(near(out[0], 133.35419462757753, 1e-11) &&
+              near(out[1], -16.64580537242247, 1e-11) &&
+              near(out[2], 4.153628357764047, 1e-11));
+        sf.step(a2, 0.05, 3.0, out);
+        CHECK(near(out[0], 125.04215287534993, 1e-11) &&
+              near(out[1], 20.821410405294806, 1e-11) &&
+              near(out[2], -17.35591243956155, 1e-11));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -320,6 +421,7 @@ int main() {
     test_wire_round_trip_and_rejects();
     test_framing_flags();
     test_keyframeable_shake_round_trip();
+    test_physical_shake_parity_and_wire();
     std::puts("cinema tests passed");
     return 0;
 }

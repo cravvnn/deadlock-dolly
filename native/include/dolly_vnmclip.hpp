@@ -54,6 +54,28 @@ struct QuantRange {
     float length = 0.0f;
 };
 
+// Named scalar channel (float curve) stored on an AnimGraph2 clip.
+// Ported from ValveResourceFormat ModelAnimation2/AnimationClip.cs (MIT License,
+// Copyright (c) 2015 ValveResourceFormat Contributors).
+struct FloatCurve {
+    std::string id;
+    float static_value = 0.0f;
+    QuantRange range{};
+    std::int32_t dynamic_rank = -1;
+    bool is_static = true;
+    std::vector<float> values;
+
+    float sample(std::uint32_t frame) const noexcept {
+        if (is_static || values.empty())
+            return static_value;
+        const std::size_t idx =
+            frame < values.size() ? std::size_t(frame) : values.size() - 1;
+        return values[idx];
+    }
+
+    float sample_time(double time_s, float duration, bool loop = false) const noexcept;
+};
+
 float decode_float(std::uint16_t value, const QuantRange& range) noexcept;
 std::uint16_t encode_float(float value, const QuantRange& range) noexcept;
 rig::Quat decode_quat48(std::uint16_t a, std::uint16_t b, std::uint16_t c) noexcept;
@@ -111,10 +133,15 @@ struct DecodedClip {
     std::vector<std::int16_t> track_parents;
     std::vector<std::uint32_t> track_keys;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> lookup;
+    std::vector<FloatCurve> float_curves;
+    std::vector<DecodedClip> secondary_animations;
 
     std::size_t track_count() const noexcept { return tracks.size(); }
     bool valid() const noexcept;
     int find_track(std::uint32_t key) const noexcept;
+    const FloatCurve* find_float_curve(std::string_view id) const noexcept;
+    float sample_float_curve(std::string_view id, std::uint32_t frame,
+                             float fallback = 0.0f) const noexcept;
     rig::BoneTransform frame_track(std::uint32_t frame, std::uint32_t track) const noexcept;
     rig::BoneTransform root_motion_at(double time_s) const noexcept;
 };

@@ -117,6 +117,9 @@ const RailIcon kRail[(int)Rail::Count] = {
      "M 3.9 6.9 L 3.9 16.1 L 11.5 20.3 L 19.1 16.1 L 19.1 6.9 L 11.5 2.7 L 3.9 6.9 Z "
      "M 19.1 6.9 L 11.5 11.5 M 11.5 20.3 L 11.5 11.5 M 3.9 6.9 L 11.5 11.5"},
     {0.0f, 0.0f, ""},
+    {0.0f, 0.0f,
+     "M 2.5 5.2 L 8.5 2.6 L 14.5 5.4 L 20.5 2.8 L 20.5 17.8 L 14.5 20.4 L 8.5 17.6 L 2.5 20.2 Z "
+     "M 8.5 2.6 L 8.5 17.6 M 14.5 5.4 L 14.5 20.4"},
 };
 
 std::vector<Sub> Parse(const char* s, ImVec2 origin, float scale) {

@@ -426,9 +426,9 @@ class ActionAbiTests(unittest.TestCase):
         self.assertEqual(names[191], "set_camera_shake")
         self.assertEqual(names[193], "scene_anim_fx_edit")
         self.assertEqual(names[194], "scene_sandbox_attach")
-        self.assertEqual(names[-83], "scene_anim_cut")
-        self.assertEqual(names[-82], "set_stage_map_events")
-        self.assertEqual(names[-81], "set_video_sfx_ref")
+        self.assertEqual(names[-89], "scene_anim_cut")
+        self.assertEqual(names[-88], "set_stage_map_events")
+        self.assertEqual(names[-87], "set_video_sfx_ref")
         # Stage Collab (218), Exposure / Plate (219..222), Post-FX (223..228), the
         # live FX filter (229..232), the demo loop workspace (233..241) and the
         # speed curve (242), motion blur (243, 244) and the camera-preview PiP
@@ -444,7 +444,8 @@ class ActionAbiTests(unittest.TestCase):
         self.assertEqual(names[245:246], editor_wire.PIP_ACTIONS)
         self.assertEqual(names[275:277], editor_wire.CAMERA_REPLACE_TIME_ACTIONS)
         self.assertEqual(names[277:279], editor_wire.DROP7A_ANIM_LAYER_ACTIONS)
-        self.assertEqual(len(names), 279)
+        self.assertEqual(names[279:285], editor_wire.WAVE_D1_C81_ACTIONS)
+        self.assertEqual(len(names), 285)
         self.assertEqual([names.index(name) for name in editor_wire.CINEMA_ACTIONS],
                          [188, 189, 190, 191])
         self.assertEqual([names.index(name) for name in editor_wire.SANDBOX_WORKFLOW_ACTIONS],

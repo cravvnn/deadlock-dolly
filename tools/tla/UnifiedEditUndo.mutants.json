@@ -1,0 +1,42 @@
+[
+  {
+    "name": "clock fails to advance sequence on single commit",
+    "replace": [
+      [
+        "/\\ nextSeq' = nextSeq + 1\n          /\\ undoStack' = [undoStack EXCEPT ![d] = Append(undoStack[d], s)]",
+        "/\\ nextSeq' = nextSeq\n          /\\ undoStack' = [undoStack EXCEPT ![d] = Append(undoStack[d], s)]"
+      ]
+    ],
+    "expect": "MonotonicStampOrdering"
+  },
+  {
+    "name": "undo unwinds only domain 1 in a grouped edit",
+    "replace": [
+      [
+        "/\\ undoStack' = [d \\in Domains |->\n                IF TopSeq(undoStack[d]) = best THEN PopSeq(undoStack[d]) ELSE undoStack[d]]\n          /\\ redoStack' = [d \\in Domains |->\n                IF TopSeq(undoStack[d]) = best THEN Append(redoStack[d], best) ELSE redoStack[d]]",
+        "/\\ undoStack' = [d \\in Domains |->\n                IF d = 1 /\\ TopSeq(undoStack[d]) = best THEN PopSeq(undoStack[d]) ELSE undoStack[d]]\n          /\\ redoStack' = [d \\in Domains |->\n                IF d = 1 /\\ TopSeq(undoStack[d]) = best THEN Append(redoStack[d], best) ELSE redoStack[d]]"
+      ]
+    ],
+    "expect": "GroupedAtomicity"
+  },
+  {
+    "name": "new edit only clears redo stack of edited domain",
+    "replace": [
+      [
+        "/\\ redoStack' = [x \\in Domains |-> <<>>]\n          /\\ groupedSeqs' = groupedSeqs \\ discarded",
+        "/\\ redoStack' = [redoStack EXCEPT ![d] = <<>>]\n          /\\ groupedSeqs' = groupedSeqs \\ discarded"
+      ]
+    ],
+    "expect": "RedoInvalidatedOnNewEdit"
+  },
+  {
+    "name": "undo drops entry instead of moving it to redo stack",
+    "replace": [
+      [
+        "/\\ redoStack' = [d \\in Domains |->\n                IF TopSeq(undoStack[d]) = best THEN Append(redoStack[d], best) ELSE redoStack[d]]",
+        "/\\ redoStack' = redoStack"
+      ]
+    ],
+    "expect": "ZeroLostEdits"
+  }
+]

@@ -23,7 +23,19 @@ from __future__ import annotations
 import math
 import struct
 from dataclasses import dataclass, fields, replace
-from typing import Any
+from typing import Any, Sequence
+
+from . import phys_shake_wire
+from .phys_shake_wire import (
+    KNOCK_KINDS,
+    KNOCK_LABELS,
+    MAX_KNOCKS,
+    PHYSICAL_RECIPES,
+    PHYSICAL_SHAKE_DEFAULT,
+    Knock,
+    PhysicalShakeConfig,
+    physical_recipe,
+)
 
 
 # Anchor ids are wire-stable: append only.
@@ -430,6 +442,207 @@ def evaluate_settings_shake(settings: CinemaSettings, t: float) -> tuple[float, 
         return (0.0,) * SHAKE_CHANNELS
     intensity, speed = sample_shake_params(settings, t)
     return evaluate_shake(settings.shake_preset, intensity, speed, settings.shake_seed, t)
+
+
+_SWAY_AMP = (1.05, 0.75, 0.65, 0.55, 0.85, 0.45)
+_HANDS_AMP = (0.35, 0.45, 0.35, 0.50, 0.45, 0.32)
+_RATTLE_AMP = (1.6, 1.4, 1.8, 1.75, 1.45, 2.25)
+
+
+@dataclass
+class PhysicalSpringFilter:
+    """3-axis 2nd-order spring-damper filter for optional multi-frame momentum ringout.
+
+    Exact twin of ``dolly::cinema::PhysicalSpringFilter`` in C++.
+    """
+
+    pos: list[float] | None = None
+    vel: list[float] | None = None
+    primed: bool = False
+
+    def reset(self) -> None:
+        self.pos = [0.0, 0.0, 0.0]
+        self.vel = [0.0, 0.0, 0.0]
+        self.primed = False
+
+    def step(
+        self,
+        raw_accel: Sequence[float],
+        dt: float,
+        weight_kg: float = 2.5,
+    ) -> tuple[float, float, float]:
+        if self.pos is None or self.vel is None:
+            self.pos = [0.0, 0.0, 0.0]
+            self.vel = [0.0, 0.0, 0.0]
+        ax, ay, az = float(raw_accel[0]), float(raw_accel[1]), float(raw_accel[2])
+        if not (math.isfinite(ax) and math.isfinite(ay) and math.isfinite(az)):
+            ax, ay, az = 0.0, 0.0, 0.0
+        if not self.primed or not math.isfinite(dt) or dt < 0.0 or dt > 0.5:
+            self.pos = [ax, ay, az]
+            self.vel = [0.0, 0.0, 0.0]
+            self.primed = True
+            return (ax, ay, az)
+        if dt == 0.0:
+            return (self.pos[0], self.pos[1], self.pos[2])
+
+        w = max(0.2, min(25.0, float(weight_kg))) if math.isfinite(weight_kg) else 2.5
+        mass_ratio = w / 2.5
+        wn = 2.0 * math.pi * (3.2 * (mass_ratio ** -0.35))
+        zeta = max(0.55, min(0.95, 0.62 + 0.08 * mass_ratio))
+        wn2 = wn * wn
+        damp = 2.0 * zeta * wn
+
+        substeps = max(1, int(math.ceil(dt * 240.0)))
+        h = dt / substeps
+        target = (ax, ay, az)
+        for _ in range(substeps):
+            for c in range(3):
+                acc = wn2 * (target[c] - self.pos[c]) - damp * self.vel[c]
+                self.vel[c] += acc * h
+                self.pos[c] += self.vel[c] * h
+        return (self.pos[0], self.pos[1], self.pos[2])
+
+
+def evaluate_physical_shake(
+    cfg: PhysicalShakeConfig,
+    t: float,
+    fov_deg: float = 90.0,
+    ground_speed: float = 0.0,
+    vel_accel: Sequence[float] | None = None,
+) -> tuple[float, float, float, float, float, float]:
+    """Evaluate unified physical rig shake + timeline knocks at time ``t``.
+
+    Bit-exact (``< 1e-6``) twin of ``dolly::cinema::evaluate_physical_shake`` in C++.
+    Returns ``(dx_right, dy_forward, dz_up, dpitch, dyaw, droll)``.
+    """
+    if not isinstance(cfg, PhysicalShakeConfig):
+        cfg = PhysicalShakeConfig.from_dict(cfg)
+    if not cfg.active or not math.isfinite(t):
+        return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+
+    fov_clamped = max(5.0, min(170.0, float(fov_deg))) if math.isfinite(fov_deg) else 90.0
+    fov_rot_scale = math.tan(math.radians(fov_clamped) * 0.5) if cfg.match_fov else 1.0
+
+    mass_ratio = max(0.2, min(25.0, float(cfg.weight_kg))) / 2.5
+    freq_scale = mass_ratio ** -0.35
+    hf_damp = mass_ratio ** -0.45
+    inertia_gain = mass_ratio ** 0.40
+    seed = max(1, min(9999, int(cfg.seed)))
+    roll_scale = float(cfg.roll)
+    out = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+    # 1. Ambient handheld rig layers (sway, hands, breathing), scaled by amount.
+    if cfg.amount > 1e-6:
+        if cfg.sway > 1e-6:
+            scale = cfg.amount * cfg.sway
+            sway_base = 0.38 * freq_scale
+            for c in range(6):
+                mult = roll_scale if c == 5 else 1.0
+                out[c] += fbm(t, c, seed, sway_base) * _SWAY_AMP[c] * scale * mult
+
+        if cfg.hands > 1e-6:
+            scale = cfg.amount * cfg.hands * hf_damp
+            hands_base = 2.35 * freq_scale
+            for c in range(6):
+                mult = roll_scale if c == 5 else 1.0
+                out[c] += fbm(t, 6 + c, seed, hands_base) * _HANDS_AMP[c] * scale * mult
+
+        if cfg.breathing > 1e-6:
+            breath_hz = 0.26 * (0.85 + 0.15 * freq_scale)
+            phase0 = (splitmix32((seed ^ 0x42525448) & _M32) / 4294967295.0) * 2.0 * math.pi
+            ang = 2.0 * math.pi * breath_hz * t + phase0
+            wave = 0.80 * math.sin(ang) + 0.20 * math.sin(2.0 * ang - 0.5)
+            drift = 0.25 * fbm(t, 12, seed, 0.18)
+            b = cfg.amount * cfg.breathing
+            out[0] += b * 0.12 * drift
+            out[1] += b * 0.18 * (wave * 0.35 + drift)
+            out[2] += b * 0.95 * (wave + 0.30 * drift)
+            out[3] += b * 0.42 * (-wave + 0.20 * fbm(t, 15, seed, 0.22))
+            out[4] += b * 0.14 * fbm(t, 16, seed, 0.22)
+            out[5] += b * 0.16 * (0.5 * math.sin(0.5 * ang) + 0.5 * fbm(t, 17, seed, 0.22)) * roll_scale
+
+    # 2. Ground-speed footstep gait layer.
+    gs = float(ground_speed) if math.isfinite(ground_speed) and ground_speed > 0.0 else 0.0
+    if cfg.steps > 1e-6 and gs > 1.0:
+        speed_norm = max(0.0, min(2.5, gs / 280.0))
+        g = max(0.0, min(1.0, (gs - 1.0) / 44.0))
+        gate = g * g * (3.0 - 2.0 * g)
+        amp = cfg.steps * gate * min(speed_norm, 2.0)
+        step_hz = (1.45 + 0.55 * min(speed_norm, 1.8)) * (0.85 + 0.15 * freq_scale)
+        phase = 2.0 * math.pi * step_hz * t
+        bob = math.sin(2.0 * phase) - 0.22 * math.cos(4.0 * phase)
+        lat = math.sin(phase)
+        nod = math.cos(2.0 * phase)
+        out[0] += amp * (0.95 * lat + 0.25 * fbm(t, 18, seed, step_hz))
+        out[1] += amp * (0.55 * math.cos(2.0 * phase) + 0.25 * fbm(t, 19, seed, step_hz))
+        out[2] += amp * (1.85 * bob + 0.20 * fbm(t, 20, seed, step_hz))
+        out[3] += amp * (0.52 * nod + 0.18 * fbm(t, 21, seed, step_hz))
+        out[4] += amp * (0.28 * lat + 0.15 * fbm(t, 22, seed, step_hz))
+        out[5] += amp * (0.72 * lat + 0.20 * fbm(t, 23, seed, step_hz)) * roll_scale
+
+    # 3. Momentum / inertia lag from camera-local acceleration (right, forward, up).
+    if cfg.momentum > 1e-6 and vel_accel is not None and len(vel_accel) >= 3:
+        ax, ay, az = float(vel_accel[0]), float(vel_accel[1]), float(vel_accel[2])
+        if math.isfinite(ax) and math.isfinite(ay) and math.isfinite(az):
+            sx = math.tanh(ax / 420.0)
+            sy = math.tanh(ay / 420.0)
+            sz = math.tanh(az / 420.0)
+            m = cfg.momentum * inertia_gain
+            out[0] += -m * 2.20 * sx
+            out[1] += -m * 2.60 * sy
+            out[2] += -m * 2.00 * sz
+            out[3] += m * (-2.10 * sy + 1.45 * sz)
+            out[4] += m * (-1.35 * sx)
+            out[5] += m * (2.40 * sx)
+
+    # 4. Discrete timeline Knock impulses (Rattle, Push, Jolt).
+    wn_k = 2.0 * math.pi * (5.2 * freq_scale)
+    for knock in cfg.knocks[:MAX_KNOCKS]:
+        dt = t - knock.time
+        if dt < 0.0 or dt > knock.duration or not (knock.strength > 0.0) or not (knock.duration >= 0.05):
+            continue
+        u = dt / knock.duration
+        tail = 1.0 - u
+        kseed = max(1, min(9999, int(knock.seed)))
+        dir_x = (splitmix32((kseed ^ 0x51A10001) & _M32) / 4294967295.0) * 2.0 - 1.0
+        dir_y = (splitmix32((kseed ^ 0x51A10002) & _M32) / 4294967295.0) * 2.0 - 1.0
+        dir_z = (splitmix32((kseed ^ 0x51A10003) & _M32) / 4294967295.0) * 2.0 - 1.0
+        dir_roll = 1.0 if dir_x >= 0.0 else -1.0
+
+        if knock.kind == "rattle":
+            attack = (u / 0.06) if u < 0.06 else 1.0
+            env = attack * math.exp(-4.2 * u) * tail * knock.strength * (0.45 + 0.55 * hf_damp)
+            rattle_hz = 12.5 * freq_scale
+            for c in range(6):
+                noise = fbm(dt, 24 + c, kseed, rattle_hz)
+                ring = math.sin(2.0 * math.pi * (rattle_hz * (1.0 + 0.09 * c)) * dt + c * 1.1)
+                out[c] += env * _RATTLE_AMP[c] * (0.65 * noise + 0.35 * ring)
+        elif knock.kind == "push":
+            pulse = (u / 0.18) * math.exp(1.0 - u / 0.18) * tail
+            rebound = math.cos(2.0 * math.pi * (1.15 * freq_scale) * dt)
+            env = pulse * (0.78 + 0.22 * rebound) * knock.strength
+            out[0] += env * 4.20 * dir_x
+            out[1] += env * 3.60 * dir_y
+            out[2] += env * 2.40 * (0.45 + 0.55 * dir_z)
+            out[3] += env * (2.60 * (0.55 + 0.45 * dir_z) + 0.45 * fbm(dt, 27, kseed, 2.2))
+            out[4] += env * (2.30 * dir_x + 0.35 * fbm(dt, 28, kseed, 2.2))
+            out[5] += env * (3.10 * dir_roll)
+        elif knock.kind == "jolt":
+            snap = math.sin(0.5 * math.pi * (u / 0.04)) if u < 0.04 else 1.0
+            decay = snap * math.exp(-5.8 * u) * tail * knock.strength
+            spring = math.cos(wn_k * dt)
+            out[0] += decay * (1.85 * dir_x * spring + 0.65 * fbm(dt, 24, kseed, 9.0))
+            out[1] += decay * (-2.40 * spring + 0.55 * fbm(dt, 25, kseed, 9.0))
+            out[2] += decay * (-3.20 * spring + 0.80 * fbm(dt, 26, kseed, 9.0))
+            out[3] += decay * (3.60 * spring + 0.85 * fbm(dt, 27, kseed, 10.0))
+            out[4] += decay * (2.10 * dir_x * spring + 0.70 * fbm(dt, 28, kseed, 10.0))
+            out[5] += decay * (3.80 * dir_roll * spring + 0.90 * fbm(dt, 29, kseed, 10.0))
+
+    # 5. Apply Match FOV optical scaling to rotational channels.
+    out[3] *= fov_rot_scale
+    out[4] *= fov_rot_scale
+    out[5] *= fov_rot_scale
+    return (out[0], out[1], out[2], out[3], out[4], out[5])
 
 
 def apply_camera(project, settings: CinemaSettings, phase: float, position, angles):

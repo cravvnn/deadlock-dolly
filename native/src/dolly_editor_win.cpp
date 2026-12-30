@@ -88,6 +88,14 @@ std::shared_ptr<const custom_mesh_wire::Config> gCustomMeshConfig;
 std::uint32_t gCustomMeshSequence = 0;
 std::shared_ptr<const film_wire::Snapshot> gFilmStripSnapshot;
 std::uint32_t gFilmStripSequence = 0;
+std::shared_ptr<const phys_shake_wire::Config> gPhysShakeConfig;
+std::uint32_t gPhysShakeSequence = 0;
+std::shared_ptr<const pov_smooth_wire::Config> gPovSmoothConfig;
+std::uint32_t gPovSmoothSequence = 0;
+std::shared_ptr<const proj_follow_wire::Config> gProjFollowV2Config;
+std::uint32_t gProjFollowV2Sequence = 0;
+std::shared_ptr<const map_edit_wire::Config> gMapEditConfig;
+std::uint32_t gMapEditSequence = 0;
 std::shared_ptr<const rig::PoseConfig> gSceneRigConfig;
 std::uint32_t gSceneRigSequence = 0;
 // DLYLAY01: additive 128 KiB Animation Layers page (polled strictly BEFORE DLYANM01).
@@ -1739,6 +1747,55 @@ void editor_set_film_strip_snapshot_for_test(const film_wire::Snapshot* snap) no
         std::atomic_store(&gFilmStripSnapshot,
                           std::make_shared<const film_wire::Snapshot>(*snap));
 }
+phys_shake_wire::Config editor_phys_shake_config() noexcept {
+    auto cfg = std::atomic_load(&gPhysShakeConfig);
+    if (!cfg || !gConnected.load())
+        return phys_shake_wire::Config{};
+    return *cfg;
+}
+void editor_set_phys_shake_config_for_test(const phys_shake_wire::Config* cfg) noexcept {
+    if (!cfg)
+        std::atomic_store(&gPhysShakeConfig, std::shared_ptr<const phys_shake_wire::Config>{});
+    else
+        std::atomic_store(&gPhysShakeConfig,
+                          std::make_shared<const phys_shake_wire::Config>(*cfg));
+}
+pov_smooth_wire::Config editor_pov_smooth_config() noexcept {
+    auto cfg = std::atomic_load(&gPovSmoothConfig);
+    if (!cfg || !gConnected.load())
+        return pov_smooth_wire::Config{};
+    return *cfg;
+}
+void editor_set_pov_smooth_config_for_test(const pov_smooth_wire::Config* cfg) noexcept {
+    if (!cfg)
+        std::atomic_store(&gPovSmoothConfig, std::shared_ptr<const pov_smooth_wire::Config>{});
+    else
+        std::atomic_store(&gPovSmoothConfig,
+                          std::make_shared<const pov_smooth_wire::Config>(*cfg));
+}
+proj_follow_wire::Config editor_proj_follow_v2_config() noexcept {
+    auto cfg = std::atomic_load(&gProjFollowV2Config);
+    if (!cfg || !gConnected.load())
+        return proj_follow_wire::Config{};
+    return *cfg;
+}
+void editor_set_proj_follow_v2_config_for_test(const proj_follow_wire::Config* cfg) noexcept {
+    if (!cfg)
+        std::atomic_store(&gProjFollowV2Config,
+                          std::shared_ptr<const proj_follow_wire::Config>{});
+    else
+        std::atomic_store(&gProjFollowV2Config,
+                          std::make_shared<const proj_follow_wire::Config>(*cfg));
+}
+std::shared_ptr<const map_edit_wire::Config> editor_map_edit_snapshot() noexcept {
+    if (!gConnected.load())
+        return {};
+    return std::atomic_load(&gMapEditConfig);
+}
+void editor_set_map_edit_snapshot_for_test(
+    std::shared_ptr<const map_edit_wire::Config> snap) noexcept {
+    std::atomic_store(&gMapEditConfig, std::move(snap));
+}
 EditorBinding editor_replay_key(ReplayKey key) noexcept {
     const unsigned index = unsigned(key);
     if (index >= kReplayKeyCount)
@@ -2930,6 +2987,28 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
             if (!std::isfinite((*pose_override)[i]))
                 return false;
     }
+    if (action == EditorAction::SetPovSmoothing || action == EditorAction::SetPhysicalShake ||
+        action == EditorAction::SetProjectileFollowV2 || action == EditorAction::MapEditAction ||
+        action == EditorAction::ExportVnmClipMod ||
+        action == EditorAction::UnifiedTimelineHistory) {
+        if (!pose_override || !std::isfinite(value) || value != std::floor(value) || value < 0.0)
+            return false;
+        for (int i = 0; i < 7; ++i)
+            if (!std::isfinite((*pose_override)[i]))
+                return false;
+        if (action == EditorAction::SetPovSmoothing && value > 3.0)
+            return false;
+        if (action == EditorAction::SetPhysicalShake && value > 6.0)
+            return false;
+        if (action == EditorAction::SetProjectileFollowV2 && value > 3.0)
+            return false;
+        if (action == EditorAction::MapEditAction && value > 9.0)
+            return false;
+        if (action == EditorAction::ExportVnmClipMod && value > 4294967295.0)
+            return false;
+        if (action == EditorAction::UnifiedTimelineHistory && value > 1.0)
+            return false;
+    }
     if (action == EditorAction::SetDebugView &&
         (!state.ready || !state.debug_view_available || state.busy || state.playing ||
          state.blender_exporting ||
@@ -3834,6 +3913,114 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                     }
                 }
             }
+            // DLYPSHK1: Unified Physical Camera Shake & Timeline Knocks (Wave D1-2).
+            {
+                auto* pshk_source = memory + phys_shake_wire::kOffset;
+                auto* pshk_sequence = reinterpret_cast<volatile LONG*>(pshk_source + 8);
+                const LONG pshk_first = InterlockedCompareExchange(pshk_sequence, 0, 0);
+                if (!(pshk_first & 1) && pshk_first &&
+                    std::uint32_t(pshk_first) != gPhysShakeSequence) {
+                    phys_shake_wire::Wire pshk_wire{};
+                    std::memcpy(&pshk_wire, pshk_source, sizeof(pshk_wire));
+                    MemoryBarrier();
+                    if (pshk_first == InterlockedCompareExchange(pshk_sequence, 0, 0)) {
+                        gPhysShakeSequence = std::uint32_t(pshk_first);
+                        phys_shake_wire::Config dec{};
+                        if (phys_shake_wire::decode(pshk_wire, dec)) {
+                            try {
+                                std::atomic_store(
+                                    &gPhysShakeConfig,
+                                    std::make_shared<const phys_shake_wire::Config>(dec));
+                            } catch (...) {
+                            }
+                        } else {
+                            std::atomic_store(&gPhysShakeConfig,
+                                              std::shared_ptr<const phys_shake_wire::Config>{});
+                        }
+                    }
+                }
+            }
+            // DLYPOVS1: Zero-Phase Lookahead POV Smoothing config (Wave D1-1).
+            {
+                auto* pov_source = memory + pov_smooth_wire::kOffset;
+                auto* pov_sequence = reinterpret_cast<volatile LONG*>(pov_source + 8);
+                const LONG pov_first = InterlockedCompareExchange(pov_sequence, 0, 0);
+                if (!(pov_first & 1) && pov_first &&
+                    std::uint32_t(pov_first) != gPovSmoothSequence) {
+                    pov_smooth_wire::Wire pov_wire{};
+                    std::memcpy(&pov_wire, pov_source, sizeof(pov_wire));
+                    MemoryBarrier();
+                    if (pov_first == InterlockedCompareExchange(pov_sequence, 0, 0)) {
+                        gPovSmoothSequence = std::uint32_t(pov_first);
+                        pov_smooth_wire::Config dec{};
+                        if (pov_smooth_wire::decode(pov_wire, dec)) {
+                            try {
+                                std::atomic_store(
+                                    &gPovSmoothConfig,
+                                    std::make_shared<const pov_smooth_wire::Config>(dec));
+                            } catch (...) {
+                            }
+                        } else {
+                            std::atomic_store(&gPovSmoothConfig,
+                                              std::shared_ptr<const pov_smooth_wire::Config>{});
+                        }
+                    }
+                }
+            }
+            // DLYPRJ02: Projectile-Follow v2 & Attach ADS Sub-Framing (Wave D1-4).
+            {
+                auto* prj_source = memory + proj_follow_wire::kOffset;
+                auto* prj_sequence = reinterpret_cast<volatile LONG*>(prj_source + 8);
+                const LONG prj_first = InterlockedCompareExchange(prj_sequence, 0, 0);
+                if (!(prj_first & 1) && prj_first &&
+                    std::uint32_t(prj_first) != gProjFollowV2Sequence) {
+                    proj_follow_wire::Wire prj_wire{};
+                    std::memcpy(&prj_wire, prj_source, sizeof(prj_wire));
+                    MemoryBarrier();
+                    if (prj_first == InterlockedCompareExchange(prj_sequence, 0, 0)) {
+                        gProjFollowV2Sequence = std::uint32_t(prj_first);
+                        proj_follow_wire::Config dec{};
+                        if (proj_follow_wire::decode(prj_wire, dec)) {
+                            try {
+                                std::atomic_store(
+                                    &gProjFollowV2Config,
+                                    std::make_shared<const proj_follow_wire::Config>(dec));
+                            } catch (...) {
+                            }
+                        } else {
+                            std::atomic_store(&gProjFollowV2Config,
+                                              std::shared_ptr<const proj_follow_wire::Config>{});
+                        }
+                    }
+                }
+            }
+            // DLYMAP01: Interactive Map Pieces & Map Lamp Overrides (Wave D1-4 + Map Edit).
+            {
+                auto* map_source = memory + map_edit_wire::kOffset;
+                auto* map_sequence = reinterpret_cast<volatile LONG*>(map_source + 8);
+                const LONG map_first = InterlockedCompareExchange(map_sequence, 0, 0);
+                if (!(map_first & 1) && map_first &&
+                    std::uint32_t(map_first) != gMapEditSequence) {
+                    try {
+                        auto map_wire = std::make_unique<map_edit_wire::Wire>();
+                        std::memcpy(map_wire.get(), map_source, sizeof(map_edit_wire::Wire));
+                        MemoryBarrier();
+                        if (map_first == InterlockedCompareExchange(map_sequence, 0, 0)) {
+                            gMapEditSequence = std::uint32_t(map_first);
+                            auto dec = std::make_shared<map_edit_wire::Config>();
+                            if (map_edit_wire::decode(*map_wire, *dec)) {
+                                std::atomic_store(
+                                    &gMapEditConfig,
+                                    std::shared_ptr<const map_edit_wire::Config>(std::move(dec)));
+                            } else {
+                                std::atomic_store(&gMapEditConfig,
+                                                  std::shared_ptr<const map_edit_wire::Config>{});
+                            }
+                        }
+                    } catch (...) {
+                    }
+                }
+            }
             // DLYFX003: Stage FX Extended Cue Overflow (cues 32..95, Drop 5 C4-2).
             {
                 auto* fxe_source = memory + stage_fx::kExtOffset;
@@ -4530,6 +4717,15 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
             std::atomic_store(&gFilmStripSnapshot,
                               std::shared_ptr<const film_wire::Snapshot>{});
             gFilmStripSequence = 0;
+            std::atomic_store(&gPhysShakeConfig, std::shared_ptr<const phys_shake_wire::Config>{});
+            gPhysShakeSequence = 0;
+            std::atomic_store(&gPovSmoothConfig, std::shared_ptr<const pov_smooth_wire::Config>{});
+            gPovSmoothSequence = 0;
+            std::atomic_store(&gProjFollowV2Config,
+                              std::shared_ptr<const proj_follow_wire::Config>{});
+            gProjFollowV2Sequence = 0;
+            std::atomic_store(&gMapEditConfig, std::shared_ptr<const map_edit_wire::Config>{});
+            gMapEditSequence = 0;
             scene_sandbox_runtime::submit_desired(SceneSandboxConfig{});
             std::atomic_store(&gSceneRigConfig, std::shared_ptr<const rig::PoseConfig>{});
             scene_sandbox_runtime::submit_pose(rig::PoseConfig{});

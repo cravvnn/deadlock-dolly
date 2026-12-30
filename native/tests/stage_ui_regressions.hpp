@@ -550,12 +550,28 @@ static void stage_ui_captures(const char* output) {
         require(look && look->value == hero.uid && look->pose[0] == double(cn::Anchor::Chest) &&
                     look->pose[1] == 0.8,
                 "Stage UI: the Look-At anchor did not send SetCameraLookAt (189)");
-        const auto walk = activate(0, "Walk##cam-shake-3");
-        const auto* shake = action_of(walk, dolly::EditorAction::SetCameraShake);
-        require(shake && shake->value == double(cn::Shake::Walk) && shake->pose[0] == 1 &&
-                    shake->pose[1] == 1 && shake->pose[2] == 1,
-                "Stage UI: the shake preset did not send SetCameraShake (191)");
-        require(activate(0, "Handheld##cam-shake-1").empty(),
+        auto activate_seg = [&](unsigned tab, const char* seg, int idx) {
+            char name[32];
+            std::snprintf(name, sizeof(name), "##rail-tab%u", tab);
+            observed_actions.clear();
+            for (const char* part : {static_cast<const char*>(name), "##drawer-scroll"}) {
+                auto* window = find(part);
+                if (!window)
+                    continue;
+                const ImGuiID sid = window->GetID(seg);
+                ctx->NavNextActivateId = ImHashData(&idx, sizeof(idx), sid);
+                frame();
+                if (!observed_actions.empty())
+                    break;
+            }
+            return observed_actions;
+        };
+        const auto walk = activate_seg(0, "##cam-shake", int(cn::Shake::Walk));
+        const auto* pshake = action_of(walk, dolly::EditorAction::SetPhysicalShake);
+        require(pshake && pshake->value == double(dolly::phys_shake_wire::kOpApplyRecipe) &&
+                    pshake->pose[0] == double(cn::Shake::Walk),
+                "Stage UI: the shake preset did not send SetPhysicalShake (280)");
+        require(activate_seg(0, "##cam-shake", int(cn::Shake::Handheld)).empty(),
                 "Stage UI: re-picking the current shake preset queued an action");
         settle(4);
         capture("stage_cinema_camera");

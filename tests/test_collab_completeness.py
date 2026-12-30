@@ -51,6 +51,10 @@ COLLAB_LOCAL_ONLY_PROJECT_FIELDS = frozenset({
     "hud_presets",                  # local per-camera-kind HUD visibility preset
     "optical_dof",                  # local scene-linear Optical DOF settings
     "kill_feed",                    # local Clean Kill-Feed & Replay projectile follow settings
+    "pov_smoothing",                # local D1-1 zero-phase lookahead POV smoothing settings
+    "physical_shake",               # local D1-2 physical camera shake & timeline knocks
+    "proj_follow_v2",               # local D1-4 projectile follow v2 & ADS aiming framing
+    "map_edits",                    # local D1-4 interactive map piece & lamp overrides
 })
 
 # Project fields synced per-player under tl:<peer_id>:* (mirrored during True Follow).

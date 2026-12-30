@@ -3744,7 +3744,13 @@ void editor_framing_checks() {
                         std::uint32_t(EditorAction::SetCameraInterpolation) == 276 &&
                         std::uint32_t(EditorAction::SceneAnimLayer) == 277 &&
                         std::uint32_t(EditorAction::SceneCurveSculpt) == 278 &&
-                        kEditorActionLast == EditorAction::SceneCurveSculpt,
+                        std::uint32_t(EditorAction::SetPovSmoothing) == 279 &&
+                        std::uint32_t(EditorAction::SetPhysicalShake) == 280 &&
+                        std::uint32_t(EditorAction::SetProjectileFollowV2) == 281 &&
+                        std::uint32_t(EditorAction::MapEditAction) == 282 &&
+                        std::uint32_t(EditorAction::ExportVnmClipMod) == 283 &&
+                        std::uint32_t(EditorAction::UnifiedTimelineHistory) == 284 &&
+                        kEditorActionLast == EditorAction::UnifiedTimelineHistory,
                     "Camera cut action ids moved");
             require(editor_enqueue(EditorAction::SetCameraInterpolation, 0.0) &&
                         editor_enqueue(EditorAction::SetCameraInterpolation, 3.0) &&

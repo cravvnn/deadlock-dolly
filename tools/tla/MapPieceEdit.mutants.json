@@ -1,0 +1,42 @@
+[
+  {
+    "name": "mutate engine object without capturing backup first",
+    "replace": [
+      [
+        "/\\ hasBackup' = [hasBackup EXCEPT ![p] = TRUE]\n          /\\ backupGen' = [backupGen EXCEPT ![p] = IF takeBackup THEN worldGen ELSE backupGen[p]]",
+        "/\\ hasBackup' = hasBackup\n          /\\ backupGen' = backupGen"
+      ]
+    ],
+    "expect": "BackupBeforeMutate"
+  },
+  {
+    "name": "world reload writes to stale old-world objects",
+    "replace": [
+      [
+        "/\\ UNCHANGED <<desired, objState, origState, staleWrites>>",
+        "/\\ staleWrites' = IF \\E p \\in Pieces : hasBackup[p] THEN staleWrites + 1 ELSE staleWrites\n    /\\ UNCHANGED <<desired, objState, origState>>"
+      ]
+    ],
+    "expect": "NoStaleWorldWrite"
+  },
+  {
+    "name": "world reload fails to drop stale backups across generation",
+    "replace": [
+      [
+        "/\\ worldGen' = worldGen + 1\n    /\\ hasBackup' = [p \\in Pieces |-> FALSE]\n    /\\ backupGen' = [p \\in Pieces |-> 0]\n    /\\ backupOrig' = [p \\in Pieces |-> \"orig\"]",
+        "/\\ worldGen' = worldGen + 1\n    /\\ hasBackup' = hasBackup\n    /\\ backupGen' = backupGen\n    /\\ backupOrig' = backupOrig"
+      ]
+    ],
+    "expect": "PersistenceRematchSafety"
+  },
+  {
+    "name": "restore leaves hidden set and backup dirty on restore all",
+    "replace": [
+      [
+        "/\\ objState' = IF isStale\n                         THEN objState\n                         ELSE [objState EXCEPT ![targetGen][p] = backupOrig[p]]\n          /\\ hasBackup' = [hasBackup EXCEPT ![p] = FALSE]\n          /\\ backupGen' = [backupGen EXCEPT ![p] = 0]\n          /\\ backupOrig' = [backupOrig EXCEPT ![p] = \"orig\"]\n          /\\ hiddenSet' = hiddenSet \\ {p}",
+        "/\\ objState' = objState\n          /\\ hasBackup' = hasBackup\n          /\\ backupGen' = backupGen\n          /\\ backupOrig' = backupOrig\n          /\\ hiddenSet' = hiddenSet"
+      ]
+    ],
+    "expect": "RestoreAllOriginal"
+  }
+]
