@@ -37,7 +37,7 @@ void append_json_string(std::string& out, std::string_view s) {
         case '\r': out += "\\r"; break;
         case '\t': out += "\\t"; break;
         default:
-            if (c < 0x20) {
+            if (c < 0x20 || c >= 0x7f) {
                 char buf[8];
                 std::snprintf(buf, sizeof(buf), "\\u%04x", unsigned(c));
                 out += buf;
@@ -322,7 +322,25 @@ std::string serialize_capture_json(const LiveTakeCapture& capture) {
         }
         out += "]}";
     }
-    out += "]}";
+    out += "],\"vfx_diag\":{\"max_active_seen\":";
+    out += std::to_string(capture.vfx_diag.max_active_seen);
+    out += ",\"baseline_count\":";
+    out += std::to_string(capture.vfx_diag.baseline_count);
+    out += ",\"new_effects_seen\":";
+    out += std::to_string(capture.vfx_diag.new_effects_seen);
+    out += ",\"passed_offsets\":";
+    out += std::to_string(capture.vfx_diag.passed_offsets);
+    out += ",\"passed_cp0\":";
+    out += std::to_string(capture.vfx_diag.passed_cp0);
+    out += ",\"passed_owner\":";
+    out += std::to_string(capture.vfx_diag.passed_owner);
+    out += ",\"passed_path\":";
+    out += std::to_string(capture.vfx_diag.passed_path);
+    if (capture.vfx_diag.sample_raw_path[0]) {
+        out += ",\"sample_raw_path\":";
+        append_json_string(out, capture.vfx_diag.sample_raw_path);
+    }
+    out += "}}";
     return out;
 }
 

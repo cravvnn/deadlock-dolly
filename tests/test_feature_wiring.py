@@ -57,12 +57,22 @@ class _StubController:
         return self._recording
 
     def start_hero_take_recording(self, actor_uid, *, start_time_s=0.0, hero_id="",
-                                  sample_hz=30.0, sampler=None):
+                                  model_path="", actor_position=None, actor_angles=None,
+                                  sample_hz=30.0, sampler=None, enter_play_hero=True,
+                                  bake_mode="dense", capture_vfx=True):
         from dolly.hero_take_recorder import HeroTakeSample
         self._recording = True
         self._actor_uid = int(actor_uid)
         self._start_s = float(start_time_s)
         self._hero_id = hero_id or "abrams"
+        self.last_take_options = {
+            "model_path": model_path,
+            "actor_position": actor_position,
+            "actor_angles": actor_angles,
+            "enter_play_hero": enter_play_hero,
+            "bake_mode": bake_mode,
+            "capture_vfx": capture_vfx,
+        }
         self._samples = [
             HeroTakeSample(t=0.0, x=0.0, y=0.0, z=0.0, yaw=0.0, speed=0.0,
                            grounded=True, crouch=False, hero_id=self._hero_id),

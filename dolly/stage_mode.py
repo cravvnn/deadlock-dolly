@@ -655,12 +655,24 @@ class StageModeMixin:
                 f"target_model={target_model or ''}",
                 f"output_path={out_path}",
             ]
+            from . import attach_camera
             offsets = getattr(self, "_attach_offsets", None)
-            if isinstance(offsets, dict):
-                keys = ("scene_node", "owner", "player_origin", "player_angles",
-                        "eye_offset", "eye_angles", "child", "sibling")
-                if all(k in offsets for k in keys):
-                    lines.append("offsets=" + ",".join(str(int(offsets[k])) for k in keys))
+            if (not isinstance(offsets, dict)
+                    and self._alive() and getattr(self, "_console", None) is not None
+                    and callable(getattr(self, "_request", None))):
+                try:
+                    offsets = attach_camera.query_field_offsets(self)
+                    self._attach_offsets = dict(offsets)
+                    bridge = self._native_bridge() if hasattr(self, "_native_bridge") else None
+                    if bridge is not None and callable(getattr(bridge, "configure_editor_attach", None)):
+                        if not getattr(bridge, "_editor_attach_diagnostics", None):
+                            bridge.configure_editor_attach(dict(offsets), None)
+                except Exception:
+                    offsets = None
+            if isinstance(offsets, dict) and all(k in offsets for k in attach_camera.RUNTIME_FIELD_ORDER):
+                lines.append(
+                    "offsets=" + ",".join(str(int(offsets[k])) for k in attach_camera.RUNTIME_FIELD_ORDER)
+                )
             tmp_path = cache_dir / "start.txt.tmp"
             start_path = cache_dir / "start.txt"
             tmp_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -672,7 +684,7 @@ class StageModeMixin:
             LOG.debug("Could not start native live take capture", exc_info=True)
             return None
 
-    def _stop_native_live_take(self, *, cancel: bool = False, timeout_s: float = 4.5):
+    def _stop_native_live_take(self, *, cancel: bool = False, timeout_s: float = 12.0):
         import json
         req_id = int(getattr(self, "_native_live_take_id", 0) or 0)
         out_path = getattr(self, "_native_live_take_output", None)

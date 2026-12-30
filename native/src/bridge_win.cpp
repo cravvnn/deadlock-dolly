@@ -2269,8 +2269,8 @@ struct ActiveLiveTake {
     attach_runtime::Offsets schema{};
     attach_runtime::Cache cache{};
     bool has_skeleton = false;
-    std::size_t baseline_count = 0;
-    std::array<std::uintptr_t, live_take::kMaxBaselineEffects> baseline_effects{};
+    std::vector<std::uintptr_t> baseline_effects;
+    std::vector<confetti::ActiveEffect> active_scratch;
     double started_wall = 0.0;
     double next_sample_wall = 0.0;
     bool stopping = false;
@@ -2377,30 +2377,29 @@ static void sample_live_take_view(bool stage_session) noexcept {
     }
 
     // Sample live ability and shooting particle effects on the same cadence (zero heap allocs).
-    if (sampled_hero && req.capture_vfx) {
-        confetti::ActiveEffect active[256]{};
+    if (sampled_hero && req.capture_vfx && !session->active_scratch.empty()) {
         std::uintptr_t pbase = 0, psize = 0;
-        const std::size_t n_eff = confetti::api_snapshot_active_effects(active, 256, &pbase, &psize);
+        const std::size_t n_eff = confetti::api_snapshot_active_effects(
+            session->active_scratch.data(), session->active_scratch.size(), &pbase, &psize);
+        auto& diag = session->capture.vfx_diag;
+        if (n_eff > diag.max_active_seen)
+            diag.max_active_seen = static_cast<std::uint32_t>(n_eff);
         for (std::size_t ei = 0; ei < n_eff; ++ei) {
-            const std::uintptr_t eff = active[ei].effect;
-            const std::uintptr_t coll = active[ei].collection;
+            const std::uintptr_t eff = session->active_scratch[ei].effect;
+            const std::uintptr_t coll = session->active_scratch[ei].collection;
             if (eff < 0x10000 || coll < 0x10000)
                 continue;
-            // Skip pre-existing ambient effects recorded before take start.
-            bool in_baseline = false;
-            for (std::size_t bi = 0; bi < session->baseline_count; ++bi) {
-                if (session->baseline_effects[bi] == eff) {
-                    in_baseline = true;
-                    break;
-                }
-            }
-            if (in_baseline)
+            // Skip pre-existing ambient effects recorded before take start (O(log N)).
+            if (std::binary_search(session->baseline_effects.begin(),
+                                   session->baseline_effects.end(), eff))
                 continue;
+            ++diag.new_effects_seen;
 
             std::uintptr_t coll_vt = 0;
             if (!read_value(coll, coll_vt) ||
                 !resolve_live_particle_offsets(coll_vt, pbase, psize))
                 continue;
+            ++diag.passed_offsets;
             const auto& po = gLiveParticleOffsets;
 
             std::int32_t cp_count = 0;
@@ -2422,6 +2421,7 @@ static void sample_live_take_view(bool stage_session) noexcept {
                 !std::isfinite(cp0[1]) || !std::isfinite(cp0[2]) || std::abs(cp0[0]) > 1e6f ||
                 std::abs(cp0[1]) > 1e6f || std::abs(cp0[2]) > 1e6f)
                 continue;
+            ++diag.passed_cp0;
 
             float cp1[3]{};
             bool has_cp1 = false;
@@ -2436,7 +2436,7 @@ static void sample_live_take_view(bool stage_session) noexcept {
                 }
             }
 
-            // Already tracked? Update duration and append CP key if it moved significantly.
+            // Already tracked? Update duration and append CP key if CP0 or CP1 moved significantly.
             int existing_idx = -1;
             for (std::size_t vi = 0; vi < session->capture.vfx_count; ++vi) {
                 if (session->capture.vfx_events[vi].effect_ptr == eff) {
@@ -2454,7 +2454,16 @@ static void sample_live_take_view(bool stage_session) noexcept {
                     const float dy = cp0[1] - (ev.key_count > 0 ? prev_k.cp0[1] : ev.cp0[1]);
                     const float dz = cp0[2] - (ev.key_count > 0 ? prev_k.cp0[2] : ev.cp0[2]);
                     const float dist2 = dx * dx + dy * dy + dz * dz;
-                    if ((ev.key_count == 0 || (rel_t - prev_k.time_s >= 0.08 && dist2 >= 64.0f))) {
+                    float cp1_dist2 = 0.0f;
+                    if (has_cp1 && ev.key_count > 0 && prev_k.has_cp1) {
+                        const float d1x = cp1[0] - prev_k.cp1[0];
+                        const float d1y = cp1[1] - prev_k.cp1[1];
+                        const float d1z = cp1[2] - prev_k.cp1[2];
+                        cp1_dist2 = d1x * d1x + d1y * d1y + d1z * d1z;
+                    }
+                    if (ev.key_count == 0 ||
+                        (rel_t - prev_k.time_s >= 0.08 &&
+                         (dist2 >= 64.0f || cp1_dist2 >= 64.0f))) {
                         auto& dst = ev.keys[ev.key_count++];
                         dst.time_s = static_cast<float>(rel_t);
                         for (int a = 0; a < 3; ++a) {
@@ -2493,18 +2502,44 @@ static void sample_live_take_view(bool stage_session) noexcept {
             const float dy = cp0[1] - hero_origin[1];
             const float dz = cp0[2] - (hero_origin[2] + 48.0f);
             const float dist2 = dx * dx + dy * dy + dz * dz;
-            if (!owner_match && dist2 > 260.0f * 260.0f)
+            if (!owner_match && dist2 > 380.0f * 380.0f)
                 continue;
+            ++diag.passed_owner;
 
-            // Resolve .vpcf path via [coll + def_off] -> [ResourceBinding_t + 0x08].
-            std::uintptr_t def_handle = 0, name_ptr = 0;
+            // Resolve .vpcf path via [coll + def_off] -> [ResourceBinding_t + 0x08] -> [+0x00]
+            // (verified in resourcesystem.dll GetResourceName: mov rax,[rdx+8]; mov rax,[rax]).
+            std::uintptr_t def_handle = 0, name_slot = 0, name_ptr = 0;
             char raw_path[256]{};
             char norm_path[live_take::kVfxPathCap]{};
             if (!read_value(coll + po.def_off, def_handle) || def_handle < 0x10000 ||
-                !read_value(def_handle + 0x08, name_ptr) || name_ptr < 0x10000 ||
-                !read_cstr_seh(reinterpret_cast<const char*>(name_ptr), raw_path, sizeof(raw_path)) ||
-                !live_take::normalize_vpcf_path(raw_path, norm_path, sizeof(norm_path)))
+                !read_value(def_handle + 0x08, name_slot) || name_slot < 0x10000)
                 continue;
+            bool got_name = false;
+            if (read_value(name_slot, name_ptr) && name_ptr >= 0x10000 &&
+                read_cstr_seh(reinterpret_cast<const char*>(name_ptr), raw_path,
+                              sizeof(raw_path)) &&
+                raw_path[0] != '\0') {
+                got_name = true;
+            }
+            if (!got_name || !live_take::normalize_vpcf_path(raw_path, norm_path, sizeof(norm_path))) {
+                char direct_path[256]{};
+                if (read_cstr_seh(reinterpret_cast<const char*>(name_slot), direct_path,
+                                  sizeof(direct_path)) &&
+                    live_take::normalize_vpcf_path(direct_path, norm_path, sizeof(norm_path))) {
+                    std::memcpy(raw_path, direct_path, sizeof(raw_path));
+                    got_name = true;
+                } else {
+                    if (!diag.sample_raw_path[0] && got_name && raw_path[0]) {
+                        std::snprintf(diag.sample_raw_path, sizeof(diag.sample_raw_path), "%s",
+                                      raw_path);
+                    }
+                    continue;
+                }
+            }
+            if (!diag.sample_raw_path[0] && raw_path[0]) {
+                std::snprintf(diag.sample_raw_path, sizeof(diag.sample_raw_path), "%s", raw_path);
+            }
+            ++diag.passed_path;
 
             auto& ev = session->capture.vfx_events[session->capture.vfx_count++];
             ev = live_take::LiveVfxEvent{};
@@ -2601,13 +2636,20 @@ static void flush_live_take_capture(std::shared_ptr<ActiveLiveTake> session) noe
         return;
     try {
         if (!session->cancelled && session->capture.hero.frame_count > 0) {
+            static std::shared_ptr<vnmclip::ClipLibrary> sCachedVpkLib;
+            static std::filesystem::path sCachedVpkPath;
             const auto exe = std::filesystem::path(module_path(nullptr));
             const auto vpk_path =
                 exe.parent_path().parent_path().parent_path() / "citadel" / "pak01_dir.vpk";
-            std::shared_ptr<vnmclip::ClipLibrary> lib;
-            if (std::filesystem::exists(vpk_path)) {
+            std::shared_ptr<vnmclip::ClipLibrary> lib =
+                (sCachedVpkLib && sCachedVpkPath == vpk_path) ? sCachedVpkLib : nullptr;
+            if (!lib && std::filesystem::exists(vpk_path)) {
                 std::string err;
                 lib = vnmclip::ClipLibrary::open(vpk_path, &err);
+                if (lib) {
+                    sCachedVpkLib = lib;
+                    sCachedVpkPath = vpk_path;
+                }
             }
             if (lib) {
                 auto canonicalize = [](std::string p) {
@@ -2801,14 +2843,16 @@ static void poll_live_take_worker(HMODULE client, double now) noexcept {
             f.transforms.resize(live_take::kMaxBones);
         session->capture.vfx_events.resize(live_take::kMaxVfxEvents);
 
-        // Snapshot pre-existing ambient effects so only newly spawned VFX record.
+        // Preallocate active scratch and snapshot pre-existing ambient effects off-view-thread.
         if (req.capture_vfx) {
-            confetti::ActiveEffect base[live_take::kMaxBaselineEffects]{};
-            const std::size_t bn =
-                confetti::api_snapshot_active_effects(base, live_take::kMaxBaselineEffects);
-            session->baseline_count = std::min(bn, live_take::kMaxBaselineEffects);
-            for (std::size_t i = 0; i < session->baseline_count; ++i)
-                session->baseline_effects[i] = base[i].effect;
+            session->active_scratch.resize(live_take::kMaxBaselineEffects);
+            const std::size_t bn = confetti::api_snapshot_active_effects(
+                session->active_scratch.data(), session->active_scratch.size());
+            session->baseline_effects.reserve(bn);
+            for (std::size_t i = 0; i < bn; ++i)
+                session->baseline_effects.push_back(session->active_scratch[i].effect);
+            std::sort(session->baseline_effects.begin(), session->baseline_effects.end());
+            session->capture.vfx_diag.baseline_count = static_cast<std::uint32_t>(bn);
         }
 
         if (client && resolve_live_take_local_skeleton(client, session->schema, session->cache,

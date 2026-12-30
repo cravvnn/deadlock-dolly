@@ -724,6 +724,22 @@ class TestRecorderSessionAndStageHooks(unittest.TestCase):
         self.assertEqual(stage_ctrl.hero_take_hidden_uid(), 0)
         self.assertTrue(any("sv_infinite_ammo 0" in c for c in sent_cmds))
 
+        # Verify _start_native_live_take serializes RUNTIME_FIELD_ORDER offsets cleanly.
+        from pathlib import Path
+        import tempfile
+        from dolly import attach_camera
+        with tempfile.TemporaryDirectory() as td:
+            real_ctrl = _FakeStageController(stage_map="dl_midtown")
+            real_ctrl._live_take_cache_dir = lambda: Path(td)
+            real_ctrl._attach_offsets = {k: 100 + i * 8 for i, k in enumerate(attach_camera.RUNTIME_FIELD_ORDER)}
+            req_id = real_ctrl._start_native_live_take(
+                sample_hz=30.0, capture_vfx=True, target_model="models/heroes_wip/dynamo/dynamo.vmdl_c",
+            )
+            self.assertIsNotNone(req_id)
+            start_txt = (Path(td) / "start.txt").read_text(encoding="utf-8")
+            self.assertIn("offsets=100,108,116,124,132,140,148,156", start_txt)
+            self.assertIn("capture_vfx=1", start_txt)
+
     def test_bake_native_live_take_dense_pose_keys_and_live_vfx(self):
         # Synthetic native 30 Hz capture containing recoil/ability bone bends + attached & world VFX.
         frames = []

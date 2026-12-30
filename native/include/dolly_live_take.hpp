@@ -23,7 +23,7 @@ inline constexpr int kMaxSamples = 3600; // 120 s at 30 Hz
 inline constexpr std::size_t kMaxBones = replay_lift::kMaxBones;
 inline constexpr std::size_t kMaxVfxEvents = 128;
 inline constexpr std::size_t kMaxVfxKeys = 16;
-inline constexpr std::size_t kMaxBaselineEffects = 256;
+inline constexpr std::size_t kMaxBaselineEffects = 4096;
 inline constexpr std::size_t kVfxPathCap = 192;
 
 struct LiveTakeStartRequest {
@@ -64,6 +64,17 @@ struct LiveVfxEvent {
     VfxCpKey keys[kMaxVfxKeys]{};
 };
 
+struct LiveVfxDiag {
+    std::uint32_t max_active_seen = 0;
+    std::uint32_t baseline_count = 0;
+    std::uint32_t new_effects_seen = 0;
+    std::uint32_t passed_offsets = 0;
+    std::uint32_t passed_cp0 = 0;
+    std::uint32_t passed_owner = 0;
+    std::uint32_t passed_path = 0;
+    char sample_raw_path[kVfxPathCap]{};
+};
+
 struct LiveTakeCapture {
     LiveTakeStartRequest request;
     std::string error;
@@ -74,6 +85,7 @@ struct LiveTakeCapture {
     std::vector<float> eye_z;
     std::size_t vfx_count = 0;
     std::vector<LiveVfxEvent> vfx_events;
+    LiveVfxDiag vfx_diag{};
 };
 
 bool parse_start_request(std::string_view text, LiveTakeStartRequest& out) noexcept;

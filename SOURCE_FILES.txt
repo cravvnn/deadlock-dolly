@@ -723,6 +723,7 @@ dolly/__init__.py
 dolly/__main__.py
 dolly/_runtime_generated.py
 dolly/anim_audio.py
+dolly/anim_layers.py
 dolly/anim_timeline.py
 dolly/aov_export.py
 dolly/aov_normals.py
@@ -760,6 +761,7 @@ dolly/convar_response.py
 dolly/crash_dumps.py
 dolly/curve.py
 dolly/curve_preview.py
+dolly/curve_sculpt.py
 dolly/curve_workspace.py
 dolly/custom_maps.py
 dolly/custom_mesh.py
@@ -771,6 +773,7 @@ dolly/demo_packets.py
 dolly/demo_sidecar.py
 dolly/demo_workspace.py
 dolly/demo_workspace_wire.py
+dolly/dense_anim.py
 dolly/depth_exr.py
 dolly/desktop.py
 dolly/dialogs.py
@@ -1013,6 +1016,7 @@ native/include/WriterAdmission.cfg
 native/include/WriterAdmission.mutants.json
 native/include/WriterAdmission.tla
 native/include/WriterAdmissionApi.tla
+native/include/dolly_anim_layers.hpp
 native/include/dolly_anim_timeline.hpp
 native/include/dolly_atmosphere.hpp
 native/include/dolly_atmosphere_dx11.hpp
@@ -1033,8 +1037,10 @@ native/include/dolly_collab_wire.hpp
 native/include/dolly_confetti.hpp
 native/include/dolly_crypto_dx11.hpp
 native/include/dolly_cryptomatte.hpp
+native/include/dolly_curve_sculpt.hpp
 native/include/dolly_custom_mesh_dx11.hpp
 native/include/dolly_demo_workspace_wire.hpp
+native/include/dolly_dense_anim.hpp
 native/include/dolly_depth.hpp
 native/include/dolly_depth_live.hpp
 native/include/dolly_depth_readback.hpp
@@ -1301,6 +1307,7 @@ native/src/ViewportSubrectContract.mutants.json
 native/src/ViewportSubrectContract.tla
 native/src/bridge_win.cpp
 native/src/dolly_anim_keys.hpp
+native/src/dolly_anim_layers.cpp
 native/src/dolly_anim_panel.cpp
 native/src/dolly_anim_timeline.cpp
 native/src/dolly_atmosphere.cpp
@@ -1326,9 +1333,11 @@ native/src/dolly_crypto_dx11.cpp
 native/src/dolly_cube_lut.cpp
 native/src/dolly_cube_lut.hpp
 native/src/dolly_curve_panel.cpp
+native/src/dolly_curve_sculpt.cpp
 native/src/dolly_custom_mesh_dx11.cpp
 native/src/dolly_cut_thumbs.cpp
 native/src/dolly_cut_thumbs.hpp
+native/src/dolly_dense_anim.cpp
 native/src/dolly_depth.cpp
 native/src/dolly_depth_hooks_win.cpp
 native/src/dolly_depth_readback_win.cpp
@@ -1445,6 +1454,7 @@ native/src/native_gameplay_effects_win.hpp
 native/src/native_minimap_win.hpp
 native/src/native_relief_win.hpp
 native/tests/anim_dock_regressions.hpp
+native/tests/anim_layers_tests.cpp
 native/tests/anim_timeline_tests.cpp
 native/tests/atmosphere_tests.cpp
 native/tests/atmosphere_warp_tests.cpp
@@ -1462,10 +1472,12 @@ native/tests/collab_ui_regressions.hpp
 native/tests/collab_wire_tests.cpp
 native/tests/compat_locator_tests.cpp
 native/tests/cryptomatte_warp_tests.cpp
+native/tests/curve_sculpt_tests.cpp
 native/tests/custom_mesh_warp_tests.cpp
 native/tests/dead_eyes_attach_tests.cpp
 native/tests/definitions_tests.cpp
 native/tests/demo_workspace_wire_tests.cpp
+native/tests/dense_anim_tests.cpp
 native/tests/depth_live_tests.cpp
 native/tests/depth_readback_smoke.cpp
 native/tests/depth_scene_smoke.cpp
@@ -1625,6 +1637,7 @@ tests/stage_asset_fixtures.py
 tests/test_admission_cleanup.py
 tests/test_anim_audio.py
 tests/test_anim_clipboard.py
+tests/test_anim_layers.py
 tests/test_anim_left_panel.py
 tests/test_anim_timeline.py
 tests/test_assert_watcher.py
@@ -1665,6 +1678,7 @@ tests/test_core_install.py
 tests/test_core_native.py
 tests/test_core_workflows.py
 tests/test_cryptomatte_manifest.py
+tests/test_curve_sculpt.py
 tests/test_debug_view.py
 tests/test_demo_loop.py
 tests/test_demo_workspace.py
@@ -2159,6 +2173,12 @@ tools/rig_presets.py
 tools/run_tests.py
 tools/score_blender_parity.py
 tools/stage_ci_release.py
+tools/tla/AnimLayerStack.cfg
+tools/tla/AnimLayerStack.tla
+tools/tla/CollabLayerMerge.cfg
+tools/tla/CollabLayerMerge.tla
+tools/tla/CurveSculptUndo.cfg
+tools/tla/CurveSculptUndo.tla
 tools/tla/LICENSE.txt
 tools/tla/README.md
 tools/tla/check.mjs
