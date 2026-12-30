@@ -287,4 +287,4 @@ def sample_pose(stream: dict, time_s: float) -> dict:
             bones[rig_pose.key_text(bh)] = [p, y, r]
     if bones:
         out["bones"] = bones
-    return rig_pose.validate(out)
+    return rig_pose.validate(out, max_bones=MAX_BONES)

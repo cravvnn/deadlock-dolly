@@ -11505,15 +11505,26 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
             if (map_cfg.rows[i].kind == map_edit_wire::kKindLamp)
                 lamp_indices.push_back(i);
         char lamp_badge[32]{};
-        if (!lamp_indices.empty())
+        if (map_cfg.all_lights_off)
+            std::snprintf(lamp_badge, sizeof(lamp_badge), "All off");
+        else if (!lamp_indices.empty())
             std::snprintf(lamp_badge, sizeof(lamp_badge), "%zu muted", lamp_indices.size());
         if (draw_kara_section_header(d, sec, section_idx, "Map lamps", nullptr,
                                      lamp_badge[0] ? lamp_badge : nullptr, floating, measuring)) {
             k::VGap(12);
+            bool all_off = map_cfg.all_lights_off;
+            if (k::Checkbox("All lights off##map-all-lights-off", &all_off, locked) &&
+                !measuring) {
+                d.send_pose(EditorAction::MapEditAction,
+                            double(map_edit_wire::kOpToggleAllLightsOff),
+                            {all_off ? 1.0 : 0.0});
+            }
+            k::VGap(8);
             const char* lamp_lbl = map_cfg.lamp_pick_mode ? "Done picking lamps###map-lamp-pick"
                                                           : "Pick lamps to mute###map-lamp-pick";
             if (k::Button(lamp_lbl, 0,
-                          map_cfg.lamp_pick_mode ? k::Btn::Primary : k::Btn::Secondary, locked) &&
+                          map_cfg.lamp_pick_mode ? k::Btn::Primary : k::Btn::Secondary,
+                          locked || map_cfg.all_lights_off) &&
                 !measuring) {
                 d.send_pose(EditorAction::MapEditAction,
                             double(map_edit_wire::kOpToggleLampPick),

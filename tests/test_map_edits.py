@@ -232,6 +232,65 @@ class MapEditsWireTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             me.unpack_map_edit_wire(bad_sel)
 
+    def test_all_lights_off_wire_json_and_restore_all_lamps(self):
+        state = me.MapEditsState(all_lights_off=True, map_name="dl_midtown")
+        self.assertFalse(state.is_default())
+        raw = state.to_dict()
+        self.assertTrue(raw.get("all_lights_off"))
+        reloaded = me.MapEditsState.from_dict(raw)
+        self.assertTrue(reloaded.all_lights_off)
+
+        wire = me.pack_map_edit_wire(state, seq=4)
+        decoded = me.unpack_map_edit_wire(wire)
+        self.assertTrue(decoded["flags"] & me.FLAG_ALL_LIGHTS_OFF)
+        self.assertTrue(decoded["state"].all_lights_off)
+
+        cleared = state.restore_all_lamps()
+        self.assertFalse(cleared.all_lights_off)
+        self.assertTrue(cleared.is_default())
+
+    def test_all_lights_off_dispatch_and_undo_redo(self):
+        import copy
+        from dolly import editor_dispatch, path
+        from dolly.shot_history import ShotHistory
+
+        class _Var:
+            def __init__(self):
+                self.value = ""
+            def set(self, v):
+                self.value = v
+
+        class _App:
+            def __init__(self):
+                self.project = path.Project(keyframes=[])
+                self.shot_history = ShotHistory(self.project)
+                self.status_text = _Var()
+                self.busy = False
+                self._history_edit_group = None
+            def _mark_dirty(self):
+                self.shot_history.record(self.project, merge_key=self._history_edit_group)
+
+        app = _App()
+        app.project.map_edits = me.MapEditsState(lamp_pick_mode=True)
+        editor_dispatch.dispatch(
+            app,
+            {"action": "map_edit_action", "value": me.OP_TOGGLE_ALL_LIGHTS_OFF, "pose": [1.0, 0, 0, 0, 0, 0, 0]},
+            bridge=None,
+            publish=lambda: None,
+        )
+        self.assertTrue(app.project.map_edits.all_lights_off)
+        self.assertFalse(app.project.map_edits.lamp_pick_mode)
+
+        snap = app.shot_history.move(redo=False)
+        self.assertIsNotNone(snap)
+        app.project = copy.deepcopy(snap.project)
+        self.assertFalse(app.project.map_edits.all_lights_off)
+
+        snap_redo = app.shot_history.move(redo=True)
+        self.assertIsNotNone(snap_redo)
+        app.project = copy.deepcopy(snap_redo.project)
+        self.assertTrue(app.project.map_edits.all_lights_off)
+
 
 if __name__ == "__main__":
     unittest.main()

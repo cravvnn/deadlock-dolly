@@ -877,6 +877,59 @@ class TestRecorderSessionAndStageHooks(unittest.TestCase):
         self.assertNotIn("controls", baked_pose)
         self.assertIn("cloth", baked_pose)
 
+    def test_dense_preserves_root_pos_over_64_bones_and_start_txt_bake_mode(self):
+        from pathlib import Path
+        import tempfile
+        from dolly import dense_anim
+
+        # Build 80 distinct bones (bit 31 set per rig_pose.BONE_KEY_BIT) + pelvis crouch (-16 HU).
+        bones_80 = [[f"{0x80000000 + b:08x}", 12.0 + (b % 5), -4.0, 1.5] for b in range(80)]
+        frames = [
+            {
+                "t": 0.0,
+                "origin": [0.0, 0.0, 0.0],
+                "angles": [0.0, 0.0, 0.0],
+                "eye_angles": [0.0, 0.0, 0.0],
+                "eye_z": 64.0,
+                "root_pos": [0.0, 0.0, 0.0],
+                "bones": bones_80,
+            },
+            {
+                "t": 0.5,
+                "origin": [50.0, 0.0, 0.0],
+                "angles": [0.0, 0.0, 0.0],
+                "eye_angles": [0.0, 0.0, 0.0],
+                "eye_z": 42.0,
+                "root_pos": [2.0, -1.0, -16.0],
+                "bones": bones_80,
+            },
+        ]
+        cap = {"version": 1, "request_id": 600, "cancelled": False, "sample_hz": 30, "frames": frames, "vfx": []}
+
+        # Dense mode preserves all 80 bones + pelvis root_pos through DLYDNS01 pack/unpack.
+        tl_dense, _ = htr.bake_native_live_take_to_timeline({}, 7, cap, start_time_s=0.0, bake_mode="dense")
+        wire = dense_anim.pack(2, tl_dense["dense_streams"])
+        unpacked = dense_anim.unpack(wire)
+        stream = unpacked["streams"][0]
+        self.assertEqual(len(stream["bone_hashes"]), 80)
+        end_pose = dense_anim.sample_pose(stream, 0.5)
+        self.assertAlmostEqual(end_pose["root_pos"][2], -16.0, delta=0.25)
+
+        # Editable pose_keys mode stays bounded to rig_pose.MAX_BONES_PER_OBJECT (64).
+        tl_pose, _ = htr.bake_native_live_take_to_timeline({}, 7, cap, start_time_s=0.0, bake_mode="pose_keys")
+        self.assertLessEqual(len(tl_pose["poses"][0]["pose"]["bones"]), rig_pose.MAX_BONES_PER_OBJECT)
+        self.assertAlmostEqual(tl_pose["poses"][-1]["pose"]["root_pos"][2], -16.0, delta=0.25)
+
+        # start.txt carries bake_mode=pose_keys vs bake_mode=dense for native base selection.
+        with tempfile.TemporaryDirectory() as td:
+            ctrl = _FakeStageController(stage_map="dl_midtown")
+            ctrl._live_take_cache_dir = lambda: Path(td)
+            ctrl._start_native_live_take(
+                sample_hz=30.0, capture_vfx=True, target_model="models/heroes_wip/dynamo/dynamo.vmdl_c",
+                bake_mode="pose_keys",
+            )
+            self.assertIn("bake_mode=pose_keys", (Path(td) / "start.txt").read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -69,6 +69,9 @@ struct HeroBoneFrame {
     float origin[3]{};
     float angles[3]{};
     float eye_angles[3]{};
+    float root_pos[3]{};
+    float root_rot[3]{};
+    bool has_root = false;
     bool is_ragdoll = false;
     std::uint32_t bone_count = 0;
     std::vector<RawBoneTransform> transforms;

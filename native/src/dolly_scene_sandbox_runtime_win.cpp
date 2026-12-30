@@ -1772,6 +1772,7 @@ bool verify_modules(std::uintptr_t client_base) noexcept {
         return false;
     }
     gSceneBase = reinterpret_cast<std::uintptr_t>(scene);
+    dolly::map_edit_runtime::set_scene_module_base(gSceneBase);
     gResourceBase = reinterpret_cast<std::uintptr_t>(resource);
     gMeshBase = reinterpret_cast<std::uintptr_t>(mesh);
     gClientBase = reinterpret_cast<std::uintptr_t>(client);
@@ -3136,7 +3137,11 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
             dragged.details = gFaceDragLive.details;
             pose = &dragged;
         }
-        const bool idle = pose && pose->preset == rig::Preset::Idle && state.has_idle();
+        const auto dense_bundle_solve = editor_dense_anim_snapshot();
+        const bool dense_active =
+            dense_bundle_solve && dense_bundle_solve->find(item.uid) != nullptr;
+        const bool idle = !dense_active && pose && pose->preset == rig::Preset::Idle &&
+                          state.has_idle();
         const bool clipped = clip && clip->active && clip->base && clip->attach;
         // A playing clip owns the legs: Pin feet (leg IK, and the pelvis lock
         // that comes with it when no arm is pinned) is bypassed while it runs,
@@ -4508,7 +4513,8 @@ bool solve_ghost(const RigState& state, const Item& item, double time, const ani
     if (!key && layer_stack && layer_stack->has_layers(item.uid))
         pose = anim_layers::evaluate_stack(*layer_stack, item.uid, time, pose, &state.skeleton,
                                            &state.classes);
-    const bool idle = pose.preset == rig::Preset::Idle && state.has_idle();
+    const bool dense_active = !key && dense_bundle && dense_bundle->find(item.uid) != nullptr;
+    const bool idle = !dense_active && pose.preset == rig::Preset::Idle && state.has_idle();
     rig::Skeleton clip_base;
     std::vector<rig::Attachment> clip_attach;
     const bool clipped =
@@ -6114,9 +6120,25 @@ void tick_on_game_thread() noexcept {
         push_owned(gDragPreview.object);
         dolly::map_edit_runtime::set_dolly_owned_objects(owned_ptrs, owned_n);
         const auto map_cfg = dolly::editor_map_edit_snapshot();
+        const bool pick_active = map_cfg && (map_cfg->piece_pick_mode || map_cfg->lamp_pick_mode ||
+                                             map_cfg->all_lights_off);
+        static bool last_pick_active = false;
+        const bool pick_rising = pick_active && !last_pick_active;
+        last_pick_active = pick_active;
+        if (active_world && map_cfg && (pick_active || map_cfg->count > 0)) {
+            static double last_world_scan = 0.0;
+            static void* last_scanned_world = nullptr;
+            const double now_s = wall_seconds();
+            if (pick_rising || active_world != last_scanned_world ||
+                now_s - last_world_scan >= 0.45) {
+                last_world_scan = now_s;
+                last_scanned_world = active_world;
+                dolly::map_edit_runtime::scan_scene_world(active_world, 0u);
+            }
+        }
         dolly::map_edit_runtime::sync_desired_with_generation(
             map_cfg.get(), active_world, gWorldGeneration.load(std::memory_order_acquire),
-            gScene, gSyncFlags, gSetBounds, gMeshBounds);
+            gScene, gSyncFlags, gSetBounds, gMeshBounds, gObjectBounds);
     };
     if (stopping) {
         clear_session_overrides();
@@ -6125,7 +6147,7 @@ void tick_on_game_thread() noexcept {
         void* dying = gWorld.load(std::memory_order_acquire);
         const bool world_alive_now = dying && world_alive(dying);
         dolly::map_edit_runtime::reset_on_disconnect(world_alive_now, gScene, gSyncFlags,
-                                                     gSetBounds, gMeshBounds);
+                                                     gSetBounds, gMeshBounds, gObjectBounds);
         destroy_drag_preview(!(gDragPreview.world && gDragPreview.world == dying &&
                                world_alive_now));
         drop_all(!world_alive_now);
@@ -6519,7 +6541,7 @@ void shutdown() noexcept {
     }
     if (acquired) {
         dolly::map_edit_runtime::reset_on_disconnect(false, gScene, gSyncFlags, gSetBounds,
-                                                     gMeshBounds);
+                                                     gMeshBounds, gObjectBounds);
         destroy_drag_preview(true);
         drop_all(true);
         release_models();

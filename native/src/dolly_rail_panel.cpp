@@ -929,7 +929,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             const bool hidden = mode_slide > 0.99f;
             ImGui::Begin(id, nullptr,
                          flags | (hidden ? ImGuiWindowFlags_NoInputs : ImGuiWindowFlags_None));
-            if (held)
+            if (held || it.selected || it.progress > 0.001f || it.hover > 0.001f)
                 ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
             ImGui::SetWindowFontScale(font_scale);
             auto* dl = ImGui::GetWindowDrawList();
@@ -1530,7 +1530,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 ImGui::SetNextWindowSize(ImVec2(pixel_w, pixel_h));
                 ImGui::Begin(window_id, nullptr,
                              flags | (hidden ? ImGuiWindowFlags_NoInputs : ImGuiWindowFlags_None));
-                if (held)
+                if (held || it.selected || it.progress > 0.001f || it.hover > 0.001f)
                     ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
                 ImGui::SetWindowFontScale(font_scale);
                 auto* dl = ImGui::GetWindowDrawList();
@@ -1746,9 +1746,19 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 ImGui::End();
             };
 
+            auto is_raised = [&](const SideItem& it) {
+                const bool drag_me = d.drag.active && d.drag.mode == 1 &&
+                                     d.drag.current_group == edge && d.drag.tab == it.tab;
+                return drag_me || it.selected || it.progress > 0.001f || it.hover > 0.001f;
+            };
             for (std::size_t i = 0; i < n; ++i) {
-                if (!(d.drag.active && d.drag.mode == 1 && d.drag.current_group == edge &&
-                      d.drag.tab == items[i].tab))
+                if (!is_raised(items[i]))
+                    draw_side_item(items[i], i);
+            }
+            for (std::size_t i = 0; i < n; ++i) {
+                const bool drag_me = d.drag.active && d.drag.mode == 1 &&
+                                     d.drag.current_group == edge && d.drag.tab == items[i].tab;
+                if (is_raised(items[i]) && !drag_me)
                     draw_side_item(items[i], i);
             }
             for (std::size_t i = 0; i < n; ++i) {

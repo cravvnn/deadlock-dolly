@@ -266,6 +266,17 @@ void test_actions() {
     require(!anim::valid_action(2, 5, p), "the cloth flag is 0 / 1");
     set({9});
     require(!anim::valid_action(0, 0, p), "unknown op");
+    set({4});
+    require(anim::valid_action(0, 7, p), "delete dense live take stream");
+    require(anim::valid_action(0, 1000, p), "delete dense live take stream with uid > 255");
+    require(!anim::valid_action(0, 0, p), "delete dense stream requires actor uid >= 1");
+    set({4, 1.0});
+    require(!anim::valid_action(0, 7, p), "delete dense stream carries no extra args");
+    set({5, 2.5});
+    require(anim::valid_action(0, 1000, p), "retime dense live take stream");
+    require(!anim::valid_action(0, 0, p), "retime dense stream requires actor uid >= 1");
+    set({5, 999.0});
+    require(!anim::valid_action(0, 7, p), "retime dense stream bounds time");
     set({0, 123456, 1.0, 2.0, 1.0, 3});
     require(anim::valid_action(1, 3, p), "add clip");
     set({0, 0, 1.0, 2.0, 1.0, 3});

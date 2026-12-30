@@ -685,14 +685,15 @@ def _compose_single_layer(acc: dict, lp: dict, mode: str, mask: str, w: float,
         else:
             res.pop("bones", None)
 
-    return rig_pose.validate(res)
+    return rig_pose.validate(res, max_bones=max(rig_pose.MAX_BONES_PER_OBJECT, len(res.get("bones") or ())))
 
 
 def evaluate_stack(layers: list[dict] | None, uid: int, time_s: float,
                    base_pose: dict | None, *, bone_mask_fn=None) -> dict:
     """Evaluate all non-muted layers for `uid` onto `base_pose` at `time_s`,
     honoring Solo > Mute, order, Override/Additive, masks, and weight curves."""
-    acc = rig_pose.validate(base_pose or {})
+    base = base_pose or {}
+    acc = rig_pose.validate(base, max_bones=max(rig_pose.MAX_BONES_PER_OBJECT, len(base.get("bones") or ())))
     if not layers:
         return acc
     char_layers = [l for l in layers if l["uid"] == uid]

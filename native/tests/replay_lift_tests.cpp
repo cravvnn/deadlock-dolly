@@ -253,6 +253,57 @@ bool test_scene_entity_classification_and_serialization() {
     return true;
 }
 
+bool test_root_rotation_and_pelvis_crouch_offset() {
+    const auto skel = make_test_skeleton();
+    HeroTrack track;
+    track.handle = 202;
+    track.entity_index = 5;
+    track.model_path = "models/heroes_wip/abrams/abrams.vmdl";
+    track.bone_names = skel.names;
+    track.bone_source_indices = {0, 1, 2, 3, 4};
+    track.frames.resize(1);
+    track.frame_count = 1;
+    auto& f = track.frames[0];
+    f.tick = 100;
+    f.time_s = 0.5;
+    f.bone_count = 5;
+    f.transforms.resize(5);
+
+    // Rotate root_motion by 20 deg pitch and drop pelvis 18 HU (crouch/slide).
+    const float rad = 20.0f * 3.14159265358979323846f / 180.0f;
+    const float sy = std::sin(rad * 0.5f);
+    const float cy = std::cos(rad * 0.5f);
+    for (int b = 0; b < 5; ++b) {
+        f.transforms[b].scale = 1.0f;
+        f.transforms[b].quat[0] = 0.0f;
+        f.transforms[b].quat[1] = sy;
+        f.transforms[b].quat[2] = 0.0f;
+        f.transforms[b].quat[3] = cy;
+    }
+    // Bind pelvis is at (0, 0, 36); rotated by +20 deg pitch around Y -> (36*sin20, 0, 36*cos20).
+    // Apply an additional -18 HU vertical crouch drop from the rotated reference position.
+    f.transforms[1].pos[0] = 36.0f * std::sin(rad);
+    f.transforms[1].pos[1] = 0.0f;
+    f.transforms[1].pos[2] = 36.0f * std::cos(rad) - 18.0f;
+
+    solve_track_poses(skel, track, 256, 0.25f);
+    const std::uint32_t root_key = rig::bone_key("root_motion");
+    bool found_root = false;
+    for (const auto& ov : f.pose_bones) {
+        if (ov.key == root_key) {
+            found_root = true;
+            if (!check(std::fabs(ov.angles.pitch - 20.0f) < 0.5f, "root pitch 20 deg solved"))
+                return false;
+        }
+    }
+    if (!check(found_root, "non-zero root bone rotation preserved"))
+        return false;
+    if (!check(f.has_root && std::fabs(f.root_pos[2] + 18.0f) < 0.25f,
+               "pelvis crouch root_pos -18 HU solved"))
+        return false;
+    return true;
+}
+
 }  // namespace
 
 int main() {
@@ -261,6 +312,8 @@ int main() {
     if (!test_raw_validation_and_pose_solving())
         return 1;
     if (!test_scene_entity_classification_and_serialization())
+        return 1;
+    if (!test_root_rotation_and_pelvis_crouch_offset())
         return 1;
     std::printf("replay_lift_tests: OK\n");
     return 0;

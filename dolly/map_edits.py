@@ -24,7 +24,14 @@ FLAG_PIECE_PICK_MODE = 1 << 0
 FLAG_LAMP_PICK_MODE = 1 << 1
 FLAG_GIZMO_ENABLED = 1 << 2
 FLAG_INVERT_MAP = 1 << 3
-FLAG_MASK = FLAG_PIECE_PICK_MODE | FLAG_LAMP_PICK_MODE | FLAG_GIZMO_ENABLED | FLAG_INVERT_MAP
+FLAG_ALL_LIGHTS_OFF = 1 << 4
+FLAG_MASK = (
+    FLAG_PIECE_PICK_MODE
+    | FLAG_LAMP_PICK_MODE
+    | FLAG_GIZMO_ENABLED
+    | FLAG_INVERT_MAP
+    | FLAG_ALL_LIGHTS_OFF
+)
 
 KIND_PIECE = 0
 KIND_LAMP = 1
@@ -47,6 +54,7 @@ OP_RESTORE_ALL_PIECES = 6
 OP_TOGGLE_LAMP_MUTE = 7
 OP_RESTORE_ALL_LAMPS = 8
 OP_SELECT_UID = 9
+OP_TOGGLE_ALL_LIGHTS_OFF = 10
 
 SCALE_MIN = 0.05
 SCALE_MAX = 20.0
@@ -317,6 +325,7 @@ class MapEditsState:
     lamp_pick_mode: bool = False
     gizmo_enabled: bool = True
     invert_map: bool = False
+    all_lights_off: bool = False
     selected_uid: int = 0
     rows: tuple[MapPieceEdit, ...] = ()
     map_name: str = ""
@@ -349,6 +358,7 @@ class MapEditsState:
             lamp_pick_mode=bool(self.lamp_pick_mode),
             gizmo_enabled=bool(self.gizmo_enabled),
             invert_map=bool(self.invert_map),
+            all_lights_off=bool(self.all_lights_off),
             selected_uid=sel,
             rows=tuple(cleaned),
             map_name=str(self.map_name or "").strip(),
@@ -357,7 +367,7 @@ class MapEditsState:
     def is_default(self) -> bool:
         """True when there are no persistent map edits to write to .dolly.json."""
         has_effective = any(r.is_effective for r in self.rows)
-        return not has_effective and not self.invert_map
+        return not has_effective and not self.invert_map and not self.all_lights_off
 
     def next_uid(self) -> int:
         used = {r.uid for r in self.rows}
@@ -408,6 +418,8 @@ class MapEditsState:
             out["map_name"] = s.map_name
         if s.invert_map:
             out["invert_map"] = True
+        if s.all_lights_off:
+            out["all_lights_off"] = True
         return out
 
     @classmethod
@@ -429,6 +441,7 @@ class MapEditsState:
             lamp_pick_mode=False,
             gizmo_enabled=bool(raw.get("gizmo_enabled", True)),
             invert_map=bool(raw.get("invert_map", False)),
+            all_lights_off=bool(raw.get("all_lights_off", False)),
             selected_uid=0,
             rows=tuple(rows),
             map_name=str(raw.get("map_name", "") or "").strip(),
@@ -693,11 +706,11 @@ def toggle_lamp_mute(
 
 
 def restore_all_lamps(state: MapEditsState) -> MapEditsState:
-    """Remove all muted map lamps while preserving edited map pieces."""
+    """Remove all muted map lamps and clear All lights off while preserving edited map pieces."""
     s = state.normalized()
     kept = tuple(r for r in s.rows if r.kind != "lamp")
     sel = s.selected_uid if any(r.uid == s.selected_uid for r in kept) else 0
-    return replace(s, rows=kept, selected_uid=sel).normalized()
+    return replace(s, all_lights_off=False, rows=kept, selected_uid=sel).normalized()
 
 
 # ----- DLYMAP01 wire codec (3,904 B @ offset 2,334,784) ---------------------
@@ -715,6 +728,8 @@ def pack_map_edit_wire(state: MapEditsState, seq: int = 2) -> bytes:
         flags |= FLAG_GIZMO_ENABLED
     if s.invert_map:
         flags |= FLAG_INVERT_MAP
+    if s.all_lights_off:
+        flags |= FLAG_ALL_LIGHTS_OFF
 
     rows = s.rows[:MAX_EDITS]
     sel_idx = s.selected_index()
@@ -817,6 +832,7 @@ def unpack_map_edit_wire(buf: bytes | bytearray | memoryview) -> dict[str, Any]:
         lamp_pick_mode=bool(flags & FLAG_LAMP_PICK_MODE),
         gizmo_enabled=bool(flags & FLAG_GIZMO_ENABLED),
         invert_map=bool(flags & FLAG_INVERT_MAP),
+        all_lights_off=bool(flags & FLAG_ALL_LIGHTS_OFF),
         selected_uid=selected_uid,
         rows=tuple(rows),
     )

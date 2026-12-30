@@ -1083,7 +1083,28 @@ def _interp_pose_bones(pose_a: dict, pose_b: dict, alpha: float) -> dict:
         ep, ey, er = anim_layers.quat_to_euler_deg(q)
         if abs(ep) > 0.05 or abs(ey) > 0.05 or abs(er) > 0.05:
             out_bones[k] = [round(ep, 2) + 0.0, round(ey, 2) + 0.0, round(er, 2) + 0.0]
-    return {"bones": out_bones} if out_bones else {}
+    out: dict[str, Any] = {}
+    if out_bones:
+        out["bones"] = out_bones
+    rp_a = pose_a.get("root_pos")
+    rp_b = pose_b.get("root_pos")
+    if rp_a is not None or rp_b is not None:
+        ra = rp_a if rp_a is not None else (0.0, 0.0, 0.0)
+        rb = rp_b if rp_b is not None else (0.0, 0.0, 0.0)
+        out["root_pos"] = [
+            round(float(ra[i]) + (float(rb[i]) - float(ra[i])) * alpha, 3) + 0.0
+            for i in range(3)
+        ]
+    rr_a = pose_a.get("root_rot")
+    rr_b = pose_b.get("root_rot")
+    if rr_a is not None or rr_b is not None:
+        ra = rr_a if rr_a is not None else (0.0, 0.0, 0.0)
+        rb = rr_b if rr_b is not None else (0.0, 0.0, 0.0)
+        qa = anim_layers.euler_deg_to_quat(float(ra[0]), float(ra[1]), float(ra[2]))
+        qb = anim_layers.euler_deg_to_quat(float(rb[0]), float(rb[1]), float(rb[2]))
+        ep, ey, er = anim_layers.quat_to_euler_deg(anim_layers.quat_slerp(qa, qb, alpha))
+        out["root_rot"] = [round(ep, 2) + 0.0, round(ey, 2) + 0.0, round(er, 2) + 0.0]
+    return out
 
 
 def _resample_uniform_poses(
@@ -1367,7 +1388,9 @@ def bake_native_live_take_to_timeline(
             yaw=float(ang[1]),
         ))
         raw_bones = rf.get("bones") or ()
-        if is_character and raw_bones:
+        raw_root_pos = rf.get("root_pos")
+        raw_root_rot = rf.get("root_rot")
+        if is_character and (raw_bones or raw_root_pos is not None or raw_root_rot is not None):
             bones_map: dict[str, list[float]] = {}
             limit = float(rig_pose.BONE_ANGLE_LIMIT)
             for row in raw_bones:
@@ -1388,15 +1411,33 @@ def bake_native_live_take_to_timeline(
                     ]
                     if any(vals):
                         bones_map[hk] = [round(vals[0], 2) + 0.0, round(vals[1], 2) + 0.0, round(vals[2], 2) + 0.0]
-            if len(bones_map) > rig_pose.MAX_BONES_PER_OBJECT:
+            bone_cap = rig_pose.MAX_BONES_PER_OBJECT if str(bake_mode) == "pose_keys" else 256
+            if len(bones_map) > bone_cap:
                 top_keys = sorted(
                     bones_map,
                     key=lambda k: max(abs(v) for v in bones_map[k]),
                     reverse=True,
-                )[:rig_pose.MAX_BONES_PER_OBJECT]
+                )[:bone_cap]
                 bones_map = {k: bones_map[k] for k in sorted(top_keys)}
-            if bones_map:
-                pose_frames.append((tl_t, {"preset": "idle", "bones": bones_map}))
+            frame_pose: dict[str, Any] = {"preset": "idle", "bones": bones_map}
+            if isinstance(raw_root_pos, (list, tuple)) and len(raw_root_pos) >= 3:
+                rp_lim = float(getattr(rig_pose, "ROOT_POSITION_LIMIT", 200.0))
+                rp = [
+                    round(max(-rp_lim, min(rp_lim, _finite_float(raw_root_pos[i]))), 3) + 0.0
+                    for i in range(3)
+                ]
+                if any(abs(v) > 0.02 for v in rp):
+                    frame_pose["root_pos"] = rp
+            if isinstance(raw_root_rot, (list, tuple)) and len(raw_root_rot) >= 3:
+                rr_lim = float(getattr(rig_pose, "ROOT_ANGLE_LIMIT", 180.0))
+                rr = [
+                    round(max(-rr_lim, min(rr_lim, _finite_float(raw_root_rot[i]))), 2) + 0.0
+                    for i in range(3)
+                ]
+                if any(abs(v) > 0.05 for v in rr):
+                    frame_pose["root_rot"] = rr
+            if bones_map or "root_pos" in frame_pose or "root_rot" in frame_pose:
+                pose_frames.append((tl_t, frame_pose))
 
     if not move_samples:
         return base_timeline, HeroTakeBakeSummary(
@@ -1492,7 +1533,12 @@ def bake_native_live_take_to_timeline(
             pose_batch = []
             used_rows = existing_rows
             for pt, pdict in dec_poses:
-                validated_pose = rig_pose.validate({"preset": "idle", "bones": dict(pdict.get("bones") or {})})
+                raw_p: dict[str, Any] = {"preset": "idle", "bones": dict(pdict.get("bones") or {})}
+                if pdict.get("root_pos") is not None:
+                    raw_p["root_pos"] = list(pdict["root_pos"])
+                if pdict.get("root_rot") is not None:
+                    raw_p["root_rot"] = list(pdict["root_rot"])
+                validated_pose = rig_pose.validate(raw_p)
                 rc = rig_pose.row_count(validated_pose)
                 if used_rows + rc > anim_timeline.MAX_POSE_ROWS:
                     break

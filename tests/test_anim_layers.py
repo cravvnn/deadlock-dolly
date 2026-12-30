@@ -586,6 +586,35 @@ class AnimLayersTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "locked"):
             _dispatch(app, "scene_anim_layer", 10, [ew.ANIM_LAYER_OP_RETIME_POSE_KEY, 1, kid, 3.0])
 
+    def test_dense_stream_retime_and_delete_ops_with_undo_redo(self):
+        app = _make_stage_app(uid=10)
+        bk = rig_pose.key_text(rig_pose.bone_key("head"))
+        stream = dense_anim.build_stream_from_poses(
+            10,
+            [(0.5, {"bones": {bk: [0.0, 10.0, 0.0]}}), (1.5, {"bones": {bk: [0.0, 30.0, 0.0]}})],
+            fps=10.0,
+        )
+        app.project.anim_timeline = anim_timeline.validate({"duration_s": 8.0, "dense_streams": [stream]})
+        app.shot_history = ShotHistory(app.project)
+
+        # Op 5: Retime dense stream for actor uid=10 to 2.25 s.
+        _dispatch(app, "scene_anim_timeline", 10, [5, 2.25, 0, 0, 0, 0, 0])
+        self.assertAlmostEqual(app.project.anim_timeline["dense_streams"][0]["start_s"], 2.25, places=4)
+
+        # Op 4: Delete dense stream for actor uid=10.
+        _dispatch(app, "scene_anim_timeline", 10, [4, 0, 0, 0, 0, 0, 0])
+        self.assertFalse(app.project.anim_timeline.get("dense_streams"))
+
+        # Undo restores deleted dense stream at 2.25 s; second Undo restores 0.5 s; Redo deletes again.
+        self.assertTrue(app.undo())
+        self.assertEqual(len(app.project.anim_timeline["dense_streams"]), 1)
+        self.assertAlmostEqual(app.project.anim_timeline["dense_streams"][0]["start_s"], 2.25, places=4)
+        self.assertTrue(app.undo())
+        self.assertAlmostEqual(app.project.anim_timeline["dense_streams"][0]["start_s"], 0.5, places=4)
+        self.assertTrue(app.redo())
+        self.assertTrue(app.redo())
+        self.assertFalse(app.project.anim_timeline.get("dense_streams"))
+
 
 if __name__ == "__main__":
     unittest.main()

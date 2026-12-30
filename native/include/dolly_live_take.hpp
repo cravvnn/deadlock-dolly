@@ -31,6 +31,7 @@ struct LiveTakeStartRequest {
     int sample_hz = kDefaultSampleHz;
     int max_samples = kMaxSamples;
     bool capture_vfx = true;
+    bool solve_against_idle = false;
     std::string target_model;
     std::string output_path;
     std::array<std::uint32_t, 8> offsets{};

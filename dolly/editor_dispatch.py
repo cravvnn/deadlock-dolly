@@ -2592,7 +2592,24 @@ def bake_stage_constraints(
 
 def _scene_anim_timeline(app, event, publish):
     op, value, *rest = _scene_pose_values(event, 7)
-    if op not in (0, 1, 2, 3) or any(rest) or event.get("value") not in (0, 0.0):
+    raw_val = event.get("value", 0)
+    if op in (4, 5):
+        if any(rest) or isinstance(raw_val, bool) or not isinstance(raw_val, (int, float)) or raw_val != int(raw_val) or int(raw_val) <= 0:
+            raise ValueError("Choose a valid actor for the live take stream")
+        uid = int(raw_val)
+        timeline = _anim_of(app)
+        if not any(int(s.get("uid", 0)) == uid for s in (timeline.get("dense_streams") or ())):
+            return
+        if op == 4:
+            _anim_set(app, anim_timeline.delete_dense_stream(timeline, uid))
+            _scene_changed(app, publish, f"Removed live take of {_anim_label(app, uid)}.")
+            return
+        if not 0.0 <= value <= anim_timeline.DURATION_MAX:
+            raise ValueError("Live take start must stay inside the timeline")
+        _anim_set(app, anim_timeline.retime_dense_stream(timeline, uid, value))
+        _scene_changed(app, publish, f"Moved live take of {_anim_label(app, uid)} to {value:.2f} s.")
+        return
+    if op not in (0, 1, 2, 3) or any(rest) or raw_val not in (0, 0.0):
         raise ValueError("The timeline settings are invalid")
     timeline = _anim_of(app)
     if op == 3:
@@ -9067,7 +9084,7 @@ def _dispatch_set_projectile_follow_v2(app, event: dict, bridge, publish) -> Non
 
 
 def _dispatch_map_edit_action(app, event: dict, bridge, publish) -> None:
-    """Action 282: Interactive Map Pieces & Click-to-Mute Map Lamps (ops 0..9)."""
+    """Action 282: Interactive Map Pieces & Click-to-Mute Map Lamps (ops 0..10)."""
     from . import editor_publication, map_edits as me
     raw_val = event.get("value", 0)
     if (isinstance(raw_val, bool) or not isinstance(raw_val, (int, float))
@@ -9076,7 +9093,7 @@ def _dispatch_map_edit_action(app, event: dict, bridge, publish) -> None:
     ival = int(raw_val)
     op = ival & 0xFFFF
     uid_hi = (ival >> 16) & 0xFFFF
-    if not 0 <= op <= me.OP_SELECT_UID:
+    if not 0 <= op <= me.OP_TOGGLE_ALL_LIGHTS_OFF:
         raise ValueError(f"Unknown map edit op: {op}")
 
     pose = _scene_pose_values(event, 7)
@@ -9166,6 +9183,15 @@ def _dispatch_map_edit_action(app, event: dict, bridge, publish) -> None:
         updated = me.restore_all_lamps(cur)
         persistent = (updated != cur)
         msg = "Restored all map lamps."
+    elif op == me.OP_TOGGLE_ALL_LIGHTS_OFF:
+        on = pose[0] >= 0.5
+        updated = replace(
+            cur,
+            all_lights_off=on,
+            lamp_pick_mode=(False if on else cur.lamp_pick_mode),
+        ).normalized()
+        persistent = (updated.all_lights_off != cur.all_lights_off)
+        msg = "Turned all map lights off." if on else "Restored map lights."
     else:  # OP_SELECT_UID
         uid = (int(round(pose[0])) & 0xFFFFFFFF) or uid_hi
         updated = me.select_uid(cur, uid)

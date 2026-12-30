@@ -1525,6 +1525,7 @@ native/tests/light_mount_tests.cpp
 native/tests/linear_accum_warp_tests.cpp
 native/tests/lite_policy_tests.cpp
 native/tests/live_take_tests.cpp
+native/tests/map_edit_runtime_tests.cpp
 native/tests/map_grid_cli.cpp
 native/tests/media_disconnect_tests.cpp
 native/tests/module_residency_fixture.cpp

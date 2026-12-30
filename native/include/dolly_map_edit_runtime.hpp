@@ -17,33 +17,69 @@
 
 namespace dolly::map_edit_runtime {
 
-// Reviewed build-6965 CSceneObject / CLightObjectDesc field offsets.
+// Reviewed build-6965 CSceneObject / CLightObjectDesc / CBarnLightObjectDesc offsets.
 inline constexpr std::size_t kObjectBoundsBlock = 0x20;
 inline constexpr std::size_t kBoundsBlockMins = 0x00;
 inline constexpr std::size_t kBoundsBlockMaxs = 0x10;
 inline constexpr std::size_t kObjectPropMatrix = 0x30;
 inline constexpr std::size_t kObjectFlags = 0x90;
 inline constexpr std::size_t kObjectTypeFlags = 0x98;
+inline constexpr std::uint64_t kObjectTypeDisabledBit = 1ULL << 60;
 inline constexpr std::size_t kObjectRenderByte = 0xB2;
 inline constexpr std::uint8_t kObjectRenderHiddenBit = 0x10;
 inline constexpr std::size_t kObjectWorld = 0xD0;
 inline constexpr std::size_t kObjectOwner = 0xD8;
 inline constexpr std::size_t kObjectLightDesc = 0x100;
+inline constexpr std::size_t kLightDescColor = 0x04;
 inline constexpr std::size_t kLightDescCastShadows = 0x3D;
 inline constexpr std::size_t kLightDescContrib0 = 0x78;
 inline constexpr std::size_t kObjectLightCastShadows = 0x221;
+inline constexpr std::size_t kObjectBarnDesc = 0x110;
+inline constexpr std::size_t kBarnDescColor = 0xB4;
+inline constexpr std::size_t kBarnDescFlags = 0xED;
+inline constexpr std::uint8_t kBarnFlagLit = 0x02;
+inline constexpr std::size_t kObjectBarnWriting = 0x270;
 inline constexpr std::uint64_t kObjectFlagVisible = 0x2ULL;
 inline constexpr std::uint32_t kNoOwner = 0xFFFFFFFFu;
 
-inline constexpr std::size_t kMaxObservedObjects = 4096;
+// Reviewed build-6965 CSceneWorld static/dynamic object list offsets (slot 7 @ 0x14D9C0).
+inline constexpr std::size_t kWorldStaticList = 0xA0;
+inline constexpr std::size_t kWorldDynamicList = 0xC0;
+inline constexpr std::size_t kWorldListCountOff = 0x0C;
+inline constexpr std::size_t kWorldListPtrOff = 0x18;
+inline constexpr std::size_t kWorldListEntryStride = 0x30;
+inline constexpr std::size_t kWorldListObjOff = 0x28;
+
+// Verified build-6965 scenesystem.dll vtable RVAs (RTTI-checked).
+inline constexpr std::uintptr_t kVtableAggregateObject = 0x611060;
+inline constexpr std::uintptr_t kVtableSceneObject = 0x611198;
+inline constexpr std::uintptr_t kVtableAnimatableObject = 0x6128F8;
+inline constexpr std::uintptr_t kVtableClutterObject = 0x612FB8;
+inline constexpr std::uintptr_t kVtableInstancedMeshObject = 0x613CE0;
+inline constexpr std::uintptr_t kVtableBarnLightObject = 0x61AF18;
+inline constexpr std::uintptr_t kVtableLightObject = 0x61B028;
+
+inline constexpr std::size_t kMaxObservedObjects = 16384;
 inline constexpr std::size_t kMaxObservedLamps = 512;
+inline constexpr std::size_t kMaxLampFrusta = 6;
 inline constexpr std::size_t kMaxExcludedObjects = 512;
 inline constexpr std::size_t kMaxExcludedOwners = 32;
 
 inline constexpr float kMaxPickableHullDiag = 3600.0f;
-inline constexpr float kDepthHitPadHU = 6.0f;
+inline constexpr float kMaxPickableArchDiag = 12000.0f;
+inline constexpr float kDepthHitPadHU = 8.0f;
 inline constexpr float kRematchPosToleranceHU = 4.0f;
 inline constexpr float kRematchSizeToleranceHU = 4.0f;
+inline constexpr float kLampFrustumGroupTolHU = 6.0f;
+
+enum PieceClass : std::uint8_t {
+    kPieceUnknown = 0,
+    kPieceStaticProp = 1,
+    kPieceDynamicProp = 2,
+    kPieceInstancedProp = 3,
+    kPieceClutter = 4,
+    kPieceArchitecture = 5,
+};
 
 using SyncFlagsFn = void(__fastcall*)(void* scene, void* obj);
 using SetBoundsFn = void(__fastcall*)(void* scene, void* obj, const float* mins,
@@ -53,6 +89,7 @@ using BoundsRefreshFn = void(__fastcall*)(void* obj);
 struct PickedCandidate {
     std::uint64_t piece_key = 0;
     std::uint8_t kind = map_edit_wire::kKindPiece;
+    std::uint8_t piece_class = kPieceUnknown;
     bool is_light = false;
     void* scene_object = nullptr;
     std::uintptr_t entity_ptr = 0;
@@ -85,6 +122,14 @@ struct RuntimeStatus {
     std::uint64_t world_ptr = 0;
     std::uint64_t stale_skips = 0;
 };
+
+// Configures the live scenesystem.dll base address so vtable classification
+// distinguishes real geometry/lights from invisible proxy/volume objects.
+void set_scene_module_base(std::uintptr_t scene_base) noexcept;
+
+// Walks CSceneWorld static (+0xA0) and dynamic (+0xC0) object tables under SEH
+// to register real renderable map pieces and live dynamic/stationary map lights.
+void scan_scene_world(void* world, std::uint32_t frame) noexcept;
 
 // Producer/render hot path: zero heap allocations, try-lock non-blocking.
 // Observes non-Dolly, non-hero CSceneObject* entries for picking and rematching.
@@ -136,7 +181,8 @@ void sync_desired(const map_edit_wire::Config& desired, void* world, void* scene
 void sync_desired_with_generation(const map_edit_wire::Config* desired, void* world,
                                   std::uint32_t world_generation, void* scene,
                                   SyncFlagsFn sync_flags, SetBoundsFn set_bounds,
-                                  BoundsRefreshFn bounds_refresh) noexcept;
+                                  BoundsRefreshFn bounds_refresh,
+                                  BoundsRefreshFn light_bounds_refresh = nullptr) noexcept;
 
 // Called from CSceneWorld::Destroy hook: drops all backups and caches for
 // `dying_world` WITHOUT dereferencing any old-world CSceneObject*.
@@ -145,7 +191,8 @@ void on_world_destroyed(void* dying_world) noexcept;
 // Called on editor disconnect / shutdown: restores all backups cleanly if
 // `world_still_alive`, otherwise drops them without writing stale pointers.
 void reset_on_disconnect(bool world_still_alive, void* scene, SyncFlagsFn sync_flags,
-                         SetBoundsFn set_bounds, BoundsRefreshFn bounds_refresh) noexcept;
+                         SetBoundsFn set_bounds, BoundsRefreshFn bounds_refresh,
+                         BoundsRefreshFn light_bounds_refresh = nullptr) noexcept;
 
 RuntimeStatus status() noexcept;
 

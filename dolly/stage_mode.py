@@ -639,7 +639,8 @@ class StageModeMixin:
             return None
         return Path(local_app) / "DeadlockDolly" / "cache" / "live_take"
 
-    def _start_native_live_take(self, *, sample_hz: float, capture_vfx: bool, target_model: str):
+    def _start_native_live_take(self, *, sample_hz: float, capture_vfx: bool, target_model: str,
+                                bake_mode: str = "dense"):
         cache_dir = self._live_take_cache_dir()
         if cache_dir is None:
             return None
@@ -647,11 +648,13 @@ class StageModeMixin:
             cache_dir.mkdir(parents=True, exist_ok=True)
             req_id = max(int(time.time() * 1000), int(getattr(self, "_native_live_take_id", 0) or 0) + 1)
             out_path = cache_dir / f"take_{req_id}.json"
+            mode_tok = "pose_keys" if str(bake_mode) == "pose_keys" else "dense"
             lines = [
                 f"id={req_id}",
                 f"sample_hz={int(max(10, min(60, round(float(sample_hz)))))}",
                 "max_samples=3600",
                 f"capture_vfx={1 if capture_vfx else 0}",
+                f"bake_mode={mode_tok}",
                 f"target_model={target_model or ''}",
                 f"output_path={out_path}",
             ]
@@ -939,6 +942,7 @@ class StageModeMixin:
                 sample_hz=sample_hz,
                 capture_vfx=bool(capture_vfx),
                 target_model=str(model_path or ""),
+                bake_mode=self._hero_take_options["bake_mode"],
             )
         recorder = self.stage_hero_take_recorder()
         recorder.start(

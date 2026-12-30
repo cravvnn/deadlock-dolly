@@ -25,6 +25,7 @@ constexpr std::uint32_t kFlagPiecePickMode = 1u << 0;
 constexpr std::uint32_t kFlagLampPickMode = 1u << 1;
 constexpr std::uint32_t kFlagGizmoEnabled = 1u << 2;
 constexpr std::uint32_t kFlagInvertMap = 1u << 3;
+constexpr std::uint32_t kFlagAllLightsOff = 1u << 4;
 
 constexpr std::uint8_t kKindPiece = 0;
 constexpr std::uint8_t kKindLamp = 1;
@@ -44,6 +45,7 @@ constexpr std::uint32_t kOpRestoreAllPieces = 6;
 constexpr std::uint32_t kOpToggleLampMute = 7;   // pose[0]=key_lo, pose[1]=key_hi, pose[2..4]=orig_pos, pose[5]=radius_or_size
 constexpr std::uint32_t kOpRestoreAllLamps = 8;
 constexpr std::uint32_t kOpSelectUid = 9;        // pose[0]=uid (0 clears selection)
+constexpr std::uint32_t kOpToggleAllLightsOff = 10; // pose[0]=0|1 (mutes all live map lights)
 
 // Deterministic 64-bit key from kind + 1-HU quantized world position + 2-HU quantized size.
 inline std::uint64_t make_piece_key(std::uint8_t kind, const float orig_pos[3],
@@ -120,6 +122,7 @@ struct Config {
     bool lamp_pick_mode = false;
     bool gizmo_enabled = true;
     bool invert_map = false;
+    bool all_lights_off = false;
     std::uint32_t count = 0;
     std::int32_t selected_index = -1;
     std::uint32_t map_hash = 0;
@@ -148,6 +151,7 @@ inline bool decode(const Wire& w, Config& out) noexcept {
     c.lamp_pick_mode = (w.flags & kFlagLampPickMode) != 0;
     c.gizmo_enabled = (w.flags & kFlagGizmoEnabled) != 0;
     c.invert_map = (w.flags & kFlagInvertMap) != 0;
+    c.all_lights_off = (w.flags & kFlagAllLightsOff) != 0;
     c.count = w.count;
     c.selected_index = w.selected_index;
     c.map_hash = w.map_hash;
@@ -186,7 +190,8 @@ inline Wire encode(const Config& c, std::uint32_t sequence = 0) noexcept {
     w.flags = (c.piece_pick_mode ? kFlagPiecePickMode : 0u) |
               (c.lamp_pick_mode ? kFlagLampPickMode : 0u) |
               (c.gizmo_enabled ? kFlagGizmoEnabled : 0u) |
-              (c.invert_map ? kFlagInvertMap : 0u);
+              (c.invert_map ? kFlagInvertMap : 0u) |
+              (c.all_lights_off ? kFlagAllLightsOff : 0u);
     w.count = std::min<std::uint32_t>(c.count, std::uint32_t(kMaxEdits));
     w.selected_index =
         (c.selected_index >= 0 && std::uint32_t(c.selected_index) < w.count) ? c.selected_index : -1;

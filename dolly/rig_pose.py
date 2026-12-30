@@ -1081,7 +1081,7 @@ def clamp_control(name: str, degrees) -> float:
     return min(high, max(low, _finite(degrees, "Pose control")))
 
 
-def validate(value, label: str = "Rig pose") -> dict:
+def validate(value, label: str = "Rig pose", *, max_bones: int = MAX_BONES_PER_OBJECT) -> dict:
     if value is None or value == {}:
         return {}
     if not isinstance(value, dict) \
@@ -1107,8 +1107,8 @@ def validate(value, label: str = "Rig pose") -> dict:
             raise ValueError(f"{label} {name} must be between {low:g} and {high:g}")
         if degrees:
             controls[name] = degrees
-    if len(bones_in) > MAX_BONES_PER_OBJECT:
-        raise ValueError(f"{label} can override at most {MAX_BONES_PER_OBJECT} bones")
+    if len(bones_in) > max_bones:
+        raise ValueError(f"{label} can override at most {max_bones} bones")
     bones = {}
     for key, angles in bones_in.items():
         if not isinstance(key, str) or not _KEY_RE.match(key) or not int(key, 16) & BONE_KEY_BIT:

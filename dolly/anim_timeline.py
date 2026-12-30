@@ -1304,6 +1304,30 @@ def delete_key(timeline, name, index) -> dict:
     return _finish(result)
 
 
+def delete_dense_stream(timeline, uid: int) -> dict:
+    result = _base(timeline)
+    target = int(uid)
+    streams = [s for s in result.get("dense_streams", []) if int(s.get("uid", 0)) != target]
+    result["dense_streams"] = streams
+    return _finish(result)
+
+
+def retime_dense_stream(timeline, uid: int, start_s: float) -> dict:
+    result = _base(timeline)
+    target = int(uid)
+    clamped = round(max(0.0, min(DURATION_MAX, float(start_s))), 4) + 0.0
+    updated = []
+    for s in result.get("dense_streams", []):
+        if int(s.get("uid", 0)) == target:
+            copy_s = dict(s)
+            copy_s["start_s"] = clamped
+            updated.append(copy_s)
+        else:
+            updated.append(s)
+    result["dense_streams"] = updated
+    return _finish(result)
+
+
 def clear_cloth_key(timeline, index) -> dict:
     result = _base(timeline)
     keys = _key_list(result, "poses", index)

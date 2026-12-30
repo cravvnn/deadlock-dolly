@@ -14,6 +14,7 @@ static void kara_overlay_spec_regressions(const char* output) {
     const auto saved_audio = dolly::anim_audio_stub;
     const auto saved_bus = dolly::anim_bus_stub;
     const auto saved_layers = dolly::editor_anim_layers_snapshot();
+    const auto saved_dense = dolly::editor_dense_anim_snapshot();
     const auto saved_phys_shake = dolly::editor_phys_shake_config();
     const auto saved_pov_smooth = dolly::editor_pov_smooth_config();
     const auto saved_proj_v2 = dolly::editor_proj_follow_v2_config();
@@ -1697,6 +1698,8 @@ static void kara_overlay_spec_regressions(const char* output) {
             panel.open_rail_tab(dolly::OverlayPanel::kRailTabMap, false);
             settle(20);
             activate_in_tab(dolly::OverlayPanel::kRailTabMap, "###map-piece-pick");
+            activate_in_tab(dolly::OverlayPanel::kRailTabMap, "All lights off##map-all-lights-off");
+            activate_in_tab(dolly::OverlayPanel::kRailTabMap, "All lights off##map-all-lights-off");
             activate_in_tab(dolly::OverlayPanel::kRailTabMap, "Invert minimap##map-invert-minimap");
             panel.close_rail_drawers();
             settle(12);
@@ -1738,6 +1741,63 @@ static void kara_overlay_spec_regressions(const char* output) {
             require(saw_action(dolly::EditorAction::ExportVnmClipMod),
                     "C8-1: Export .vpk did not emit Action 283");
             panel.close_rail_drawers();
+
+            // Regression: Stage hovered side-rail pills must paint ABOVE #kara-vtools-win
+            // and #kara-vnav-win (never sliced behind the floating toolbars).
+            {
+                snapshot.stage = true;
+                panel.set_rail_mode(1, false);
+                panel.set_dock_mode(3);
+                settle(20);
+                auto* scene_pill = ImGui::FindWindowByName("##rail-tab6");
+                auto* vtools_win = ImGui::FindWindowByName("##kara-vtools-win");
+                auto* vnav_win = ImGui::FindWindowByName("##kara-vnav-win");
+                require(scene_pill && vtools_win && vnav_win,
+                        "Stage Z-order check: side rail pill or floating toolbar missing");
+                auto win_z = [&](ImGuiWindow* target) {
+                    for (int wi = 0; wi < ctx->Windows.Size; ++wi)
+                        if (ctx->Windows[wi] == target)
+                            return wi;
+                    return -1;
+                };
+                io.MousePos = ImVec2(scene_pill->Pos.x + scene_pill->Size.x * 0.5f,
+                                     scene_pill->Pos.y + scene_pill->Size.y * 0.5f);
+                settle(12);
+                require(win_z(scene_pill) > win_z(vtools_win),
+                        "Stage Z-order: hovered Scene pill rendered behind #kara-vtools-win");
+                capture("57_stage_hover_pill_zorder");
+
+                auto* vp_pill = ImGui::FindWindowByName("##rail-tab14");
+                require(vp_pill != nullptr, "Stage Z-order check: Camera viewport pill missing");
+                io.MousePos = ImVec2(vp_pill->Pos.x + vp_pill->Size.x * 0.5f,
+                                     vp_pill->Pos.y + vp_pill->Size.y * 0.5f);
+                settle(12);
+                require(win_z(vp_pill) > win_z(vnav_win),
+                        "Stage Z-order: hovered Camera viewport pill rendered behind #kara-vnav-win");
+                io.MousePos = ImVec2(960.f, 540.f);
+                settle(8);
+            }
+
+            // Regression: Live take dense stream must render a visible, selectable,
+            // deletable strip on the actor's Base/Keys lane (never hidden after Move delete).
+            {
+                auto dense = std::make_shared<dolly::dense_anim::DenseBundle>();
+                dense->sequence = 2;
+                dolly::dense_anim::DenseStream ds{};
+                ds.uid = dolly::scene_sandbox_stub.items[1].uid; // Haze character
+                ds.start_s = 0.5f;
+                ds.duration_s = 3.0f;
+                ds.fps = 30.0f;
+                ds.frame_count = 91;
+                ds.bone_hashes = {0x91223344u, 0xD5667788u};
+                dense->streams.push_back(std::move(ds));
+                dolly::editor_set_dense_anim_snapshot_for_test(dense);
+                panel.set_dock_mode(3);
+                settle(12);
+                capture("58_stage_anim_live_take_strip");
+                dolly::editor_set_dense_anim_snapshot_for_test(saved_dense);
+                settle(6);
+            }
         }
 
         panel.kara_section_reset(-1);
@@ -1765,6 +1825,7 @@ static void kara_overlay_spec_regressions(const char* output) {
     dolly::anim_audio_stub = saved_audio;
     dolly::anim_bus_stub = saved_bus;
     dolly::editor_set_anim_layers_snapshot_for_test(saved_layers);
+    dolly::editor_set_dense_anim_snapshot_for_test(saved_dense);
     dolly::editor_set_phys_shake_config_for_test(&saved_phys_shake);
     dolly::editor_set_pov_smooth_config_for_test(&saved_pov_smooth);
     dolly::editor_set_proj_follow_v2_config_for_test(&saved_proj_v2);

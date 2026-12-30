@@ -2388,12 +2388,14 @@ static void sample_live_take_view(bool stage_session) noexcept {
     const double now = now_seconds();
     const auto& req = session->capture.request;
     const double step = 1.0 / double(std::max(1, req.sample_hz));
-    if (session->capture.hero.frame_count > 0 && now < session->next_sample_wall - 1e-4) {
+    if (session->capture.hero.frame_count >= session->capture.hero.frames.size()) {
+        session->stopping = true;
         gLiveTakeLock.clear(std::memory_order_release);
         return;
     }
-    if (session->capture.hero.frame_count >= session->capture.hero.frames.size()) {
-        session->stopping = true;
+    const bool due_for_bone =
+        session->capture.hero.frame_count == 0 || now >= session->next_sample_wall - 1e-4;
+    if (!due_for_bone && !req.capture_vfx) {
         gLiveTakeLock.clear(std::memory_order_release);
         return;
     }
@@ -2407,29 +2409,40 @@ static void sample_live_take_view(bool stage_session) noexcept {
     float hero_angles[3]{};
     float hero_eye_angles[3]{};
     float hero_eye_z = 0.0f;
+    bool have_hero_pos = false;
     bool sampled_hero = false;
     std::uintptr_t local_pawn_ptr = 0;
     std::uint32_t local_handle = 0;
 
-    if (session->has_skeleton && session->cache.ready && session->cache.bone_ready) {
-        AttachSegment seg{};
-        seg.point = AttachPoint::bone;
-        AttachSample check{};
-        const char* err = nullptr;
-        auto& frame = session->capture.hero.frames[session->capture.hero.frame_count];
-        const std::uint32_t copy_count = static_cast<std::uint32_t>(
-            std::min<std::size_t>(session->cache.bone_count, frame.transforms.size()));
-        if (copy_count > 0 &&
-            attach_runtime::sample(session->schema, session->cache, seg, check, err) &&
-            read_memory(session->cache.bone_array, frame.transforms.data(),
-                        std::size_t(copy_count) * sizeof(replay_lift::RawBoneTransform)) &&
-            read_memory(session->cache.node + session->schema.origin, hero_origin,
+    const std::uint32_t live_local_handle = stage_local_pawn_handle();
+    const bool pawn_swapped =
+        live_local_handle != 0 && session->has_skeleton &&
+        (session->cache.handle & 0x7fffu) != (live_local_handle & 0x7fffu);
+
+    if (!pawn_swapped && session->has_skeleton && session->cache.ready && session->cache.bone_ready) {
+        local_pawn_ptr = session->cache.pawn;
+        local_handle = session->cache.handle;
+        if (read_memory(session->cache.node + session->schema.origin, hero_origin,
                         sizeof(hero_origin)) &&
             read_memory(session->cache.node + session->schema.angles, hero_angles,
                         sizeof(hero_angles)) &&
-            attach_runtime::sample(session->schema, session->cache, seg, check, err)) {
-            if (std::isfinite(hero_origin[0]) && std::isfinite(hero_origin[1]) &&
-                std::isfinite(hero_origin[2]) && std::isfinite(hero_angles[1])) {
+            std::isfinite(hero_origin[0]) && std::isfinite(hero_origin[1]) &&
+            std::isfinite(hero_origin[2]) && std::isfinite(hero_angles[1])) {
+            have_hero_pos = true;
+        }
+        if (due_for_bone) {
+            AttachSegment seg{};
+            seg.point = AttachPoint::bone;
+            AttachSample check{};
+            const char* err = nullptr;
+            auto& frame = session->capture.hero.frames[session->capture.hero.frame_count];
+            const std::uint32_t copy_count = static_cast<std::uint32_t>(
+                std::min<std::size_t>(session->cache.bone_count, frame.transforms.size()));
+            if (copy_count > 0 && have_hero_pos &&
+                attach_runtime::sample(session->schema, session->cache, seg, check, err) &&
+                read_memory(session->cache.bone_array, frame.transforms.data(),
+                            std::size_t(copy_count) * sizeof(replay_lift::RawBoneTransform)) &&
+                attach_runtime::sample(session->schema, session->cache, seg, check, err)) {
                 frame.tick = static_cast<int>(session->capture.hero.frame_count);
                 frame.time_s = rel_t;
                 frame.is_ragdoll = false;
@@ -2449,20 +2462,19 @@ static void sample_live_take_view(bool stage_session) noexcept {
                 }
                 if (session->capture.hero.frame_count < session->capture.eye_z.size())
                     session->capture.eye_z[session->capture.hero.frame_count] = hero_eye_z;
-                local_pawn_ptr = session->cache.pawn;
-                local_handle = session->cache.handle;
                 ++session->capture.hero.frame_count;
                 sampled_hero = true;
+            } else {
+                session->needs_rebind.store(true, std::memory_order_release);
             }
-        } else {
-            session->needs_rebind.store(true, std::memory_order_release);
         }
     } else {
         session->needs_rebind.store(true, std::memory_order_release);
     }
 
-    // Sample live ability and shooting particle effects on the same cadence (zero heap allocs).
-    if (sampled_hero && req.capture_vfx && !session->active_scratch.empty()) {
+    // Sample live ability and shooting particle effects every view frame (zero heap allocs)
+    // so short 1-2 frame muzzle flashes and tracers are never missed between 30 Hz bone ticks.
+    if (have_hero_pos && req.capture_vfx && !session->active_scratch.empty()) {
         std::uintptr_t pbase = 0, psize = 0;
         const std::size_t n_eff = confetti::api_snapshot_active_effects(
             session->active_scratch.data(), session->active_scratch.size(), &pbase, &psize);
@@ -2586,8 +2598,14 @@ static void sample_live_take_view(bool stage_session) noexcept {
             const float dx = cp0[0] - hero_origin[0];
             const float dy = cp0[1] - hero_origin[1];
             const float dz = cp0[2] - (hero_origin[2] + 48.0f);
-            const float dist2 = dx * dx + dy * dy + dz * dz;
-            if (!owner_match && dist2 > 380.0f * 380.0f)
+            float dist2 = dx * dx + dy * dy + dz * dz;
+            if (has_cp1) {
+                const float d1x = cp1[0] - hero_origin[0];
+                const float d1y = cp1[1] - hero_origin[1];
+                const float d1z = cp1[2] - (hero_origin[2] + 48.0f);
+                dist2 = std::min(dist2, d1x * d1x + d1y * d1y + d1z * d1z);
+            }
+            if (!owner_match && dist2 > 600.0f * 600.0f)
                 continue;
             ++diag.passed_owner;
 
@@ -2758,21 +2776,27 @@ static void flush_live_take_capture(std::shared_ptr<ActiveLiveTake> session) noe
                     rig::ModelResource model;
                     if (lib->read(cand, bytes) &&
                         rig::load_model_resource(bytes.data(), bytes.size(), model)) {
-                        // Stage applies bone overrides and DLYDNS01 dense streams on top of
-                        // the character's bundled stand-idle base (state.idle) in Posed mode,
-                        // falling back to bind skeleton when no idle preset exists. Solve
-                        // against that exact base so playback reproduces the live pawn 1:1.
+                        // Dense mode solves against pure bind with 256-bone coverage (Stage
+                        // evaluates DLYDNS01 directly over bind with kNone attachments).
+                        // Editable Pose keys mode solves against the bundled stand-idle base
+                        // so sparse keys on Base match 1:1 without double-rotating arms/spine.
                         rig::Skeleton solve_base = model.skeleton;
-                        if (const rig::PresetEntry* preset = rig::find_idle_preset(cand)) {
-                            rig::Skeleton idle_skel;
-                            if (rig::apply_preset(model.skeleton, rig::preset_bones(*preset),
-                                                  preset->count, idle_skel)) {
-                                solve_base = std::move(idle_skel);
+                        std::size_t solve_cap = 256;
+                        float solve_min_deg = 0.25f;
+                        if (session->capture.request.solve_against_idle) {
+                            solve_cap = 64;
+                            solve_min_deg = 0.5f;
+                            if (const rig::PresetEntry* preset = rig::find_idle_preset(cand)) {
+                                rig::Skeleton idle_skel;
+                                if (rig::apply_preset(model.skeleton, rig::preset_bones(*preset),
+                                                      preset->count, idle_skel)) {
+                                    solve_base = std::move(idle_skel);
+                                }
                             }
                         }
                         session->capture.solved_skeleton_path = cand;
-                        replay_lift::solve_track_poses(solve_base, session->capture.hero, 64,
-                                                       0.75f);
+                        replay_lift::solve_track_poses(solve_base, session->capture.hero,
+                                                       solve_cap, solve_min_deg);
                         break;
                     }
                 }
@@ -5966,6 +5990,10 @@ static DWORD WINAPI worker(void*) {
                                 entity_system, lamp_offsets, active_world, lamps,
                                 map_edit_runtime::kMaxObservedLamps)) {
                             for (const auto& lamp : lamps) {
+                                // Only register entities bound to a live CSceneObject light;
+                                // baked-only static lights have no runtime scene light object.
+                                if (!lamp.scene_light_obj)
+                                    continue;
                                 map_edit_runtime::observe_lamp_entity(
                                     lamp.instance, lamp.pos, lamp.radius, lamp.scene_light_obj,
                                     active_world, 0);

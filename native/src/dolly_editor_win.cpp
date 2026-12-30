@@ -2999,7 +2999,7 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
             return false;
         if (action == EditorAction::SetProjectileFollowV2 && value > 3.0)
             return false;
-        if (action == EditorAction::MapEditAction && value > 9.0)
+        if (action == EditorAction::MapEditAction && value > 10.0)
             return false;
         if (action == EditorAction::ExportVnmClipMod && value > 4294967295.0)
             return false;

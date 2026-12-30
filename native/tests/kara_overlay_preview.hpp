@@ -2112,6 +2112,26 @@ static void install_kara_preview_handlers(dolly::OverlayPanel& panel) {
                     dolly::scene_sandbox_runtime::anim_clock_stub.loop = next->loop;
                 } else if (op == 3) {
                     next->autokey = ((*pose)[1] >= 0.5);
+                } else if (op == 4 && dolly::dense_anim_stub) {
+                    const std::uint32_t uid = std::uint32_t(std::max(0.0, value));
+                    auto next_dense =
+                        std::make_shared<dolly::dense_anim::DenseBundle>(*dolly::dense_anim_stub);
+                    next_dense->sequence += 2;
+                    next_dense->streams.erase(
+                        std::remove_if(next_dense->streams.begin(), next_dense->streams.end(),
+                                       [uid](const auto& s) { return s.uid == uid; }),
+                        next_dense->streams.end());
+                    dolly::dense_anim_stub = next_dense;
+                } else if (op == 5 && dolly::dense_anim_stub) {
+                    const std::uint32_t uid = std::uint32_t(std::max(0.0, value));
+                    auto next_dense =
+                        std::make_shared<dolly::dense_anim::DenseBundle>(*dolly::dense_anim_stub);
+                    next_dense->sequence += 2;
+                    for (auto& s : next_dense->streams) {
+                        if (s.uid == uid)
+                            s.start_s = float(std::clamp((*pose)[1], 0.0, 120.0));
+                    }
+                    dolly::dense_anim_stub = next_dense;
                 }
                 dolly::anim_timeline_stub = next;
             }
@@ -2688,8 +2708,13 @@ static void install_kara_preview_handlers(dolly::OverlayPanel& panel) {
                         if (next->rows[i].kind != dolly::map_edit_wire::kKindLamp)
                             next->rows[dst++] = next->rows[i];
                     next->count = dst;
+                    next->all_lights_off = false;
                     if (next->selected_index >= int(next->count))
                         next->selected_index = -1;
+                } else if (op == dolly::map_edit_wire::kOpToggleAllLightsOff) {
+                    next->all_lights_off = ((*pose)[0] >= 0.5);
+                    if (next->all_lights_off)
+                        next->lamp_pick_mode = false;
                 }
                 next->sequence += 2u;
                 dolly::editor_set_map_edit_snapshot_for_test(next);

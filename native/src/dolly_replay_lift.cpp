@@ -426,8 +426,7 @@ std::vector<rig::BoneOverride> solve_frame_pose_overrides(
             target_model[bind_idx].position[1] = raw.pos[1];
             target_model[bind_idx].position[2] = raw.pos[2];
         }
-        if (bind_skeleton.parents[bind_idx] >= 0)
-            skip[bind_idx] = 0;
+        skip[bind_idx] = 0;
     }
 
     std::vector<rig::Quat> target_local;
@@ -435,16 +434,106 @@ std::vector<rig::BoneOverride> solve_frame_pose_overrides(
     return rig::freeze_overrides(bind_skeleton, classes, target_local, skip, cap, min_deg);
 }
 
+static void solve_frame_root_offset(const rig::Skeleton& bind_skeleton,
+                                    const std::vector<rig::BoneTransform>& bind_model,
+                                    const std::unordered_map<std::string, std::size_t>& name_to_bind,
+                                    const std::vector<rig::BoneClass>& classes,
+                                    const std::vector<std::string>& live_bone_names,
+                                    const std::vector<std::uint32_t>& live_source_indices,
+                                    HeroBoneFrame& frame) noexcept {
+    frame.has_root = false;
+    frame.root_pos[0] = frame.root_pos[1] = frame.root_pos[2] = 0.0f;
+    frame.root_rot[0] = frame.root_rot[1] = frame.root_rot[2] = 0.0f;
+    if (bind_model.size() != bind_skeleton.size() || classes.size() != bind_skeleton.size())
+        return;
+
+    std::size_t pelvis_bind = bind_skeleton.size();
+    std::size_t pelvis_src = ~std::size_t(0);
+    std::size_t root_bind = bind_skeleton.size();
+    std::size_t root_src = ~std::size_t(0);
+    const std::size_t live_n = std::min(live_bone_names.size(), live_source_indices.size());
+    const std::size_t xf_n = std::min<std::size_t>(frame.bone_count, frame.transforms.size());
+    for (std::size_t i = 0; i < live_n; ++i) {
+        const std::uint32_t src = live_source_indices[i];
+        if (src >= xf_n)
+            continue;
+        const auto it = name_to_bind.find(lower_copy(live_bone_names[i]));
+        if (it == name_to_bind.end())
+            continue;
+        const std::size_t bi = it->second;
+        if (classes[bi].role == rig::Role::Pelvis && pelvis_bind == bind_skeleton.size()) {
+            pelvis_bind = bi;
+            pelvis_src = src;
+        }
+        if (bind_skeleton.parents[bi] < 0 && root_bind == bind_skeleton.size()) {
+            root_bind = bi;
+            root_src = src;
+        }
+    }
+    const std::size_t chosen_bind = (pelvis_bind < bind_skeleton.size()) ? pelvis_bind : root_bind;
+    const std::size_t chosen_src = (pelvis_bind < bind_skeleton.size()) ? pelvis_src : root_src;
+    if (chosen_bind >= bind_skeleton.size() || chosen_src >= xf_n)
+        return;
+    const auto& live_xf = frame.transforms[chosen_src];
+    if (!finite3(live_xf.pos))
+        return;
+
+    // Account for any root bone rotation applied to bind_model[chosen_bind].position.
+    float ref_pos[3]{bind_model[chosen_bind].position[0], bind_model[chosen_bind].position[1],
+                     bind_model[chosen_bind].position[2]};
+    if (root_bind < bind_skeleton.size() && root_src < xf_n && root_bind != chosen_bind &&
+        unit_quat4(frame.transforms[root_src].quat, 0.25f)) {
+        const rig::Quat q_live = rig::quat_normalize({frame.transforms[root_src].quat[0],
+                                                      frame.transforms[root_src].quat[1],
+                                                      frame.transforms[root_src].quat[2],
+                                                      frame.transforms[root_src].quat[3]});
+        const rig::Quat q_bind = rig::quat_normalize(bind_model[root_bind].rotation);
+        const rig::Quat q_delta = rig::quat_normalize(rig::quat_multiply(q_live, rig::quat_conjugate(q_bind)));
+        const float rel[3]{ref_pos[0] - bind_model[root_bind].position[0],
+                           ref_pos[1] - bind_model[root_bind].position[1],
+                           ref_pos[2] - bind_model[root_bind].position[2]};
+        const float tx = 2.0f * (q_delta.y * rel[2] - q_delta.z * rel[1]);
+        const float ty = 2.0f * (q_delta.z * rel[0] - q_delta.x * rel[2]);
+        const float tz = 2.0f * (q_delta.x * rel[1] - q_delta.y * rel[0]);
+        ref_pos[0] = bind_model[root_bind].position[0] + rel[0] + q_delta.w * tx +
+                     (q_delta.y * tz - q_delta.z * ty);
+        ref_pos[1] = bind_model[root_bind].position[1] + rel[1] + q_delta.w * ty +
+                     (q_delta.z * tx - q_delta.x * tz);
+        ref_pos[2] = bind_model[root_bind].position[2] + rel[2] + q_delta.w * tz +
+                     (q_delta.x * ty - q_delta.y * tx);
+    }
+
+    float max_d = 0.0f;
+    for (int a = 0; a < 3; ++a) {
+        const float d = std::clamp(live_xf.pos[a] - ref_pos[a], -rig::kRootPositionLimit,
+                                   rig::kRootPositionLimit);
+        frame.root_pos[a] = std::isfinite(d) ? d : 0.0f;
+        max_d = std::max(max_d, std::abs(frame.root_pos[a]));
+    }
+    frame.has_root = max_d > 0.05f;
+}
+
 void solve_track_poses(const rig::Skeleton& bind_skeleton, HeroTrack& track,
                        std::size_t cap, float min_deg) {
     if (!rig::valid_skeleton(bind_skeleton))
         return;
     const auto classes = rig::classify(bind_skeleton);
+    std::vector<rig::BoneTransform> bind_model;
+    const bool have_bind = rig::solve_model(bind_skeleton, {}, bind_model) &&
+                           bind_model.size() == bind_skeleton.size();
+    std::unordered_map<std::string, std::size_t> name_to_bind;
+    name_to_bind.reserve(bind_skeleton.size());
+    for (std::size_t i = 0; i < bind_skeleton.size(); ++i)
+        name_to_bind.emplace(lower_copy(bind_skeleton.names[i]), i);
     const std::size_t n = std::min(track.frame_count, track.frames.size());
     for (std::size_t i = 0; i < n; ++i) {
         track.frames[i].pose_bones = solve_frame_pose_overrides(
             bind_skeleton, classes, track.bone_names, track.bone_source_indices,
             track.frames[i], cap, min_deg);
+        if (have_bind) {
+            solve_frame_root_offset(bind_skeleton, bind_model, name_to_bind, classes,
+                                    track.bone_names, track.bone_source_indices, track.frames[i]);
+        }
     }
 }
 

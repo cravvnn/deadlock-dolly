@@ -1968,7 +1968,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             k::SetScale(scale);
 
             auto draw_wire_aabb = [&](const float mn[3], const float mx[3], ImU32 col,
-                                      float thickness) {
+                                      float thickness, ImU32 fill_col = 0) {
                 const Vec3 c[8]{
                     {mn[0], mn[1], mn[2]}, {mx[0], mn[1], mn[2]}, {mx[0], mx[1], mn[2]},
                     {mn[0], mx[1], mn[2]}, {mn[0], mn[1], mx[2]}, {mx[0], mn[1], mx[2]},
@@ -1978,6 +1978,16 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 bool ok[8]{};
                 for (int i = 0; i < 8; ++i)
                     ok[i] = project_world(mview, c[i], spts[i]);
+                if (fill_col) {
+                    static constexpr int kFaces[6][4]{
+                        {0, 1, 2, 3}, {4, 5, 6, 7}, {0, 1, 5, 4},
+                        {2, 3, 7, 6}, {1, 2, 6, 5}, {0, 3, 7, 4},
+                    };
+                    for (const auto& f : kFaces)
+                        if (ok[f[0]] && ok[f[1]] && ok[f[2]] && ok[f[3]])
+                            mdl->AddQuadFilled(spts[f[0]], spts[f[1]], spts[f[2]], spts[f[3]],
+                                               fill_col);
+                }
                 static constexpr int kEdges[12][2]{
                     {0, 1}, {1, 2}, {2, 3}, {3, 0}, {4, 5}, {5, 6},
                     {6, 7}, {7, 4}, {0, 4}, {1, 5}, {2, 6}, {3, 7},
@@ -2329,8 +2339,40 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                             mg.hover_orig_pos[c] = cand.orig_pos[c];
                             mg.hover_orig_size[c] = cand.orig_size[c];
                         }
+                        ImVec4 hov_fill = t::accent_default;
+                        hov_fill.w = 0.08f;
                         draw_wire_aabb(cand.mins, cand.maxs, t::U32(t::accent_default),
-                                       1.75f * scale);
+                                       2.1f * scale, t::U32(hov_fill));
+                        const Vec3 ctr{0.5 * (double(cand.mins[0]) + double(cand.maxs[0])),
+                                       0.5 * (double(cand.mins[1]) + double(cand.maxs[1])),
+                                       0.5 * (double(cand.mins[2]) + double(cand.maxs[2]))};
+                        ImVec2 ctr_s{};
+                        if (project_world(mview, ctr, ctr_s)) {
+                            mdl->AddCircleFilled(ctr_s, 3.5f * scale, t::U32(t::accent_default), 12);
+                            mdl->AddCircle(ctr_s, 5.5f * scale, t::U32(t::text_primary), 12,
+                                           1.2f * scale);
+                        }
+                        const char* cls_name =
+                            cand.piece_class == map_edit_runtime::kPieceDynamicProp
+                                ? "Dynamic prop"
+                            : cand.piece_class == map_edit_runtime::kPieceInstancedProp
+                                ? "Instanced prop"
+                            : cand.piece_class == map_edit_runtime::kPieceClutter
+                                ? "Map clutter"
+                            : cand.piece_class == map_edit_runtime::kPieceArchitecture
+                                ? "Map architecture"
+                                : "Map prop";
+                        constexpr float kHuToMeters = 0.0254f;
+                        char badge_txt[96];
+                        std::snprintf(badge_txt, sizeof(badge_txt),
+                                      "%s \xC2\xB7 %.1f\xC3\x97%.1f\xC3\x97%.1fm \xC2\xB7 Click to edit",
+                                      cls_name, double(cand.orig_size[0] * kHuToMeters),
+                                      double(cand.orig_size[1] * kHuToMeters),
+                                      double(cand.orig_size[2] * kHuToMeters));
+                        k::ViewportBadge(
+                            ImGui::GetForegroundDrawList(),
+                            ImVec2(io.MousePos.x + 16.0f * scale, io.MousePos.y - 12.0f * scale),
+                            badge_txt);
                         if (!io.WantCaptureMouse && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
                             const double key_lo =
                                 double(std::uint32_t(cand.piece_key & 0xFFFFFFFFu));
@@ -2396,6 +2438,12 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                     } else {
                         mdl->AddCircleFilled(pt, 2.5f * scale, ring, 12);
                     }
+                }
+                if (lamp_n == 0) {
+                    k::ViewportBadge(
+                        ImGui::GetForegroundDrawList(),
+                        ImVec2(display_w * 0.5f - 140.0f * scale, 92.0f * scale),
+                        "No dynamic map lamps in view \xC2\xB7 baked lightmaps cannot be muted");
                 }
                 if (hovered_lamp >= 0) {
                     const auto& lm = lamps[std::size_t(hovered_lamp)];
@@ -6282,7 +6330,9 @@ void OverlayPanel::draw_stage_view_tools(const EditorSnapshot& state) {
 
     const auto tool_flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                             ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
-                            ImGuiWindowFlags_NoScrollWithMouse;
+                            ImGuiWindowFlags_NoScrollWithMouse |
+                            ImGuiWindowFlags_NoBringToFrontOnFocus |
+                            ImGuiWindowFlags_NoFocusOnAppearing;
     const bool show_vtools = rail_part_visible(d.bar_hidden_mask, kPartVTools);
     const bool show_vnav = rail_part_visible(d.bar_hidden_mask, kPartVNav);
     const bool show_vball = rail_part_visible(d.bar_hidden_mask, kPartVBall);

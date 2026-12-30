@@ -287,6 +287,7 @@ enum DragKind : int {
     DragLoopIn,
     DragLoopOut,
     DragLoopMove,
+    DragDenseMove,
 };
 enum LaneKind : int {
     LaneCamera = 0,
@@ -752,7 +753,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             }
         }
     }
-    const bool has_tracks = (timeline && timeline->active()) || has_layer_keys;
+    const auto dense_snap = editor_dense_anim_snapshot();
+    const bool has_dense_streams = dense_snap && !dense_snap->streams.empty();
+    const bool has_tracks = (timeline && timeline->active()) || has_layer_keys || has_dense_streams;
     const bool transport = timeline != nullptr;
     const auto fx_base = editor_stage_fx_snapshot();
     const auto fx_ext = editor_stage_fx_ext_snapshot();
@@ -1153,6 +1156,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         if (kind == 5)
             return fx && std::uint32_t(index) < fx_count &&
                    fx->cues[std::size_t(index)].id == fx_id;
+        if (kind == 14)
+            return dense_snap && index > 0 && dense_snap->find(std::uint32_t(index)) != nullptr;
         return false;
     };
     auto sync_primary_from_multi = [&] {
@@ -1219,7 +1224,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         layers_ui.sel_uid = 0;
         layers_ui.sel_layer_id = 0;
         layers_ui.sel_key_id = 0;
-        if (kind == 1 || kind == 2 || kind == 3 || kind == 5)
+        if (kind == 1 || kind == 2 || kind == 3 || kind == 5 || kind == 14)
             anim_.multi_sel.push_back({kind, index, fx_id, 0.f, 0.f});
     };
     auto add_to_sel = [&](int kind, int index, std::uint32_t fx_id = 0) {
@@ -1920,7 +1925,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 p[0] = camera_cuts::kCutDelete;
                 any_sent = d.send(EditorAction::SceneAnimCut, double(anim_.sel_index), &p);
             } else {
-                std::vector<int> del_clips, del_poses, del_moves, del_fx;
+                std::vector<int> del_clips, del_poses, del_moves, del_fx, del_dense;
                 for (const auto& it : anim_.multi_sel) {
                     if (it.kind == 1)
                         del_clips.push_back(it.index);
@@ -1930,7 +1935,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                         del_moves.push_back(it.index);
                     else if (it.kind == 5)
                         del_fx.push_back(it.index);
+                    else if (it.kind == 14 && it.index > 0)
+                        del_dense.push_back(it.index);
                 }
+                if (del_dense.empty() && anim_.sel_kind == 14 && anim_.sel_index > 0)
+                    del_dense.push_back(anim_.sel_index);
                 auto send_desc = [&](std::vector<int>& indices, EditorAction action, double op) {
                     std::sort(indices.begin(), indices.end(), std::greater<int>());
                     indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
@@ -1944,6 +1953,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 send_desc(del_poses, EditorAction::SceneAnimPoseKey, 3.0);
                 send_desc(del_moves, EditorAction::SceneAnimMoveKey, 3.0);
                 send_desc(del_fx, EditorAction::SceneAnimFxEdit, double(stage_fx::kEditDelete));
+                send_desc(del_dense, EditorAction::SceneAnimTimeline, 4.0);
             }
             if (any_sent) {
                 clear_sel();
@@ -2774,6 +2784,16 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     hit_index = int(i);
                 }
             }
+            if (poses && hit_kind == 0 && dense_snap) {
+                if (const auto* ds = dense_snap->find(lane_hit->uid)) {
+                    const float x0 = x_of(double(ds->start_s));
+                    const float x1 = x_of(double(ds->start_s) + std::max(0.25, double(ds->duration_s)));
+                    if (mouse_x >= x0 - 2.0f && mouse_x <= x1 + 2.0f) {
+                        hit_kind = 14;
+                        hit_index = int(ds->uid);
+                    }
+                }
+            }
         } else if (lane_hit->kind == LaneClip) {
             float best_start = -1.0f;
             for (std::size_t i = 0; i < timeline->strips.size(); ++i) {
@@ -3347,6 +3367,22 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 layers_ui.drag_time = hit_layer_time;
                 layers_ui.drag_press_x = mouse_x;
             }
+        } else if (hit_kind == 14 && dense_snap && editable && !hit_row_locked) {
+            if (const auto* ds = dense_snap->find(std::uint32_t(hit_index))) {
+                const bool already = is_selected(14, hit_index);
+                if (multi_mod) {
+                    if (already)
+                        remove_from_sel(14, hit_index);
+                    else
+                        add_to_sel(14, hit_index);
+                } else {
+                    set_single_sel(14, hit_index);
+                    anim_.drag = DragDenseMove;
+                    anim_.drag_index = hit_index;
+                    anim_.origin_time = double(ds->start_s);
+                    anim_.draft_time = double(ds->start_s);
+                }
+            }
         } else if ((hit_kind == 2 || hit_kind == 3) && gestures && !hit_row_locked) {
             const bool already = is_selected(hit_kind, hit_index);
             if (multi_mod) {
@@ -3595,6 +3631,27 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             if (!held) {
                 if (anim_.moved && anim_.drag_index >= 0) {
                     d.send_pose(EditorAction::SceneAnimClip, double(anim_.drag_index), {1, draft.start, draft.length, draft.trim_in, draft.speed, anim::pack_strip_flags(draft.loop, draft.in_place, draft.mask, draft.additive, draft.weight)});
+                }
+                anim_.drag = DragNone;
+                anim_.drag_snap_active = false;
+            }
+            break;
+        }
+        case DragDenseMove: {
+            const double raw_start =
+                std::clamp(anim_.origin_time + delta, 0.0, double(anim::kDurationMax));
+            anim_.draft_time = io.KeyAlt ? raw_start : (std::round(raw_start * 100.0) / 100.0);
+            if (anim_.moved) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                char dtip[48];
+                std::snprintf(dtip, sizeof(dtip), "Live take \xC2\xB7 %.2f s", anim_.draft_time);
+                k::ShowTooltipImmediate(dtip);
+            }
+            if (!held) {
+                if (anim_.moved && anim_.drag_index > 0 &&
+                    std::abs(anim_.draft_time - anim_.origin_time) > 1e-4) {
+                    d.send_pose(EditorAction::SceneAnimTimeline, double(anim_.drag_index),
+                                {5.0, anim_.draft_time});
                 }
                 anim_.drag = DragNone;
                 anim_.drag_snap_active = false;
@@ -3927,9 +3984,18 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                     add_to_sel(kind, int(i));
                             }
                         };
-                        if (lane.kind == LanePose)
+                        if (lane.kind == LanePose) {
                             hit_keys(timeline->poses, 2);
-                        else
+                            if (dense_snap) {
+                                if (const auto* ds = dense_snap->find(lane.uid)) {
+                                    const float dx0 = x_of(double(ds->start_s));
+                                    const float dx1 = x_of(double(ds->start_s) +
+                                                           std::max(0.25, double(ds->duration_s)));
+                                    if (hit_box(dx0, ly0 + 2, dx1, ly1 - 2))
+                                        add_to_sel(14, int(ds->uid));
+                                }
+                            }
+                        } else
                             hit_keys(timeline->moves, 3);
                     } else if (lane.kind == LaneFx && fx_count) {
                         for (std::uint32_t i = 0; i < fx_count; ++i) {
@@ -4119,7 +4185,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         const bool allowed = kind == 4   ? camera_editable
                              : kind == 5 ? editable && state.owner == EditorOwner::Panel
                              : kind == 7 || kind == 8 || kind == 9 || kind == 10 || kind == 11 ||
-                                     kind == 12 || kind == 13
+                                     kind == 12 || kind == 13 || kind == 14
                                  ? editable
                                  : gestures;
         if (anim_.pan_button == 1 && !anim_.pan_active && allowed && kind == 13 &&
@@ -4267,6 +4333,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         const bool clip_lane_menu = editable && anim_.menu_kind == 10 && anim_.fx_lane_menu_uid;
         const bool obj_header_menu = editable && anim_.menu_kind == 11 && anim_.obj_menu_uid != 0;
         const bool ruler_menu = editable && anim_.menu_kind == 12;
+        const bool dense_menu = editable && anim_.menu_kind == 14 && dense_snap &&
+                                anim_.menu_index > 0 &&
+                                dense_snap->find(std::uint32_t(anim_.menu_index)) != nullptr;
         const double menu_at = std::clamp(anim_.menu_time, 0.0, double(duration));
         auto add_fx_for = [&](std::uint32_t uid, double time) {
             request_fx_tracks(uid, std::max(1, fx_track_count(uid, 0)));
@@ -4614,6 +4683,24 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     d.send_pose(key_action, double(anim_.menu_index), {3});
                 }
                 clear_sel();
+            }
+        } else if (dense_menu) {
+            const auto* ds = dense_snap->find(std::uint32_t(anim_.menu_index));
+            if (ds) {
+                char hdr[64];
+                std::snprintf(hdr, sizeof(hdr), "Live take \xC2\xB7 %.2f s", double(ds->duration_s));
+                popup_header(hdr);
+                char meta[64];
+                std::snprintf(meta, sizeof(meta), "%zu bones \xC2\xB7 %.0f fps",
+                              ds->bone_hashes.size(), double(ds->fps));
+                popup_section(meta);
+                ImGui::Separator();
+                if (kara_menu_item("Jump to start"))
+                    send_playhead(double(ds->start_s));
+                if (kara_menu_item("Delete live take")) {
+                    d.send_pose(EditorAction::SceneAnimTimeline, double(ds->uid), {4.0});
+                    clear_sel();
+                }
             }
         } else if (strip_menu) {
             const auto& strip = timeline->strips[std::size_t(anim_.menu_index)];
@@ -7870,6 +7957,63 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     }
             }
         };
+        if (dense_snap && !dense_snap->streams.empty()) {
+            for (const Lane& lane : lanes) {
+                if (lane.kind != LanePose || !lane.uid)
+                    continue;
+                const auto* ds = dense_snap->find(lane.uid);
+                if (!ds)
+                    continue;
+                const float top = lane_top(lane) + 3.0f;
+                const float bot = lane_top(lane) + lane.h - 3.0f;
+                if (bot < kLanesY || top > lanes_bottom)
+                    continue;
+                const bool dragging =
+                    anim_.drag == DragDenseMove && anim_.drag_index == int(ds->uid);
+                const double ds_start = dragging ? anim_.draft_time : double(ds->start_s);
+                const double ds_dur = std::max(0.25, double(ds->duration_s));
+                const float x0 = std::max(kTrackX, x_of(ds_start));
+                const float x1 = std::min(track_end, x_of(ds_start + ds_dur));
+                if (x1 - x0 < 2.0f)
+                    continue;
+                const bool chosen_ds = is_selected(14, int(ds->uid));
+                const bool hot_ds =
+                    pointer_free && hit_kind == 14 && hit_index == int(ds->uid);
+                const ImVec2 lo = screen(x0, top);
+                const ImVec2 hi = screen(x1, bot);
+                const ImVec4 tint = t::accent_default;
+                const ImVec4 fill = t::Mix(t::bg_field, tint,
+                                           chosen_ds ? 0.34f : hot_ds ? 0.26f : 0.18f);
+                dl->AddRectFilled(lo, hi, t::U32(fill), 4.0f * s);
+                const float inset = std::min(4.0f * s, (hi.x - lo.x) * 0.25f);
+                dl->AddRectFilled(ImVec2(lo.x + inset, lo.y + 1.0f * s),
+                                  ImVec2(hi.x - inset, lo.y + 2.5f * s),
+                                  t::U32(ImVec4(tint.x, tint.y, tint.z, 0.92f)));
+                dl->AddRect(lo, hi,
+                            t::U32(chosen_ds ? t::text_primary
+                                             : t::Mix(t::border_default, tint, 0.55f)),
+                            4.0f * s, 0, chosen_ds ? 1.5f * s : s);
+                if (x1 - x0 >= 48.0f) {
+                    char dlbl[48];
+                    std::snprintf(dlbl, sizeof(dlbl), "Live take \xC2\xB7 %.1fs",
+                                  double(ds->duration_s));
+                    dl->PushClipRect(lo, hi, true);
+                    k::PaintText(dl, k::Role::Small, dlbl,
+                                 screen(x0 + 8.0f, top + (bot - top - 14.0f) * 0.5f), 14,
+                                 t::U32(chosen_ds ? t::text_primary : t::Rgb(0xD4D4D8)));
+                    dl->PopClipRect();
+                }
+                if (hot_ds && !dragging) {
+                    char dtip[112];
+                    std::snprintf(dtip, sizeof(dtip),
+                                  "Live take \xC2\xB7 %.2f-%.2f s (%zu bones, %.0f fps)\n"
+                                  "Drag to move \xC2\xB7 Delete to remove",
+                                  ds_start, ds_start + double(ds->duration_s),
+                                  ds->bone_hashes.size(), double(ds->fps));
+                    k::ShowTooltip(dtip);
+                }
+            }
+        }
         draw_key_diamonds(timeline->poses, LanePose, 2, DragPoseKey);
         draw_key_diamonds(timeline->moves, LaneMove, 3, DragMoveKey);
         dl->PopClipRect();

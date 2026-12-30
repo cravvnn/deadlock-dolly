@@ -95,6 +95,8 @@ bool parse_start_request(std::string_view text, LiveTakeStartRequest& out) noexc
                 parsed.max_samples = std::clamp(std::atoi(val.c_str()), 1, kMaxSamples);
             } else if (key == "capture_vfx") {
                 parsed.capture_vfx = (val != "0" && lower_copy(val) != "false");
+            } else if (key == "bake_mode") {
+                parsed.solve_against_idle = (lower_copy(val) == "pose_keys");
             } else if (key == "target_model") {
                 parsed.target_model = val;
             } else if (key == "output_path") {
@@ -261,6 +263,10 @@ std::string serialize_capture_json(const LiveTakeCapture& capture) {
         const float ez = (fi < capture.eye_z.size()) ? capture.eye_z[fi] : 0.0f;
         out += ",\"eye_z\":";
         append_json_double(out, ez, 2);
+        if (f.has_root) {
+            out += ",\"root_pos\":";
+            append_json_vec3f(out, f.root_pos, 3);
+        }
         out += ",\"bones\":[";
         for (std::size_t bi = 0; bi < f.pose_bones.size(); ++bi) {
             if (bi > 0)

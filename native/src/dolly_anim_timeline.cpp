@@ -1025,14 +1025,18 @@ bool evaluate_move(const Timeline& timeline, std::uint32_t uid, double t,
 }
 
 bool valid_action(unsigned kind, double value, const double pose[7]) noexcept {
-    if (!pose || !std::isfinite(value) || value < 0 || value != std::floor(value) ||
-        value >= double(kActionTargets))
+    if (!pose || !std::isfinite(value) || value < 0 || value != std::floor(value))
         return false;
     for (int i = 0; i < 7; ++i)
         if (!std::isfinite(pose[i]))
             return false;
     const double op = pose[0];
     if (op < 0 || op != std::floor(op))
+        return false;
+    const bool dense_timeline_op = (kind == 0 && (op == 4.0 || op == 5.0));
+    if (!dense_timeline_op && value >= double(kActionTargets))
+        return false;
+    if (dense_timeline_op && (value < 1.0 || value > 4294967295.0))
         return false;
     auto zero = [&](int from, int to) {
         for (int i = from; i <= to; ++i)
@@ -1067,6 +1071,10 @@ bool valid_action(unsigned kind, double value, const double pose[7]) noexcept {
     auto blend_ok = [](double v) { return v >= 0.0 && v <= double(kChainBlendMax); };
     switch (kind) {
     case 0:
+        if (op == 4)
+            return value >= 1.0 && value <= 4294967295.0 && zero(1, 6);
+        if (op == 5)
+            return value >= 1.0 && value <= 4294967295.0 && in_time(pose[1]) && zero(2, 6);
         if (value != 0)
             return false;
         if (op == 0)
