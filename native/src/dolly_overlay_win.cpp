@@ -934,7 +934,8 @@ void render_overlay(IDXGISwapChain* chain) {
     const bool media_live = media_session_active();
     if (!media_live)
         depth::set_white_clear(false);
-    if (!state.enabled && !media_live && !panel_ui.shader_notice_visible(state)) {
+    if (!state.enabled && !media_live && !panel_ui.shader_notice_visible(state) &&
+        !panel_ui.hero_take_notice_visible(state)) {
         panel_ui.cancel_position_graph();
         suspend_media(chain);
         return;
@@ -1453,13 +1454,14 @@ void render_overlay(IDXGISwapChain* chain) {
         return;
     }
     const bool draw_loading = panel_ui.shader_notice_visible(state);
+    const bool draw_hero_take = panel_ui.hero_take_notice_visible(state);
     {
         static const auto collab_clock_start = std::chrono::steady_clock::now();
         const double collab_now = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - collab_clock_start).count();
         panel_ui.tick_collab_timeline(state, collab_now);
     }
-    if (!state.enabled && !draw_loading) {
+    if (!state.enabled && !draw_loading && !draw_hero_take) {
         panel_ui.cancel_position_graph();
         clear_pending_input();
         editor_text_input_active(false);
@@ -1503,7 +1505,7 @@ void render_overlay(IDXGISwapChain* chain) {
         clear_pending_input();
         io.ClearEventsQueue();
         editor_text_input_active(false);
-        if (!draw_guides && !draw_grid && !draw_loading && !draw_killfeed)
+        if (!draw_guides && !draw_grid && !draw_loading && !draw_killfeed && !draw_hero_take)
             return;
     } else {
         const bool loss_pending = pending_focus_state() == 0;
@@ -1594,6 +1596,10 @@ void render_overlay(IDXGISwapChain* chain) {
         panel_ui.clear_fx_hover_blink(state);
     if (draw_killfeed)
         panel_ui.draw_native_killfeed(state);
+    if (draw_hero_take)
+        panel_ui.draw_hero_take_notice(state);
+    else
+        panel_ui.reset_hero_take_notice_clock();
     if (draw_loading) {
         if (!shader_notice_art_attempted && device) {
             shader_notice_art_attempted = true;

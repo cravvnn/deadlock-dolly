@@ -42,41 +42,184 @@ DEFAULT_CLIP_CROSSFADE_S = 0.12
 LOCOMOTION_STATES: tuple[str, ...] = ("idle", "walk", "run", "sprint", "air", "crouch")
 NON_LOOPING_STATES: frozenset[str] = frozenset({"air"})
 
-# Internal Deadlock hero entity codenames -> VPK model folder slugs.
+# Internal Deadlock hero entity codenames -> primary VPK model folder slugs.
 HERO_CODENAME_SLUGS: dict[str, str] = {
     "atlas": "abrams",
+    "astro": "astro",
     "bebop": "bebop",
-    "chrono": "paradox",
+    "billy": "punkgoat",
+    "bookworm": "bookworm",
+    "calico": "nano",
+    "chrono": "chrono",
+    "digger": "digger",
+    "doorman": "doorman_v2",
     "dynamo": "dynamo",
+    "familiar": "familiar",
     "forge": "mcginnis",
-    "ghost": "lady_geist",
-    "gigawatt": "seven",
+    "frank": "frank",
+    "geist": "ghost",
+    "ghost": "ghost",
+    "gigawatt": "gigawatt_prisoner",
+    "grey_talon": "archer",
     "haze": "haze",
-    "hornet": "vindicta",
-    "inferno": "infernus",
-    "kali": "calico",
-    "kelvin": "kelvin",
-    "krill": "mo_krill",
-    "lash": "lash",
-    "mirage": "mirage",
-    "nano": "calico",
-    "orion": "grey_talon",
+    "holliday": "astro",
+    "hornet": "hornet_v3",
+    "infernus": "inferno",
+    "inferno": "inferno",
+    "ivy": "tengu",
+    "kali": "nano",
+    "kelvin": "kelvin_v2",
+    "krill": "digger",
+    "lady_geist": "ghost",
+    "lash": "lash_v2",
+    "magician": "magician_v2",
+    "mcginnis": "mcginnis",
+    "mina": "vampirebat",
+    "mirage": "mirage_v2",
+    "mo_krill": "digger",
+    "nano": "nano",
+    "orion": "archer",
+    "paige": "bookworm",
+    "paradox": "chrono",
+    "pocket": "synth",
+    "rem": "familiar",
+    "seven": "gigawatt_prisoner",
     "shiv": "shiv",
-    "synth": "pocket",
-    "tengu": "ivy",
+    "sinclair": "magician_v2",
+    "synth": "synth",
+    "tengu": "tengu",
+    "victor": "frank",
+    "vindicta": "hornet_v3",
+    "viper": "viper",
     "viscous": "viscous",
+    "vyper": "viper",
     "warden": "warden",
     "wraith": "wraith",
     "yamato": "yamato",
 }
 
+# Secondary VPK folder aliases checked alongside the primary slug when matching clips.
+HERO_FOLDER_ALIASES: dict[str, tuple[str, ...]] = {
+    "abrams": ("abrams", "atlas"),
+    "archer": ("archer", "grey_talon"),
+    "chrono": ("chrono", "paradox"),
+    "digger": ("digger", "mo_krill", "krill"),
+    "doorman_v2": ("doorman_v2", "doorman"),
+    "familiar": ("familiar", "rem"),
+    "ghost": ("ghost", "lady_geist"),
+    "gigawatt_prisoner": ("gigawatt_prisoner", "gigawatt", "seven"),
+    "hornet_v3": ("hornet_v3", "hornet", "vindicta"),
+    "inferno": ("inferno", "infernus"),
+    "kelvin_v2": ("kelvin_v2", "kelvin"),
+    "lash_v2": ("lash_v2", "lash"),
+    "magician_v2": ("magician_v2", "magician", "sinclair"),
+    "mcginnis": ("mcginnis", "forge"),
+    "mirage_v2": ("mirage_v2", "mirage"),
+    "nano": ("nano", "calico"),
+    "synth": ("synth", "pocket"),
+    "tengu": ("tengu", "ivy"),
+    "vampirebat": ("vampirebat", "mina"),
+}
+
+# Deadlock VPK clips use compass suffixes (_n = North/forward, _e/_w/_s = strafe/backpedal).
 STATE_CLIP_PATTERNS: dict[str, tuple[str, ...]] = {
-    "idle": ("stand_idle", "combat_idle", "idle_stand", "idle"),
-    "walk": ("walk_f", "walk_fwd", "walk_forward", "walk", "jog"),
-    "run": ("run_f", "run_fwd", "run_forward", "run", "sprint"),
-    "sprint": ("sprint_f", "sprint_fwd", "sprint", "run_fast", "run_f", "run"),
-    "air": ("jump_loop", "jump", "air_loop", "air", "fall"),
-    "crouch": ("crouch_idle", "crouch_walk", "crouch"),
+    "idle": (
+        "out_of_combat_stand_idle",
+        "weapon_stand_idle",
+        "stand_idle",
+        "out_of_combat_idle",
+        "hideout_stand_idle",
+        "primary_stand_idle",
+        "combat_idle",
+        "idle_stand",
+        "idle",
+    ),
+    "walk": (
+        "walk_n",
+        "walk_f",
+        "walk_fwd",
+        "walk_forward",
+        "out_of_combat_walk_n",
+        "weapon_walk_n",
+        "walk",
+        "jog",
+    ),
+    "run": (
+        "out_of_combat_run_n",
+        "weapon_run_n",
+        "outofcombat_run_n",
+        "run_n",
+        "hideout_run_n",
+        "run_f",
+        "run_fwd",
+        "run_forward",
+        "run",
+    ),
+    "sprint": (
+        "sprint_n",
+        "sprint_f",
+        "sprint_fwd",
+        "sprint",
+        "run_fast",
+        "out_of_combat_run_n",
+        "weapon_run_n",
+        "outofcombat_run_n",
+        "run_n",
+        "run_f",
+        "run",
+    ),
+    "air": (
+        "in_air_loop_apex",
+        "in_air_apex_loop",
+        "in_air_loop",
+        "in_air_loop_down",
+        "in_air_down_loop",
+        "in_air_down",
+        "in_air_apex",
+        "jump_loop",
+        "jump_air",
+        "jump_ground",
+        "in_air",
+        "jump",
+        "air_loop",
+        "air",
+        "fall",
+    ),
+    "crouch": (
+        "out_of_combat_crouch_idle",
+        "weapon_crouch_idle",
+        "crouch_idle",
+        "hideout_crouch_idle",
+        "out_of_combat_crouch_run_n",
+        "weapon_crouch_run_n",
+        "crouch_walk_n",
+        "crouch_walk",
+        "crouch",
+    ),
+}
+
+_NON_LOCO_MARKERS: tuple[str, ...] = (
+    "aim_", "_aim", "ability_", "death_", "shop_", "stun_", "knock", "zipline",
+    "rope_", "sleep_", "parry_", "melee_", "cast_", "item_", "invis_", "hyperbeam_",
+    "corner_lean", "landing_impact", "land_impact", "reload_", "dash_", "slide_",
+    "emote", "transition", "turn_left", "turn_right", "flinch_", "lasso_",
+    "bloodbomb_", "barrage_", "jar_of_dead", "crossbow_", "icebeam_", "leech",
+    "mantle", "climb", "shoot_", "throw_", "channeling", "holster", "injured_",
+    "helper_", "hero_select", "crate_dance", "pillow_", "bouncepad", "catapult",
+    "darkness_", "cloak_", "spicy_", "gun_opening", "heal_", "resupply",
+)
+_NON_FORWARD_SUFFIXES: tuple[str, ...] = (
+    "_e.vnmclip_c", "_w.vnmclip_c", "_s.vnmclip_c",
+    "_ne.vnmclip_c", "_nw.vnmclip_c", "_se.vnmclip_c", "_sw.vnmclip_c",
+    "_center.vnmclip_c", "_back.vnmclip_c", "_left.vnmclip_c", "_right.vnmclip_c",
+)
+_STATE_FALLBACKS: dict[str, tuple[str, ...]] = {
+    "walk": ("run", "sprint"),
+    "sprint": ("run", "walk"),
+    "run": ("sprint", "walk"),
+    "crouch": ("idle",),
+    "air": ("idle",),
+    "idle": (),
 }
 
 _SLUG_CLEAN_RE = re.compile(r"[^a-z0-9_]+")
@@ -412,12 +555,81 @@ def placeholder_clip_path(hero_id: str | None, state: str) -> str:
     return rig_pose.clip_path(f"models/heroes_staging/{slug}/clips/loco_{state_slug}.vnmclip_c")
 
 
+def _model_folder_prefix(model_path: str | None) -> str:
+    if not model_path:
+        return ""
+    norm = str(model_path).strip().replace("\\", "/").casefold()
+    if "/" not in norm:
+        return ""
+    return norm.rsplit("/", 1)[0] + "/"
+
+
+def _hero_match_tokens(hero_id: str | None, model_path: str | None = None) -> tuple[str, ...]:
+    tokens: list[str] = []
+    if model_path:
+        parts = str(model_path).strip().replace("\\", "/").casefold().split("/")
+        for idx, part in enumerate(parts):
+            if part in ("heroes_staging", "heroes_wip", "heroes") and idx + 1 < len(parts):
+                folder = parts[idx + 1]
+                if folder:
+                    tokens.append(folder)
+                    mapped_folder = HERO_CODENAME_SLUGS.get(folder, folder)
+                    tokens.append(mapped_folder)
+                    tokens.extend(HERO_FOLDER_ALIASES.get(mapped_folder, ()))
+                break
+    raw_slug = str(hero_id or "").strip().casefold()
+    if raw_slug.startswith("hero_"):
+        raw_slug = raw_slug[5:]
+    mapped_slug = hero_slug(hero_id)
+    for tok in (mapped_slug, raw_slug, *HERO_FOLDER_ALIASES.get(mapped_slug, ())):
+        if tok and tok != "generic":
+            tokens.append(tok)
+    return tuple(dict.fromkeys(tokens))
+
+
+def _clip_matches_state(filename: str, state_key: str, pattern: str, *, strict: bool) -> bool:
+    if pattern not in filename:
+        return False
+    if state_key in ("walk", "run", "sprint"):
+        if "crouch" in filename:
+            return False
+        if any(filename.endswith(sfx) for sfx in _NON_FORWARD_SUFFIXES):
+            return False
+    elif state_key == "idle":
+        if "crouch" in filename:
+            return False
+    elif state_key == "crouch":
+        if any(filename.endswith(sfx) for sfx in _NON_FORWARD_SUFFIXES):
+            return False
+    if strict and any(marker in filename for marker in _NON_LOCO_MARKERS):
+        return False
+    return True
+
+
+def _pick_from_pool(pool: Sequence[str], state_key: str) -> str | None:
+    if not pool:
+        return None
+    states_to_try = (state_key, *_STATE_FALLBACKS.get(state_key, ()))
+    for strict in (True, False):
+        for st in states_to_try:
+            for pat in STATE_CLIP_PATTERNS[st]:
+                matches = [
+                    p for p in pool
+                    if _clip_matches_state(p.rsplit("/", 1)[-1], st, pat, strict=strict)
+                ]
+                if matches:
+                    matches.sort(key=lambda p: (len(p.rsplit("/", 1)[-1]), p))
+                    return matches[0]
+    return None
+
+
 def resolve_locomotion_clip(
     hero_id: str | None,
     state: str,
     *,
     available_clips: Iterable[str] | None = None,
     clip_hint: str | None = None,
+    model_path: str | None = None,
 ) -> str:
     if clip_hint:
         try:
@@ -426,15 +638,8 @@ def resolve_locomotion_clip(
             pass
 
     state_key = state if state in STATE_CLIP_PATTERNS else "idle"
-    patterns = STATE_CLIP_PATTERNS[state_key]
 
     if available_clips:
-        raw_slug = str(hero_id or "").strip().casefold()
-        if raw_slug.startswith("hero_"):
-            raw_slug = raw_slug[5:]
-        mapped_slug = hero_slug(hero_id)
-        hero_tokens = tuple(tok for tok in dict.fromkeys((mapped_slug, raw_slug)) if tok and tok != "generic")
-
         valid_paths: list[str] = []
         for entry in available_clips:
             try:
@@ -442,19 +647,35 @@ def resolve_locomotion_clip(
             except ValueError:
                 continue
 
+        exact_prefix = _model_folder_prefix(model_path)
+        exact_scoped = [p for p in valid_paths if exact_prefix and p.startswith(exact_prefix)]
+
+        hero_tokens = _hero_match_tokens(hero_id, model_path)
         hero_scoped = [
             p for p in valid_paths
             if any(f"/{tok}/" in p for tok in hero_tokens)
         ] if hero_tokens else []
 
-        for pool in (hero_scoped, valid_paths):
-            if not pool:
-                continue
-            for pat in patterns:
-                matches = [p for p in pool if pat in p.rsplit("/", 1)[-1]]
-                if matches:
-                    matches.sort(key=lambda p: (len(p.rsplit("/", 1)[-1]), p))
-                    return matches[0]
+        # Exact actor folder first, then hero alias folders. Never leak into another
+        # hero, NPC, or ability (e.g. rabbit) once this hero has clips of its own.
+        if exact_scoped:
+            picked = _pick_from_pool(exact_scoped, state_key)
+            if picked is not None:
+                return picked
+        if hero_scoped:
+            picked = _pick_from_pool(hero_scoped, state_key)
+            if picked is not None:
+                return picked
+        else:
+            # Generic fallback (used by synthetic/mock clip lists without hero folders):
+            # prefer hero paths over NPC/ability clips when both are present.
+            hero_only = [
+                p for p in valid_paths
+                if "/abilities/" not in p and "/npc" not in p and "/trooper" not in p
+            ]
+            picked = _pick_from_pool(hero_only or valid_paths, state_key)
+            if picked is not None:
+                return picked
 
     return placeholder_clip_path(hero_id, state_key)
 
@@ -533,6 +754,7 @@ def classify_locomotion_segments(
     thresholds: LocomotionThresholds | None = None,
     min_segment_s: float = DEFAULT_MIN_SEGMENT_S,
     hero_id: str | None = None,
+    model_path: str | None = None,
     available_clips: Iterable[str] | None = None,
     vpk_path: str | Path | None = None,
 ) -> list[LocomotionSegment]:
@@ -583,7 +805,10 @@ def classify_locomotion_segments(
             state,
             available_clips=clips_pool,
             clip_hint=run["clip_hint"],
+            model_path=model_path,
         )
+        fname = path.rsplit("/", 1)[-1]
+        clip_speed = 0.72 if (state == "walk" and "walk" not in fname and "run" in fname) else 1.0
         segments.append(LocomotionSegment(
             state=state,
             start_s=float(run["start_s"]),
@@ -591,7 +816,7 @@ def classify_locomotion_segments(
             clip_path=path,
             clip_id=rig_pose.clip_id(path),
             loop=state not in NON_LOOPING_STATES,
-            speed=1.0,
+            speed=clip_speed,
             avg_speed=float(run["avg_speed"]),
         ))
     return segments
@@ -643,6 +868,7 @@ def bake_hero_take_to_timeline(
     min_segment_s: float = DEFAULT_MIN_SEGMENT_S,
     thresholds: LocomotionThresholds | None = None,
     hero_id: str | None = None,
+    model_path: str | None = None,
     available_clips: Iterable[str] | None = None,
     vpk_path: str | Path | None = None,
     easing: str = "linear",
@@ -762,6 +988,7 @@ def bake_hero_take_to_timeline(
             thresholds=thresholds,
             min_segment_s=min_segment_s,
             hero_id=hero_id,
+            model_path=model_path,
             available_clips=available_clips,
             vpk_path=vpk_path,
         )

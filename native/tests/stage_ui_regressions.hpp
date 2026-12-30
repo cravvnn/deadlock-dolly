@@ -153,8 +153,12 @@ static void stage_ui_captures(const char* output) {
         ImGui::NewFrame();
         if (show_guides)
             panel.draw_framing_grid(snapshot);
-        panel.draw_sandbox_scene(snapshot);
-        panel.draw_rail(snapshot, background);
+        if (snapshot.owner == dolly::EditorOwner::Panel) {
+            panel.draw_sandbox_scene(snapshot);
+            panel.draw_rail(snapshot, background);
+        }
+        if (panel.hero_take_notice_visible(snapshot))
+            panel.draw_hero_take_notice(snapshot);
         ImGui::Render();
     };
     auto settle = [&](int count) {
@@ -200,8 +204,12 @@ static void stage_ui_captures(const char* output) {
         ImGui::NewFrame();
         if (show_guides)
             panel.draw_framing_grid(snapshot);
-        panel.draw_sandbox_scene(snapshot);
-        panel.draw_rail(snapshot, background);
+        if (snapshot.owner == dolly::EditorOwner::Panel) {
+            panel.draw_sandbox_scene(snapshot);
+            panel.draw_rail(snapshot, background);
+        }
+        if (panel.hero_take_notice_visible(snapshot))
+            panel.draw_hero_take_notice(snapshot);
         ImGui::Render();
         const float clear[] = {.08f, .09f, .1f, 1};
         context->ClearRenderTargetView(view, clear);
@@ -1356,8 +1364,52 @@ static void stage_ui_captures(const char* output) {
             settle(3);
         }
         capture("stage_rig_take_active");
+        // Verify the non-interactive Play-Hero live-take HUD pill when owner == GameUI.
+        {
+            const auto prev_owner = snapshot.owner;
+            snapshot.owner = dolly::EditorOwner::GameUI;
+            require(panel.hero_take_notice_visible(snapshot),
+                    "Stage UI: Play-Hero live-take HUD pill did not activate under GameUI");
+            settle(6);
+            auto* take_win = find("##hero-take-recording");
+            require(take_win != nullptr && take_win->Active,
+                    "Stage UI: Play-Hero live-take HUD pill window was not drawn");
+            capture("stage_hero_take_pill");
+            snapshot.owner = prev_owner;
+            panel.reset_hero_take_notice_clock();
+        }
         snapshot.hero_take_recording = false;
         activate(7, "Ragdoll settle");
+        // Verify Face tab stays always visible in the proportional 7-tab Pose bar,
+        // both for a full-face hero and a no-face hero (kFeatureFace == 0).
+        {
+            const auto saved_rig_info = sr::rig_info_stub;
+            auto full_info = std::make_shared<sr::RigInfo>();
+            if (saved_rig_info)
+                *full_info = *saved_rig_info;
+            full_info->detail_features =
+                dolly::rig::kFeatureHands | dolly::rig::kFeatureFace | dolly::rig::kFeatureExtras;
+            full_info->ik_mask = 0xFu;
+            full_info->mesh_groups = {"Jacket", "Hat"};
+            full_info->mesh_default = 3ull;
+            sr::rig_info_stub = full_info;
+            settle(6);
+            if (auto* sc = find("##drawer-scroll"))
+                sc->Scroll.y = 0.0f;
+            activate(7, "Face##rig-section-face");
+            settle(8);
+            capture("stage_rig_face_full");
+            auto no_face_info = std::make_shared<sr::RigInfo>(*full_info);
+            no_face_info->detail_features = dolly::rig::kFeatureHands;
+            no_face_info->mesh_groups.clear();
+            sr::rig_info_stub = no_face_info;
+            settle(6);
+            require(panel.sandbox_rig_rect(36).z > panel.sandbox_rig_rect(36).x,
+                    "Stage UI: Face Cap link disappeared when kFeatureFace == 0");
+            capture("stage_rig_face_none");
+            sr::rig_info_stub = saved_rig_info;
+            settle(4);
+        }
         dolly::scene_sandbox_stub = saved_scene;
         dolly::stage_constraints_stub = saved_cons;
         settle(4);

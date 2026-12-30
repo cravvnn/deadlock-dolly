@@ -500,43 +500,123 @@ class StageModeMixin:
         recorder = getattr(self, "_hero_take_recorder", None)
         return bool(recorder is not None and recorder.is_recording)
 
+    def _reset_hero_take_kinematics(self):
+        self._take_standing_eye_z = None
+        self._take_prev_sample = None
+        self._take_ground_z = None
+        self._take_airborne = False
+        self._take_land_frames = 0
+
     def _stage_sample_playable_hero(self):
         from .hero_take_recorder import HeroTakeSample
         bridge = self._native_bridge() if hasattr(self, "_native_bridge") else None
-        pose = None
+        now = time.monotonic()
+        x = y = z = yaw = None
+        eye_z = None
+        from_pawn = False
         if bridge is not None:
-            try:
-                status = bridge.status() or {}
-                raw_pose = status.get("original_pose")
-                if raw_pose and len(raw_pose) >= 5 and all(
-                    isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
-                    for v in raw_pose[:5]
-                ):
-                    pose = (float(raw_pose[0]), float(raw_pose[1]), float(raw_pose[2]), float(raw_pose[4]))
-            except Exception:
-                pose = None
-        if pose is None:
+            pawn_reader = getattr(bridge, "local_pawn_pose", None)
+            if callable(pawn_reader):
+                try:
+                    pawn = pawn_reader()
+                except Exception:
+                    pawn = None
+                if isinstance(pawn, dict) and pawn.get("valid") and pawn.get("origin"):
+                    ox, oy, oz = pawn["origin"]
+                    if all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+                           for v in (ox, oy, oz)):
+                        x, y, z = float(ox), float(oy), float(oz)
+                        from_pawn = True
+                        if pawn.get("angles_valid") and pawn.get("angles"):
+                            yaw = float(pawn["angles"][1])
+                        if pawn.get("eye_z_valid") and pawn.get("eye_z") is not None:
+                            eye_z = float(pawn["eye_z"])
+            if not from_pawn or yaw is None:
+                try:
+                    status = bridge.status() or {}
+                    raw_pose = status.get("original_pose")
+                    if raw_pose and len(raw_pose) >= 5 and all(
+                        isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+                        for v in raw_pose[:5]
+                    ):
+                        if not from_pawn:
+                            x, y, z = float(raw_pose[0]), float(raw_pose[1]), float(raw_pose[2])
+                        if yaw is None:
+                            yaw = float(raw_pose[4])
+                except Exception:
+                    pass
+        if x is None or yaw is None:
             return None
+
+        speed = 0.0
+        grounded = True
+        crouch = False
+        prev = getattr(self, "_take_prev_sample", None)
+        if prev is not None:
+            dt = now - prev[0]
+            if dt > 1e-3:
+                speed = math.hypot(x - prev[1], y - prev[2]) / dt
+                if from_pawn:
+                    vz = (z - prev[3]) / dt
+                    airborne = bool(getattr(self, "_take_airborne", False))
+                    land_frames = int(getattr(self, "_take_land_frames", 0))
+                    if not airborne:
+                        if vz > 140.0 or vz < -180.0:
+                            airborne = True
+                            land_frames = 0
+                            self._take_ground_z = prev[3]
+                        elif abs(vz) <= 60.0:
+                            self._take_ground_z = z
+                    else:
+                        if abs(vz) <= 45.0:
+                            land_frames += 1
+                            if land_frames >= 2:
+                                airborne = False
+                                land_frames = 0
+                                self._take_ground_z = z
+                        else:
+                            land_frames = 0
+                    self._take_airborne = airborne
+                    self._take_land_frames = land_frames
+                    grounded = not airborne
+        else:
+            self._take_ground_z = z
+            self._take_airborne = False
+            self._take_land_frames = 0
+        self._take_prev_sample = (now, x, y, z)
+
+        if from_pawn and eye_z is not None:
+            standing = getattr(self, "_take_standing_eye_z", None)
+            if standing is None or (grounded and eye_z > standing):
+                self._take_standing_eye_z = eye_z
+                standing = eye_z
+            crouch = grounded and (standing - eye_z) >= 10.0
+
         recorder = self.stage_hero_take_recorder()
         return HeroTakeSample(
-            t=time.monotonic(),
-            x=pose[0],
-            y=pose[1],
-            z=pose[2],
-            yaw=pose[3],
-            speed=0.0,
-            grounded=True,
-            crouch=False,
+            t=now,
+            x=x,
+            y=y,
+            z=z,
+            yaw=yaw,
+            speed=speed,
+            grounded=grounded,
+            crouch=crouch,
             hero_id=recorder.hero_id or STAGE_HERO,
         )
 
     def start_hero_take_recording(self, actor_uid, *, start_time_s=0.0, hero_id="",
-                                  sample_hz=30.0, sampler=None):
+                                  sample_hz=30.0, sampler=None, enter_play_hero=True):
         if not self._stage_map:
             raise RuntimeError("Live hero take recording is a Stage feature.")
         resolved_hero = str(hero_id or "")
         if not resolved_hero and self._alive() and getattr(self, "_console", None) is not None:
             resolved_hero = self._stage_player_hero() or STAGE_HERO
+        self._reset_hero_take_kinematics()
+        if (enter_play_hero and sampler is None and self._alive()
+                and getattr(self, "_console", None) is not None
+                and not getattr(self, "_game_ui_visible", False)):
+            self.toggle_game_ui(enabled=True, _allow_during_recording=True)
         recorder = self.stage_hero_take_recorder()
         recorder.start(
             int(actor_uid),
@@ -545,7 +625,7 @@ class StageModeMixin:
             sample_hz=float(sample_hz),
             sampler=sampler if sampler is not None else self._stage_sample_playable_hero,
         )
-        self._message("Recording live hero take. Walk in Stage and stop to bake onto timeline.")
+        self._message("Recording live hero take. Walk in Stage and press your Dolly panel bind to stop & bake.")
         return self.status()
 
     def stop_hero_take_recording(self, *, cancel=False):

@@ -74,6 +74,13 @@ CONFETTI_DIAGNOSTICS_MAGIC = b"DLYCFT01"
 CONFETTI_DIAGNOSTICS_ABI = 1
 FOLLOW_ANCHOR_DIAGNOSTICS_OFFSET = CONTROL_BYTES + 23088
 FOLLOW_ANCHOR_DIAGNOSTICS = struct.Struct("<8s4I4Q")
+LOCAL_PAWN_POSE_OFFSET = CONTROL_BYTES + 23168
+LOCAL_PAWN_POSE = struct.Struct("<8s4I3d4f")
+LOCAL_PAWN_POSE_MAGIC = b"DLYPAWN1"
+LOCAL_PAWN_POSE_ABI = 1
+LOCAL_PAWN_FLAG_VALID = 1
+LOCAL_PAWN_FLAG_EYE_Z = 2
+LOCAL_PAWN_FLAG_ANGLES = 4
 CONFETTI_STATES = ("unavailable", "ready", "configured", "running", "waiting", "seeking",
                    "manager_unavailable", "create_failed")
 CONFETTI_DIAGNOSTIC_FIELDS = ("state", "handles", "starts", "start_failures", "frames",
@@ -489,6 +496,46 @@ class NativeBridge(MediaTransport):
                     "scopes": scopes, "blends": blends,
                     "corrections": corrections, "rejected": rejected}
         return None
+
+    def _local_pawn_pose(self):
+        for _ in range(4):
+            first = self._load_sequence(LOCAL_PAWN_POSE_OFFSET + 8)
+            if first & 1:
+                continue
+            data = bytes(self._mapping[LOCAL_PAWN_POSE_OFFSET:
+                                      LOCAL_PAWN_POSE_OFFSET + LOCAL_PAWN_POSE.size])
+            if first != self._load_sequence(LOCAL_PAWN_POSE_OFFSET + 8):
+                continue
+            if not any(data):
+                return None
+            (magic, sequence, abi, flags, handle,
+             ox, oy, oz, ap, ay, ar, eye_z) = LOCAL_PAWN_POSE.unpack(data)
+            if magic != LOCAL_PAWN_POSE_MAGIC or sequence != first or abi != LOCAL_PAWN_POSE_ABI:
+                return None
+            if not (flags & LOCAL_PAWN_FLAG_VALID):
+                return None
+            if not all(math.isfinite(v) for v in (ox, oy, oz)):
+                return None
+            angles_valid = bool(flags & LOCAL_PAWN_FLAG_ANGLES) and all(
+                math.isfinite(v) for v in (ap, ay, ar)
+            )
+            eye_z_valid = bool(flags & LOCAL_PAWN_FLAG_EYE_Z) and math.isfinite(eye_z) and 5.0 < eye_z < 200.0
+            return {
+                "valid": True,
+                "handle": int(handle),
+                "origin": (float(ox), float(oy), float(oz)),
+                "angles": (float(ap), float(ay), float(ar)) if angles_valid else None,
+                "angles_valid": angles_valid,
+                "eye_z": float(eye_z) if eye_z_valid else None,
+                "eye_z_valid": eye_z_valid,
+            }
+        return None
+
+    def local_pawn_pose(self):
+        """Read the latest live Stage local-pawn world feet telemetry, if valid."""
+        with self._lock:
+            self._check_open()
+            return self._local_pawn_pose()
 
     @staticmethod
     def _optional_status(reader):

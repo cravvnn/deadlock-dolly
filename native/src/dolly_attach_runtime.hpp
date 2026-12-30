@@ -1593,11 +1593,11 @@ inline void publish_bones(unsigned char* mapping, const Cache* cache) noexcept {
 }
 
 struct HeroNode {
-    std::uint32_t entity_index = 0;
+    std::uint32_t handle = 0, entity_index = 0;
     std::uintptr_t pawn = 0, node = 0;
 };
 struct HeroNodes {
-    std::uint32_t count = 0, origin = 0, owner = 0;
+    std::uint32_t count = 0, origin = 0, owner = 0, angles = 0, view_offset = 0, eye_angles = 0;
     HeroNode heroes[kEditorRosterPlayers]{};
 };
 
@@ -1630,7 +1630,11 @@ inline void publish_roster(unsigned char* mapping, HMODULE client,
                 if (heroes && heroes->count < kEditorRosterPlayers) {
                     heroes->origin = offsets.origin;
                     heroes->owner = offsets.owner;
+                    heroes->angles = offsets.angles;
+                    heroes->view_offset = offsets.view_offset;
+                    heroes->eye_angles = offsets.eye_angles;
                     HeroNode& hero = heroes->heroes[heroes->count++];
+                    hero.handle = player.handle;
                     hero.entity_index = entry.entity_index;
                     hero.pawn = player.instance;
                     hero.node = node;

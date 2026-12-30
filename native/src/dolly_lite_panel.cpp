@@ -5,6 +5,7 @@
 #include "imgui_internal.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 namespace dolly {
 namespace {
@@ -149,6 +150,97 @@ void OverlayPanel::draw_shader_notice(bool stage) {
                      : "Your replay will open automatically.",
             t::text_muted, k::Role::Body, 16);
     k::EndRegion();
+    ImGui::End();
+    ImGui::PopStyleVar();
+}
+
+bool OverlayPanel::hero_take_notice_visible(const EditorSnapshot& state) const noexcept {
+    return state.stage && state.hero_take_recording && state.owner != EditorOwner::Panel;
+}
+
+void OverlayPanel::draw_hero_take_notice(const EditorSnapshot& state) {
+    (void)state;
+    if (!rail_font_)
+        return;
+    namespace k = rail_kit;
+    namespace t = rail_theme;
+    if (!rail_design_)
+        rail_design_ = std::make_shared<RailDesignState>();
+    k::Scope scope(rail_design_->kit);
+    k::SetFonts(rail_font_, rail_medium_, rail_small_, rail_chip_, rail_heading_, rail_font_dpi_,
+                rail_label_, rail_font_px_);
+    const auto display = ImGui::GetIO().DisplaySize;
+    const float scale = rail_layout_scale(display, rail_display_dpi_);
+    k::SetScale(scale);
+
+    const double now = ImGui::GetTime();
+    if (hero_take_notice_start_ < 0.0 || now < hero_take_notice_start_)
+        hero_take_notice_start_ = now;
+    const double elapsed = std::max(0.0, now - hero_take_notice_start_);
+
+    char panel_key[32]{};
+    action_key_label(EditorAction::Panel, panel_key, sizeof(panel_key));
+    if (!panel_key[0])
+        std::snprintf(panel_key, sizeof(panel_key), "F8");
+
+    char time_buf[24]{};
+    std::snprintf(time_buf, sizeof(time_buf), "%.1f s", elapsed);
+    char hint_buf[64]{};
+    std::snprintf(hint_buf, sizeof(hint_buf), "Press %s to stop & bake", panel_key);
+
+    const char* title = "Recording live take";
+    const float title_w = std::ceil(k::TextWidth(title, k::Role::BodyMedium));
+    const float time_w = std::ceil(k::TextWidth(time_buf, k::Role::Small));
+    const float hint_w = std::ceil(k::TextWidth(hint_buf, k::Role::Small));
+    const float sep_w = 14.0f;
+    const float dot_space = 16.0f;
+    const float pad_x = 14.0f;
+    const float pill_w = pad_x * 2.0f + dot_space + title_w + sep_w + time_w + sep_w + hint_w;
+    constexpr float kPillH = 34.0f;
+
+    const ImVec2 a(std::floor((display.x - pill_w * scale) * 0.5f),
+                   std::floor(20.0f * scale + 0.5f));
+    const ImVec2 b(a.x + std::floor(pill_w * scale + 0.5f),
+                   a.y + std::floor(kPillH * scale + 0.5f));
+
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1, 1));
+    ImGui::SetNextWindowPos(a);
+    ImGui::SetNextWindowSize(ImVec2(b.x - a.x, b.y - a.y));
+    ImGui::Begin("##hero-take-recording", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
+                     ImGuiWindowFlags_NoFocusOnAppearing);
+    auto* dl = ImGui::GetWindowDrawList();
+    k::DropShadow(dl, ImRect(a, b), 6, ImVec4(0, 0, 0, 0.42f), 18, 6);
+    dl->PushClipRect(ImVec2(a.x - 2.0f, a.y - 2.0f), ImVec2(b.x + 2.0f, b.y + 2.0f), false);
+    dl->AddRectFilled(a, b, t::U32(t::bg_surface), 6.0f * scale);
+    dl->AddRect(ImVec2(a.x + 0.5f, a.y + 0.5f), ImVec2(b.x - 0.5f, b.y - 0.5f),
+                t::U32(t::border_default), 6.0f * scale, 0, 1.0f);
+    dl->PopClipRect();
+
+    const float cy = (a.y + b.y) * 0.5f;
+    const float pulse = 0.65f + 0.35f * std::sin(float(elapsed * 5.0));
+    const ImVec2 dot_c(a.x + (pad_x + 4.0f) * scale, cy);
+    dl->AddCircleFilled(dot_c, 6.0f * scale,
+                        t::U32(t::Rgb(0xE5534B, 0.22f * pulse)), 18);
+    dl->AddCircleFilled(dot_c, 3.6f * scale, t::U32(t::Rgb(0xE5534B)), 16);
+
+    float x = pad_x + dot_space;
+    k::PaintText(dl, k::Role::BodyMedium, title,
+                 ImVec2(a.x + x * scale, cy - 8.0f * scale), 15.0f, t::U32(t::text_primary));
+    x += title_w;
+    dl->AddCircleFilled(ImVec2(a.x + (x + sep_w * 0.5f) * scale, cy), 1.5f * scale,
+                        t::U32(t::text_dim), 10);
+    x += sep_w;
+    k::PaintText(dl, k::Role::Small, time_buf,
+                 ImVec2(a.x + x * scale, cy - 7.0f * scale), 14.0f, t::U32(t::text_hover));
+    x += time_w;
+    dl->AddCircleFilled(ImVec2(a.x + (x + sep_w * 0.5f) * scale, cy), 1.5f * scale,
+                        t::U32(t::text_dim), 10);
+    x += sep_w;
+    k::PaintText(dl, k::Role::Small, hint_buf,
+                 ImVec2(a.x + x * scale, cy - 7.0f * scale), 14.0f, t::U32(t::text_muted));
+
     ImGui::End();
     ImGui::PopStyleVar();
 }

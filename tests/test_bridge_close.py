@@ -174,7 +174,7 @@ class EditorInputBusyTests(unittest.TestCase):
 
 class BlockPublishTests(unittest.TestCase):
     def cases(self):
-        from dolly import custom_mesh_wire, light_mount_wire, lite_mode, object_wire, replay_event_wire, stage_constraints
+        from dolly import anim_layers, custom_mesh_wire, light_mount_wire, lite_mode, object_wire, replay_event_wire, stage_constraints
         from dolly.follow_camera import FollowSettings
         from dolly.path import Project
         project = Project()
@@ -261,7 +261,10 @@ class BlockPublishTests(unittest.TestCase):
              + custom_mesh_wire.pack_custom_meshes([], sequence=4)
              + bytes(stage_fx.EXT_OFFSET - custom_mesh_wire.OFFSET
                      - len(custom_mesh_wire.pack_custom_meshes([], sequence=4)))
-             + stage_fx.pack_ext(4, [])),
+             + stage_fx.pack_ext(4, [])
+             + bytes(object_wire.SCENE_ANIM_LAYERS_OFFSET - stage_fx.EXT_OFFSET
+                     - len(stage_fx.pack_ext(4, [])))
+             + anim_layers.pack(4, None)),
             ("attach", lambda b: b.configure_editor_attach(offsets), editor_wire.ATTACH_OFFSET,
              lambda odd: editor_wire.pack_attach(odd, offsets)),
         ]

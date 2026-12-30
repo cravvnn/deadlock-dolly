@@ -464,6 +464,213 @@ class TestRecorderSessionAndStageHooks(unittest.TestCase):
         self.assertEqual(app.project.anim_timeline, before_tl)
         self.assertEqual(app.dirty_calls, 1)
 
+    def test_deadlock_compass_clips_no_cross_hero_fallback_and_model_path(self):
+        clips = (
+            "models/abilities/rabbit/clips/run.vnmclip_c",
+            "models/heroes_wip/necro/shambler/clips/walk_n.vnmclip_c",
+            "models/heroes_staging/archer/clips/ability_charged_shot_walk_n.vnmclip_c",
+            "models/heroes_staging/archer/clips/out_of_combat_run_e.vnmclip_c",
+            "models/heroes_staging/archer/clips/out_of_combat_run_n.vnmclip_c",
+            "models/heroes_staging/archer/clips/out_of_combat_crouch_run_n.vnmclip_c",
+            "models/heroes_staging/archer/clips/weapon_stand_idle.vnmclip_c",
+            "models/heroes_staging/archer/clips/weapon_crouch_idle.vnmclip_c",
+            "models/heroes_staging/archer/clips/jump_ground.vnmclip_c",
+            "models/heroes_wip/familiar/clips/out_of_combat_stand_idle.vnmclip_c",
+            "models/heroes_wip/familiar/clips/weapon_run_n.vnmclip_c",
+            "models/heroes_wip/familiar/clips/weapon_crouch_idle.vnmclip_c",
+            "models/heroes_wip/familiar/clips/in_air_loop_apex.vnmclip_c",
+        )
+        # Grey Talon (orion -> archer): picks forward _n run, never _e strafe, never shambler/rabbit.
+        self.assertEqual(
+            htr.resolve_locomotion_clip("orion", "run", available_clips=clips),
+            "models/heroes_staging/archer/clips/out_of_combat_run_n.vnmclip_c",
+        )
+        self.assertEqual(
+            htr.resolve_locomotion_clip("orion", "walk", available_clips=clips),
+            "models/heroes_staging/archer/clips/out_of_combat_run_n.vnmclip_c",
+        )
+        self.assertEqual(
+            htr.resolve_locomotion_clip("orion", "idle", available_clips=clips),
+            "models/heroes_staging/archer/clips/weapon_stand_idle.vnmclip_c",
+        )
+        self.assertEqual(
+            htr.resolve_locomotion_clip("orion", "crouch", available_clips=clips),
+            "models/heroes_staging/archer/clips/weapon_crouch_idle.vnmclip_c",
+        )
+        # Rem via model_path resolves exact familiar folder, never rabbit.
+        self.assertEqual(
+            htr.resolve_locomotion_clip(
+                "rem", "run", available_clips=clips,
+                model_path="models/heroes_wip/familiar/familiar.vmdl_c",
+            ),
+            "models/heroes_wip/familiar/clips/weapon_run_n.vnmclip_c",
+        )
+        # Walk falling back to run clip uses 0.72x cadence speed.
+        walk_samples = [
+            htr.HeroTakeSample(0.0, 0.0, 0.0, 0.0, 0.0, speed=110.0),
+            htr.HeroTakeSample(0.5, 55.0, 0.0, 0.0, 0.0, speed=110.0),
+            htr.HeroTakeSample(1.0, 110.0, 0.0, 0.0, 0.0, speed=110.0),
+        ]
+        segs = htr.classify_locomotion_segments(
+            walk_samples, hero_id="orion", available_clips=clips,
+        )
+        self.assertEqual(len(segs), 1)
+        self.assertEqual(segs[0].state, "walk")
+        self.assertAlmostEqual(segs[0].speed, 0.72, places=2)
+
+    def test_local_pawn_pose_feet_crouch_air_and_scale_preservation(self):
+        from dolly import native_bridge
+        # Verify seqlocked LocalPawnPose reader directly on a fake shared-memory mapping.
+        mapping = bytearray(native_bridge.MAPPING_BYTES)
+        packed = native_bridge.LOCAL_PAWN_POSE.pack(
+            native_bridge.LOCAL_PAWN_POSE_MAGIC,
+            2,
+            native_bridge.LOCAL_PAWN_POSE_ABI,
+            native_bridge.LOCAL_PAWN_FLAG_VALID
+            | native_bridge.LOCAL_PAWN_FLAG_EYE_Z
+            | native_bridge.LOCAL_PAWN_FLAG_ANGLES,
+            0x00010042,
+            120.5, -45.25, 16.0,
+            0.0, 135.0, 0.0,
+            64.0,
+        )
+        bridge = native_bridge.NativeBridge(
+            mapping, "0" * 32, 1234, lambda: 0.0, lambda _s: None, start_heartbeat=False,
+        )
+        try:
+            off = native_bridge.LOCAL_PAWN_POSE_OFFSET
+            mapping[off:off + len(packed)] = packed
+            pose = bridge.local_pawn_pose()
+            self.assertIsNotNone(pose)
+            self.assertTrue(pose["valid"])
+            self.assertEqual(pose["handle"], 0x00010042)
+            self.assertEqual(pose["origin"], (120.5, -45.25, 16.0))
+            self.assertAlmostEqual(pose["angles"][1], 135.0, places=4)
+            self.assertAlmostEqual(pose["eye_z"], 64.0, places=4)
+        finally:
+            bridge.close()
+
+        # Stage sampler uses local_pawn_pose feet (not floating shoulder camera) + detects crouch/jump.
+        stage_ctrl = _FakeStageController(stage_map="dl_midtown")
+        pawn_seq = [
+            {"valid": True, "origin": (0.0, 0.0, 0.0), "angles": (0.0, 90.0, 0.0), "angles_valid": True, "eye_z": 68.0, "eye_z_valid": True},
+            {"valid": True, "origin": (0.0, 0.0, 0.0), "angles": (0.0, 90.0, 0.0), "angles_valid": True, "eye_z": 42.0, "eye_z_valid": True},
+            {"valid": True, "origin": (0.0, 0.0, 40.0), "angles": (0.0, 90.0, 0.0), "angles_valid": True, "eye_z": 68.0, "eye_z_valid": True},
+        ]
+        pawn_i = [0]
+        class _FakeBridge:
+            def local_pawn_pose(self):
+                item = pawn_seq[min(pawn_i[0], len(pawn_seq) - 1)]
+                pawn_i[0] += 1
+                return item
+            def status(self):
+                # Deliberately offset shoulder camera to prove feet win.
+                return {"original_pose": (999.0, 999.0, 999.0, 0.0, -45.0, 0.0, 1.0)}
+        stage_ctrl._native_bridge = lambda: _FakeBridge()
+        stage_ctrl._reset_hero_take_kinematics()
+        s0 = stage_ctrl._stage_sample_playable_hero()
+        time.sleep(0.02)
+        s1 = stage_ctrl._stage_sample_playable_hero()
+        time.sleep(0.02)
+        s2 = stage_ctrl._stage_sample_playable_hero()
+        self.assertEqual((s0.x, s0.y, s0.z, s0.yaw), (0.0, 0.0, 0.0, 90.0))
+        self.assertTrue(s0.grounded and not s0.crouch)
+        self.assertTrue(s1.grounded and s1.crouch)
+        self.assertFalse(s2.grounded)
+
+        # Actor scale & visible are preserved on bake, and playhead parks at start_s.
+        actor = _FakeObject(uid=9, name="Scaled Abrams", model="models/heroes_wip/abrams/abrams.vmdl_c")
+        actor.scale = 1.75
+        actor.visible = False
+        app = _FakeApp(stage_ctrl, [actor])
+        app._anim_playhead = 1.25
+        samples = [
+            htr.HeroTakeSample(0.0, 10.0, 20.0, 0.0, 0.0, speed=0.0),
+            htr.HeroTakeSample(0.5, 160.0, 20.0, 0.0, 0.0, speed=300.0),
+            htr.HeroTakeSample(1.0, 310.0, 20.0, 0.0, 0.0, speed=300.0),
+        ]
+        summary = editor_dispatch._bake_captured_hero_take(
+            app, uid=9, start_s=1.25, hero_id="abrams", samples=samples,
+            available_clips=("models/heroes_wip/abrams/clips/out_of_combat_run_n.vnmclip_c",),
+        )
+        self.assertIsNotNone(summary)
+        self.assertAlmostEqual(app._anim_playhead, 1.25)
+        ev = anim_timeline.evaluate_move(app.project.anim_timeline, 9, 1.25)
+        self.assertAlmostEqual(ev["scale"], 1.75, places=3)
+        self.assertFalse(ev["visible"])
+
+    def test_start_live_take_auto_enters_play_hero(self):
+        stage_ctrl = _FakeStageController(stage_map="dl_midtown")
+        stage_ctrl._alive = lambda: True
+        stage_ctrl._console = object()
+        stage_ctrl._game_ui_visible = False
+        toggles = []
+        def _fake_toggle(enabled=None, **_kw):
+            toggles.append(enabled)
+            stage_ctrl._game_ui_visible = bool(enabled)
+            return stage_ctrl.status()
+        stage_ctrl.toggle_game_ui = _fake_toggle
+        stage_ctrl._stage_player_hero = lambda: "hero_atlas"
+        stage_ctrl._native_bridge = lambda: None
+        stage_ctrl.start_hero_take_recording(actor_uid=7, start_time_s=0.0, sample_hz=30.0)
+        try:
+            self.assertEqual(toggles, [True])
+            self.assertTrue(stage_ctrl.hero_take_recording_active())
+        finally:
+            stage_ctrl.stop_hero_take_recording(cancel=True)
+
+    def test_panel_key_stops_live_take_before_leaving_play_hero_and_bakes(self):
+        stage_ctrl = _FakeStageController(stage_map="dl_midtown")
+        actor = _FakeObject(uid=11, name="Grey Talon", model="models/heroes_staging/archer/archer.vmdl_c")
+        actor.scale = 1.25
+        app = _FakeApp(stage_ctrl, [actor])
+        app.busy = False
+        app._anim_playhead = 0.75
+        order = []
+
+        orig_stop = stage_ctrl.stop_hero_take_recording
+        def _tracked_stop(*args, **kwargs):
+            order.append("stop_sampler")
+            return orig_stop(*args, **kwargs)
+        stage_ctrl.stop_hero_take_recording = _tracked_stop
+
+        def _fake_toggle(enabled=None, **_kw):
+            order.append(f"toggle_game_ui({enabled})")
+            stage_ctrl._game_ui_visible = bool(enabled)
+            return stage_ctrl.status()
+        stage_ctrl.toggle_game_ui = _fake_toggle
+
+        class _FakeBridge:
+            def configure_editor(self, **kw):
+                order.append(f"owner({kw.get('owner')})")
+
+        def _submit(_label, fn, complete=None):
+            res = fn()
+            if callable(complete):
+                complete(res)
+        app._submit = _submit
+
+        rec = stage_ctrl.stage_hero_take_recorder()
+        rec.start(actor_uid=11, hero_id="archer", start_time_s=0.75)
+        rec.record_pose(0.0, 0.0, 0.0, 0.0, t=0.0, speed=0.0)
+        rec.record_pose(150.0, 0.0, 0.0, 10.0, t=0.5, speed=300.0)
+        rec.record_pose(300.0, 0.0, 0.0, 10.0, t=1.0, speed=300.0)
+
+        published = []
+        handled = editor_dispatch.dispatch(
+            app, {"action": "panel", "value": 1, "pose": (0.0,) * 7}, _FakeBridge(),
+            publish=lambda: published.append("pub"),
+        )
+        self.assertTrue(handled)
+        self.assertFalse(stage_ctrl.hero_take_recording_active())
+        self.assertEqual(order, ["stop_sampler", "toggle_game_ui(False)", "owner(panel)"])
+        self.assertTrue(anim_timeline.has_track(app.project.anim_timeline, "moves", 11))
+        self.assertAlmostEqual(
+            anim_timeline.evaluate_move(app.project.anim_timeline, 11, 0.75)["scale"],
+            1.25,
+            places=3,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

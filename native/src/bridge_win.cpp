@@ -948,6 +948,7 @@ CompatResolution gCompat;
 // 2 s), read by the view thread each frame. A node is re-checked against its pawn before
 // each read, so one freed since the last walk is skipped.
 std::shared_ptr<const attach_runtime::HeroNodes> gHeroNodes;
+std::atomic<bool> gRosterRefreshRequested{false};
 
 struct DemoState {
     bool playing = false, paused = false, engine_paused = false, seeking = false, idle_record = false;
@@ -2051,6 +2052,97 @@ static bool session_matches(const char* expected, bool demo_ok, const DemoState&
     return demo_ok && demo.playing && !demo.seeking && same_demo(expected, demo.name);
 }
 #include "native_follow_anchor_win.hpp"
+
+static void publish_local_pawn_pose(bool stage_session) noexcept {
+    static bool last_valid = false;
+    if (!gMemory)
+        return;
+    auto publish_invalid = [&]() noexcept {
+        if (!last_valid)
+            return;
+        LocalPawnPose empty{};
+        std::memcpy(empty.magic, "DLYPAWN1", 8);
+        empty.abi = kLocalPawnPoseAbi;
+        attach_runtime::publish_seqlocked(gMemory + kLocalPawnPoseOffset, empty);
+        last_valid = false;
+    };
+    if (!stage_session) {
+        publish_invalid();
+        return;
+    }
+    const auto nodes = std::atomic_load(&gHeroNodes);
+    if (!nodes || nodes->count == 0 || !nodes->origin || !nodes->owner) {
+        gRosterRefreshRequested.store(true, std::memory_order_release);
+        publish_invalid();
+        return;
+    }
+    const std::uint32_t local_handle = stage_local_pawn_handle();
+    const attach_runtime::HeroNode* matched = nullptr;
+    if (local_handle != 0) {
+        const std::uint32_t local_idx = local_handle & 0x7fffu;
+        for (std::uint32_t i = 0; i < nodes->count; ++i) {
+            const auto& h = nodes->heroes[i];
+            if (h.handle == local_handle || (h.entity_index && h.entity_index == local_idx)) {
+                matched = &h;
+                break;
+            }
+        }
+        if (!matched)
+            gRosterRefreshRequested.store(true, std::memory_order_release);
+    } else if (nodes->count == 1) {
+        matched = &nodes->heroes[0];
+    }
+    if (!matched) {
+        publish_invalid();
+        return;
+    }
+    std::uintptr_t owner = 0;
+    float feet[3]{};
+    if (!read_value(matched->node + nodes->owner, owner) || owner != matched->pawn ||
+        !read_memory(matched->node + nodes->origin, feet, sizeof(feet)) ||
+        !std::isfinite(feet[0]) || !std::isfinite(feet[1]) || !std::isfinite(feet[2]) ||
+        std::abs(feet[0]) > 1e6f || std::abs(feet[1]) > 1e6f || std::abs(feet[2]) > 1e6f) {
+        gRosterRefreshRequested.store(true, std::memory_order_release);
+        publish_invalid();
+        return;
+    }
+    LocalPawnPose out{};
+    std::memcpy(out.magic, "DLYPAWN1", 8);
+    out.abi = kLocalPawnPoseAbi;
+    out.flags = kLocalPawnValid;
+    out.handle = matched->handle ? matched->handle : local_handle;
+    out.origin[0] = double(feet[0]);
+    out.origin[1] = double(feet[1]);
+    out.origin[2] = double(feet[2]);
+    float ang[3]{};
+    bool ang_ok = false;
+    if (nodes->angles && read_memory(matched->node + nodes->angles, ang, sizeof(ang)) &&
+        std::isfinite(ang[0]) && std::isfinite(ang[1]) && std::isfinite(ang[2]) &&
+        std::abs(ang[0]) < 1e4f && std::abs(ang[1]) < 1e4f && std::abs(ang[2]) < 1e4f) {
+        ang_ok = true;
+    } else if (nodes->eye_angles &&
+               read_memory(matched->pawn + nodes->eye_angles, ang, sizeof(ang)) &&
+               std::isfinite(ang[0]) && std::isfinite(ang[1]) && std::isfinite(ang[2]) &&
+               std::abs(ang[0]) < 1e4f && std::abs(ang[1]) < 1e4f && std::abs(ang[2]) < 1e4f) {
+        ang_ok = true;
+    }
+    if (ang_ok) {
+        out.angles[0] = ang[0];
+        out.angles[1] = ang[1];
+        out.angles[2] = ang[2];
+        out.flags |= kLocalPawnAnglesValid;
+    }
+    float view_off[3]{};
+    if (nodes->view_offset &&
+        read_memory(matched->pawn + nodes->view_offset, view_off, sizeof(view_off)) &&
+        std::isfinite(view_off[2]) && view_off[2] > 5.0f && view_off[2] < 200.0f) {
+        out.eye_z = view_off[2];
+        out.flags |= kLocalPawnEyeZValid;
+    }
+    attach_runtime::publish_seqlocked(gMemory + kLocalPawnPoseOffset, out);
+    last_valid = true;
+}
+
 static bool pose_valid(const CameraPose& p) noexcept {
     for (double v : p)
         if (!std::isfinite(v) || std::abs(v) > 1e8)
@@ -2566,6 +2658,8 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             reported = confetti::status();
         std::snprintf(status.message, sizeof(status.message), "%s", reported);
         write_status(status);
+        if (!pip_view_now)
+            publish_local_pawn_pose(stage_session && stage::session_admitted(demo_ok, demo.playing));
         // Without a Dolly camera (the game's own replay view, F9, or a camera still
         // starting), weather and lens rain follow the replay through the game's camera,
         // so they keep moving instead of holding the last published time.
@@ -4499,7 +4593,10 @@ static DWORD WINAPI worker(void*) {
             }
             static double last_roster_publish = 0;
             const double roster_now = now_seconds();
-            if (gMemory && roster_now - last_roster_publish >= 2.0) {
+            const bool urgent_roster =
+                gRosterRefreshRequested.exchange(false, std::memory_order_acq_rel) &&
+                (roster_now - last_roster_publish >= 0.25);
+            if (gMemory && (urgent_roster || roster_now - last_roster_publish >= 2.0)) {
                 last_roster_publish = roster_now;
                 auto heroes = std::make_shared<attach_runtime::HeroNodes>();
                 attach_runtime::publish_roster(gMemory, reinterpret_cast<HMODULE>(gClient),

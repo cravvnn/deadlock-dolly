@@ -5667,13 +5667,14 @@ static void rig_tab_regressions(const char* output) {
             io.AddMousePosEvent(-100, -100);
             settle(2);
         }
-        // A hero without hands, face or extras shows none of those sections.
+        // A hero without hands or extras hides those tabs, while Body and Face
+        // remain offered (Face keeps Face Cap accessible and shows a calm notice).
         const std::uint32_t features = info->detail_features;
         info->detail_features = 0;
         settle(4);
-        require(empty(panel.sandbox_rig_rect(7)) && empty(panel.sandbox_rig_rect(8)) &&
+        require(empty(panel.sandbox_rig_rect(7)) && !empty(panel.sandbox_rig_rect(8)) &&
                     empty(panel.sandbox_rig_rect(9)) && !empty(panel.sandbox_rig_rect(6)),
-                "Rig details: sections the hero lacks are still offered");
+                "Rig details: Hands/Extras stayed offered or Body/Face vanished");
         info->detail_features = features;
         panel.set_sandbox_pose_section(0);
         settle(4);

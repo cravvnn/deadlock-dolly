@@ -2800,9 +2800,10 @@ void look_target_rows(RailDesignState& d, SandboxUiState& sandbox, const ss::Ite
 
 void face_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
                   unsigned selected_index, std::uint32_t features, bool looking_live,
-                  bool bind_mode = false) {
+                  bool bind_mode = false, bool rig_loaded = true) {
     (void)looking_live;
-    if (bind_mode) {
+    const bool has_face = (features & rig::kFeatureFace) != 0;
+    if (bind_mode && has_face) {
         k::Notice("Bind pose preview hides facial edits. Switch to Idle to see changes.");
         k::VGap(10);
     }
@@ -2816,8 +2817,8 @@ void face_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& i
 
     // Row 1 (A1 calm inline strip): native Kara checkboxes left, quiet text actions flush right.
     k::BeginRow(20, 12);
-    bool pins_on = sandbox.rig_show_face_pins || !sandbox.rig_face_pins_auto_suppressed;
-    if (k::Checkbox("Face pins##rig-face-pins", &pins_on) && !d.measuring) {
+    bool pins_on = has_face && (sandbox.rig_show_face_pins || !sandbox.rig_face_pins_auto_suppressed);
+    if (k::Checkbox("Face pins##rig-face-pins", &pins_on, !has_face) && has_face && !d.measuring) {
         if (pins_on) {
             sandbox.rig_face_pins_auto_suppressed = false;
             sandbox.rig_show_face_pins = true;
@@ -2826,9 +2827,12 @@ void face_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& i
             sandbox.rig_face_pins_auto_suppressed = true;
         }
     }
-    k::ItemTooltip("Show 3D facial control pins on this hero's face (auto-active while Face is "
-                   "open). Drag pins to pose; double-click a pin to reset.");
-    k::Checkbox("Symmetry##rig-face-pins-mirror", &sandbox.rig_face_pins_mirror, !pins_on);
+    k::ItemTooltip(has_face
+                       ? "Show 3D facial control pins on this hero's face (auto-active while Face "
+                         "is open). Drag pins to pose; double-click a pin to reset."
+                       : "This model has no face bones or morphs.");
+    k::Checkbox("Symmetry##rig-face-pins-mirror", &sandbox.rig_face_pins_mirror,
+                !has_face || !pins_on);
     k::ItemTooltip("Mirror left/right 3D face pin drags symmetrically (or hold Shift while dragging).");
 
     const auto audio = editor_anim_audio_snapshot();
@@ -2851,9 +2855,9 @@ void face_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& i
         d.send(EditorAction::SceneOpenFaceCapture, 0.0);
     }
     k::HGap(2);
-    if (quiet_text_link("Reset##rig-face-reset", !any_face_edited, d.measuring,
+    if (quiet_text_link("Reset##rig-face-reset", !has_face || !any_face_edited, d.measuring,
                         "Eyes, look and expression back to rest.") &&
-        !d.measuring) {
+        has_face && !d.measuring) {
         const int merge = (int(face_edited) + int(expr_edited) + int(lr_edited)) > 1 ? 2 : 0;
         if (face_edited) {
             for (std::size_t i = rig::kDetailGroupSize; i < 2 * rig::kDetailGroupSize; ++i)
@@ -2872,6 +2876,15 @@ void face_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& i
         }
     }
     k::EndRow();
+
+    if (!has_face) {
+        k::VGap(12);
+        k::Notice(rig_loaded
+                      ? "This model has no face bones or morphs. Heroes like Abrams, McGinnis, or "
+                        "Rem include full facial controls, or you can pose head bones in Bone."
+                      : "Loading character rig...");
+        return;
+    }
 
     bool active = false;
     if (eyes) {
@@ -4315,7 +4328,7 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
     auto& look = appearance_of(sandbox, item, rig_info);
     const bool offered[kSectionCount] = {true,
                                          (features & rig::kFeatureHands) != 0,
-                                         (features & rig::kFeatureFace) != 0,
+                                         true,
                                          (features & rig::kFeatureExtras) != 0,
                                          true,
                                          ik_mask != 0,
@@ -4422,7 +4435,7 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
                                 drawn_section)) {
             k::VGap(10);
             face_section(d, sandbox, item, selected_index, features,
-                         rig_info && rig_info->looking);
+                         rig_info && rig_info->looking, false, rig_info != nullptr);
         }
     }
     if (offered[kSectionExtras]) {
@@ -4486,8 +4499,8 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
                 !d.measuring) {
                 d.send_pose(EditorAction::SceneHeroTake, double(selected_index), {double(kHeroTakeOpStart)});
             }
-            k::ItemTooltip("Record your live Play-Hero movement in Stage and bake Move + "
-                           "locomotion Clip strips onto the Anim timeline.");
+            k::ItemTooltip("Switch to Play-Hero, record your live movement in Stage, and press your "
+                           "Dolly panel bind to stop and bake Move + locomotion Clip strips.");
         } else {
             const float cancel_w = 72.0f;
             if (k::Button("Stop & bake take##rig-hero-take-stop",
@@ -4603,8 +4616,8 @@ void rig_pose_stage_footer(RailDesignState& d, SandboxUiState& sandbox, unsigned
             d.send_pose(EditorAction::SceneHeroTake, double(selected_index),
                         {double(kHeroTakeOpStart)});
         }
-        k::ItemTooltip("Record your live Play-Hero movement in Stage and bake Move + "
-                       "locomotion Clip strips onto the Anim timeline.");
+        k::ItemTooltip("Switch to Play-Hero, record your live movement in Stage, and press your "
+                       "Dolly panel bind to stop and bake Move + locomotion Clip strips.");
     } else {
         const float cancel_w = 72.0f;
         if (k::Button("Stop & bake take##rig-hero-take-stop",
@@ -4677,7 +4690,7 @@ bool rig_pose_section_offered(SandboxUiState& sandbox, const ss::Item& item,
     switch (pose_sec) {
     case kSectionQuick: return true;
     case kSectionHands: return (features & rig::kFeatureHands) != 0;
-    case kSectionFace: return (features & rig::kFeatureFace) != 0;
+    case kSectionFace: return true;
     case kSectionExtras: return (features & rig::kFeatureExtras) != 0;
     case kSectionBone: return true;
     case kSectionIk: return ik_mask != 0;
@@ -4826,7 +4839,7 @@ void rig_pose_section_body(RailDesignState& d, SandboxUiState& sandbox, const ss
     case kSectionFace:
         k::VGap(12);
         face_section(d, sandbox, item, selected_index, features, rig_info && rig_info->looking,
-                     bind_mode);
+                     bind_mode, rig_info != nullptr);
         break;
     case kSectionExtras:
         k::VGap(12);
@@ -4916,17 +4929,37 @@ int draw_rig_pose_category_bar(RailDesignState& d, RailDesignState::SectionLayou
                 ImVec2(tray.Max.x - 0.5f, tray.Max.y - 0.5f), t::U32(t::border_default), 5.0f * sc,
                 0, 1.0f);
     const float pad = 2.0f;
-    const float cw = (full_w - pad * 2.0f) / float(tabs.size());
+    const float inner_w = std::max(1.0f, full_w - pad * 2.0f);
+    // Proportional tab widths so short labels (IK) never waste space and 6-7 tabs
+    // (Body | IK | Hands | Face | Extras | Looks | Bone) stay crisp without cramping.
+    float base_w[kSectionCount]{};
+    bool tab_edited[kSectionCount]{};
+    char tab_sum[kSectionCount][48]{};
+    float total_base = 0.0f;
+    for (std::size_t i = 0; i < tabs.size(); ++i) {
+        const int ps = tabs[i];
+        rig_pose_section_summary(sandbox, item, rig_info, pose, ps, tab_sum[i], sizeof(tab_sum[i]));
+        tab_edited[i] = tab_sum[i][0] != '\0';
+        base_w[i] = std::ceil(k::TextWidth(kShortNames[ps], k::Role::Small)) +
+                    (tab_edited[i] ? 7.0f : 0.0f);
+        total_base += base_w[i];
+    }
+    const float extra_per_tab = (inner_w - total_base) / float(tabs.size());
+    float cursor_dp = pad;
     int ctx_pop_ps = -1;
     for (std::size_t i = 0; i < tabs.size(); ++i) {
         const int ps = tabs[i];
         const bool sel = (ps == active);
-        char sum[48]{};
-        rig_pose_section_summary(sandbox, item, rig_info, pose, ps, sum, sizeof(sum));
-        const bool edited = sum[0] != '\0';
-        const float x0 = tray.Min.x + (pad + float(i) * cw) * sc;
+        const bool edited = tab_edited[i];
+        const float cell_dp =
+            (i + 1 == tabs.size()) ? std::max(16.0f, full_w - pad - cursor_dp)
+                                   : std::max(16.0f, base_w[i] + extra_per_tab);
+        const float x0 = tray.Min.x + cursor_dp * sc;
+        const float x1 = (i + 1 == tabs.size()) ? (tray.Max.x - pad * sc)
+                                                : (tray.Min.x + (cursor_dp + cell_dp) * sc);
+        cursor_dp += cell_dp;
         const ImRect cell(ImVec2(std::round(x0), tray.Min.y + pad * sc),
-                          ImVec2(std::round(x0 + cw * sc), tray.Max.y - pad * sc));
+                          ImVec2(std::round(x1), tray.Max.y - pad * sc));
         sandbox.rig_rects[section_rect(ps)] =
             ImVec4(cell.Min.x, cell.Min.y, cell.Max.x, cell.Max.y);
         const ImGuiID cid = ImGui::GetID(kSectionLabels[ps]);
@@ -4939,7 +4972,7 @@ int draw_rig_pose_category_bar(RailDesignState& d, RailDesignState::SectionLayou
         if (hov) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
             if (edited)
-                k::ShowTooltip(sum, cell);
+                k::ShowTooltip(tab_sum[i], cell);
         }
         if (sel)
             dl->AddRectFilled(cell.Min, cell.Max, t::U32(t::button_default), 3.5f * sc);

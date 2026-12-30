@@ -1307,6 +1307,21 @@ struct EditorFollowConfig {
     std::uint32_t sequence, abi, flags, reserved;
     double distance, shoulder, height;
 };
+// Optional live local-pawn feet telemetry for Stage Live Hero Take recording.
+// Sits in the unused gap between follow-anchor diagnostics (ends +23144) and
+// kEditorCameraListOffset (+23360) with zero ABI or offset changes.
+constexpr std::size_t kLocalPawnPoseOffset = 2 * 1024 * 1024 + 23168;
+constexpr std::uint32_t kLocalPawnPoseAbi = 1;
+constexpr std::uint32_t kLocalPawnValid = 1u;
+constexpr std::uint32_t kLocalPawnEyeZValid = 2u;
+constexpr std::uint32_t kLocalPawnAnglesValid = 4u;
+struct LocalPawnPose {
+    char magic[8];
+    std::uint32_t sequence, abi, flags, handle;
+    double origin[3];
+    float angles[3];
+    float eye_z;
+};
 constexpr std::size_t kEditorCameraListOffset = 2 * 1024 * 1024 + 23360;
 constexpr std::size_t kEditorCinematicOffset = 2 * 1024 * 1024 + 60000;
 struct EditorCinematicStatus {
@@ -1846,6 +1861,11 @@ inline bool valid_editor_position_action(const EditorCameraList& list, double va
 static_assert(sizeof(EditorFollowConfig) == 48, "Python Follow config layout");
 static_assert(kEditorFollowOffset + sizeof(EditorFollowConfig) <= 2 * 1024 * 1024 + 24576,
               "Follow config fits the mapping");
+static_assert(sizeof(LocalPawnPose) == 64, "Python local pawn pose layout");
+static_assert(offsetof(LocalPawnPose, sequence) == 8, "Seqlocked local pawn block");
+static_assert(kLocalPawnPoseOffset >= kEditorFollowOffset + sizeof(EditorFollowConfig) + 64 &&
+                  kLocalPawnPoseOffset + sizeof(LocalPawnPose) <= kEditorCameraListOffset,
+              "Local pawn pose fits between follow diagnostics and camera list");
 static_assert(sizeof(EditorDofConfig) == 112, "Python optional DOF config layout");
 static_assert(sizeof(EditorCitadelDofConfig) == 40, "Python optional Citadel DOF config layout");
 static_assert(sizeof(EditorAttachConfig) == 228, "Python optional attach config layout");
