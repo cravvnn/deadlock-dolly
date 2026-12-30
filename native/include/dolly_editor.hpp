@@ -668,7 +668,9 @@ constexpr std::uint32_t kAnimLayerOpAdd = 0, kAnimLayerOpDelete = 1,
                         kAnimLayerOpBakeDown = 12, kAnimLayerOpMergeAll = 13,
                         kAnimLayerOpDuplicate = 14, kAnimLayerOpResetKeys = 15,
                         kAnimLayerOpKeyPose = 16, kAnimLayerOpDeletePoseKey = 17,
-                        kAnimLayerOpCount = 18;
+                        kAnimLayerOpRetimePoseKey = 18, kAnimLayerOpSetPoseKeyEasing = 19,
+                        kAnimLayerOpSetPoseKeyFace = 20, kAnimLayerOpSetPoseKeyBone = 21,
+                        kAnimLayerOpCount = 22;
 constexpr std::uint32_t kCurveSculptTargetCamera = 0, kCurveSculptTargetMove = 1,
                         kCurveSculptTargetBone = 2, kCurveSculptTargetFace = 3,
                         kCurveSculptTargetCount = 4;

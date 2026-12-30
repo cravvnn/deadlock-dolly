@@ -3785,12 +3785,21 @@ void editor_framing_checks() {
             const CameraPose ik_space_pose{double(2u | (0u << 4) | (1u << 8)), 10.0, 20.0, 30.0,
                                            0.0, 0.0, 0.0};
             const CameraPose anim_layer_pose{double(kAnimLayerOpAdd), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+            const CameraPose anim_layer_retime{double(kAnimLayerOpRetimePoseKey), 1.0, 1.0, 2.5, 0.0, 0.0, 0.0};
+            const CameraPose anim_layer_ease{double(kAnimLayerOpSetPoseKeyEasing), 1.0, 1.0, 2.0, 0.0, 0.0, 0.0};
+            const CameraPose anim_layer_face{double(kAnimLayerOpSetPoseKeyFace), 1.0, 1.0, 13.0, 80.0, 0.0, 0.0};
+            const CameraPose anim_layer_bone{double(kAnimLayerOpSetPoseKeyBone), 1.0, 1.0, 12345.0, 30.0, -15.0, 0.0};
             const CameraPose curve_sculpt_pose{0.0, 0.0, 1.0, 2.0, 3.0, 0.5, 0.0};
             const CameraPose bad_face_pin{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-            require(editor_enqueue(EditorAction::SceneSandboxRigFacePins, 0.0, &face_pin_pose) &&
+            require(kAnimLayerOpCount == 22 &&
+                        editor_enqueue(EditorAction::SceneSandboxRigFacePins, 0.0, &face_pin_pose) &&
                         !editor_enqueue(EditorAction::SceneSandboxRigFacePins, 0.0, &bad_face_pin) &&
                         editor_enqueue(EditorAction::SceneSandboxRigIkSpace, 0.0, &ik_space_pose) &&
                         editor_enqueue(EditorAction::SceneAnimLayer, 1.0, &anim_layer_pose) &&
+                        editor_enqueue(EditorAction::SceneAnimLayer, 1.0, &anim_layer_retime) &&
+                        editor_enqueue(EditorAction::SceneAnimLayer, 1.0, &anim_layer_ease) &&
+                        editor_enqueue(EditorAction::SceneAnimLayer, 1.0, &anim_layer_face) &&
+                        editor_enqueue(EditorAction::SceneAnimLayer, 1.0, &anim_layer_bone) &&
                         editor_enqueue(EditorAction::SceneCurveSculpt, 0.0, &curve_sculpt_pose),
                     "Pose-carrying Rig/AnimLayer/CurveSculpt actions were dropped by editor_enqueue");
             // Regression guard: SceneOpenFaceCapture must zero event.pose even when live camera pose is non-zero.

@@ -15,6 +15,10 @@ struct KeyState {
     int index = -1;
     double time = 0.0;
     double key_time = 0.0;
+    std::uint32_t layer_uid = 0;
+    std::uint32_t layer_id = 0;
+    std::uint32_t layer_key_id = 0;
+    char layer_name[32]{};
 };
 double anim_panel_time() noexcept;
 KeyState pose_key_state(std::uint32_t uid, bool cloth_only) noexcept;

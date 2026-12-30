@@ -5198,20 +5198,36 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
                                  ImDrawFlags_Closed, 1.2f * sc);
             }
             if (khov) {
-                char tip[96];
+                char tip[112];
+                const bool is_ly = ks.layer_id != 0;
+                const char* who = is_ly && ks.layer_name[0] ? ks.layer_name : "Pose";
                 if (ks.mark == KeyMark::Keyed)
-                    std::snprintf(tip, sizeof(tip), "Pose keyed at %.2f s (click to remove)",
-                                  ks.key_time);
+                    std::snprintf(tip, sizeof(tip), "%s keyed at %.2f s (click to remove)",
+                                  who, ks.key_time);
                 else if (ks.mark == KeyMark::Animated)
-                    std::snprintf(tip, sizeof(tip), "Pose animated (click to key at %.2f s)",
-                                  ks.time);
+                    std::snprintf(tip, sizeof(tip), "%s animated (click to key at %.2f s)",
+                                  who, ks.time);
+                else if (is_ly)
+                    std::snprintf(tip, sizeof(tip), "Key current pose on %s at %.2f s",
+                                  who, ks.time);
                 else
                     std::snprintf(tip, sizeof(tip), "Key current pose at %.2f s", ks.time);
                 k::ShowTooltip(tip, kr);
             }
             if (kclk && !measuring) {
                 CameraPose p{};
-                if (ks.mark == KeyMark::Keyed && ks.index >= 0) {
+                if (ks.layer_id != 0 && ks.layer_uid != 0) {
+                    if (ks.mark == KeyMark::Keyed && ks.layer_key_id != 0) {
+                        p[0] = double(kAnimLayerOpDeletePoseKey);
+                        p[1] = double(ks.layer_id);
+                        p[2] = double(ks.layer_key_id);
+                    } else {
+                        p[0] = double(kAnimLayerOpKeyPose);
+                        p[1] = double(ks.layer_id);
+                        p[2] = std::clamp(ks.time, 0.0, double(anim::kDurationMax));
+                    }
+                    d.send(EditorAction::SceneAnimLayer, double(ks.layer_uid), &p);
+                } else if (ks.mark == KeyMark::Keyed && ks.index >= 0) {
                     p[0] = 3.0;
                     d.send(EditorAction::SceneAnimPoseKey, double(ks.index), &p);
                 } else {
@@ -8100,19 +8116,46 @@ void OverlayPanel::draw_stage_rig_section(const EditorSnapshot& s, int section_i
                                  ImDrawFlags_Closed, 1.2f * sc);
             }
             if (hov) {
-                char tip[96];
-                if (ks.mark == KeyMark::Keyed)
-                    std::snprintf(tip, sizeof(tip), "Keyed at %.2f s - click to remove",
-                                  ks.key_time);
-                else if (ks.mark == KeyMark::Animated)
-                    std::snprintf(tip, sizeof(tip), "Animated - click to key at %.2f s", ks.time);
-                else
-                    std::snprintf(tip, sizeof(tip), "Click to key at %.2f s", ks.time);
+                char tip[112];
+                const bool is_ly = ks.layer_id != 0;
+                const char* who = is_ly && ks.layer_name[0] ? ks.layer_name : "Base";
+                if (ks.mark == KeyMark::Keyed) {
+                    if (is_ly)
+                        std::snprintf(tip, sizeof(tip), "%s keyed at %.2f s - click to remove",
+                                      who, ks.key_time);
+                    else
+                        std::snprintf(tip, sizeof(tip), "Keyed at %.2f s - click to remove",
+                                      ks.key_time);
+                } else if (ks.mark == KeyMark::Animated) {
+                    if (is_ly)
+                        std::snprintf(tip, sizeof(tip), "%s animated - click to key at %.2f s",
+                                      who, ks.time);
+                    else
+                        std::snprintf(tip, sizeof(tip), "Animated - click to key at %.2f s",
+                                      ks.time);
+                } else {
+                    if (is_ly)
+                        std::snprintf(tip, sizeof(tip), "Click to key on %s at %.2f s",
+                                      who, ks.time);
+                    else
+                        std::snprintf(tip, sizeof(tip), "Click to key at %.2f s", ks.time);
+                }
                 k::ShowTooltip(tip, box);
             }
             if (clk && !d.measuring) {
                 CameraPose p{};
-                if (ks.mark == KeyMark::Keyed && ks.index >= 0) {
+                if (ks.layer_id != 0 && ks.layer_uid != 0) {
+                    if (ks.mark == KeyMark::Keyed && ks.layer_key_id != 0) {
+                        p[0] = double(kAnimLayerOpDeletePoseKey);
+                        p[1] = double(ks.layer_id);
+                        p[2] = double(ks.layer_key_id);
+                    } else {
+                        p[0] = double(kAnimLayerOpKeyPose);
+                        p[1] = double(ks.layer_id);
+                        p[2] = std::clamp(ks.time, 0.0, double(anim::kDurationMax));
+                    }
+                    d.send(EditorAction::SceneAnimLayer, double(ks.layer_uid), &p);
+                } else if (ks.mark == KeyMark::Keyed && ks.index >= 0) {
                     p[0] = 3.0;
                     d.send(EditorAction::SceneAnimPoseKey, double(ks.index), &p);
                 } else {

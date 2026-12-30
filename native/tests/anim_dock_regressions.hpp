@@ -2756,7 +2756,8 @@ static void anim_dock_regressions(const char* output) {
                         panel.curve_anim_key_point(1).y > panel.curve_anim_plot_rect().y + 3.0f,
                     "Curves: Y axis did not auto-expand for Smile/Pucker = 100");
             // Sculpt mode toggle at every resolution (including 1440p fractional scale) must
-            // render live dashed preview without stalling or hanging.
+            // render live dashed preview without stalling or hanging, and its feather handles
+            // and center drag rail must be directly draggable (not blocked by the plot button).
             {
                 ImGuiWindow* cwin = ImGui::FindWindowByName("##lite-timeline");
                 if (cwin) {
@@ -2764,21 +2765,131 @@ static void anim_dock_regressions(const char* output) {
                     frame();
                     settle(3);
                     capture("curves_face_sculpt_warp");
+                    // Drag left inner handle (h1) + center body and confirm Apply sends SceneCurveSculpt
+                    // without accidentally triggering a key drag or pan on the plot.
+                    const ImVec4 plot_r = panel.curve_anim_plot_rect();
+                    observed_actions.clear();
+                    const float top_y = plot_r.y - 4.0f;
+                    const float mid_x = (plot_r.x + plot_r.z) * 0.5f;
+                    move(ImVec2(mid_x, top_y));
+                    settle(1);
+                    io.AddMouseButtonEvent(0, true);
+                    frame();
+                    move(ImVec2(mid_x + 30.0f, top_y));
+                    frame();
+                    io.AddMouseButtonEvent(0, false);
+                    frame();
+                    require(observed_actions.empty(),
+                            "Curves: dragging Sculpt feather body leaked an edit onto the plot");
+                    ctx->NavNextActivateId = cwin->GetID("##kara-sculpt-apply");
+                    frame();
+                    settle(2);
+                    bool saw_sculpt_apply = false;
+                    for (const auto& oa : observed_actions)
+                        if (oa.action == dolly::EditorAction::SceneCurveSculpt)
+                            saw_sculpt_apply = true;
+                    require(saw_sculpt_apply, "Curves: Sculpt Apply did not emit SceneCurveSculpt");
+                }
+            }
+            // Active Animation Layer (Layer 1 with 3 pose keys, Base empty):
+            // 1) Bone Curves opens cleanly with Sculpt auto-framed over keys & Ease wired;
+            // 2) Face Curves plots and edits Layer 1 pose keys via Op 20;
+            // 3) Anim timeline hides the empty hint, selects/retimes/deletes Layer 1 keys.
+            {
+                const auto saved_layers = dolly::editor_anim_layers_snapshot();
+                auto empty_tl = std::make_shared<an::Timeline>();
+                empty_tl->duration = 15.0f;
+                empty_tl->playhead = 0.0f;
+                empty_tl->sequence = dolly::anim_timeline_stub->sequence + 4u;
+                dolly::anim_timeline_stub = empty_tl;
+
+                auto ls = std::make_shared<dolly::anim_layers::LayerStack>();
+                ls->sequence = (saved_layers ? saved_layers->sequence : 0u) + 2u;
+                dolly::anim_layers::Layer ly{};
+                ly.layer_id = 1;
+                ly.uid = 2; // Abrams
+                ly.name = "Layer 1";
+                ly.mode = dolly::anim_layers::LayerMode::Additive;
+                ly.mask = dolly::anim_layers::LayerMask::Full;
+                ly.order = 0;
+                ly.weight = 1.0f;
+                ly.active = true;
+                const std::uint32_t pelvis_bk = dolly::rig::bone_key("pelvis");
+                auto mk_pk = [&](std::uint32_t kid, double t_s, float pitch, float sm) {
+                    dolly::anim_layers::LayerPoseKey pk{};
+                    pk.key_id = kid;
+                    pk.time = t_s;
+                    pk.easing = 1u;
+                    pk.pose.bones.push_back({pelvis_bk, {pitch, 0.f, 0.f}});
+                    pk.pose.set_detail(dolly::rig::Detail::Smile, sm);
+                    return pk;
+                };
+                ly.pose_keys.push_back(mk_pk(1, 0.0, -60.f, 0.f));
+                ly.pose_keys.push_back(mk_pk(2, 0.25, -48.f, 80.f));
+                ly.pose_keys.push_back(mk_pk(3, 2.7, 57.f, 10.f));
+                ls->layers.push_back(std::move(ly));
+                dolly::editor_set_anim_layers_snapshot_for_test(ls);
+
+                // Bone Curves on Layer 1 + Sculpt auto-framed over [0.0..2.7] + Ease Linear!
+                panel.set_curve_source(2);
+                settle(3);
+                ImGuiWindow* cwin = ImGui::FindWindowByName("##lite-timeline");
+                if (cwin) {
+                    ctx->NavNextActivateId = cwin->GetID("##kara-curve-sculpt");
+                    frame();
+                    settle(3);
+                    capture("curves_bone_sculpt_warp");
+                    observed_actions.clear();
+                    const ImVec4 ease_lin = panel.curve_ease_rect(0);
+                    if (ease_lin.z > ease_lin.x) {
+                        click_at(center(ease_lin));
+                        bool saw_layer_ease = false;
+                        for (const auto& oa : observed_actions)
+                            if (oa.action == dolly::EditorAction::SceneAnimLayer &&
+                                oa.pose[0] == double(dolly::kAnimLayerOpSetPoseKeyEasing))
+                                saw_layer_ease = true;
+                        require(saw_layer_ease,
+                                "Bone Curves: Ease Linear did not dispatch kAnimLayerOpSetPoseKeyEasing");
+                    }
                     ctx->NavNextActivateId = cwin->GetID("##kara-curve-sculpt");
                     frame();
                     settle(2);
                 }
+
+                // Face Curves on Layer 1 -> edits via kAnimLayerOpSetPoseKeyFace (20)!
+                panel.set_curve_source(3);
+                panel.set_curve_anim_channel(2); // Smile
+                settle(3);
+                const ImVec2 lsmile = panel.curve_anim_key_point(1);
+                require(lsmile.x > 0 && lsmile.y < panel.curve_anim_key_point(0).y,
+                        "Face Curves: Layer 1 Smile keys were not plotted");
+                capture("curves_face_layer_warp");
+                observed_actions.clear();
+                drag_key(lsmile, ImVec2(0, 22));
+                bool saw_layer_face = false;
+                for (const auto& oa : observed_actions)
+                    if (oa.action == dolly::EditorAction::SceneAnimLayer &&
+                        oa.pose[0] == double(dolly::kAnimLayerOpSetPoseKeyFace) &&
+                        oa.pose[1] == 1.0 && oa.pose[2] == 2.0)
+                        saw_layer_face = true;
+                require(saw_layer_face,
+                        "Face Curves: dragging Layer 1 Smile key did not emit kAnimLayerOpSetPoseKeyFace");
+
+                // Camera is always a source; switch to Anim while Layer 1 is still active
+                // to verify Layer 1 keyframe selection, drag-retime, Delete, and clean no-hint view.
+                panel.set_curve_source(0);
+                settle(2);
+                require(panel.curve_source() == 0 && !panel.curve_ease_key_live(),
+                        "Curves: Camera did not return as the source");
+                move(ImVec2(-100, -100));
+                activate("Anim");
+                require(panel.timeline_mode() == 3, "Curves: the Anim dock did not return");
+                settle(4);
+                capture("anim_layer_keys_warp");
+                dolly::editor_set_anim_layers_snapshot_for_test(saved_layers);
+                dolly::anim_timeline_stub = saved_timeline;
+                settle(16);
             }
-            // Camera is always a source; back to the Anim dock.
-            panel.set_curve_source(0);
-            settle(2);
-            require(panel.curve_source() == 0 && !panel.curve_ease_key_live(),
-                    "Curves: Camera did not return as the source");
-            move(ImVec2(-100, -100));
-            dolly::anim_timeline_stub = saved_timeline;
-            activate("Anim");
-            require(panel.timeline_mode() == 3, "Curves: the Anim dock did not return");
-            settle(20);
         }
 
         // 6z. After Effects keys over the dock: Ctrl+A selects every clip,

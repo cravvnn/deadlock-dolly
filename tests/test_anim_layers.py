@@ -534,6 +534,58 @@ class AnimLayersTests(unittest.TestCase):
         self.assertAlmostEqual(pkeys[0]["pose"]["controls"]["head_pitch"], 15.0, places=6)
         self.assertAlmostEqual(pkeys[1]["pose"]["controls"]["head_yaw"], -20.0, places=6)
 
+    def test_pose_key_retime_easing_face_bone_and_active_key_pose_routing(self):
+        app = _make_stage_app(uid=10)
+        ew = editor_wire
+        bk_int = rig_pose.bone_key("pelvis")
+        bk_hex = rig_pose.key_text(bk_int)
+        smile_idx = rig_pose.DETAIL_IDS.index("smile")
+        blink_delta_idx = rig_pose.DETAIL_IDS.index("blink_delta")
+
+        # Add Base pose key first while no layer is active
+        _dispatch(app, "scene_anim_pose_key", 0, [0, 0.5, 0, 0, 0, 0, 0])
+        self.assertEqual(len(app.project.anim_timeline["poses"]), 1)
+
+        # Edit Base pose key bone directly via ANIM_LAYER_OP_SET_POSE_KEY_BONE with layer_id=0
+        _dispatch(app, "scene_anim_layer", 10, [ew.ANIM_LAYER_OP_SET_POSE_KEY_BONE, 0, 0, bk_int, 15.0, -25.0, 5.0])
+        self.assertEqual(app.project.anim_timeline["poses"][0]["pose"]["bones"][bk_hex], [15.0, -25.0, 5.0])
+
+        # Add Layer 1 (becomes active) and test + Key Pose (`scene_anim_pose_key` op 0) routing to Layer 1!
+        _dispatch(app, "scene_anim_layer", 10, [ew.ANIM_LAYER_OP_ADD, 0, 1, 0])
+        _dispatch(app, "scene_anim_pose_key", 0, [0, 1.0, 0, 0, 0, 0, 0])
+        self.assertEqual(len(app.project.anim_timeline["poses"]), 1)  # Base untouched!
+        pkeys = app.project.anim_timeline["layers"][0]["pose_keys"]
+        self.assertEqual(len(pkeys), 1)
+        kid = pkeys[0]["key_id"]
+        self.assertAlmostEqual(pkeys[0]["time_s"], 1.0, places=4)
+
+        # Op 18: Retime layer pose key
+        _dispatch(app, "scene_anim_layer", 10, [ew.ANIM_LAYER_OP_RETIME_POSE_KEY, 1, kid, 2.25, 0, 0, 0])
+        self.assertAlmostEqual(app.project.anim_timeline["layers"][0]["pose_keys"][0]["time_s"], 2.25, places=4)
+
+        # Op 19: Set layer pose key easing (0=linear, 1=smooth, 2=step)
+        _dispatch(app, "scene_anim_layer", 10, [ew.ANIM_LAYER_OP_SET_POSE_KEY_EASING, 1, kid, 2])
+        self.assertEqual(app.project.anim_timeline["layers"][0]["pose_keys"][0]["easing"], "step")
+
+        # Op 20: Edit Face & FaceLR + retime on layer pose key
+        _dispatch(app, "scene_anim_layer", 10, [ew.ANIM_LAYER_OP_SET_POSE_KEY_FACE, 1, kid, smile_idx, 85.0, 1, 2.5])
+        pk = app.project.anim_timeline["layers"][0]["pose_keys"][0]
+        self.assertEqual(pk["pose"]["face"]["smile"], 85)
+        self.assertAlmostEqual(pk["time_s"], 2.5, places=4)
+        _dispatch(app, "scene_anim_layer", 10, [ew.ANIM_LAYER_OP_SET_POSE_KEY_FACE, 1, kid, blink_delta_idx, 40.0, 0, 0.0])
+        self.assertEqual(app.project.anim_timeline["layers"][0]["pose_keys"][0]["pose"]["face_lr"]["blink_delta"], 40)
+
+        # Op 21: Edit Bone Euler on layer pose key
+        _dispatch(app, "scene_anim_layer", 10, [ew.ANIM_LAYER_OP_SET_POSE_KEY_BONE, 1, kid, bk_int, 42.5, -10.0, 3.0])
+        self.assertEqual(app.project.anim_timeline["layers"][0]["pose_keys"][0]["pose"]["bones"][bk_hex], [42.5, -10.0, 3.0])
+
+        # Locked layer blocks + Key Pose routing and layer key edits
+        _dispatch(app, "scene_anim_layer", 10, [ew.ANIM_LAYER_OP_TOGGLE_LOCK, 1])
+        with self.assertRaisesRegex(ValueError, "locked"):
+            _dispatch(app, "scene_anim_pose_key", 0, [0, 3.0, 0, 0, 0, 0, 0])
+        with self.assertRaisesRegex(ValueError, "locked"):
+            _dispatch(app, "scene_anim_layer", 10, [ew.ANIM_LAYER_OP_RETIME_POSE_KEY, 1, kid, 3.0])
+
 
 if __name__ == "__main__":
     unittest.main()

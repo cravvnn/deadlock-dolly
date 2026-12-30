@@ -30,8 +30,11 @@ from .editor_wire import (
     ANIM_LAYER_OP_ADD, ANIM_LAYER_OP_BAKE_DOWN, ANIM_LAYER_OP_DELETE,
     ANIM_LAYER_OP_DELETE_POSE_KEY, ANIM_LAYER_OP_DELETE_WEIGHT_KEY,
     ANIM_LAYER_OP_DUPLICATE, ANIM_LAYER_OP_KEY_POSE, ANIM_LAYER_OP_MERGE_ALL,
-    ANIM_LAYER_OP_MOVE_ORDER, ANIM_LAYER_OP_RESET_KEYS, ANIM_LAYER_OP_SELECT,
-    ANIM_LAYER_OP_SET_MASK, ANIM_LAYER_OP_SET_MODE, ANIM_LAYER_OP_SET_WEIGHT,
+    ANIM_LAYER_OP_MOVE_ORDER, ANIM_LAYER_OP_RESET_KEYS,
+    ANIM_LAYER_OP_RETIME_POSE_KEY, ANIM_LAYER_OP_SELECT,
+    ANIM_LAYER_OP_SET_MASK, ANIM_LAYER_OP_SET_MODE,
+    ANIM_LAYER_OP_SET_POSE_KEY_BONE, ANIM_LAYER_OP_SET_POSE_KEY_EASING,
+    ANIM_LAYER_OP_SET_POSE_KEY_FACE, ANIM_LAYER_OP_SET_WEIGHT,
     ANIM_LAYER_OP_SET_WEIGHT_KEY, ANIM_LAYER_OP_TOGGLE_LOCK,
     ANIM_LAYER_OP_TOGGLE_MUTE, ANIM_LAYER_OP_TOGGLE_SOLO,
     ATMOSPHERE_EXTRA_ACTIONS, ATTACH_OFFSET_LIMIT, CAMERA_INTERP_ORDER, CAMERA_RIG_ACTIONS,
@@ -2724,6 +2727,26 @@ def _scene_anim_key(app, event, publish, name):
             if not obj.is_character:
                 raise ValueError("Pose keys go on a character")
             pose_easing = easing_override or anim_timeline.DEFAULT_POSE_EASING
+            active_layer = None if with_cloth else _active_layer_of(app, obj.uid)
+            if active_layer is not None:
+                if active_layer.get("locked"):
+                    raise ValueError(f"Layer '{active_layer.get('name', 'Layer')}' is locked.")
+                tl_copy = copy.deepcopy(timeline)
+                layers = list(tl_copy.get("layers") or [])
+                lid = int(active_layer["layer_id"])
+                layer = next((l for l in layers if int(l["layer_id"]) == lid and int(l["uid"]) == obj.uid), None)
+                if layer is not None:
+                    cur_p = anim_layers.evaluate_layer_pose(layer, a)
+                    if cur_p is None:
+                        cur_p = {} if layer.get("mode") == "additive" else anim_timeline.pose_layers(_shown_rig_pose(app, obj, a))
+                    _upsert_layer_pose_key(layer, a, cur_p, easing=pose_easing)
+                    tl_copy["layers"] = anim_layers.validate(layers)
+                    dur, lp = anim_timeline.settings(tl_copy)
+                    tl_copy["duration_s"] = max(dur, math.ceil(a - 1e-4)) if a > dur else dur
+                    tl_copy["loop"] = lp
+                    _anim_set(app, anim_timeline.validate(tl_copy))
+                    _scene_changed(app, publish, f"Keyed layer '{layer['name']}' at {a:.2f} s.")
+                    return
             timeline, _key = anim_timeline.capture_pose(
                 timeline, obj.uid, a, _shown_rig_pose(app, obj, a),
                 easing=pose_easing, cloth=True if with_cloth else None)
@@ -7140,7 +7163,7 @@ def _scene_anim_layer(app, event, publish):
     """
     uid = _req_int(event.get("value"), "Choose a character first", 1, 0xFFFFFFFF)
     values = _scene_pose_values(event, 7)
-    op = _req_int(values[0], "Animation layer operation is invalid", 0, ANIM_LAYER_OP_DELETE_POSE_KEY)
+    op = _req_int(values[0], "Animation layer operation is invalid", 0, ANIM_LAYER_OP_SET_POSE_KEY_BONE)
     layer_id = _req_int(values[1], "Animation layer id is invalid", 0, 0xFFFFFFFF)
 
     obj = next((o for o in picks.objects(app.project) if int(getattr(o, "uid", 0) or 0) == uid), None)
@@ -7378,6 +7401,111 @@ def _scene_anim_layer(app, event, publish):
         else:
             target.pop("pose_keys", None)
         message = f"Removed pose key on layer '{target['name']}'."
+    elif op == ANIM_LAYER_OP_RETIME_POSE_KEY:
+        target = _find_layer(layer_id)
+        if target.get("locked"):
+            raise ValueError(f"Layer '{target['name']}' is locked.")
+        kid = _req_int(values[2], "Pose key id is invalid", 1, 0xFFFFFFFF)
+        new_t = round(max(0.0, min(anim_timeline.DURATION_MAX, float(values[3]))), 4) + 0.0
+        pkeys = list(target.get("pose_keys") or [])
+        pos = next((i for i, pk in enumerate(pkeys) if int(pk["key_id"]) == kid), None)
+        if pos is None:
+            return
+        if any(i != pos and abs(float(pk["time_s"]) - new_t) < anim_timeline.SAME_TIME
+               for i, pk in enumerate(pkeys)):
+            return
+        updated_pk = dict(pkeys[pos])
+        updated_pk["time_s"] = new_t
+        pkeys[pos] = updated_pk
+        pkeys.sort(key=lambda k: (float(k["time_s"]), int(k["key_id"])))
+        target["pose_keys"] = pkeys
+        if new_t > timeline["duration_s"]:
+            timeline["duration_s"] = min(anim_timeline.DURATION_MAX, float(math.ceil(new_t - 1e-4)))
+        if values[6] == 1:
+            merge_key = f"anim:layer:retime:{uid}:{layer_id}:{kid}"
+        message = f"Moved pose key on '{target['name']}' to {new_t:.2f} s."
+    elif op == ANIM_LAYER_OP_SET_POSE_KEY_EASING:
+        target = _find_layer(layer_id)
+        if target.get("locked"):
+            raise ValueError(f"Layer '{target['name']}' is locked.")
+        kid = _req_int(values[2], "Pose key id is invalid", 1, 0xFFFFFFFF)
+        e_idx = _req_int(values[3], "Pose key easing is invalid", 0, len(anim_timeline.EASINGS) - 1)
+        pkeys = list(target.get("pose_keys") or [])
+        pos = next((i for i, pk in enumerate(pkeys) if int(pk["key_id"]) == kid), None)
+        if pos is None:
+            return
+        updated_pk = dict(pkeys[pos])
+        updated_pk["easing"] = anim_timeline.EASINGS[e_idx]
+        pkeys[pos] = updated_pk
+        target["pose_keys"] = pkeys
+        message = f"{anim_timeline.EASING_LABELS[e_idx]} easing on '{target['name']}'."
+    elif op == ANIM_LAYER_OP_SET_POSE_KEY_FACE:
+        target = _find_layer(layer_id)
+        if target.get("locked"):
+            raise ValueError(f"Layer '{target['name']}' is locked.")
+        kid = _req_int(values[2], "Pose key id is invalid", 1, 0xFFFFFFFF)
+        det_idx = _req_int(values[3], "Face detail channel is invalid", 0, len(rig_pose.DETAIL_IDS) - 1)
+        dname = rig_pose.DETAIL_IDS[det_idx]
+        if dname not in anim_timeline.FACE_CURVE_DETAILS and dname not in anim_timeline.FACE_LR_CURVE_DETAILS:
+            raise ValueError("Choose a face channel")
+        val = float(values[4])
+        if not math.isfinite(val):
+            raise ValueError("Key value must be finite")
+        retime = int(values[5]) == 1
+        new_t = round(max(0.0, min(anim_timeline.DURATION_MAX, float(values[6]))), 4) + 0.0 if retime else 0.0
+        pkeys = list(target.get("pose_keys") or [])
+        pos = next((i for i, pk in enumerate(pkeys) if int(pk["key_id"]) == kid), None)
+        if pos is None:
+            return
+        updated_pk = dict(pkeys[pos])
+        grp = next(g for g, names in rig_pose.GROUP_DETAILS.items() if dname in names)
+        lo, hi = rig_pose.DETAIL_RANGES[dname]
+        cur_vals = rig_pose.detail_values(updated_pk.get("pose") or {}, grp)
+        cur_vals[rig_pose.GROUP_DETAILS[grp].index(dname)] = int(round(max(lo, min(hi, val))))
+        updated_pk["pose"] = anim_timeline.pose_layers(
+            rig_pose.with_details(updated_pk.get("pose") or {}, grp, cur_vals)
+        )
+        if retime and not any(i != pos and abs(float(pk["time_s"]) - new_t) < anim_timeline.SAME_TIME
+                              for i, pk in enumerate(pkeys)):
+            updated_pk["time_s"] = new_t
+            if new_t > timeline["duration_s"]:
+                timeline["duration_s"] = min(anim_timeline.DURATION_MAX, float(math.ceil(new_t - 1e-4)))
+        pkeys[pos] = updated_pk
+        pkeys.sort(key=lambda k: (float(k["time_s"]), int(k["key_id"])))
+        target["pose_keys"] = pkeys
+        message = f"Edited face key on '{target['name']}'."
+    elif op == ANIM_LAYER_OP_SET_POSE_KEY_BONE:
+        bone_key = _scene_rig_key(values[3])
+        lim = float(rig_pose.BONE_ANGLE_LIMIT)
+        ang = tuple(round(max(-lim, min(lim, float(v))), 3) + 0.0 for v in values[4:7])
+        if layer_id == 0:
+            poses = list(timeline.get("poses") or [])
+            idx = _req_int(values[2], "Pose key index is invalid", 0, max(0, len(poses) - 1))
+            if idx >= len(poses) or int(poses[idx]["uid"]) != uid:
+                return
+            updated_pk = dict(poses[idx])
+            updated_pk["pose"] = anim_timeline.pose_layers(
+                rig_pose.with_bone(updated_pk.get("pose") or {}, bone_key, ang)
+            )
+            poses[idx] = updated_pk
+            timeline["poses"] = poses
+            message = f"Edited bone curve on {label}."
+        else:
+            target = _find_layer(layer_id)
+            if target.get("locked"):
+                raise ValueError(f"Layer '{target['name']}' is locked.")
+            kid = _req_int(values[2], "Pose key id is invalid", 1, 0xFFFFFFFF)
+            pkeys = list(target.get("pose_keys") or [])
+            pos = next((i for i, pk in enumerate(pkeys) if int(pk["key_id"]) == kid), None)
+            if pos is None:
+                return
+            updated_pk = dict(pkeys[pos])
+            updated_pk["pose"] = anim_timeline.pose_layers(
+                rig_pose.with_bone(updated_pk.get("pose") or {}, bone_key, ang)
+            )
+            pkeys[pos] = updated_pk
+            target["pose_keys"] = pkeys
+            message = f"Edited bone curve on '{target['name']}'."
 
     if layers:
         timeline["layers"] = anim_layers.validate(layers)
@@ -7466,12 +7594,60 @@ def _scene_curve_sculpt(app, event, publish):
         raise ValueError("Choose a placed object for curve sculpting")
     timeline = copy.deepcopy(_anim_of(app))
 
+    def _dense_insert_times(existing_ts: list[float], max_extra: int) -> list[float]:
+        """Return new uniform sample times inside [t0, t3] so sculpting filters
+        match the live dashed preview 1:1 even on sparse (2 to 5 key) tracks."""
+        if filter_name == "geodesic_rdp" or max_extra <= 0 or not existing_ts:
+            return []
+        lo_t = max(0.0, float(t0))
+        hi_t = min(float(anim_timeline.DURATION_MAX), float(t3))
+        wspan = hi_t - lo_t
+        if wspan < 0.05:
+            return []
+        in_win = sum(1 for ts in existing_ts if lo_t - 1e-4 <= ts <= hi_t + 1e-4)
+        want = min(max_extra, max(8, int(round(wspan * 10.0))))
+        if in_win >= want:
+            return []
+        n_steps = max(2, want)
+        out_ts: list[float] = []
+        for s_i in range(n_steps + 1):
+            ts = round(lo_t + wspan * (s_i / n_steps), 4) + 0.0
+            if any(abs(ts - ex) < 0.025 for ex in existing_ts):
+                continue
+            if any(abs(ts - prev) < 0.025 for prev in out_ts):
+                continue
+            out_ts.append(ts)
+            if len(out_ts) >= max_extra:
+                break
+        return out_ts
+
     if target_kind == CURVE_SCULPT_TARGET_MOVE:
         all_moves = list(timeline.get("moves") or [])
         char_indices = [i for i, m in enumerate(all_moves) if int(m["uid"]) == uid]
         char_indices.sort(key=lambda i: float(all_moves[i]["time_s"]))
         if not char_indices:
             return
+        mv_headroom = max(0, min(32, anim_timeline.MAX_MOVE_KEYS - len(all_moves) - 2))
+        extra_ts = _dense_insert_times([float(all_moves[i]["time_s"]) for i in char_indices], mv_headroom)
+        if extra_ts:
+            template = all_moves[char_indices[0]]
+            for ts in extra_ts:
+                ev = anim_timeline.evaluate_move(timeline, uid, ts) or {}
+                mk = {
+                    "uid": uid, "time_s": ts, "easing": "smooth",
+                    "position": list(ev.get("position", template["position"])),
+                    "angles": list(ev.get("angles", template["angles"])),
+                    "scale": float(ev.get("scale", template.get("scale", 1.0))),
+                }
+                for lf in ("intensity", "softness", "color", "radius", "inner_cone", "outer_cone"):
+                    if lf in ev:
+                        mk[lf] = list(ev[lf]) if isinstance(ev[lf], (list, tuple)) else ev[lf]
+                all_moves.append(mk)
+            all_moves.sort(key=lambda m: (float(m["time_s"]), int(m["uid"])))
+            char_indices = [i for i, m in enumerate(all_moves) if int(m["uid"]) == uid]
+            char_indices.sort(key=lambda i: float(all_moves[i]["time_s"]))
+            if max(extra_ts) > float(timeline.get("duration_s", 0.0)):
+                timeline["duration_s"] = min(anim_timeline.DURATION_MAX, float(math.ceil(max(extra_ts) - 1e-4)))
         if channel_idx in (7, 255):
             q_samples = [
                 (float(all_moves[i]["time_s"]), anim_layers.euler_deg_to_quat(*all_moves[i]["angles"]))
@@ -7543,6 +7719,42 @@ def _scene_curve_sculpt(app, event, publish):
 
     if not key_indices:
         return
+
+    # Auto-sample sparse pose spans inside [t0, t3] so Sculpt Apply matches the
+    # live dashed preview 1:1 while leaving all keys outside [t0, t3] untouched.
+    if target_layer is not None:
+        total_layer_keys = sum(len(l.get("pose_keys") or ()) for l in (timeline.get("layers") or ()))
+        pose_headroom = max(0, min(32, anim_layers.MAX_POSE_KEYS - total_layer_keys - 2))
+    else:
+        pose_headroom = max(0, min(32, anim_timeline.MAX_POSE_KEYS - len(key_list) - 2))
+    extra_pose_ts = _dense_insert_times([float(key_list[i]["time_s"]) for i in key_indices], pose_headroom)
+    if extra_pose_ts:
+        for ts in extra_pose_ts:
+            if target_layer is not None:
+                ev_pose = anim_layers.evaluate_layer_pose(target_layer, ts) or {}
+                key_list.append({
+                    "key_id": anim_layers.next_key_id({"pose_keys": key_list}),
+                    "time_s": ts,
+                    "easing": "smooth",
+                    "pose": anim_timeline.pose_layers(ev_pose),
+                })
+            else:
+                ev_pose = anim_timeline.evaluate_pose(timeline, uid, ts) or {}
+                key_list.append({
+                    "uid": uid,
+                    "time_s": ts,
+                    "easing": "smooth",
+                    "pose": anim_timeline.pose_layers(ev_pose),
+                })
+        if target_layer is not None:
+            key_list.sort(key=lambda k: (float(k["time_s"]), int(k["key_id"])))
+            key_indices = list(range(len(key_list)))
+        else:
+            key_list.sort(key=lambda k: (float(k["time_s"]), int(k["uid"])))
+            key_indices = [i for i, k in enumerate(key_list) if int(k["uid"]) == uid]
+            key_indices.sort(key=lambda i: float(key_list[i]["time_s"]))
+        if max(extra_pose_ts) > float(timeline.get("duration_s", 0.0)):
+            timeline["duration_s"] = min(anim_timeline.DURATION_MAX, float(math.ceil(max(extra_pose_ts) - 1e-4)))
 
     if target_kind == CURVE_SCULPT_TARGET_BONE:
         if bone_key_or_detail == 0:

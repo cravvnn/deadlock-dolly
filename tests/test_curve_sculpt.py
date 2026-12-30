@@ -205,39 +205,108 @@ class CurveSculptTests(unittest.TestCase):
         self.assertAlmostEqual(app.project.keyframes[2].x, sculpted_cam_x, places=6)
 
         # 2. Move X smooth + atomic Undo
-        orig_mv_x = app.project.anim_timeline["moves"][2]["position"][0]
+        def _at_t(items, t):
+            return min(items, key=lambda k: abs(float(k["time_s"]) - t))
+
+        orig_mv_x = _at_t(app.project.anim_timeline["moves"], 2.0)["position"][0]
         w_mv = curve_sculpt.pack_curve_sculpt_word(
             editor_wire.CURVE_SCULPT_TARGET_MOVE, 0, 0, 0, 0.8,
         )
         _dispatch(app, "scene_curve_sculpt", 10, [w_mv, 0, 0, 0.5, 1.5, 2.5, 3.5])
-        self.assertLess(app.project.anim_timeline["moves"][2]["position"][0], orig_mv_x - 5.0)
+        self.assertLess(_at_t(app.project.anim_timeline["moves"], 2.0)["position"][0], orig_mv_x - 5.0)
         self.assertTrue(app.undo())
-        self.assertAlmostEqual(app.project.anim_timeline["moves"][2]["position"][0], orig_mv_x, places=6)
+        self.assertEqual(len(app.project.anim_timeline["moves"]), 5)
+        self.assertAlmostEqual(_at_t(app.project.anim_timeline["moves"], 2.0)["position"][0], orig_mv_x, places=6)
 
         # 3. Bone SO(3) BlendDefault on Base (layer_id=0) + atomic Undo
-        orig_bone_yaw = app.project.anim_timeline["poses"][2]["pose"]["bones"][bk_hex][1]
+        orig_bone_yaw = _at_t(app.project.anim_timeline["poses"], 2.0)["pose"]["bones"][bk_hex][1]
         w_bone = curve_sculpt.pack_curve_sculpt_word(
             editor_wire.CURVE_SCULPT_TARGET_BONE, 4, 0, 0, 1.0,
         )
         _dispatch(app, "scene_curve_sculpt", 10, [w_bone, 0, bk_int, 0.5, 1.5, 2.5, 3.5])
-        self.assertNotIn(bk_hex, app.project.anim_timeline["poses"][2]["pose"].get("bones") or {})
+        self.assertNotIn(bk_hex, _at_t(app.project.anim_timeline["poses"], 2.0)["pose"].get("bones") or {})
         self.assertTrue(app.undo())
-        self.assertAlmostEqual(app.project.anim_timeline["poses"][2]["pose"]["bones"][bk_hex][1], orig_bone_yaw, places=6)
+        self.assertEqual(len(app.project.anim_timeline["poses"]), 5)
+        self.assertAlmostEqual(_at_t(app.project.anim_timeline["poses"], 2.0)["pose"]["bones"][bk_hex][1], orig_bone_yaw, places=6)
 
         # 4. FaceLR channel (`blink_delta`) smooth on Animation Layer 1 + atomic Undo
         w_face = curve_sculpt.pack_curve_sculpt_word(
             editor_wire.CURVE_SCULPT_TARGET_FACE, 0, 4, blink_delta_idx, 0.9,
         )
         _dispatch(app, "scene_curve_sculpt", 10, [w_face, 1, blink_delta_idx, 0.5, 1.5, 2.5, 3.5])
-        new_blink = app.project.anim_timeline["layers"][0]["pose_keys"][2]["pose"]["face_lr"]["blink_delta"]
+        new_blink = _at_t(app.project.anim_timeline["layers"][0]["pose_keys"], 2.0)["pose"]["face_lr"]["blink_delta"]
         self.assertLess(new_blink, 60)
         self.assertTrue(app.undo())
-        self.assertEqual(app.project.anim_timeline["layers"][0]["pose_keys"][2]["pose"]["face_lr"]["blink_delta"], 60)
+        self.assertEqual(len(app.project.anim_timeline["layers"][0]["pose_keys"]), 5)
+        self.assertEqual(_at_t(app.project.anim_timeline["layers"][0]["pose_keys"], 2.0)["pose"]["face_lr"]["blink_delta"], 60)
 
         # 5. Locked layer refuses curve sculpt
         _dispatch(app, "scene_anim_layer", 10, [editor_wire.ANIM_LAYER_OP_TOGGLE_LOCK, 1])
         with self.assertRaisesRegex(ValueError, "locked"):
             _dispatch(app, "scene_curve_sculpt", 10, [w_face, 1, blink_delta_idx, 0.5, 1.5, 2.5, 3.5])
+
+    def test_curve_sculpt_sparse_track_autosamples_and_rdp_does_not_insert(self):
+        bk_int = rig_pose.bone_key("pelvis")
+        bk_hex = rig_pose.key_text(bk_int)
+        smile_idx = rig_pose.DETAIL_IDS.index("smile")
+        hero = path.PlacedObject(
+            library_id="marker", uid=10, name="Grey Talon", kind="character",
+            model="models/heroes_staging/archer/archer.vmdl_c",
+            position=(0.0, 0.0, 0.0), angles=(0.0, 0.0, 0.0), scale=1.0,
+        )
+        project = path.Project(
+            objects=[hero],
+            anim_timeline=anim_timeline.validate({
+                "duration_s": 6.0,
+                "moves": [
+                    {"uid": 10, "time_s": 0.0, "easing": "smooth", "position": [0.0, 0.0, 0.0], "angles": [0.0, 0.0, 0.0], "scale": 1.0},
+                    {"uid": 10, "time_s": 0.4, "easing": "smooth", "position": [50.0, 0.0, 0.0], "angles": [0.0, 0.0, 0.0], "scale": 1.0},
+                    {"uid": 10, "time_s": 4.0, "easing": "smooth", "position": [100.0, 0.0, 0.0], "angles": [0.0, 0.0, 0.0], "scale": 1.0},
+                ],
+                "layers": [{
+                    "layer_id": 1, "uid": 10, "name": "Layer 1", "mode": "additive", "mask": "full",
+                    "order": 0, "weight": 1.0, "active": True,
+                    "pose_keys": [
+                        {"key_id": 1, "time_s": 0.0, "easing": "smooth",
+                         "pose": {"bones": {bk_hex: [-60.0, 0.0, 0.0]}, "face": {"smile": 0}}},
+                        {"key_id": 2, "time_s": 0.2, "easing": "smooth",
+                         "pose": {"bones": {bk_hex: [-55.0, 0.0, 0.0]}, "face": {"smile": 100}}},
+                        {"key_id": 3, "time_s": 3.0, "easing": "smooth",
+                         "pose": {"bones": {bk_hex: [57.0, 0.0, 0.0]}, "face": {"smile": 0}}},
+                    ],
+                }],
+            }),
+        )
+        app = _DummyApp(project)
+
+        # 1. Sparse 3-key Layer Bone track: Sculpt [0.2, 0.7, 2.5, 3.0] with Smooth inserts
+        #    dense interior samples so the result matches the live dashed preview, leaving t=0.0 untouched.
+        w_bone_smooth = curve_sculpt.pack_curve_sculpt_word(
+            editor_wire.CURVE_SCULPT_TARGET_BONE, 0, 0, 0, 0.85,
+        )
+        _dispatch(app, "scene_curve_sculpt", 10, [w_bone_smooth, 1, bk_int, 0.2, 0.7, 2.5, 3.0])
+        pkeys = app.project.anim_timeline["layers"][0]["pose_keys"]
+        self.assertGreater(len(pkeys), 5)
+        self.assertAlmostEqual(pkeys[0]["time_s"], 0.0, places=4)
+        self.assertAlmostEqual(pkeys[0]["pose"]["bones"][bk_hex][0], -60.0, places=2)
+        self.assertTrue(app.undo())
+        self.assertEqual(len(app.project.anim_timeline["layers"][0]["pose_keys"]), 3)
+
+        # 2. Sparse 3-key Layer Face track: Sculpt [0.2, 0.7, 2.5, 3.0] with Jitter inserts samples + undoes cleanly.
+        w_face_jitter = curve_sculpt.pack_curve_sculpt_word(
+            editor_wire.CURVE_SCULPT_TARGET_FACE, 1, 0, smile_idx, 0.7,
+        )
+        _dispatch(app, "scene_curve_sculpt", 10, [w_face_jitter, 1, smile_idx, 0.2, 0.7, 2.5, 3.0])
+        self.assertGreater(len(app.project.anim_timeline["layers"][0]["pose_keys"]), 5)
+        self.assertTrue(app.undo())
+        self.assertEqual(len(app.project.anim_timeline["layers"][0]["pose_keys"]), 3)
+
+        # 3. Geodesic RDP (Simplify = filter 2) strictly NEVER inserts extra keys.
+        w_bone_rdp = curve_sculpt.pack_curve_sculpt_word(
+            editor_wire.CURVE_SCULPT_TARGET_BONE, 2, 0, 0, 2.0,
+        )
+        _dispatch(app, "scene_curve_sculpt", 10, [w_bone_rdp, 1, bk_int, 0.0, 0.2, 2.8, 3.0])
+        self.assertLessEqual(len(app.project.anim_timeline["layers"][0]["pose_keys"]), 3)
 
 
 if __name__ == "__main__":

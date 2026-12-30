@@ -324,8 +324,26 @@ struct AnimLayersUiState {
     float weight_orig = 1.0f;
     float weight_x0 = 60.0f;
     float weight_x1 = 118.0f;
+    std::uint32_t sel_uid = 0;
+    std::uint32_t sel_layer_id = 0;
+    std::uint32_t sel_key_id = 0;
+    bool key_dragging = false;
+    bool key_drag_moved = false;
+    std::uint32_t drag_uid = 0;
+    std::uint32_t drag_layer_id = 0;
+    std::uint32_t drag_key_id = 0;
+    double drag_orig_time = 0.0;
+    double drag_time = 0.0;
+    float drag_press_x = 0.0f;
+    std::uint32_t hold_uid = 0;
+    std::uint32_t hold_layer_id = 0;
+    std::uint32_t hold_key_id = 0;
+    double hold_time = 0.0;
+    double hold_until = 0.0;
+    std::uint32_t hold_seq = 0;
     std::uint32_t menu_uid = 0;
     std::uint32_t menu_layer_id = 0;
+    std::uint32_t menu_key_id = 0;
     double menu_time = 0.0;
 };
 
@@ -725,7 +743,16 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     };
     const auto scene = editor_scene_sandbox_snapshot();
     const auto clock = sr::anim_clock();
-    const bool has_tracks = timeline && timeline->active();
+    bool has_layer_keys = false;
+    if (layers_snap) {
+        for (const auto& ly : layers_snap->layers) {
+            if (!ly.pose_keys.empty() || !ly.weight_keys.empty()) {
+                has_layer_keys = true;
+                break;
+            }
+        }
+    }
+    const bool has_tracks = (timeline && timeline->active()) || has_layer_keys;
     const bool transport = timeline != nullptr;
     const auto fx_base = editor_stage_fx_snapshot();
     const auto fx_ext = editor_stage_fx_ext_snapshot();
@@ -1180,12 +1207,18 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         anim_.sel_index = -1;
         anim_.sel_fx_id = 0;
         anim_.multi_sel.clear();
+        layers_ui.sel_uid = 0;
+        layers_ui.sel_layer_id = 0;
+        layers_ui.sel_key_id = 0;
     };
     auto set_single_sel = [&](int kind, int index, std::uint32_t fx_id = 0) {
         anim_.sel_kind = kind;
         anim_.sel_index = index;
         anim_.sel_fx_id = fx_id;
         anim_.multi_sel.clear();
+        layers_ui.sel_uid = 0;
+        layers_ui.sel_layer_id = 0;
+        layers_ui.sel_key_id = 0;
         if (kind == 1 || kind == 2 || kind == 3 || kind == 5)
             anim_.multi_sel.push_back({kind, index, fx_id, 0.f, 0.f});
     };
@@ -1210,6 +1243,28 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         sync_primary_from_multi();
     };
     prune_multi_sel();
+    if (layers_ui.sel_key_id != 0) {
+        bool found_lk = false;
+        if (layers_snap && layers_ui.sel_uid && layers_ui.sel_layer_id) {
+            if (const auto* ly = layers_snap->find_layer(layers_ui.sel_uid, layers_ui.sel_layer_id)) {
+                for (const auto& pk : ly->pose_keys)
+                    if (pk.key_id == layers_ui.sel_key_id) {
+                        found_lk = true;
+                        break;
+                    }
+            }
+        }
+        if (!found_lk) {
+            layers_ui.sel_uid = 0;
+            layers_ui.sel_layer_id = 0;
+            layers_ui.sel_key_id = 0;
+        }
+    }
+    if (layers_ui.hold_key_id != 0 &&
+        (!layers_snap || layers_snap->sequence != layers_ui.hold_seq ||
+         ImGui::GetTime() > layers_ui.hold_until)) {
+        layers_ui.hold_key_id = 0;
+    }
 
     const bool show_anim_add = rail_part_visible(d.bar_hidden_mask, kPartAnimAdd);
     const bool show_anim_rec = rail_part_visible(d.bar_hidden_mask, kPartAnimRec);
@@ -1376,13 +1431,24 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             }
         }
 
+        const anim_layers::Layer* active_chosen_layer =
+            (layers_snap && chosen) ? layers_snap->active_layer(chosen->uid) : nullptr;
         bool key_here = false;
-        if (timeline && chosen) {
-            for (const auto& pk : timeline->poses)
-                if (pk.uid == chosen->uid && std::abs(double(pk.time) - now) < 0.05) {
+        if (active_chosen_layer) {
+            for (const auto& pk : active_chosen_layer->pose_keys)
+                if (std::abs(pk.time - now) < 0.05) {
                     key_here = true;
                     break;
                 }
+        }
+        if (!key_here && timeline && chosen) {
+            if (!active_chosen_layer) {
+                for (const auto& pk : timeline->poses)
+                    if (pk.uid == chosen->uid && std::abs(double(pk.time) - now) < 0.05) {
+                        key_here = true;
+                        break;
+                    }
+            }
             if (!key_here)
                 for (const auto& mk : timeline->moves)
                     if (mk.uid == chosen->uid && std::abs(double(mk.time) - now) < 0.05) {
@@ -1409,11 +1475,22 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                            : khov     ? t::U32(t::text_primary)
                                       : t::U32(t::text_muted);
         dl->AddConvexPolyFilled(kpts, 4, kcol);
-        if (khov)
-            k::ShowTooltip(chosen_character
-                               ? "Add a Pose key here \xC2\xB7 I (Shift+click for Move key)"
-                               : chosen ? "Add a Move key here \xC2\xB7 I"
-                                        : "Select a character or prop in Scene first.");
+        if (khov) {
+            if (chosen_character && active_chosen_layer) {
+                char ktip[112];
+                std::snprintf(ktip, sizeof(ktip),
+                              "Add a Pose key on %s \xC2\xB7 I (Shift+click for Move key)",
+                              active_chosen_layer->name.empty()
+                                  ? "Layer"
+                                  : active_chosen_layer->name.c_str());
+                k::ShowTooltip(ktip);
+            } else {
+                k::ShowTooltip(chosen_character
+                                   ? "Add a Pose key here \xC2\xB7 I (Shift+click for Move key)"
+                                   : chosen ? "Add a Move key here \xC2\xB7 I"
+                                            : "Select a character or prop in Scene first.");
+            }
+        }
         const bool key_i_press =
             can_key && !io.WantTextInput && !anim_.time_editing && !ImGui::IsAnyItemActive() &&
             !io.KeyCtrl && !io.KeyAlt && !sandbox_interaction_active() &&
@@ -1797,9 +1874,14 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             fx->cues[std::size_t(anim_.sel_index)].id == anim_.sel_fx_id;
         const bool sel_cut_valid = anim_.sel_kind == 8 && anim_.sel_index >= 0 &&
                                    std::size_t(anim_.sel_index) < cut_count;
+        const anim_layers::Layer* sel_layer_ptr =
+            (layers_ui.sel_key_id != 0 && layers_snap && layers_ui.sel_uid && layers_ui.sel_layer_id)
+                ? layers_snap->find_layer(layers_ui.sel_uid, layers_ui.sel_layer_id)
+                : nullptr;
+        const bool sel_layer_key_valid = sel_layer_ptr != nullptr && !sel_layer_ptr->locked;
         const bool has_multi_delete = !anim_.multi_sel.empty();
         const bool can_delete =
-            editable && (has_multi_delete ||
+            editable && (has_multi_delete || sel_layer_key_valid ||
                          (anim_.sel_kind != 0 && anim_.sel_index >= 0 &&
                           (anim_.sel_kind != 4 || sel_camera_valid) &&
                           (anim_.sel_kind != 5 || sel_fx_valid) &&
@@ -1828,7 +1910,10 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         }
         if (key_delete) {
             bool any_sent = false;
-            if (anim_.sel_kind == 4) {
+            if (sel_layer_key_valid) {
+                any_sent = send_layer_op(layers_ui.sel_uid, kAnimLayerOpDeletePoseKey,
+                                         layers_ui.sel_layer_id, double(layers_ui.sel_key_id));
+            } else if (anim_.sel_kind == 4) {
                 any_sent = camera_request(EditorAction::DeleteCamera, anim_.sel_index);
             } else if (anim_.sel_kind == 8) {
                 CameraPose p{};
@@ -2704,6 +2789,33 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             }
         }
     }
+    std::uint32_t hit_layer_uid = 0;
+    std::uint32_t hit_layer_id = 0;
+    std::uint32_t hit_layer_key_id = 0;
+    double hit_layer_time = 0.0;
+    if (layers_snap && lane_hit && lane_hit->kind == LaneLayer && lane_hit->uid &&
+        lane_hit->layer_id != 0 && mouse_x >= kTrackX - kDiamond && mouse_x <= track_end) {
+        if (const auto* ly = layers_snap->find_layer(lane_hit->uid, lane_hit->layer_id)) {
+            float best = kDiamond + 3.0f;
+            for (const auto& pk : ly->pose_keys) {
+                const double kt = (layers_ui.hold_key_id == pk.key_id &&
+                                   layers_ui.hold_layer_id == ly->layer_id &&
+                                   layers_ui.hold_uid == ly->uid)
+                                      ? layers_ui.hold_time
+                                      : pk.time;
+                const float distance = std::abs(x_of(kt) - mouse_x);
+                if (distance <= best) {
+                    best = distance;
+                    hit_kind = 13;
+                    hit_index = int(pk.key_id);
+                    hit_layer_uid = ly->uid;
+                    hit_layer_id = ly->layer_id;
+                    hit_layer_key_id = pk.key_id;
+                    hit_layer_time = kt;
+                }
+            }
+        }
+    }
     if (fx_count && lane_hit && lane_hit->kind == LaneFx && mouse_x >= kTrackX &&
         mouse_x <= track_end) {
         float best_start = -1.0f;
@@ -2804,6 +2916,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
         else if ((hit_kind == 1 || hit_kind == 6 || hit_kind == 8) && hit_edge != 0)
             ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+        else if (hit_kind == 13 && !layers_ui.key_dragging)
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     }
     if (anim_.pan_button >= 0 && anim_.pan_hit_kind < 0) {
         anim_.pan_hit_kind = hit_kind;
@@ -2842,11 +2956,22 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             anim_.pan_hit_kind = 11;
             anim_.obj_menu_uid = lane_hit->uid;
         }
-        if (hit_kind == 0 && lane_hit && lane_hit->kind == LaneLayer && lane_hit->uid &&
-            lane_hit->layer_id != 0) {
+        if (hit_kind == 13 && hit_layer_uid && hit_layer_id && hit_layer_key_id) {
+            anim_.pan_hit_kind = 13;
+            layers_ui.menu_uid = hit_layer_uid;
+            layers_ui.menu_layer_id = hit_layer_id;
+            layers_ui.menu_key_id = hit_layer_key_id;
+            layers_ui.menu_time = hit_layer_time;
+            clear_sel();
+            layers_ui.sel_uid = hit_layer_uid;
+            layers_ui.sel_layer_id = hit_layer_id;
+            layers_ui.sel_key_id = hit_layer_key_id;
+        } else if (hit_kind == 0 && lane_hit && lane_hit->kind == LaneLayer && lane_hit->uid &&
+                   lane_hit->layer_id != 0) {
             anim_.pan_hit_kind = 13;
             layers_ui.menu_uid = lane_hit->uid;
             layers_ui.menu_layer_id = lane_hit->layer_id;
+            layers_ui.menu_key_id = 0;
             layers_ui.menu_time =
                 mouse_x >= kTrackX ? std::clamp(time_of(mouse.x), 0.0, double(duration)) : now;
         }
@@ -3193,6 +3318,27 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     anim_.draft_strip = timeline->strips[std::size_t(hit_index)];
                     anim_.origin_strip = anim_.draft_strip;
                 }
+            }
+        } else if (hit_kind == 13 && hit_layer_key_id != 0 && editable) {
+            clear_sel();
+            layers_ui.sel_uid = hit_layer_uid;
+            layers_ui.sel_layer_id = hit_layer_id;
+            layers_ui.sel_key_id = hit_layer_key_id;
+            const anim_layers::Layer* ly =
+                layers_snap ? layers_snap->find_layer(hit_layer_uid, hit_layer_id) : nullptr;
+            if (ly && !ly->active)
+                send_layer_op(hit_layer_uid, kAnimLayerOpSelect, hit_layer_id);
+            if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                send_playhead(hit_layer_time);
+            } else if (!hit_row_locked) {
+                layers_ui.key_dragging = true;
+                layers_ui.key_drag_moved = false;
+                layers_ui.drag_uid = hit_layer_uid;
+                layers_ui.drag_layer_id = hit_layer_id;
+                layers_ui.drag_key_id = hit_layer_key_id;
+                layers_ui.drag_orig_time = hit_layer_time;
+                layers_ui.drag_time = hit_layer_time;
+                layers_ui.drag_press_x = mouse_x;
             }
         } else if ((hit_kind == 2 || hit_kind == 3) && gestures && !hit_row_locked) {
             const bool already = is_selected(hit_kind, hit_index);
@@ -3894,6 +4040,70 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 if (editable)
                     send_layer_op(layers_ui.weight_uid, kAnimLayerOpSetWeight,
                                   layers_ui.weight_layer_id, double(final_w));
+            }
+        }
+    }
+    if (layers_ui.key_dragging) {
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) ||
+            ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+            layers_ui.key_dragging = false;
+            layers_ui.key_drag_moved = false;
+        } else {
+            const float dx = mouse_x - layers_ui.drag_press_x;
+            layers_ui.key_drag_moved |= std::abs(dx) >= 3.0f;
+            double nt = std::clamp(layers_ui.drag_orig_time + double(dx) * px_time, 0.0,
+                                   double(anim::kDurationMax));
+            if (io.KeyShift) {
+                double best_px = 8.0, best_t = nt;
+                auto check_mark = [&](double mt) {
+                    const double gap = std::abs(x_of(mt) - x_of(nt));
+                    if (gap < best_px) {
+                        best_px = gap;
+                        best_t = mt;
+                    }
+                };
+                check_mark(0.0);
+                check_mark(double(duration));
+                check_mark(now);
+                if (layers_snap) {
+                    if (const auto* ly = layers_snap->find_layer(layers_ui.drag_uid,
+                                                                 layers_ui.drag_layer_id)) {
+                        for (const auto& pk : ly->pose_keys)
+                            if (pk.key_id != layers_ui.drag_key_id)
+                                check_mark(pk.time);
+                    }
+                }
+                nt = best_t;
+            } else if (!io.KeyAlt) {
+                nt = std::round(nt * 100.0) / 100.0;
+            }
+            layers_ui.drag_time = nt;
+            if (layers_ui.key_drag_moved) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                char ktip[64];
+                std::snprintf(ktip, sizeof(ktip), "Layer pose key \xC2\xB7 %.2f s", nt);
+                k::ShowTooltipImmediate(ktip);
+            }
+            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                const bool moved = layers_ui.key_drag_moved &&
+                                   std::abs(layers_ui.drag_time - layers_ui.drag_orig_time) > 1e-4;
+                const double final_t = std::round(layers_ui.drag_time * 10000.0) / 10000.0;
+                const std::uint32_t d_uid = layers_ui.drag_uid;
+                const std::uint32_t d_lid = layers_ui.drag_layer_id;
+                const std::uint32_t d_kid = layers_ui.drag_key_id;
+                layers_ui.key_dragging = false;
+                layers_ui.key_drag_moved = false;
+                if (editable && moved) {
+                    if (send_layer_op(d_uid, kAnimLayerOpRetimePoseKey, d_lid, double(d_kid),
+                                      final_t)) {
+                        layers_ui.hold_uid = d_uid;
+                        layers_ui.hold_layer_id = d_lid;
+                        layers_ui.hold_key_id = d_kid;
+                        layers_ui.hold_time = final_t;
+                        layers_ui.hold_until = ImGui::GetTime() + 0.5;
+                        layers_ui.hold_seq = layers_snap ? layers_snap->sequence : 0u;
+                    }
+                }
             }
         }
     }
@@ -4737,6 +4947,41 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                           ly_name, mode_lbl, mask_lbl, double(mly->weight * 100.0f));
             popup_header(hdr);
             ImGui::Separator();
+            const anim_layers::LayerPoseKey* mpk = nullptr;
+            if (layers_ui.menu_key_id != 0) {
+                for (const auto& pk : mly->pose_keys)
+                    if (pk.key_id == layers_ui.menu_key_id) {
+                        mpk = &pk;
+                        break;
+                    }
+            }
+            if (mpk) {
+                char seek_lbl[64];
+                std::snprintf(seek_lbl, sizeof(seek_lbl), "Seek to key (%.2f s)", mpk->time);
+                if (kara_menu_item(seek_lbl))
+                    send_playhead(mpk->time);
+                if (ImGui::BeginMenu("Key easing")) {
+                    static constexpr const char* kEaseNames[3]{"Linear", "Smooth", "Step"};
+                    for (int ei = 0; ei < 3; ++ei) {
+                        if (kara_menu_item(kEaseNames[ei], int(mpk->easing) == ei, !mly->locked))
+                            send_layer_op(mly->uid, kAnimLayerOpSetPoseKeyEasing, mly->layer_id,
+                                          double(mpk->key_id), double(ei));
+                    }
+                    ImGui::EndMenu();
+                }
+                if (kara_menu_item("Delete Pose Key", false, !mly->locked)) {
+                    if (send_layer_op(mly->uid, kAnimLayerOpDeletePoseKey, mly->layer_id,
+                                      double(mpk->key_id))) {
+                        if (layers_ui.sel_key_id == mpk->key_id &&
+                            layers_ui.sel_layer_id == mly->layer_id) {
+                            layers_ui.sel_uid = 0;
+                            layers_ui.sel_layer_id = 0;
+                            layers_ui.sel_key_id = 0;
+                        }
+                    }
+                }
+                ImGui::Separator();
+            }
             char key_here[64];
             std::snprintf(key_here, sizeof(key_here), "Key Pose here (%.2f s)", layers_ui.menu_time);
             if (kara_menu_item(key_here, false, !mly->locked))
@@ -7619,14 +7864,29 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             }
             // Calm pose keyframe diamonds only (matching Base & Move; weight curves belong in Curves/Rig).
             const float cy = top + lane.h * 0.5f;
-            const ImU32 fill = t::U32(pose_col);
+            const ImU32 base_fill = t::U32(pose_col);
+            const ImU32 sel_fill = t::U32(t::text_primary);
             const ImU32 rim_col = rail_theme::U32(15, 16, 18, 255);
             for (const auto& pk : ly->pose_keys) {
-                const float kx = x_of(pk.time);
+                const bool chosen_key = layers_ui.sel_key_id == pk.key_id &&
+                                        layers_ui.sel_layer_id == ly->layer_id &&
+                                        layers_ui.sel_uid == ly->uid;
+                const bool dragging = layers_ui.key_dragging &&
+                                      layers_ui.drag_key_id == pk.key_id &&
+                                      layers_ui.drag_layer_id == ly->layer_id &&
+                                      layers_ui.drag_uid == ly->uid;
+                const bool held_k = layers_ui.hold_key_id == pk.key_id &&
+                                    layers_ui.hold_layer_id == ly->layer_id &&
+                                    layers_ui.hold_uid == ly->uid;
+                const double kt = dragging ? layers_ui.drag_time
+                                  : held_k ? layers_ui.hold_time
+                                           : pk.time;
+                const float kx = x_of(kt);
                 if (kx < kTrackX - kDiamond || kx > track_end + kDiamond)
                     continue;
                 const ImVec2 c = screen(kx, cy);
-                const float r = kDiamond * s;
+                const float r = (chosen_key || dragging ? kDiamond + 0.8f : kDiamond) * s;
+                const ImU32 fill = (chosen_key || dragging) ? sel_fill : base_fill;
                 const ImVec2 pts[4]{ImVec2(c.x, c.y - r), ImVec2(c.x + r, c.y),
                                     ImVec2(c.x, c.y + r), ImVec2(c.x - r, c.y)};
                 if (pk.easing == 2u) {
@@ -7638,11 +7898,14 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     dl->AddConvexPolyFilled(pts, 4, fill);
                     dl->AddPolyline(pts, 4, rim_col, ImDrawFlags_Closed, 1.5f * s);
                 }
-                if (hovered && anim_.drag == DragNone &&
-                    std::hypot(mouse_x - kx, mouse_y - cy) <= kDiamond + 2.5f) {
-                    char tip[96];
-                    std::snprintf(tip, sizeof(tip), "%s \xC2\xB7 Pose key at %.2f s",
-                                  ly->name.empty() ? "Layer" : ly->name.c_str(), pk.time);
+                if (hovered && anim_.drag == DragNone && !layers_ui.key_dragging &&
+                    std::hypot(mouse_x - kx, mouse_y - cy) <= kDiamond + 3.0f) {
+                    static constexpr const char* kEaseTxt[3]{"Linear", "Smooth", "Step"};
+                    char tip[160];
+                    std::snprintf(tip, sizeof(tip),
+                                  "%s \xC2\xB7 Pose key at %.2f s (%s)\nDrag to retime, right-click for options, Del to remove.",
+                                  ly->name.empty() ? "Layer" : ly->name.c_str(), kt,
+                                  kEaseTxt[std::min<unsigned>(pk.easing, 2u)]);
                     k::ShowTooltip(tip);
                 }
             }
@@ -8179,9 +8442,41 @@ bool carries_cloth(const anim::PoseKey& key) { return key.cloth; }
 }
 
 KeyState pose_key_state(std::uint32_t uid, bool cloth_only) noexcept {
-    const auto timeline = editor_scene_anim_snapshot();
     const double time = anim_panel_time();
-    if (!timeline || !uid) {
+    if (!uid) {
+        KeyState none;
+        none.time = time;
+        return none;
+    }
+    if (!cloth_only) {
+        const auto layers = editor_anim_layers_snapshot();
+        const anim_layers::Layer* active_ly = layers ? layers->active_layer(uid) : nullptr;
+        if (active_ly) {
+            KeyState state;
+            state.time = time;
+            state.layer_uid = uid;
+            state.layer_id = active_ly->layer_id;
+            std::snprintf(state.layer_name, sizeof(state.layer_name), "%s",
+                          active_ly->name.empty() ? "Layer" : active_ly->name.c_str());
+            double nearest = kKeyNear + 1e-9;
+            for (std::size_t i = 0; i < active_ly->pose_keys.size(); ++i) {
+                const auto& pk = active_ly->pose_keys[i];
+                if (state.mark == KeyMark::None)
+                    state.mark = KeyMark::Animated;
+                const double gap = std::abs(pk.time - time);
+                if (gap <= nearest) {
+                    nearest = gap;
+                    state.mark = KeyMark::Keyed;
+                    state.index = int(i);
+                    state.key_time = pk.time;
+                    state.layer_key_id = pk.key_id;
+                }
+            }
+            return state;
+        }
+    }
+    const auto timeline = editor_scene_anim_snapshot();
+    if (!timeline) {
         KeyState none;
         none.time = time;
         return none;
@@ -8235,19 +8530,47 @@ bool key_diamond(RailDesignState& d, const char* id, const KeyState& key, Editor
                         ImDrawFlags_Closed, 1.2f * s);
     }
     if (hovered) {
-        char tip[96];
-        if (key.mark == KeyMark::Keyed)
-            std::snprintf(tip, sizeof(tip), "Keyed at %.2f s - click to remove",
-                          key.key_time);
-        else if (key.mark == KeyMark::Animated)
-            std::snprintf(tip, sizeof(tip), "Animated - click to key at %.2f s",
-                          key.time);
-        else
-            std::snprintf(tip, sizeof(tip), "Click to key at %.2f s", key.time);
+        char tip[112];
+        const bool is_ly = !cloth && action == EditorAction::SceneAnimPoseKey && key.layer_id != 0;
+        const char* who = is_ly && key.layer_name[0] ? key.layer_name : "Base";
+        if (key.mark == KeyMark::Keyed) {
+            if (is_ly)
+                std::snprintf(tip, sizeof(tip), "%s keyed at %.2f s - click to remove",
+                              who, key.key_time);
+            else
+                std::snprintf(tip, sizeof(tip), "Keyed at %.2f s - click to remove",
+                              key.key_time);
+        } else if (key.mark == KeyMark::Animated) {
+            if (is_ly)
+                std::snprintf(tip, sizeof(tip), "%s animated - click to key at %.2f s",
+                              who, key.time);
+            else
+                std::snprintf(tip, sizeof(tip), "Animated - click to key at %.2f s",
+                              key.time);
+        } else {
+            if (is_ly)
+                std::snprintf(tip, sizeof(tip), "Click to key on %s at %.2f s",
+                              who, key.time);
+            else
+                std::snprintf(tip, sizeof(tip), "Click to key at %.2f s", key.time);
+        }
         k::ShowTooltip(tip);
     }
     if (!pressed)
         return false;
+    if (!cloth && action == EditorAction::SceneAnimPoseKey && key.layer_id != 0 && key.layer_uid != 0) {
+        CameraPose p{};
+        if (key.mark == KeyMark::Keyed && key.layer_key_id != 0) {
+            p[0] = double(kAnimLayerOpDeletePoseKey);
+            p[1] = double(key.layer_id);
+            p[2] = double(key.layer_key_id);
+        } else {
+            p[0] = double(kAnimLayerOpKeyPose);
+            p[1] = double(key.layer_id);
+            p[2] = std::clamp(key.time, 0.0, double(anim::kDurationMax));
+        }
+        return d.send(EditorAction::SceneAnimLayer, double(key.layer_uid), &p);
+    }
     CameraPose p{};
     if (key.mark == KeyMark::Keyed && key.index >= 0) {
         p[0] = 3;
