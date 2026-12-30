@@ -62,7 +62,7 @@ HUD_PRESET_CVARS: dict[str, dict[str, float]] = {
 
 @dataclass(frozen=True)
 class HudPresets:
-    follows_camera_kind: bool = False
+    follows_camera_kind: bool = True
     free: str = "clean"
     path: str = "clean"
     follow: str = "clean"
@@ -125,7 +125,7 @@ class HudPresets:
     def unpack_follow_reserved(cls, reserved: int) -> "HudPresets":
         follows = bool(int(reserved) & (1 << 2))
         if not follows and not (int(reserved) & 0xFF0):
-            return HUD_PRESETS_DEFAULT
+            return cls(follows_camera_kind=False)
         vals = {}
         for idx, kind in enumerate(CAMERA_KINDS):
             code = (int(reserved) >> (4 + idx * 2)) & 0x3

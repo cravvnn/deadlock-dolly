@@ -66,8 +66,8 @@ to view or change yours.
 | **`K`** | Capture camera (lands at the Anim playhead in Stage mode) |
 | **`Ctrl+Alt+K`** | Open Quick search palette |
 | **`Ctrl+Alt+R`** | Replace selected camera (pose only) |
-| **`F8`** | Show or hide Dolly's in-game panels |
-| **`F9`** | Switch to Deadlock's replay UI / True POV (or **Easy Ease** selected key in Curves) |
+| **`F8`** | Show or hide Dolly's in-game panels (keeps Follow / POV & Game HUD active) |
+| **`F9`** | **Play hero** in Stage mode, or **Easy Ease** selected key in Curves |
 | **`F5`** / **`Space`** | Play or stop the camera shot / timeline |
 | **`F4`** | Start or finish recording |
 | **`Backspace`** | Stop and restore camera |

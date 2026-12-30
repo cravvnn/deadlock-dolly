@@ -3323,7 +3323,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
     def _prepare_playback_settings(self, hide_hud, *, hud_presets=None, camera_kind="path",
                                    plate="color", hero_verified=False):
         from .hud_presets import HudPresets
-        if isinstance(hud_presets, HudPresets) and hud_presets.follows_camera_kind:
+        if (isinstance(hud_presets, HudPresets) and hud_presets.follows_camera_kind
+                and (hide_hud or not hud_presets.is_default())):
             # H1: When per-camera-kind HUD presets are enabled, apply the resolved
             # preset directly (non-Color auxiliary plates still force "clean").
             self.apply_camera_kind_hud(camera_kind, hud_presets, plate=plate,

@@ -8548,18 +8548,11 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                                                       "Path and thirds"};
                 k::BeginRow(34, 10);
                 k::Text("Path guides", t::text_muted, k::Role::BodyMedium, 18, 72);
-                const float hud_w = s.stage ? 0.0f : (18.0f + k::TextWidth("Game HUD") + 10.0f);
-                const float dd_w =
-                    s.stage ? 0.0f : std::max(120.0f, k::Avail() - hud_w - 10.0f);
-                if (k::Dropdown("##cam-guides", &gmode, kGuideOpts, 4, dd_w, locked)) {
+                if (k::Dropdown("##cam-guides", &gmode, kGuideOpts, 4, 0.0f, locked)) {
                     show_path_guides = (gmode & 1) != 0;
                     const bool want_grid = (gmode & 2) != 0;
                     if (want_grid != grid_on)
                         d.send(EditorAction::FramingGrid);
-                }
-                if (!s.stage) {
-                    k::Spring(hud_w);
-                    check("Game HUD", s.replay_show_hud, EditorAction::SetReplayHud);
                 }
                 k::EndRow();
             }
@@ -8637,28 +8630,20 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                 d, sec, section_idx, "Free camera",
                 "Set movement speed. Mouse wheel adjusts framing while flying.", nullptr, floating,
                 measuring)) {
-            k::VGap(15);
-            {
+            if (s.stage) {
+                k::VGap(15);
                 const auto f9_key = binding(EditorAction::GameUI, "F9");
                 const float f9_w = std::max(
                     34.0f, std::ceil(k::TextWidth(f9_key.c_str(), k::Role::Chip) + 14.0f));
-                const auto kf_mode = editor_killfeed_config();
-                int mode_idx = s.stage ? ((s.owner == EditorOwner::GameUI) ? 1 : 0)
-                                       : ((kf_mode.true_pov_active() || s.follow_active) ? 1 : 0);
-                const char* mode_labels[2]{s.stage ? "Fly camera" : "Free cam",
-                                           s.stage ? "Play hero" : "True POV"};
+                int mode_idx = (s.owner == EditorOwner::GameUI) ? 1 : 0;
+                const char* mode_labels[2]{"Fly camera", "Play hero"};
                 k::BeginRow(34, 8);
                 if (k::Segmented("##cam-mode", &mode_idx, mode_labels, 2, -(f9_w + 8.0f),
                                  s.busy || locked)) {
-                    if (s.stage) {
-                        if (mode_idx == 0)
-                            d.send(EditorAction::Flight);
-                        else
-                            d.send(EditorAction::GameUI, 1);
-                    } else {
-                        d.send_pose(EditorAction::SetKillFeedConfig, 12.0,
-                                    {mode_idx == 1 ? 1.0 : 0.0});
-                    }
+                    if (mode_idx == 0)
+                        d.send(EditorAction::Flight);
+                    else
+                        d.send(EditorAction::GameUI, 1);
                 }
                 k::ShortcutChip(f9_key.c_str(), f9_w);
                 k::EndRow();
@@ -8754,50 +8739,33 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
             }
             if (!s.stage) {
                 k::VGap(15);
-                {
-                    f::Greyed hud_override(s.hud_follows_camera_kind);
-                    k::BeginRow(18, 8);
-                    check("Show game HUD during replay", s.replay_show_hud,
-                          EditorAction::SetReplayHud, s.hud_follows_camera_kind);
-                    k::InfoIcon(
-                        s.hud_follows_camera_kind
-                            ? "Overridden while per-camera HUD rules below are enabled."
-                            : "Applies to Follow and ordinary replay playback. Pause restores the "
-                              "previous HUD.");
-                    k::EndRow();
-                }
-                k::VGap(10);
-                bool hud_auto = s.hud_follows_camera_kind;
                 k::BeginRow(18, 8);
-                if (k::Checkbox("HUD follows camera mode##hud-auto", &hud_auto))
-                    d.send(EditorAction::SetHudPreset, hud_auto ? 257.0 : 256.0);
-                k::InfoIcon("Automatically switch the HUD style based on which camera mode is "
-                            "active (Free, Path, Follow, POV). Killfeed only renders Dolly's clean "
-                            "Kara killfeed without Valve's HUD. Auxiliary export plates always "
-                            "stay clean.");
+                k::Label("Game HUD", 74);
+                k::InfoIcon("Choose which stock Deadlock HUD is shown for each camera mode. "
+                            "Press F8 to hide or show Dolly's overlay at any time. "
+                            "Killfeed only renders Dolly's clean Kara killfeed without Valve's "
+                            "HUD. Auxiliary export plates always stay clean.");
                 k::EndRow();
-                if (s.hud_follows_camera_kind) {
-                    k::VGap(10);
-                    k::BeginRow(16, 10);
-                    k::Text("Camera mode", t::text_dim, k::Role::Small, 16, 84.0f);
-                    k::Text("HUD shown", t::text_dim, k::Role::Small, 16);
+                k::VGap(8);
+                k::BeginRow(16, 10);
+                k::Text("Camera mode", t::text_dim, k::Role::Small, 16, 84.0f);
+                k::Text("HUD shown", t::text_dim, k::Role::Small, 16);
+                k::EndRow();
+                static const char* const kKinds[4]{"Free", "Path", "Follow", "POV"};
+                static const char* const kPresetLabels[4]{"No HUD", "Killfeed only",
+                                                          "Spectator HUD", "Full HUD"};
+                for (int kind = 0; kind < 4; ++kind) {
+                    k::VGap(6);
+                    k::BeginRow(34, 10);
+                    k::Label(kKinds[kind], 84);
+                    const int cur = int(s.hud_presets[kind] & 3u);
+                    char cid[32];
+                    std::snprintf(cid, sizeof(cid), "##hud-preset-%d", kind);
+                    const int next = f::Combo(cid, cur, kPresetLabels, 4, kPresetLabels[cur],
+                                              0.0f, false, nullptr);
+                    if (next >= 0 && next != cur)
+                        d.send(EditorAction::SetHudPreset, double(kind * 16 + next));
                     k::EndRow();
-                    static const char* const kKinds[4]{"Free", "Path", "Follow", "POV"};
-                    static const char* const kPresetLabels[4]{"No HUD", "Killfeed only",
-                                                              "Spectator HUD", "Full HUD"};
-                    for (int kind = 0; kind < 4; ++kind) {
-                        k::VGap(6);
-                        k::BeginRow(34, 10);
-                        k::Label(kKinds[kind], 84);
-                        const int cur = int(s.hud_presets[kind] & 3u);
-                        char cid[32];
-                        std::snprintf(cid, sizeof(cid), "##hud-preset-%d", kind);
-                        const int next = f::Combo(cid, cur, kPresetLabels, 4, kPresetLabels[cur],
-                                                  0.0f, false, nullptr);
-                        if (next >= 0 && next != cur)
-                            d.send(EditorAction::SetHudPreset, double(kind * 16 + next));
-                        k::EndRow();
-                    }
                 }
                 // C3-4: Clean Kill-Feed overlay, POV Ally/Enemy colors, & Follow-only Projectile Follow.
                 {

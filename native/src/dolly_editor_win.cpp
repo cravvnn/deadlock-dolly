@@ -505,16 +505,16 @@ void dispatch(EditorAction action) noexcept {
             if (state.busy || (!state.ready && !state.playing))
                 return;
             if (state.ready && (state.paused || state.stage) && !state.manual_active &&
-                !state.playing) {
+                !state.follow_active && !state.playing) {
                 editor_enqueue(EditorAction::Flight);
                 return;
             }
-            // Active manual flight needs no new command, and closing the
-            // panel during playback must not interrupt the running shot.
+            // Active manual flight, active Follow/POV, or running playback hides
+            // Dolly's overlay cleanly without kicking out of the current camera.
             editor_set_owner(EditorOwner::Flight);
         } else {
             const auto state = editor_snapshot();
-            if (state.ready && !state.manual_active && !state.playing) {
+            if (state.ready && !state.manual_active && !state.follow_active && !state.playing) {
                 editor_enqueue(EditorAction::Panel, 1);
                 return;
             }
@@ -527,12 +527,9 @@ void dispatch(EditorAction action) noexcept {
             return;
         const auto snap = editor_snapshot();
         if (!snap.stage) {
-            // C3-4: Replay F9 toggles Dolly's native True POV mode instead of
-            // handing off to Deadlock's native F9 demo UI. Stage F9 ("Play hero")
-            // and Curves F9 ("Easy Ease") keep their exact existing behavior.
-            CameraPose toggle_pose{};
-            toggle_pose[0] = 2.0;
-            editor_enqueue(EditorAction::SetKillFeedConfig, 12.0, &toggle_pose);
+            // Replay HUD is controlled solely by the Follow drawer's per-mode
+            // Game HUD choice boxes, and F8 hides/shows Dolly's overlay cleanly.
+            // Stage F9 ("Play hero") and Curves F9 ("Easy Ease") remain active.
             return;
         }
         bool open = owner != EditorOwner::GameUI;

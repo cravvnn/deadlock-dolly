@@ -5343,7 +5343,13 @@ _NATIVE_OPS = {
 
 
 def _active_live_hud_kind(app):
-    if getattr(app.controller, "_follow_active", False) is True:
+    from .follow_camera import MODE_HERO_CHASE
+    ctrl = getattr(app, "controller", None)
+    if getattr(ctrl, "_follow_active", False) is True:
+        follow_settings = getattr(ctrl, "_follow_settings", None)
+        if (_value(app, "video_source", "Camera path") == "Player POV"
+                or getattr(follow_settings, "mode", None) != MODE_HERO_CHASE):
+            return "pov", True
         return "follow", False
     if (getattr(app, "preview_attach", False) is True
             or _value(app, "video_source", "Camera path") == "Player POV"):
@@ -5698,7 +5704,9 @@ def _dispatch(app, event, bridge, *, publish):
             kind_i, preset_i = divmod(code, 16)
             if not (0 <= kind_i < len(CAMERA_KINDS) and 0 <= preset_i < len(HUD_PRESETS)):
                 raise ValueError("Invalid HUD camera kind or preset.")
-            updated_hp = current_hp.with_kind_preset(CAMERA_KINDS[kind_i], HUD_PRESETS[preset_i])
+            updated_hp = current_hp.with_enabled(True).with_kind_preset(
+                CAMERA_KINDS[kind_i], HUD_PRESETS[preset_i]
+            )
             msg = f"{CAMERA_KINDS[kind_i].title()} HUD preset: {HUD_PRESETS[preset_i]}."
         app.project.hud_presets = updated_hp
         if hasattr(app, "_mark_dirty"):
@@ -6159,7 +6167,9 @@ def _dispatch(app, event, bridge, *, publish):
             if hp is not None and getattr(hp, "follows_camera_kind", False):
                 sync_fn = getattr(app.controller, "sync_live_hud_preset", None)
                 if callable(sync_fn):
-                    sync_fn("follow", hp, hero_verified=False)
+                    from .follow_camera import MODE_HERO_CHASE
+                    is_chase = getattr(settings, "mode", None) == MODE_HERO_CHASE
+                    sync_fn("follow" if is_chase else "pov", hp, hero_verified=(not is_chase))
             return res
         _native_operation(app, 'Starting Game Follow', start_follow, bridge)
     elif action == "set_video_source":

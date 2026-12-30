@@ -55,8 +55,8 @@ Prefer a video walkthrough? Watch the [Dolly tutorial](https://www.youtube.com/w
 | --- | --- |
 | **`K`** | Capture camera (lands at the Anim playhead in Stage mode) |
 | **`Ctrl+Alt+K`** | Open Quick search palette |
-| **`F8`** | Show or hide Dolly's in-game panels |
-| **`F9`** | Game UI / True POV in Replay, or **Easy Ease** selected key in Curves |
+| **`F8`** | Show or hide Dolly's in-game panels (keeps Follow / POV & Game HUD active) |
+| **`F9`** | **Play hero** in Stage mode, or **Easy Ease** selected key in Curves |
 | **`F5`** / **`Space`** | Play or stop the shot / timeline |
 | **`F4`** | Start or finish recording |
 | **`Backspace`** | Stop and restore camera |

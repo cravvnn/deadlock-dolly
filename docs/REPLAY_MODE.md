@@ -75,15 +75,14 @@ Dolly separates reframing a camera from changing when it happens:
 
 ## Follow, True POV HUD, Clean Kill-Feed & Projectile Follow
 
-### Game Follow & True POV
+### Game Follow & Game HUD
 - Open **F8 → Follow** and pick any hero from the **Select a hero** roster to
   follow their aim with adjustable distance, shoulder, height, and **Steady
   crouch / slide** smoothing.
-- Press **`F9`** to toggle **True POV** with your remembered hero, and press
-  **`F9`** again to return cleanly to Free cam.
-- **Per-camera HUD rules** let you choose `No HUD`, `Killfeed only`,
-  `Spectator HUD`, or `Full HUD` independently per camera mode, and **True POV
-  HUD** offers individual toggles for clean gameplay captures.
+- Use the **Game HUD** choice boxes (`Free`, `Path`, `Follow`, `POV`) right in
+  the **Follow** drawer to pick `No HUD`, `Killfeed only`, `Spectator HUD`, or
+  `Full HUD` independently per camera mode. Press **`F8`** at any time to hide
+  or show Dolly's overlay cleanly without leaving Follow or resetting the HUD.
 - **Clean Kill-Feed** renders Dolly's clean, readable kill-feed overlay and
   bakes it directly into video exports when enabled.
 - When you are actively following a hero and open **Export → Capture**, Dolly

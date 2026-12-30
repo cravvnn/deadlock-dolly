@@ -961,9 +961,7 @@ def pack_follow(sequence, settings, *, available=False, active=False, pending=Fa
     options = (int(bool(settings.custom_offsets))
                | (int(settings.mode == MODE_HERO_CHASE) << 1)
                | (int(bool(settings.steady_crouch)) << 3))
-    if isinstance(hud_presets, HudPresets) and not hud_presets.is_default():
-        options = hud_presets.pack_follow_reserved(options)
-    elif isinstance(hud_presets, HudPresets) and hud_presets.follows_camera_kind:
+    if isinstance(hud_presets, HudPresets):
         options = hud_presets.pack_follow_reserved(options)
     return FOLLOW_CONFIG.pack(b'DLYFOLL1', _uint(sequence, 'sequence'), 1, flags, options,
                               settings.distance, settings.shoulder, settings.height)

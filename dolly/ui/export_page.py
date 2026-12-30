@@ -25,11 +25,11 @@ from .kit_page import ColumnSpec, KitPage
 TITLE = "Export"
 SUBTITLE = "Set the camera source, output file and passes, then record the shot as video or take a high-res still."
 
-POV_INFO = ("Select a hero in Follow or toggle True POV (F9), then pause at the start. "
-            "F8: return to Export. HUD follows your camera-mode rules.")
+POV_INFO = ("Select a hero in Follow, then pause at the start. "
+            "F8 hides or shows Dolly's overlay. Game HUD follows your Follow drawer choices.")
 # Shown under Camera Source while Player POV is the source: the creator quick
-# path that records Deadlock's live Follow / True POV view with no camera path.
-POV_HINT = "Player POV (Follow / True POV): records the live followed hero view without a camera path."
+# path that records Deadlock's live Follow / Player POV view with no camera path.
+POV_HINT = "Player POV (Follow): records the live followed hero view without a camera path."
 AUDIO_INFO = "Reconstructed audio installs a verified helper automatically on first use."
 PROCESSING_INFO = ("Background leaves more CPU time for editing while building the Players MOV. "
                    "Faster modes use more CPU.")

@@ -2283,19 +2283,38 @@ void editor_input_checks() {
             "F8 close confirmation flashed the panel");
     dolly::key_event(VK_F8, false);
 
-    // C3-4: In Replay mode F9 toggles Dolly's True POV without handing off to
-    // Deadlock's native F9 demo UI. In Stage mode F9 preserves Play Hero GameUI
-    // ownership and Alt-Tab preservation.
+    // In Replay mode F9 is a clean no-op so it never opens overlapping dual UIs
+    // (Game HUD is controlled solely by the Follow drawer's per-mode choice boxes).
+    // In Stage mode F9 preserves Play Hero GameUI ownership and Alt-Tab preservation.
     editor_set_owner(EditorOwner::Flight);
+    const auto before_replay_f9 = event_count();
     dolly::key_event(VK_F9, true);
     dolly::key_event(VK_F9, false);
-    require(dolly::gOwner == EditorOwner::Flight,
-            "Replay F9 must not hand off to legacy GameUI");
+    require(dolly::gOwner == EditorOwner::Flight && event_count() == before_replay_f9,
+            "Replay F9 must be a no-op and never hand off to GameUI or toggle True POV");
+
+    // F8 cleanly hides and re-shows Dolly's overlay while paused in Follow mode
+    // without enqueueing Flight (which would exit Follow and hide the game HUD).
     {
-        const auto& pov_event = dolly::gEvents[(dolly::gLastEvent - 1) % kEditorEventCount];
-        require(pov_event.action == std::uint32_t(EditorAction::SetKillFeedConfig) &&
-                    pov_event.value == 12.0 && pov_event.pose[0] == 2.0,
-                "Replay F9 did not request True POV toggle");
+        auto saved_follow = std::atomic_load(&dolly::gFollowConfig);
+        auto active_follow = std::make_shared<EditorFollowConfig>();
+        active_follow->flags = 1u | 2u;  // available | follow_active
+        std::atomic_store(&dolly::gFollowConfig,
+                          std::shared_ptr<const EditorFollowConfig>(active_follow));
+        const auto saved_vf = dolly::gViewFlags.load();
+        dolly::gViewFlags.store(1u | 2u);  // ready | paused, manual_active=0
+        editor_set_owner(EditorOwner::Panel);
+        const auto before_f8_follow = event_count();
+        dolly::key_event(VK_F8, true);
+        dolly::key_event(VK_F8, false);
+        require(dolly::gOwner == EditorOwner::Flight && event_count() == before_f8_follow,
+                "F8 while paused in Follow mode must hide overlay without exiting Follow");
+        dolly::key_event(VK_F8, true);
+        dolly::key_event(VK_F8, false);
+        require(dolly::gOwner == EditorOwner::Panel && event_count() == before_f8_follow,
+                "F8 again in Follow mode must re-open overlay without re-entering flight");
+        dolly::gViewFlags.store(saved_vf);
+        std::atomic_store(&dolly::gFollowConfig, saved_follow);
     }
     const auto saved_reserved = configured->reserved;
     configured = std::make_shared<EditorConfig>(*configured);

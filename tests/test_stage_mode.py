@@ -847,8 +847,9 @@ class StagePlayableHeroTests(unittest.TestCase):
         header = (native / "include" / "dolly_stage.hpp").read_text(encoding="utf-8")
         editor = (native / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
         self.assertIn('return stage ? "Play hero" : "Heroes / game UI";', header)
-        # The label follows the session; the shortcut chip stays the user's binding.
-        self.assertIn('s.stage ? "Play hero" : "True POV"', rail)
+        # Stage mode exposes Fly camera | Play hero with the user's F9 shortcut chip;
+        # Replay mode omits F9 and uses Follow's Game HUD choice boxes instead.
+        self.assertIn('const char* mode_labels[2]{"Fly camera", "Play hero"};', rail)
         self.assertIn("EditorAction::GameUI", rail)
         self.assertIn('const auto f9_key = binding(EditorAction::GameUI, "F9");', rail)
         self.assertIn("k::ShortcutChip(f9_key.c_str(), f9_w);", rail)
