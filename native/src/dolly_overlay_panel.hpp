@@ -96,6 +96,8 @@ public:
     void kara_section_set_collapsed(int section_idx, bool collapsed, int mode = -1);
     void kara_section_expand_all(int mode = -1);
     void kara_section_reset(int mode = -1);
+    void set_cam_tab(int tab) noexcept;
+    void set_follow_tab(int tab) noexcept;
     int kara_drawer_cols(unsigned tab, int mode = -1) const noexcept;
     bool kara_section_is_floating(int section_idx, int mode = -1) const noexcept;
     bool kara_section_is_collapsed(int section_idx, int mode = -1) const noexcept;

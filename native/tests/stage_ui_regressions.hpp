@@ -499,17 +499,31 @@ static void stage_ui_captures(const char* output) {
                     return &observed;
             return nullptr;
         };
+        auto activate_seg = [&](unsigned tab, const char* seg, int idx) {
+            char name[32];
+            std::snprintf(name, sizeof(name), "##rail-tab%u", tab);
+            observed_actions.clear();
+            for (const char* part : {static_cast<const char*>(name), "##drawer-scroll"}) {
+                auto* window = find(part);
+                if (!window)
+                    continue;
+                const ImGuiID sid = window->GetID(seg);
+                ctx->NavNextActivateId = ImHashData(&idx, sizeof(idx), sid);
+                frame();
+                if (!observed_actions.empty())
+                    break;
+            }
+            return observed_actions;
+        };
         panel.close_rail_drawers();
+        panel.set_cam_tab(0);
         settle(10);
-        // The disclosures start collapsed, so the default Camera drawer is
-        // unchanged until one is opened.
+        // Camera starts on the Shot tab (Guides/Shake/Motion are on their own tabs).
         open_tab(0);
         require(activate(0, "Center cross##guide-cross").empty(),
-                "Stage UI: Viewport guides is not collapsed by default");
-        activate(0, "Camera rigs and guides##cam-more");
-        settle(4);
-        require(!activate(0, "Viewport guides").size(),
-                "Stage UI: opening Viewport guides queued an action");
+                "Stage UI: Guides controls leaked onto the Shot tab");
+        require(activate_seg(0, "##cam-page", 3).empty(),
+                "Stage UI: switching to Guides tab queued an action");
         settle(4);
         // A 2.39:1 matte with safe frames and thirds at 60 % opacity.
         dolly::framing_grid_flags_stub =
@@ -534,7 +548,7 @@ static void stage_ui_captures(const char* output) {
         show_guides = false;
         dolly::framing_grid_flags_stub = saved_flags;
 
-        // Look-At on Haze with a handheld shake.
+        // Look-At on Haze (Motion tab) and handheld shake (Shake tab).
         dolly::cinema_stub = cn::Settings{};
         dolly::cinema_stub.look_at_uid = hero.uid;
         dolly::cinema_stub.look_at_weight = 0.8;
@@ -542,30 +556,26 @@ static void stage_ui_captures(const char* output) {
         dolly::cinema_stub_published = true;
         settle(4);
         require(activate(0, "Head##look-anchor-0").empty(),
-                "Stage UI: Cinematography is not collapsed by default");
-        activate(0, "Cinematography");
+                "Stage UI: Look-At controls leaked onto the Guides tab");
+        activate_seg(0, "##cam-page", 2);  // Motion tab
         settle(4);
         const auto chest = activate(0, "Chest##look-anchor-1");
         const auto* look = action_of(chest, dolly::EditorAction::SetCameraLookAt);
         require(look && look->value == hero.uid && look->pose[0] == double(cn::Anchor::Chest) &&
                     look->pose[1] == 0.8,
                 "Stage UI: the Look-At anchor did not send SetCameraLookAt (189)");
-        auto activate_seg = [&](unsigned tab, const char* seg, int idx) {
-            char name[32];
-            std::snprintf(name, sizeof(name), "##rail-tab%u", tab);
-            observed_actions.clear();
-            for (const char* part : {static_cast<const char*>(name), "##drawer-scroll"}) {
-                auto* window = find(part);
-                if (!window)
-                    continue;
-                const ImGuiID sid = window->GetID(seg);
-                ctx->NavNextActivateId = ImHashData(&idx, sizeof(idx), sid);
-                frame();
-                if (!observed_actions.empty())
-                    break;
-            }
-            return observed_actions;
-        };
+        activate_seg(0, "##cam-rig", 3);  // Orbit
+        settle(4);
+        capture("stage_camera_rig");
+        {
+            const auto rig_acts = activate(0, "Build camera path##cam-rig-build");
+            const auto* rig = action_of(rig_acts, dolly::EditorAction::ApplyCameraRig);
+            require(rig && rig->pose[0] == 3.0 && rig->pose[2] == 4.0,
+                    "Stage UI: Build camera path did not send ApplyCameraRig (247) for Orbit");
+        }
+        activate_seg(0, "##cam-rig", 0);  // Off
+        activate_seg(0, "##cam-page", 1);  // Shake tab
+        settle(4);
         const auto walk = activate_seg(0, "##cam-shake", int(cn::Shake::Walk));
         const auto* pshake = action_of(walk, dolly::EditorAction::SetPhysicalShake);
         require(pshake && pshake->value == double(dolly::phys_shake_wire::kOpApplyRecipe) &&
@@ -575,20 +585,7 @@ static void stage_ui_captures(const char* output) {
                 "Stage UI: re-picking the current shake preset queued an action");
         settle(4);
         capture("stage_cinema_camera");
-        activate(0, "Cinematography");
-        activate(0, "Viewport guides");
-        activate(0, "Camera rig");
-        activate(0, "Orbit##cam-rig-3");
-        settle(4);
-        capture("stage_camera_rig");
-        {
-            const auto rig_acts = activate(0, "Build camera path##cam-rig-build");
-            const auto* rig = action_of(rig_acts, dolly::EditorAction::ApplyCameraRig);
-            require(rig && rig->pose[0] == 3.0 && rig->pose[2] == 4.0,
-                    "Stage UI: Build camera path did not send ApplyCameraRig (247) for Orbit");
-        }
-        activate(0, "Off##cam-rig-0");
-        activate(0, "Camera rig");
+        panel.set_cam_tab(0);
         settle(4);
 
         // Rack focus on Haze from the Effects drawer's Citadel DOF.
@@ -1233,16 +1230,34 @@ static void stage_ui_captures(const char* output) {
         snapshot.busy = false;
         settle(4);
         open_tab(0);
-        activate(0, "Camera rig");
-        activate(0, "Orbit##cam-rig-3");
+        panel.set_cam_tab(2);  // Motion tab (Auto path)
         settle(4);
-        capture("replay_camera_rig");
-        const auto rig_acts = activate(0, "Build camera path##cam-rig-build");
-        const auto* rig = find_act(rig_acts, dolly::EditorAction::ApplyCameraRig);
-        require(rig && rig->pose[0] == 3.0 && rig->pose[2] == 4.0,
-                "Replay UI: Build camera path did not send ApplyCameraRig (247)");
-        activate(0, "Off##cam-rig-0");
-        activate(0, "Camera rig");
+        {
+            auto activate_seg_r = [&](unsigned tab, const char* seg, int idx) {
+                char name[32];
+                std::snprintf(name, sizeof(name), "##rail-tab%u", tab);
+                observed_actions.clear();
+                for (const char* part : {static_cast<const char*>(name), "##drawer-scroll"}) {
+                    auto* window = find(part);
+                    if (!window)
+                        continue;
+                    const ImGuiID sid = window->GetID(seg);
+                    ctx->NavNextActivateId = ImHashData(&idx, sizeof(idx), sid);
+                    frame();
+                    if (!observed_actions.empty())
+                        break;
+                }
+            };
+            activate_seg_r(0, "##cam-rig", 3);  // Orbit
+            settle(4);
+            capture("replay_camera_rig");
+            const auto rig_acts = activate(0, "Build camera path##cam-rig-build");
+            const auto* rig = find_act(rig_acts, dolly::EditorAction::ApplyCameraRig);
+            require(rig && rig->pose[0] == 3.0 && rig->pose[2] == 4.0,
+                    "Replay UI: Build camera path did not send ApplyCameraRig (247)");
+            activate_seg_r(0, "##cam-rig", 0);  // Off
+        }
+        panel.set_cam_tab(0);
         snapshot.stage = was_stage;
         settle(4);
     }

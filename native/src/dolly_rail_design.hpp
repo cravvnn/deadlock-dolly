@@ -841,6 +841,8 @@ struct RailDesignState {
     bool proj_ads_open = false;
     bool shake_components_open = false;
     bool anim_mod_path_open = false;
+    int cam_tab = 0;     // 0=Shot, 1=Shake, 2=Motion, 3=Guides
+    int follow_tab = 0;  // 0=HUD, 1=Smooth, 2=Projectiles, 3=Offset
     int shake_knock_kind = 0;
     int map_piece_tool = 0;
     std::uint32_t anim_mod_hero_uid = 0;
@@ -910,10 +912,10 @@ struct RailDesignState {
         std::uint8_t mode_mask; // bit 0 = Replay/Camera top rail, bit 1 = Stage side rails
     };
     static constexpr SectionMeta kSectionMeta[kKaraSectionCount] = {
-        {"cam.shot",              "Replay and shot",   0,  0, 0, true,  false, 1u},
-        {"cam.free",              "Free camera",       0,  0, 1, true,  false, 1u},
-        {"follow.player",         "Follow a player",   1,  0, 0, true,  false, 1u},
-        {"follow.rig",            "Camera rig",        1,  0, 1, true,  false, 1u},
+        {"cam.shot",              "Camera",            0,  0, 0, false, false, 1u},
+        {"cam.free",              "Free camera",       0,  0, 1, true,  true,  0u},
+        {"follow.player",         "Follow a player",   1,  0, 0, false, false, 1u},
+        {"follow.rig",            "Follow offset",     1,  0, 1, true,  true,  0u},
         {"bone.camera",           "Bone camera",       2,  0, 0, true,  false, 1u},
         {"bone.frame",            "Frame the camera",  2,  0, 1, true,  false, 1u},
         {"look.citadel",          "Citadel DOF",       3,  0, 0, true,  false, 1u},

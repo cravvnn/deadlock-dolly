@@ -1353,7 +1353,9 @@ static void kara_overlay_spec_regressions(const char* output) {
                     fresh2->style_panel();
                     fresh2->initialize_layout();
                     require(fresh2->kara_section_is_collapsed(10, 0) &&
-                                fresh2->kara_section_is_collapsed(2, 0),
+                                fresh2->kara_section_is_collapsed(4, 0) &&
+                                !fresh2->kara_section_is_collapsed(0, 0) &&
+                                !fresh2->kara_section_is_collapsed(2, 0),
                             "Kara v2 fresh reload: brand-new user lost compact collapsed defaults on second launch");
                 }
                 ImGui::DestroyContext(fctx2);
@@ -1585,7 +1587,7 @@ static void kara_overlay_spec_regressions(const char* output) {
             panel.close_rail_drawers();
             settle(20);
 
-            // Shot 47: Replay Follow drawer with POV smoothing + Projectile follow v2 + Aiming (ADS) expanded.
+            // Shots 47..47d: Replay Follow drawer across all 4 clean tabs (HUD | Smooth | Projectiles | Offset).
             switch_replay_dock();
             panel.kara_section_set_collapsed(2, false, 0); // FollowPlayer
             {
@@ -1593,49 +1595,72 @@ static void kara_overlay_spec_regressions(const char* output) {
                 kf_v2.flags |= ::killfeed_wire::kFlagProjectileFollow;
                 dolly::editor_set_killfeed_config_for_test(&kf_v2);
             }
+            panel.set_follow_tab(0);
             panel.open_rail_tab(dolly::OverlayPanel::kRailTabFollow, false);
             settle(40);
-            activate_in_tab(dolly::OverlayPanel::kRailTabFollow, "POV smoothing##follow-pov-disc");
-            activate_in_tab(dolly::OverlayPanel::kRailTabFollow,
-                            "Projectile follow##follow-proj-disc");
-            activate_in_tab(dolly::OverlayPanel::kRailTabFollow, "Aiming (ADS)##proj-ads-disc");
-            settle(30);
             const ImVec4 follow_r = panel.rail_drawer_rect(dolly::OverlayPanel::kRailTabFollow);
             require(follow_r.w < 795.f,
                     "Wave D1: Replay Follow drawer overlapped bottom transport bar at 1080p");
-            capture("47_replay_follow_pov_proj_v2");
+            capture("47_replay_follow_hud");
+            panel.set_follow_tab(1);
+            settle(20);
+            require(panel.rail_drawer_rect(dolly::OverlayPanel::kRailTabFollow).w < 795.f,
+                    "Wave D1: Replay Follow Smooth tab overlapped bottom transport bar at 1080p");
+            capture("47b_replay_follow_smooth");
+            panel.set_follow_tab(2);
+            settle(20);
+            require(panel.rail_drawer_rect(dolly::OverlayPanel::kRailTabFollow).w < 795.f,
+                    "Wave D1: Replay Follow Projectiles tab overlapped bottom transport bar at 1080p");
+            capture("47c_replay_follow_projectiles");
+            panel.set_follow_tab(3);
+            settle(20);
+            require(panel.rail_drawer_rect(dolly::OverlayPanel::kRailTabFollow).w < 795.f,
+                    "Wave D1: Replay Follow Offset tab overlapped bottom transport bar at 1080p");
+            capture("47d_replay_follow_offset");
             panel.close_rail_drawers();
             settle(20);
 
-            // Shot 48: Replay Camera drawer with Physical Shake + Knock here expanded (plus Knock markers on ruler).
+            // Shots 48..48d: Replay Camera drawer across all 4 clean tabs (Shot | Shake | Motion | Guides).
             panel.kara_section_set_collapsed(0, false, 0); // CamShot
-            panel.kara_section_set_collapsed(1, true, 0);  // collapse CamFree so Shake + Knock stay centered
+            panel.set_cam_tab(0);
             panel.open_rail_tab(dolly::OverlayPanel::kRailTabCamera, false);
             settle(40);
-            activate_in_tab(dolly::OverlayPanel::kRailTabCamera,
-                            "Camera rigs and guides##cam-more");
-            activate_in_tab(dolly::OverlayPanel::kRailTabCamera, "Cinematography");
-            settle(30);
-            scroll_drawer_ratio(dolly::OverlayPanel::kRailTabCamera, 0.72f);
+            const ImVec4 cam_r0 = panel.rail_drawer_rect(dolly::OverlayPanel::kRailTabCamera);
+            require(cam_r0.w < 795.f,
+                    "Wave D1: Replay Camera Shot tab overlapped bottom transport bar at 1080p");
+            capture("48a_replay_camera_shot");
+            panel.set_cam_tab(1);
+            settle(25);
             const ImVec4 cam_r = panel.rail_drawer_rect(dolly::OverlayPanel::kRailTabCamera);
             require(cam_r.w < 795.f,
-                    "Wave D1: Replay Camera drawer overlapped bottom transport bar at 1080p");
+                    "Wave D1: Replay Camera Shake tab overlapped bottom transport bar at 1080p");
             capture("48_replay_camera_phys_shake");
+            panel.set_cam_tab(2);
+            settle(25);
+            require(panel.rail_drawer_rect(dolly::OverlayPanel::kRailTabCamera).w < 795.f,
+                    "Wave D1: Replay Camera Motion tab overlapped bottom transport bar at 1080p");
+            capture("48c_replay_camera_motion");
+            panel.set_cam_tab(3);
+            settle(25);
+            require(panel.rail_drawer_rect(dolly::OverlayPanel::kRailTabCamera).w < 795.f,
+                    "Wave D1: Replay Camera Guides tab overlapped bottom transport bar at 1080p");
+            capture("48d_replay_camera_guides");
+            panel.set_cam_tab(1);
+            settle(15);
 
             // Multi-resolution WARP captures at 2560x1440 and 3440x1440 for brutal parity audit.
             if (device && output) {
                 resize_capture_target(2560, 1440);
                 settle(20);
-                scroll_drawer_ratio(dolly::OverlayPanel::kRailTabCamera, 0.62f);
                 capture("52_replay_camera_shake_2560x1440");
 
                 panel.open_rail_tab(dolly::OverlayPanel::kRailTabMap, false);
                 settle(30);
                 capture("50_replay_map_2560x1440");
 
+                panel.set_follow_tab(2);
                 panel.open_rail_tab(dolly::OverlayPanel::kRailTabFollow, false);
                 settle(30);
-                scroll_drawer_ratio(dolly::OverlayPanel::kRailTabFollow, 1.0f);
                 capture("51_replay_follow_2560x1440");
 
                 snapshot.stage = true;
@@ -1656,9 +1681,9 @@ static void kara_overlay_spec_regressions(const char* output) {
                 settle(30);
                 capture("54_replay_map_3440x1440");
 
+                panel.set_cam_tab(1);
                 panel.open_rail_tab(dolly::OverlayPanel::kRailTabCamera, false);
                 settle(30);
-                scroll_drawer_ratio(dolly::OverlayPanel::kRailTabCamera, 0.62f);
                 capture("56_replay_camera_shake_3440x1440");
 
                 resize_capture_target(1920, 1080);
@@ -1675,18 +1700,20 @@ static void kara_overlay_spec_regressions(const char* output) {
             activate_in_tab(dolly::OverlayPanel::kRailTabMap, "Invert minimap##map-invert-minimap");
             panel.close_rail_drawers();
             settle(12);
+            panel.set_cam_tab(1);
             panel.open_rail_tab(dolly::OverlayPanel::kRailTabCamera, false);
             settle(20);
-            scroll_drawer_ratio(dolly::OverlayPanel::kRailTabCamera, 0.72f);
             activate_in_tab(dolly::OverlayPanel::kRailTabCamera, "###cam-ps-knock-add");
             panel.close_rail_drawers();
             settle(12);
+            panel.set_follow_tab(1);
             panel.open_rail_tab(dolly::OverlayPanel::kRailTabFollow, false);
             settle(20);
-            scroll_drawer_ratio(dolly::OverlayPanel::kRailTabFollow, 0.0f);
             activate_in_tab(dolly::OverlayPanel::kRailTabFollow,
                             "Smooth POV camera##pov-smooth-on");
             panel.close_rail_drawers();
+            panel.set_cam_tab(0);
+            panel.set_follow_tab(0);
             settle(12);
             snapshot.stage = true;
             panel.set_rail_mode(1, false);

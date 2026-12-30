@@ -2212,6 +2212,22 @@ void OverlayPanel::kara_section_reset(int mode) {
         rail_design_->sections_for(mode).reset(true);
 }
 
+void OverlayPanel::set_cam_tab(int tab) noexcept {
+    if (!rail_design_)
+        rail_design_ = std::make_shared<RailDesignState>();
+    rail_design_->cam_tab = std::clamp(tab, 0, 3);
+    rail_design_->sections_for(0).dirty_measure = true;
+    rail_design_->sections_for(1).dirty_measure = true;
+}
+
+void OverlayPanel::set_follow_tab(int tab) noexcept {
+    if (!rail_design_)
+        rail_design_ = std::make_shared<RailDesignState>();
+    rail_design_->follow_tab = std::clamp(tab, 0, 3);
+    rail_design_->sections_for(0).dirty_measure = true;
+    rail_design_->sections_for(1).dirty_measure = true;
+}
+
 int OverlayPanel::kara_drawer_cols(unsigned tab, int mode) const noexcept {
     if (!rail_design_)
         return RailDesignState::tab_max_cols(tab, mode >= 0 ? mode : (rail_mode_ == 1 ? 1 : 0));
