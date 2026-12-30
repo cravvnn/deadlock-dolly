@@ -48,6 +48,8 @@ inline constexpr std::size_t kWorldDynamicList = 0xC0;
 inline constexpr std::size_t kWorldListCountOff = 0x0C;
 inline constexpr std::size_t kWorldListPtrOff = 0x18;
 inline constexpr std::size_t kWorldListEntryStride = 0x30;
+inline constexpr std::size_t kWorldListMinsOff = 0x00;
+inline constexpr std::size_t kWorldListMaxsOff = 0x10;
 inline constexpr std::size_t kWorldListObjOff = 0x28;
 
 // Verified build-6965 scenesystem.dll vtable RVAs (RTTI-checked).
@@ -56,17 +58,29 @@ inline constexpr std::uintptr_t kVtableSceneObject = 0x611198;
 inline constexpr std::uintptr_t kVtableAnimatableObject = 0x6128F8;
 inline constexpr std::uintptr_t kVtableClutterObject = 0x612FB8;
 inline constexpr std::uintptr_t kVtableInstancedMeshObject = 0x613CE0;
+inline constexpr std::uintptr_t kVtableMeshBuilderObject = 0x613E70;
 inline constexpr std::uintptr_t kVtableBarnLightObject = 0x61AF18;
+inline constexpr std::uintptr_t kVtableLightProbeVolumeObject = 0x61AF60;
+inline constexpr std::uintptr_t kVtableFarfieldProbeVolumeObject = 0x61AF80;
+inline constexpr std::uintptr_t kVtableEnvMapObject = 0x61AFA0;
 inline constexpr std::uintptr_t kVtableLightObject = 0x61B028;
 
+// Verified build-6965 scenesystem.dll ConVarRef for sc_disable_baked_lighting.
+// Fail-closed verified at runtime via ConVarData + 0x00 (m_pszName) before
+// toggling ConVarData + 0x58 (bool m_bValue).
+inline constexpr std::uintptr_t kCvarDisableBakedLightingPtrRva = 0x956100;
+inline constexpr std::size_t kConVarNameOff = 0x00;
+inline constexpr std::size_t kConVarValueByteOff = 0x58;
+
 inline constexpr std::size_t kMaxObservedObjects = 16384;
-inline constexpr std::size_t kMaxObservedLamps = 512;
+inline constexpr std::size_t kMaxObservedLamps = 1024;
+inline constexpr std::size_t kMaxObservedProbeEnv = 512;
 inline constexpr std::size_t kMaxLampFrusta = 6;
 inline constexpr std::size_t kMaxExcludedObjects = 512;
 inline constexpr std::size_t kMaxExcludedOwners = 32;
 
-inline constexpr float kMaxPickableHullDiag = 3600.0f;
-inline constexpr float kMaxPickableArchDiag = 12000.0f;
+inline constexpr float kMaxPickableHullDiag = 16000.0f;
+inline constexpr float kMaxPickableArchDiag = 80000.0f;
 inline constexpr float kDepthHitPadHU = 8.0f;
 inline constexpr float kRematchPosToleranceHU = 4.0f;
 inline constexpr float kRematchSizeToleranceHU = 4.0f;
@@ -116,11 +130,13 @@ struct VisibleLamp {
 struct RuntimeStatus {
     std::uint32_t observed_pieces = 0;
     std::uint32_t observed_lamps = 0;
+    std::uint32_t observed_probe_env = 0;
     std::uint32_t active_backups = 0;
     std::uint32_t hidden_count = 0;
     std::uint32_t world_generation = 0;
     std::uint64_t world_ptr = 0;
     std::uint64_t stale_skips = 0;
+    bool baked_lighting_disabled = false;
 };
 
 // Configures the live scenesystem.dll base address so vtable classification
@@ -198,6 +214,9 @@ RuntimeStatus status() noexcept;
 
 // Clears all static state (for isolated unit tests).
 void reset_for_test() noexcept;
+
+// Overrides the sc_disable_baked_lighting ConVarData* slot for hermetic unit tests.
+void set_baked_lighting_cvar_slot_for_test(void** slot) noexcept;
 
 // Pure math helper exposed for testing: composes orig_matrix with delta
 // position/angles/scale around pivot_pos and transforms orig_mins/orig_maxs.

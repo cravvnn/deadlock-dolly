@@ -37,6 +37,7 @@ enum LightKind : std::uint8_t {
     kLightSynthetic = 0,
     kLightBarn = 1,
     kLightScene = 2,
+    kLightProbeEnv = 3,
 };
 
 struct ObservedObject {
@@ -136,6 +137,14 @@ struct BackupSnapshot {
     float light_color[3]{};
 };
 
+struct ObservedProbeEnv {
+    bool occupied = false;
+    void* obj = nullptr;
+    void* world_ptr = nullptr;
+    std::uint32_t world_generation = 0;
+    std::uint32_t last_seen_frame = 0;
+};
+
 struct BulkLightBackup {
     bool active = false;
     std::uint8_t light_kind = kLightSynthetic;
@@ -144,13 +153,15 @@ struct BulkLightBackup {
     LightFaceBackup face{};
 };
 
-constexpr std::size_t kMaxBulkLightBackups = 1024;
+constexpr std::size_t kMaxBulkLightBackups = 2048;
 
 // Fixed-capacity static storage (zero heap allocations on hot paths).
 std::atomic<std::uintptr_t> gSceneBase{0};
+std::atomic<void**> gTestBakedCvarSlot{nullptr};
 std::atomic_flag gCacheLock = ATOMIC_FLAG_INIT;
 ObservedObject gObjects[kMaxObservedObjects]{};
 ObservedLamp gLamps[kMaxObservedLamps]{};
+ObservedProbeEnv gProbeEnvs[kMaxObservedProbeEnv]{};
 std::atomic<std::uint32_t> gLatestFrame{0};
 
 std::atomic_flag gSyncLock = ATOMIC_FLAG_INIT;
@@ -160,6 +171,9 @@ std::size_t gBulkCount = 0;
 std::atomic<bool> gBulkActive{false};
 std::atomic<std::uint32_t> gBulkBackupCount{0};
 std::atomic<std::uintptr_t> gBulkBackupObjs[kMaxBulkLightBackups]{};
+bool gBakedCvarSaved = false;
+std::uint8_t gBakedCvarOrig = 0;
+std::atomic<bool> gBakedLightingDisabled{false};
 std::atomic<void*> gActiveWorld{nullptr};
 std::atomic<std::uint32_t> gActiveWorldGen{0};
 std::atomic<std::uint32_t> gAutoWorldGen{0};
@@ -270,13 +284,21 @@ inline bool classify_vtable(std::uintptr_t vt, bool& out_is_light, std::uint8_t&
         out_piece_class = kPieceUnknown;
         return true;
     }
+    if (vt == base + kVtableLightProbeVolumeObject ||
+        vt == base + kVtableFarfieldProbeVolumeObject ||
+        vt == base + kVtableEnvMapObject) {
+        out_is_light = true;
+        out_light_kind = kLightProbeEnv;
+        out_piece_class = kPieceUnknown;
+        return true;
+    }
     out_is_light = false;
     out_light_kind = kLightSynthetic;
     if (vt == base + kVtableSceneObject) {
         out_piece_class = kPieceStaticProp;
         return true;
     }
-    if (vt == base + kVtableAnimatableObject) {
+    if (vt == base + kVtableAnimatableObject || vt == base + kVtableMeshBuilderObject) {
         out_piece_class = kPieceDynamicProp;
         return true;
     }
@@ -374,17 +396,81 @@ bool seh_read_world_list(void* world, std::size_t list_off, std::uint32_t& out_c
     }
 }
 
-bool seh_read_world_entry_obj(const unsigned char* entries, std::uint32_t idx,
-                              void*& out_obj) noexcept {
+bool seh_read_world_entry(const unsigned char* entries, std::uint32_t idx, void*& out_obj,
+                          float out_mins[3], float out_maxs[3]) noexcept {
     __try {
-        void* p = *reinterpret_cast<void* const*>(entries + std::size_t(idx) * kWorldListEntryStride +
-                                                  kWorldListObjOff);
+        const unsigned char* entry = entries + std::size_t(idx) * kWorldListEntryStride;
+        void* p = *reinterpret_cast<void* const*>(entry + kWorldListObjOff);
         if (!valid_pointer(p))
             return false;
+        std::memcpy(out_mins, entry + kWorldListMinsOff, sizeof(float) * 3);
+        std::memcpy(out_maxs, entry + kWorldListMaxsOff, sizeof(float) * 3);
         out_obj = p;
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
+    }
+}
+
+bool seh_resolve_baked_cvar_value_byte(unsigned char*& out_val_ptr) noexcept {
+    out_val_ptr = nullptr;
+    void** slot = gTestBakedCvarSlot.load(std::memory_order_acquire);
+    if (!slot) {
+        const std::uintptr_t base = gSceneBase.load(std::memory_order_acquire);
+        if (!base)
+            return false;
+        slot = reinterpret_cast<void**>(base + kCvarDisableBakedLightingPtrRva);
+    }
+    if (!valid_pointer(slot))
+        return false;
+    static constexpr char kExpectedName[] = "sc_disable_baked_lighting";
+    __try {
+        void* cv = *slot;
+        if (!valid_pointer(cv))
+            return false;
+        auto* cv_bytes = static_cast<unsigned char*>(cv);
+        const char* name = *reinterpret_cast<const char* const*>(cv_bytes + kConVarNameOff);
+        if (!valid_pointer(name))
+            return false;
+        for (std::size_t i = 0; i < sizeof(kExpectedName); ++i) {
+            if (name[i] != kExpectedName[i])
+                return false;
+        }
+        out_val_ptr = cv_bytes + kConVarValueByteOff;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        out_val_ptr = nullptr;
+        return false;
+    }
+}
+
+void seh_set_baked_lighting_disabled(bool disable) noexcept {
+    unsigned char* val_ptr = nullptr;
+    if (disable) {
+        if (!seh_resolve_baked_cvar_value_byte(val_ptr))
+            return;
+        __try {
+            if (!gBakedCvarSaved) {
+                gBakedCvarOrig = *val_ptr;
+                gBakedCvarSaved = true;
+            }
+            if (*val_ptr != 1u)
+                *val_ptr = 1u;
+            gBakedLightingDisabled.store(true, std::memory_order_release);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+    } else {
+        if (gBakedCvarSaved) {
+            if (seh_resolve_baked_cvar_value_byte(val_ptr)) {
+                __try {
+                    *val_ptr = gBakedCvarOrig;
+                } __except (EXCEPTION_EXECUTE_HANDLER) {
+                }
+            }
+            gBakedCvarSaved = false;
+            gBakedCvarOrig = 0;
+        }
+        gBakedLightingDisabled.store(false, std::memory_order_release);
     }
 }
 
@@ -690,6 +776,9 @@ void clear_world_caches_locked(void* keep_world) noexcept {
     for (auto& l : gLamps)
         if (l.occupied && (!keep_world || l.world_ptr != keep_world))
             l = ObservedLamp{};
+    for (auto& p : gProbeEnvs)
+        if (p.occupied && (!keep_world || p.world_ptr != keep_world))
+            p = ObservedProbeEnv{};
 }
 
 void clear_bulk_lights_no_write() noexcept {
@@ -893,6 +982,32 @@ void register_lamp_locked(std::uintptr_t ent, const float pos[3], float radius,
     gLamps[target] = lamp;
 }
 
+// Inserts or refreshes a light probe volume / farfield probe / envmap object
+// for bulk All lights off muting without cluttering Pick lamps to mute markers.
+void register_probe_env_locked(void* obj, void* world_ptr, std::uint32_t world_gen,
+                               std::uint32_t frame) noexcept {
+    std::size_t empty_idx = kMaxObservedProbeEnv;
+    std::size_t oldest_idx = 0;
+    std::uint32_t oldest_frame = 0xFFFFFFFFu;
+    for (std::size_t i = 0; i < kMaxObservedProbeEnv; ++i) {
+        auto& slot = gProbeEnvs[i];
+        if (slot.occupied && slot.obj == obj && slot.world_ptr == world_ptr) {
+            slot.world_generation = world_gen;
+            slot.last_seen_frame = frame;
+            return;
+        }
+        if (!slot.occupied) {
+            if (empty_idx == kMaxObservedProbeEnv)
+                empty_idx = i;
+        } else if (slot.last_seen_frame < oldest_frame) {
+            oldest_frame = slot.last_seen_frame;
+            oldest_idx = i;
+        }
+    }
+    const std::size_t target = (empty_idx != kMaxObservedProbeEnv) ? empty_idx : oldest_idx;
+    gProbeEnvs[target] = ObservedProbeEnv{true, obj, world_ptr, world_gen, frame};
+}
+
 // Inserts or refreshes a verified renderable map piece into gObjects (caller holds gCacheLock).
 void register_piece_locked(void* obj, const RawObjectRead& raw, std::uint8_t piece_class,
                            std::uint32_t owner, std::uint32_t frame) noexcept {
@@ -906,11 +1021,13 @@ void register_piece_locked(void* obj, const RawObjectRead& raw, std::uint8_t pie
     if (!std::isfinite(diag) || diag < min_diag)
         return;
 
-    // Skip already-hidden/disabled objects on live maps unless Dolly owns their backup.
+    // Skip already-disabled/hidden objects on live maps unless Dolly owns their backup.
+    // Static CSceneObject and CAggregateSceneObject entries frequently initialize
+    // object_flags (obj + 0x90) to 0 without kObjectFlagVisible, so only reject
+    // explicit disabled/hidden bits.
     if (gSceneBase.load(std::memory_order_acquire) && !is_backed_up_obj(obj)) {
         if ((raw.type_flags & kObjectTypeDisabledBit) != 0 ||
-            (raw.render_byte & kObjectRenderHiddenBit) != 0 ||
-            (raw.object_flags & kObjectFlagVisible) == 0)
+            (raw.render_byte & kObjectRenderHiddenBit) != 0)
             return;
     }
 
@@ -1040,7 +1157,7 @@ bool find_observed_for_row(const map_edit_wire::Row& row, void* world,
     for (const auto& o : gObjects) {
         if (!o.occupied || o.world_ptr != world || o.is_light != want_light)
             continue;
-        if (is_dolly_owned_fast(o.obj) || is_hero_owner_fast(o.owner))
+        if (is_dolly_owned_fast(o.obj) || is_hero_owner_fast(o.owner) || is_object_hidden(o.obj))
             continue;
         if (o.piece_key == row.piece_key) {
             best_obj = &o;
@@ -1155,13 +1272,24 @@ void scan_scene_world(void* world, std::uint32_t frame) noexcept {
             continue;
         for (std::uint32_t i = 0; i < count; ++i) {
             void* obj = nullptr;
-            if (!seh_read_world_entry_obj(entries, i, obj))
+            float entry_mins[3]{};
+            float entry_maxs[3]{};
+            if (!seh_read_world_entry(entries, i, obj, entry_mins, entry_maxs))
                 continue;
             if (is_dolly_owned_fast(obj))
                 continue;
             RawObjectRead raw{};
             if (!seh_read_object_info(obj, raw) || raw.world_ptr != world)
                 continue;
+            if (!raw.has_bounds && finite3(entry_mins) && finite3(entry_maxs) &&
+                entry_mins[0] <= entry_maxs[0] && entry_mins[1] <= entry_maxs[1] &&
+                entry_mins[2] <= entry_maxs[2]) {
+                for (int a = 0; a < 3; ++a) {
+                    raw.mins[a] = entry_mins[a];
+                    raw.maxs[a] = entry_maxs[a];
+                }
+                raw.has_bounds = true;
+            }
             if (is_hero_owner_fast(raw.owner))
                 continue;
             bool is_light = false;
@@ -1172,6 +1300,12 @@ void scan_scene_world(void* world, std::uint32_t frame) noexcept {
             if (is_light) {
                 const bool backed = is_backed_up_obj(obj);
                 const bool disabled = (raw.type_flags & kObjectTypeDisabledBit) != 0;
+                if (light_kind == kLightProbeEnv) {
+                    if (!backed && disabled)
+                        continue;
+                    register_probe_env_locked(obj, world, world_gen, f);
+                    continue;
+                }
                 const bool zero_col = (raw.light_color[0] <= 1e-5f && raw.light_color[1] <= 1e-5f &&
                                        raw.light_color[2] <= 1e-5f);
                 if (!backed && (disabled || zero_col))
@@ -1238,7 +1372,8 @@ void observe_lamp_entity(std::uintptr_t ent, const float pos[3], float radius,
             return;
         bool is_light = false;
         std::uint8_t pc = kPieceUnknown;
-        if (!classify_vtable(raw.vtable, is_light, light_kind, pc) || !is_light)
+        if (!classify_vtable(raw.vtable, is_light, light_kind, pc) || !is_light ||
+            light_kind == kLightProbeEnv)
             return;
         if (!is_backed_up_obj(scene_light_obj)) {
             if ((raw.type_flags & kObjectTypeDisabledBit) != 0 ||
@@ -1342,7 +1477,7 @@ bool pick_piece_ray(const float ray_origin[3], const float ray_dir[3], bool dept
             continue;
         if (latest_frame > kStaleFrameWindow && o.last_seen_frame + kStaleFrameWindow < latest_frame)
             continue;
-        if (is_dolly_owned_fast(o.obj) || is_hero_owner_fast(o.owner))
+        if (is_dolly_owned_fast(o.obj) || is_hero_owner_fast(o.owner) || is_object_hidden(o.obj))
             continue;
         const bool is_arch = (o.piece_class == kPieceArchitecture);
         const float max_diag = is_arch ? kMaxPickableArchDiag : kMaxPickableHullDiag;
@@ -1430,7 +1565,7 @@ std::size_t snapshot_visible_lamps(const float cam_pos[3], const float cam_angle
     const float tan_x = float(std::tan(double(fov) * kPi / 360.0));
     const float tan_y = tan_x * (viewport_h / viewport_w);
     const auto axes = dolly::source_axes(cam_angles[0], cam_angles[1], cam_angles[2]);
-    const float dist_limit = (std::isfinite(max_dist) && max_dist > 1.0f) ? max_dist : 4096.0f;
+    const float dist_limit = (std::isfinite(max_dist) && max_dist > 1.0f) ? max_dist : 8192.0f;
     void* active_world = gActiveWorld.load(std::memory_order_acquire);
 
     std::uint64_t muted_keys[map_edit_wire::kMaxEdits]{};
@@ -1545,6 +1680,7 @@ void sync_desired_with_generation(const map_edit_wire::Config* desired, void* wo
     const std::uint32_t prev_gen = gActiveWorldGen.load(std::memory_order_acquire);
 
     if (!world || world != prev_world || world_generation != prev_gen) {
+        seh_set_baked_lighting_disabled(false);
         drop_all_backups_no_write();
         while (gCacheLock.test_and_set(std::memory_order_acquire)) {
         }
@@ -1750,10 +1886,12 @@ void sync_desired_with_generation(const map_edit_wire::Config* desired, void* wo
         b.applied_scale = row.scale;
     }
 
-    // Pass 3: Bulk "All lights off" toggle over every live non-Dolly map light in `world`.
+    // Pass 3: Bulk "All lights off" toggle over every live non-Dolly map light,
+    // indirect GI light probe volume, envmap reflection probe, and baked lightmap.
     const bool want_all_off = desired && desired->all_lights_off;
     if (want_all_off) {
-        // Re-enforce drift on any already bulk-muted lamp frusta.
+        seh_set_baked_lighting_disabled(true);
+        // Re-enforce drift on any already bulk-muted lamp frusta or probes.
         for (std::size_t i = 0; i < gBulkCount && i < kMaxBulkLightBackups; ++i) {
             auto& bk = gBulkLights[i];
             if (!bk.active || bk.world_ptr != world || bk.world_generation != world_generation)
@@ -1783,6 +1921,14 @@ void sync_desired_with_generation(const map_edit_wire::Config* desired, void* wo
                 if (ref_n < kMaxBulkLightBackups)
                     refs[ref_n++] = {p, l.light_kind};
             }
+        }
+        for (const auto& pe : gProbeEnvs) {
+            if (!pe.occupied || pe.world_ptr != world || !pe.obj)
+                continue;
+            if (is_dolly_owned_fast(pe.obj))
+                continue;
+            if (ref_n < kMaxBulkLightBackups)
+                refs[ref_n++] = {pe.obj, kLightProbeEnv};
         }
         gCacheLock.clear(std::memory_order_release);
 
@@ -1830,7 +1976,9 @@ void sync_desired_with_generation(const map_edit_wire::Config* desired, void* wo
             }
         }
         gBulkActive.store(true, std::memory_order_release);
-    } else if (gBulkCount > 0 || gBulkActive.load(std::memory_order_acquire)) {
+    } else if (gBulkCount > 0 || gBulkActive.load(std::memory_order_acquire) ||
+               gBakedLightingDisabled.load(std::memory_order_acquire)) {
+        seh_set_baked_lighting_disabled(false);
         for (std::size_t i = 0; i < gBulkCount && i < kMaxBulkLightBackups; ++i) {
             const auto& bk = gBulkLights[i];
             if (bk.active && bk.world_ptr == world && bk.world_generation == world_generation &&
@@ -1859,6 +2007,7 @@ void on_world_destroyed(void* dying_world) noexcept {
     while (gSyncLock.test_and_set(std::memory_order_acquire)) {
     }
     if (!dying_world || dying_world == gActiveWorld.load(std::memory_order_acquire)) {
+        seh_set_baked_lighting_disabled(false);
         drop_all_backups_no_write();
         gActiveWorld.store(nullptr, std::memory_order_release);
         gActiveWorldGen.fetch_add(1, std::memory_order_acq_rel);
@@ -1872,6 +2021,9 @@ void on_world_destroyed(void* dying_world) noexcept {
     for (auto& l : gLamps)
         if (l.occupied && (!dying_world || l.world_ptr == dying_world))
             l = ObservedLamp{};
+    for (auto& pe : gProbeEnvs)
+        if (pe.occupied && (!dying_world || pe.world_ptr == dying_world))
+            pe = ObservedProbeEnv{};
     gCacheLock.clear(std::memory_order_release);
     gSyncLock.clear(std::memory_order_release);
 }
@@ -1881,6 +2033,7 @@ void reset_on_disconnect(bool world_still_alive, void* scene, SyncFlagsFn sync_f
                          BoundsRefreshFn light_bounds_refresh) noexcept {
     while (gSyncLock.test_and_set(std::memory_order_acquire)) {
     }
+    seh_set_baked_lighting_disabled(false);
     void* world = gActiveWorld.load(std::memory_order_acquire);
     const std::uint32_t gen = gActiveWorldGen.load(std::memory_order_acquire);
     if (world_still_alive && world) {
@@ -1919,6 +2072,7 @@ RuntimeStatus status() noexcept {
     out.world_ptr = static_cast<std::uint64_t>(
         reinterpret_cast<std::uintptr_t>(gActiveWorld.load(std::memory_order_acquire)));
     out.stale_skips = gStaleSkips.load(std::memory_order_relaxed);
+    out.baked_lighting_disabled = gBakedLightingDisabled.load(std::memory_order_acquire);
     if (!gSyncLock.test_and_set(std::memory_order_acquire)) {
         for (const auto& b : gBackups)
             if (b.active)
@@ -1932,9 +2086,16 @@ RuntimeStatus status() noexcept {
         for (const auto& l : gLamps)
             if (l.occupied)
                 ++out.observed_lamps;
+        for (const auto& pe : gProbeEnvs)
+            if (pe.occupied)
+                ++out.observed_probe_env;
         gCacheLock.clear(std::memory_order_release);
     }
     return out;
+}
+
+void set_baked_lighting_cvar_slot_for_test(void** slot) noexcept {
+    gTestBakedCvarSlot.store(slot, std::memory_order_release);
 }
 
 void reset_for_test() noexcept {
@@ -1942,6 +2103,8 @@ void reset_for_test() noexcept {
     }
     while (gCacheLock.test_and_set(std::memory_order_acquire)) {
     }
+    seh_set_baked_lighting_disabled(false);
+    gTestBakedCvarSlot.store(nullptr, std::memory_order_release);
     gSceneBase.store(0, std::memory_order_release);
     drop_all_backups_no_write();
     clear_world_caches_locked(nullptr);

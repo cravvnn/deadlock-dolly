@@ -11349,8 +11349,12 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                 if (map_cfg.piece_pick_mode) {
                     k::VGap(8);
                     static const char* const kMapTools[3]{"Move", "Rotate", "Scale"};
-                    d.map_piece_tool = std::clamp(d.map_piece_tool, 0, 2);
-                    k::Segmented("##map-piece-tool", &d.map_piece_tool, kMapTools, 3, 0, locked);
+                    int tool_i = std::clamp(d.sandbox.tool, 0, 2);
+                    if (k::Segmented("##map-piece-tool", &tool_i, kMapTools, 3, 0, locked) &&
+                        !measuring) {
+                        d.sandbox.tool = tool_i;
+                        d.map_piece_tool = tool_i;
+                    }
                 }
                 k::VGap(8);
                 k::BeginRow(30, 8);
@@ -11463,6 +11467,8 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                                          t::U32(is_sel ? t::text_primary : t::text_hover));
                         }
                         if (nclk && !measuring) {
+                            d.sandbox.tool = 0;
+                            d.map_piece_tool = 0;
                             d.send_pose(EditorAction::MapEditAction,
                                         double(map_edit_wire::kOpSelectUid), {double(row.uid)});
                         }
@@ -11519,6 +11525,9 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                             double(map_edit_wire::kOpToggleAllLightsOff),
                             {all_off ? 1.0 : 0.0});
             }
+            k::ItemTooltip(
+                "Turns off all map lamps, baked lightmaps, and indirect probes while keeping "
+                "Dolly Stage lights on.");
             k::VGap(8);
             const char* lamp_lbl = map_cfg.lamp_pick_mode ? "Done picking lamps###map-lamp-pick"
                                                           : "Pick lamps to mute###map-lamp-pick";
