@@ -13,6 +13,9 @@
 #include "dolly_lens_rain_wire.hpp"
 #include "dolly_map_edit_runtime.hpp"
 #include "dolly_map_edit_wire.hpp"
+#include "dolly_optical_dof_wire.hpp"
+#include "dolly_actor_look_dx11.hpp"
+#include "dolly_dxr_sun_dx11.hpp"
 #include "dolly_phys_shake_wire.hpp"
 #include "dolly_pov_smooth_wire.hpp"
 #include "dolly_proj_follow_wire.hpp"
@@ -65,6 +68,30 @@ void editor_set_map_edit_snapshot_for_test(
     std::shared_ptr<const map_edit_wire::Config> snap) noexcept {
     map_edit_stub = std::move(snap);
 }
+static std::shared_ptr<const actor_look_wire::Config> actor_look_stub;
+std::shared_ptr<const actor_look_wire::Config> editor_actor_look_snapshot() noexcept {
+    return actor_look_stub;
+}
+void editor_set_actor_look_for_test(
+    std::shared_ptr<const actor_look_wire::Config> snap) noexcept {
+    if (snap)
+        actor_look_dx11::update_config(*snap);
+    else
+        actor_look_dx11::clear();
+    actor_look_stub = std::move(snap);
+}
+static std::shared_ptr<const dxr_sun_wire::Config> dxr_sun_stub;
+std::shared_ptr<const dxr_sun_wire::Config> editor_dxr_sun_snapshot() noexcept {
+    return dxr_sun_stub;
+}
+void editor_set_dxr_sun_for_test(
+    std::shared_ptr<const dxr_sun_wire::Config> snap) noexcept {
+    if (snap)
+        dxr_sun_dx11::update_config(*snap);
+    else
+        dxr_sun_dx11::clear();
+    dxr_sun_stub = std::move(snap);
+}
 } // namespace dolly
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
@@ -98,11 +125,14 @@ struct PreviewState {
     ::atmosphere::Settings atmosphere{};
     ::lens_rain::Controls lens_rain{};
     ::post_fx::Settings post_fx{};
+    ::optical_dof::Settings odof{};
+    ::optical_dof::KeyframeTrack odof_keys{};
     ::wave2::CameraExt w2_cam{};
     ::wave2::PostFxExt w2_pfx{};
     std::uint32_t weather_seq = 2;
     std::uint32_t atmo_seq = 2;
     std::uint32_t lens_seq = 2;
+    std::uint32_t odof_seq = 2;
     std::uint32_t next_uid = 200;
     std::uint32_t next_fx_id = 10;
     std::uint32_t next_constraint_id = 1;
@@ -144,6 +174,35 @@ static void publish_preview_weather_and_atmo() {
 
 static void publish_preview_weather() { publish_preview_weather_and_atmo(); }
 static void publish_preview_atmosphere() { publish_preview_weather_and_atmo(); }
+
+static void publish_preview_optical_dof() {
+    static std::vector<unsigned char> mapping(dolly::kMappingBytes);
+    g_state.odof_seq += 2;
+    ::optical_dof::Wire w{};
+    std::memcpy(w.magic, ::optical_dof::kWireMagic, 8);
+    w.sequence = g_state.odof_seq;
+    w.abi = ::optical_dof::kWireAbi;
+    w.flags = g_state.odof.flags;
+    w.blades = g_state.odof.blades;
+    w.aperture_fstop = g_state.odof.aperture_fstop;
+    w.focal_length_mm = g_state.odof.focal_length_mm;
+    w.focus_distance = g_state.odof.focus_distance;
+    w.sensor_width_mm = g_state.odof.sensor_width_mm;
+    w.max_coc_px = g_state.odof.max_coc_px;
+    w.blade_rotation = g_state.odof.blade_rotation;
+    w.anamorphic_squeeze = g_state.odof.anamorphic_squeeze;
+    w.catseye_strength = g_state.odof.catseye_strength;
+    w.bokeh_highlight_boost = g_state.odof.bokeh_highlight_boost;
+    w.bokeh_threshold = g_state.odof.bokeh_threshold;
+    w.near_bias = g_state.odof.near_bias;
+    w.far_bias = g_state.odof.far_bias;
+    w.pull_push_strength = g_state.odof.pull_push_strength;
+    w.quality = g_state.odof.quality;
+    std::memcpy(mapping.data() + ::optical_dof::kWireOffset, &w, sizeof(w));
+    const auto kw = ::optical_dof::encode_keyframes(g_state.odof_keys, g_state.odof_seq);
+    std::memcpy(mapping.data() + ::optical_dof::kKeyframesWireOffset, &kw, sizeof(kw));
+    dolly::post_fx_runtime::poll_editor_block(mapping.data());
+}
 
 static void publish_preview_speed_timing(const std::vector<dolly::speed_curve::Key>& keys) {
     auto cfg = std::make_shared<::shot_timing::Config>();
@@ -1640,6 +1699,115 @@ static void install_kara_preview_handlers(dolly::OverlayPanel& panel) {
                     g_state.w2_pfx.peaking_strength = float((*pose)[3]);
                 } else if (op == 6) {
                     g_state.w2_pfx.zebra_threshold = float((*pose)[1]);
+                } else if (op == 8) {
+                    g_state.odof.flags = std::uint32_t(int((*pose)[1])) & ::optical_dof::kFlagMask;
+                    g_state.odof.blades = ::optical_dof::clamp_blades(std::uint32_t(int((*pose)[2])));
+                    g_state.odof.quality =
+                        std::uint32_t(std::clamp(int((*pose)[3]), 0, int(::optical_dof::kQualityCount) - 1));
+                    publish_preview_optical_dof();
+                } else if (op == 9) {
+                    g_state.odof.aperture_fstop =
+                        ::optical_dof::clamp_f(float((*pose)[1]), ::optical_dof::kMinFstop, ::optical_dof::kMaxFstop);
+                    g_state.odof.focal_length_mm =
+                        ::optical_dof::clamp_f(float((*pose)[2]), ::optical_dof::kMinFocalMm, ::optical_dof::kMaxFocalMm);
+                    g_state.odof.focus_distance =
+                        ::optical_dof::clamp_f(float((*pose)[3]), ::optical_dof::kMinFocusDist, ::optical_dof::kMaxFocusDist);
+                    g_state.odof.sensor_width_mm =
+                        ::optical_dof::clamp_f(float((*pose)[4]), ::optical_dof::kMinSensorMm, ::optical_dof::kMaxSensorMm);
+                    publish_preview_optical_dof();
+                } else if (op == 10) {
+                    g_state.odof.max_coc_px =
+                        ::optical_dof::clamp_f(float((*pose)[1]), ::optical_dof::kMinMaxCocPx, ::optical_dof::kMaxMaxCocPx);
+                    g_state.odof.blade_rotation =
+                        ::optical_dof::clamp_f(float((*pose)[2]), ::optical_dof::kMinBladeRot, ::optical_dof::kMaxBladeRot);
+                    g_state.odof.anamorphic_squeeze =
+                        ::optical_dof::clamp_f(float((*pose)[3]), ::optical_dof::kMinAnamorphic, ::optical_dof::kMaxAnamorphic);
+                    g_state.odof.catseye_strength =
+                        ::optical_dof::clamp_f(float((*pose)[4]), ::optical_dof::kMinCatseye, ::optical_dof::kMaxCatseye);
+                    publish_preview_optical_dof();
+                } else if (op == 11) {
+                    g_state.odof.bokeh_highlight_boost =
+                        ::optical_dof::clamp_f(float((*pose)[1]), ::optical_dof::kMinHighlightBoost, ::optical_dof::kMaxHighlightBoost);
+                    g_state.odof.bokeh_threshold =
+                        ::optical_dof::clamp_f(float((*pose)[2]), ::optical_dof::kMinBokehThresh, ::optical_dof::kMaxBokehThresh);
+                    g_state.odof.near_bias =
+                        ::optical_dof::clamp_f(float((*pose)[3]), ::optical_dof::kMinBias, ::optical_dof::kMaxBias);
+                    g_state.odof.far_bias =
+                        ::optical_dof::clamp_f(float((*pose)[4]), ::optical_dof::kMinBias, ::optical_dof::kMaxBias);
+                    g_state.odof.pull_push_strength =
+                        ::optical_dof::clamp_f(float((*pose)[5]), ::optical_dof::kMinPullPush, ::optical_dof::kMaxPullPush);
+                    publish_preview_optical_dof();
+                } else if (op == 12) {
+                    const float t_key = ::optical_dof::clamp_f(float((*pose)[1]), 0.0f, 86400.0f);
+                    const int idx = ::optical_dof::find_key_near(g_state.odof_keys, double(t_key));
+                    ::optical_dof::Keyframe kf{};
+                    kf.time_s = idx >= 0 ? g_state.odof_keys.keys[idx].time_s : t_key;
+                    kf.focus_distance = ::optical_dof::clamp_f(float((*pose)[2]), ::optical_dof::kMinFocusDist, ::optical_dof::kMaxFocusDist);
+                    kf.aperture_fstop = ::optical_dof::clamp_f(float((*pose)[3]), ::optical_dof::kMinFstop, ::optical_dof::kMaxFstop);
+                    kf.focal_length_mm = ::optical_dof::clamp_f(float((*pose)[4]), ::optical_dof::kMinFocalMm, ::optical_dof::kMaxFocalMm);
+                    kf.max_coc_px = ::optical_dof::clamp_f(float((*pose)[5]), ::optical_dof::kMinMaxCocPx, ::optical_dof::kMaxMaxCocPx);
+                    const int er = int(std::lround((*pose)[6]));
+                    kf.easing = (er >= 0 && er < int(::optical_dof::kEaseCount))
+                                    ? std::uint32_t(er)
+                                    : (idx >= 0 ? g_state.odof_keys.keys[idx].easing
+                                                : ::optical_dof::kEaseSmooth);
+                    if (idx >= 0) {
+                        g_state.odof_keys.keys[idx] = kf;
+                    } else if (g_state.odof_keys.count < ::optical_dof::kMaxKeyframes) {
+                        g_state.odof_keys.keys[g_state.odof_keys.count++] = kf;
+                    }
+                    for (std::uint32_t i = 1; i < g_state.odof_keys.count; ++i) {
+                        const auto cur = g_state.odof_keys.keys[i];
+                        std::uint32_t j = i;
+                        while (j > 0 && g_state.odof_keys.keys[j - 1].time_s > cur.time_s) {
+                            g_state.odof_keys.keys[j] = g_state.odof_keys.keys[j - 1];
+                            --j;
+                        }
+                        g_state.odof_keys.keys[j] = cur;
+                    }
+                    publish_preview_optical_dof();
+                } else if (op == 13) {
+                    const float t_key = ::optical_dof::clamp_f(float((*pose)[1]), 0.0f, 86400.0f);
+                    std::uint32_t w_i = 0;
+                    for (std::uint32_t i = 0; i < g_state.odof_keys.count; ++i) {
+                        if (std::fabs(g_state.odof_keys.keys[i].time_s - t_key) > 0.05f)
+                            g_state.odof_keys.keys[w_i++] = g_state.odof_keys.keys[i];
+                    }
+                    g_state.odof_keys.count = w_i;
+                    publish_preview_optical_dof();
+                } else if (op == 14) {
+                    g_state.odof_keys.count = 0;
+                    publish_preview_optical_dof();
+                } else if (op == 15) {
+                    const float t_key = float((*pose)[1]);
+                    const std::uint32_t ec = std::uint32_t(
+                        std::clamp(int(std::lround((*pose)[2])), 0, int(::optical_dof::kEaseCount) - 1));
+                    if (t_key < 0.0f) {
+                        for (std::uint32_t i = 0; i < g_state.odof_keys.count; ++i)
+                            g_state.odof_keys.keys[i].easing = ec;
+                    } else {
+                        const int idx = ::optical_dof::find_key_near(g_state.odof_keys, double(t_key), 0.05);
+                        if (idx >= 0)
+                            g_state.odof_keys.keys[idx].easing = ec;
+                    }
+                    publish_preview_optical_dof();
+                } else if (op == 16) {
+                    const float old_t = ::optical_dof::clamp_f(float((*pose)[1]), 0.0f, 86400.0f);
+                    const float new_t = ::optical_dof::clamp_f(float((*pose)[2]), 0.0f, 86400.0f);
+                    const int idx = ::optical_dof::find_key_near(g_state.odof_keys, double(old_t), 0.05);
+                    if (idx >= 0) {
+                        g_state.odof_keys.keys[idx].time_s = new_t;
+                        for (std::uint32_t i = 1; i < g_state.odof_keys.count; ++i) {
+                            const auto cur = g_state.odof_keys.keys[i];
+                            std::uint32_t j = i;
+                            while (j > 0 && g_state.odof_keys.keys[j - 1].time_s > cur.time_s) {
+                                g_state.odof_keys.keys[j] = g_state.odof_keys.keys[j - 1];
+                                --j;
+                            }
+                            g_state.odof_keys.keys[j] = cur;
+                        }
+                        publish_preview_optical_dof();
+                    }
                 }
                 dolly::wave2_post_fx_stub = std::make_shared<::wave2::PostFxExt>(g_state.w2_pfx);
             }
@@ -2765,6 +2933,153 @@ static void install_kara_preview_handlers(dolly::OverlayPanel& panel) {
                 camera_revision_stub += 2;
                 publish_preview_curves();
                 publish_preview_speed_timing(next.speed_keys);
+            }
+            break;
+        case A::SetActorLook:
+            if (pose) {
+                namespace al = dolly::actor_look_wire;
+                const auto cur = dolly::editor_actor_look_snapshot();
+                auto next = cur ? std::make_shared<al::Config>(*cur)
+                                : std::make_shared<al::Config>();
+                const std::uint32_t op = static_cast<std::uint32_t>(value);
+                const std::uint32_t uid = static_cast<std::uint32_t>((*pose)[0]);
+                auto find_or_add = [&](std::uint32_t id) -> al::Row* {
+                    for (std::uint32_t i = 0; i < next->count; ++i)
+                        if (next->rows[i].uid == id)
+                            return &next->rows[i];
+                    if (next->count >= al::kMaxSlots)
+                        return nullptr;
+                    next->rows[next->count] = al::default_row(id);
+                    return &next->rows[next->count++];
+                };
+                if (op == al::kOpReset) {
+                    if (uid == al::kUidMasterSentinel || (*pose)[1] >= 0.5) {
+                        next->count = 0;
+                    } else {
+                        std::uint32_t dst = 0;
+                        for (std::uint32_t i = 0; i < next->count; ++i)
+                            if (next->rows[i].uid != uid)
+                                next->rows[dst++] = next->rows[i];
+                        next->count = dst;
+                    }
+                } else if (op == al::kOpSetEnabled) {
+                    if (auto* r = find_or_add(uid)) {
+                        if ((*pose)[1] >= 0.5)
+                            r->flags |= al::kFlagEnabled;
+                        else
+                            r->flags &= ~al::kFlagEnabled;
+                    }
+                } else if (op == al::kOpSetPreset) {
+                    if (auto* r = find_or_add(uid))
+                        *r = al::preset_row(static_cast<std::uint32_t>((*pose)[1]), uid);
+                } else if (op == al::kOpSetTint) {
+                    if (auto* r = find_or_add(uid)) {
+                        r->flags |= al::kFlagEnabled;
+                        r->tint_rgb[0] = float((*pose)[1]);
+                        r->tint_rgb[1] = float((*pose)[2]);
+                        r->tint_rgb[2] = float((*pose)[3]);
+                        r->tint_strength = float((*pose)[4]);
+                    }
+                } else if (op == al::kOpSetEmissive) {
+                    if (auto* r = find_or_add(uid)) {
+                        r->flags |= al::kFlagEnabled;
+                        r->emissive_rgb[0] = float((*pose)[1]);
+                        r->emissive_rgb[1] = float((*pose)[2]);
+                        r->emissive_rgb[2] = float((*pose)[3]);
+                        r->emissive_strength = float((*pose)[4]);
+                    }
+                } else if (op == al::kOpSetRim) {
+                    if (auto* r = find_or_add(uid)) {
+                        r->flags |= al::kFlagEnabled;
+                        r->rim_rgb[0] = float((*pose)[1]);
+                        r->rim_rgb[1] = float((*pose)[2]);
+                        r->rim_rgb[2] = float((*pose)[3]);
+                        r->rim_strength = float((*pose)[4]);
+                        r->rim_power = float((*pose)[5]);
+                        if (r->rim_strength > 1e-4f)
+                            r->flags |= al::kFlagFresnelRim;
+                        else
+                            r->flags &= ~al::kFlagFresnelRim;
+                    }
+                } else if (op == al::kOpSetSurface) {
+                    if (auto* r = find_or_add(uid)) {
+                        r->flags |= al::kFlagEnabled;
+                        r->roughness_bias = float((*pose)[1]);
+                        r->metallic = float((*pose)[2]);
+                        r->outline_width = float((*pose)[3]);
+                        r->toon_bands = static_cast<std::uint32_t>((*pose)[4]);
+                        if (r->outline_width > 1e-3f)
+                            r->flags |= al::kFlagOutline;
+                        else
+                            r->flags &= ~al::kFlagOutline;
+                        if (r->toon_bands >= 2u)
+                            r->flags |= al::kFlagCel;
+                        else
+                            r->flags &= ~al::kFlagCel;
+                    }
+                } else if (op == al::kOpSetGrade) {
+                    if (auto* r = find_or_add(uid)) {
+                        r->flags |= al::kFlagEnabled;
+                        r->exposure = float((*pose)[1]);
+                        r->saturation = float((*pose)[2]);
+                        r->contrast = float((*pose)[3]);
+                    }
+                } else if (op == al::kOpSetFlags) {
+                    if (auto* r = find_or_add(uid))
+                        r->flags = static_cast<std::uint32_t>((*pose)[1]) & al::kFlagMask;
+                } else if (op == al::kOpSetShadowTint) {
+                    if (auto* r = find_or_add(uid)) {
+                        r->flags |= al::kFlagEnabled;
+                        r->shadow_tint_rgb[0] = float((*pose)[1]);
+                        r->shadow_tint_rgb[1] = float((*pose)[2]);
+                        r->shadow_tint_rgb[2] = float((*pose)[3]);
+                    }
+                }
+                next->sequence += 2u;
+                dolly::editor_set_actor_look_for_test(next);
+            }
+            break;
+        case A::SetDxrSun:
+            if (pose) {
+                namespace dxr = dolly::dxr_sun_wire;
+                const auto cur = dolly::editor_dxr_sun_snapshot();
+                auto next = cur ? std::make_shared<dxr::Config>(*cur)
+                                : std::make_shared<dxr::Config>();
+                const std::uint32_t op = static_cast<std::uint32_t>(value);
+                if (op == dxr::kOpReset) {
+                    *next = dxr::Config{};
+                } else if (op == dxr::kOpSetEnabled) {
+                    if ((*pose)[0] >= 0.5)
+                        next->flags |= dxr::kFlagEnabled;
+                    else
+                        next->flags &= ~dxr::kFlagEnabled;
+                } else if (op == dxr::kOpSetPreset) {
+                    const std::uint32_t p = static_cast<std::uint32_t>((*pose)[0]);
+                    const bool en = (*pose)[1] >= 0.0 ? ((*pose)[1] >= 0.5) : next->enabled();
+                    *next = dxr::preset_config(p, en);
+                } else if (op == dxr::kOpSetAngles) {
+                    next->preset = dxr::kPresetCustom;
+                    next->azimuth_deg = float((*pose)[0]);
+                    next->elevation_deg = float((*pose)[1]);
+                    next->softness_deg = float((*pose)[2]);
+                } else if (op == dxr::kOpSetLook) {
+                    next->preset = dxr::kPresetCustom;
+                    next->shadow_darkness = float((*pose)[0]);
+                    next->sun_intensity = float((*pose)[1]);
+                    next->bounce_lift = float((*pose)[2]);
+                } else if (op == dxr::kOpSetSunColor) {
+                    next->preset = dxr::kPresetCustom;
+                    next->sun_color_rgb[0] = float((*pose)[0]);
+                    next->sun_color_rgb[1] = float((*pose)[1]);
+                    next->sun_color_rgb[2] = float((*pose)[2]);
+                } else if (op == dxr::kOpSetShadowTint) {
+                    next->preset = dxr::kPresetCustom;
+                    next->shadow_tint_rgb[0] = float((*pose)[0]);
+                    next->shadow_tint_rgb[1] = float((*pose)[1]);
+                    next->shadow_tint_rgb[2] = float((*pose)[2]);
+                }
+                next->sequence += 2u;
+                dolly::editor_set_dxr_sun_for_test(next);
             }
             break;
         default:

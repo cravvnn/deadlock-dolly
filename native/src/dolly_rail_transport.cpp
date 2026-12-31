@@ -1,6 +1,8 @@
 #include "dolly_attach.hpp"
 #include "dolly_cinema.hpp"
+#include "dolly_optical_dof_wire.hpp"
 #include "dolly_overlay_panel.hpp"
+#include "dolly_post_fx_runtime.hpp"
 #include "dolly_rail_design.hpp"
 #include "dolly_rail_icons.h"
 #include "dolly_lite.hpp"
@@ -160,6 +162,11 @@ float replay_bar_card_height(const RailDesignState* d) {
     h += 20.f;
     if (part_visible(mask, kPartCams))
         h += lane_h;
+    {
+        ::optical_dof::KeyframeTrack odof_k{};
+        if (post_fx_runtime::panel_optical_dof_keyframes(odof_k) && odof_k.count > 0)
+            h += 24.f;
+    }
     if (part_visible(mask, kPartKills))
         h += lane_h;
     if (part_visible(mask, kPartPreview))
@@ -1408,6 +1415,12 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             const float kCamsY = cur_y;
             const float kCamsH = show_cams ? kLaneH : 0.f;
             cur_y += kCamsH;
+            ::optical_dof::KeyframeTrack odof_keys{};
+            post_fx_runtime::panel_optical_dof_keyframes(odof_keys);
+            const bool show_dof_lane = odof_keys.count > 0;
+            const float kDofY = cur_y;
+            const float kDofH = show_dof_lane ? 24.f : 0.f;
+            cur_y += kDofH;
             const float kKillsY = cur_y;
             const float kKillsH = show_kills ? kLaneH : 0.f;
             cur_y += kKillsH;
@@ -2300,6 +2313,215 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                         ImGui::PopStyleColor();
                         k::EndPopupMenu();
                     }
+                }
+            }
+
+            if (show_dof_lane && span > 0) {
+                dl->AddLine(screen(kTrackX, kDofY + kDofH), screen(track_end, kDofY + kDofH),
+                            t::U32(t::border_default), s);
+                if (loop_complete) {
+                    const float xi = std::max(kTrackX, x_of(view_of_tick(double(loop_in))));
+                    const float xo = std::min(track_end, x_of(view_of_tick(double(loop_out))));
+                    if (xo > xi)
+                        dl->AddRectFilled(screen(xi, kDofY), screen(xo, kDofY + kDofH),
+                                          rail_theme::U32(47, 92, 183, loop_on ? 24 : 14));
+                }
+                const float dof_cy = kDofY + kDofH * 0.5f;
+                // Anchor Optical DOF shot times to the exact Replay shot start tick so
+                // diamonds line up directly beneath the Replay camera chips.
+                const double shot_base_tick =
+                    (cam_vis && !cam_vis->cameras().empty())
+                        ? (cam_tick_of(0) - cam_vis->cameras()[0].time * rate)
+                        : ((have_info && (info.flags & kLiteFlagStartTick))
+                               ? double(info.start_tick)
+                               : 0.0);
+                auto dof_view_of = [&](double t_s) -> double {
+                    return shot ? t_s : (shot_base_tick + t_s * rate);
+                };
+                auto dof_time_of_x = [&](float x_d) -> double {
+                    const double v = double(timeline_view_start_) +
+                                     double(x_d - kTrackX) / std::max(1.f, track_w) * double(span);
+                    if (shot)
+                        return std::max(0.0, v);
+                    return std::max(0.0, (v - shot_base_tick) / rate);
+                };
+                bool left_tag_clear = true;
+                for (std::uint32_t di = 0; di < odof_keys.count; ++di) {
+                    const float dx = x_of(dof_view_of(double(odof_keys.keys[di].time_s)));
+                    if (dx >= kTrackX - 6.f && dx <= kTrackX + 48.f) {
+                        left_tag_clear = false;
+                        break;
+                    }
+                }
+                const float tag_x = left_tag_clear ? (kTrackX + 9.f) : (track_end - 36.f);
+                rail_icons::DrawGlyphOps(dl, screen(tag_x, dof_cy), s * 0.85f,
+                                         t::U32(t::text_dim), "C 0 0 5.2 C 0 0 2.1", 1.1f);
+                k::PaintText(dl, k::Role::Small, "DOF",
+                             screen(tag_x + 9.f, kDofY + (kDofH - 13.f) * 0.5f), 13.f,
+                             t::U32(t::text_dim));
+                dl->PushClipRect(screen(kTrackX, kDofY), screen(track_end, kDofY + kDofH), true);
+                if (odof_keys.count >= 2) {
+                    const float x0 = x_of(dof_view_of(double(odof_keys.keys[0].time_s)));
+                    const float x1 =
+                        x_of(dof_view_of(double(odof_keys.keys[odof_keys.count - 1].time_s)));
+                    if (x1 > x0) {
+                        const ImVec4 lcol(t::key_gold.x, t::key_gold.y, t::key_gold.z, 0.35f);
+                        dl->AddLine(screen(std::max(kTrackX, x0), dof_cy),
+                                    screen(std::min(track_end, x1), dof_cy), t::U32(lcol),
+                                    1.5f * s);
+                    }
+                }
+                int hovered_dof = -1;
+                float best_dof_d = 9.f * s;
+                const ImU32 rim_col = rail_theme::U32(15, 16, 18, 255);
+                for (std::uint32_t di = 0; di < odof_keys.count; ++di) {
+                    const auto& kf = odof_keys.keys[di];
+                    const bool is_drag =
+                        replay_dof_drag_.dragging && replay_dof_drag_.index == int(di);
+                    const double kt = is_drag ? replay_dof_drag_.draft_time : double(kf.time_s);
+                    const float dx = x_of(dof_view_of(kt));
+                    if (dx < kTrackX - 8.f || dx > track_end + 8.f)
+                        continue;
+                    const ImVec2 cc = screen(dx, dof_cy);
+                    const bool hov =
+                        ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+                        std::hypot(io.MousePos.x - cc.x, io.MousePos.y - cc.y) <= best_dof_d;
+                    if (hov) {
+                        best_dof_d = std::hypot(io.MousePos.x - cc.x, io.MousePos.y - cc.y);
+                        hovered_dof = int(di);
+                    }
+                    const float r = (hov || is_drag ? 5.6f : 4.8f) * s;
+                    const ImU32 fill =
+                        (hov || is_drag) ? t::U32(t::text_primary) : t::U32(t::key_gold);
+                    if (kf.easing == ::optical_dof::kEaseHold) {
+                        dl->AddRectFilled(ImVec2(cc.x - r * 0.8f, cc.y - r * 0.8f),
+                                          ImVec2(cc.x + r * 0.8f, cc.y + r * 0.8f), fill, s);
+                        dl->AddRect(ImVec2(cc.x - r * 0.8f, cc.y - r * 0.8f),
+                                    ImVec2(cc.x + r * 0.8f, cc.y + r * 0.8f), rim_col, s, 0,
+                                    1.4f * s);
+                    } else {
+                        const ImVec2 pts[4]{ImVec2(cc.x, cc.y - r), ImVec2(cc.x + r, cc.y),
+                                            ImVec2(cc.x, cc.y + r), ImVec2(cc.x - r, cc.y)};
+                        dl->AddConvexPolyFilled(pts, 4, fill);
+                        dl->AddPolyline(pts, 4, rim_col, ImDrawFlags_Closed, 1.4f * s);
+                    }
+                }
+                dl->PopClipRect();
+
+                if (replay_dof_drag_.armed || replay_dof_drag_.dragging) {
+                    const bool drag_valid =
+                        !state.playing && !state.attach_preview && !state.busy &&
+                        replay_dof_drag_.index >= 0 &&
+                        std::uint32_t(replay_dof_drag_.index) < odof_keys.count;
+                    if (!drag_valid || ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
+                        ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+                        replay_dof_drag_ = ReplayDofDrag{};
+                    } else if (ImGui::IsMouseDown(0)) {
+                        if (!replay_dof_drag_.dragging &&
+                            std::abs(io.MousePos.x - replay_dof_drag_.origin_x) > 4.f * s)
+                            replay_dof_drag_.dragging = true;
+                        if (replay_dof_drag_.dragging) {
+                            const float mx_d =
+                                std::clamp((io.MousePos.x - o.x) / s, kTrackX, track_end);
+                            const double new_t =
+                                std::round(dof_time_of_x(mx_d) * 100.0) / 100.0;
+                            replay_dof_drag_.draft_time = std::clamp(new_t, 0.0, 86400.0);
+                            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                            char dtip[64];
+                            std::snprintf(dtip, sizeof(dtip), "Optical DOF \xC2\xB7 %.2f s",
+                                          replay_dof_drag_.draft_time);
+                            k::ShowTooltip(dtip);
+                        }
+                    } else {
+                        const bool was_drag = replay_dof_drag_.dragging;
+                        const double orig_t = replay_dof_drag_.origin_time;
+                        const double dst_t = replay_dof_drag_.draft_time;
+                        replay_dof_drag_ = ReplayDofDrag{};
+                        if (was_drag && std::abs(dst_t - orig_t) > 1e-4) {
+                            d.send_pose(EditorAction::SetWave2PostFx, 16.0,
+                                        {16.0, orig_t, dst_t});
+                        } else if (!was_drag) {
+                            if (shot) {
+                                d.send(EditorAction::SeekShot,
+                                       std::clamp(orig_t, 0.0, std::max(0.0, state.duration)));
+                            } else {
+                                const double tk = shot_base_tick + orig_t * rate;
+                                if (valid_lite_seek_tick(tk, info.total_ticks))
+                                    d.send(EditorAction::SeekReplayTick, tk);
+                            }
+                        }
+                    }
+                } else if (hovered_dof >= 0) {
+                    const auto& kf = odof_keys.keys[std::size_t(hovered_dof)];
+                    static const char* const kDofEaseNames[5]{"Smooth", "Linear", "Ease in",
+                                                              "Ease out", "Hold"};
+                    const char* ename =
+                        kDofEaseNames[kf.easing < ::optical_dof::kEaseCount ? kf.easing : 0];
+                    char dtip[176];
+                    std::snprintf(
+                        dtip, sizeof(dtip),
+                        "Optical DOF \xC2\xB7 %.2f s\nFocus %.0f in \xC2\xB7 f/%.1f \xC2\xB7 %.0f mm \xC2\xB7 %.0f px\n%s \xC2\xB7 Click to jump \xC2\xB7 Drag to move \xC2\xB7 Right-click for easing",
+                        double(kf.time_s), double(kf.focus_distance), double(kf.aperture_fstop),
+                        double(kf.focal_length_mm), double(kf.max_coc_px), ename);
+                    k::ShowTooltip(dtip);
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                    if (!state.playing && !state.attach_preview && !state.busy &&
+                        ImGui::IsMouseClicked(0)) {
+                        replay_dof_drag_ = ReplayDofDrag{};
+                        replay_dof_drag_.armed = true;
+                        replay_dof_drag_.index = hovered_dof;
+                        replay_dof_drag_.origin_x = io.MousePos.x;
+                        replay_dof_drag_.origin_time = double(kf.time_s);
+                        replay_dof_drag_.draft_time = double(kf.time_s);
+                    }
+                    if (!state.playing && !state.attach_preview && !state.busy &&
+                        ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+                        replay_dof_menu_index_ = hovered_dof;
+                        replay_dof_menu_time_ = double(kf.time_s);
+                        ImGui::OpenPopup("##replay-dof-chip-menu");
+                    }
+                }
+                if (k::BeginPopupMenu("##replay-dof-chip-menu")) {
+                    const int idx = replay_dof_menu_index_;
+                    const bool valid_idx =
+                        idx >= 0 && std::uint32_t(idx) < odof_keys.count;
+                    char hdr[64];
+                    std::snprintf(hdr, sizeof(hdr), "Optical DOF \xC2\xB7 %.2f s",
+                                  replay_dof_menu_time_);
+                    ImGui::PushStyleColor(ImGuiCol_Text, t::text_muted);
+                    ImGui::TextUnformatted(hdr);
+                    ImGui::PopStyleColor();
+                    ImGui::Separator();
+                    static const char* const kDofEaseNames[5]{"Smooth", "Linear", "Ease in",
+                                                              "Ease out", "Hold"};
+                    const int cur_e =
+                        valid_idx ? int(odof_keys.keys[std::size_t(idx)].easing) : 0;
+                    for (int ei = 0; ei < 5; ++ei) {
+                        if (ImGui::MenuItem(kDofEaseNames[ei], nullptr, cur_e == ei, valid_idx))
+                            d.send_pose(EditorAction::SetWave2PostFx, 15.0,
+                                        {15.0, replay_dof_menu_time_, double(ei)});
+                    }
+                    ImGui::Separator();
+                    if (ImGui::MenuItem("Jump to key", nullptr, false, valid_idx)) {
+                        if (shot) {
+                            d.send(EditorAction::SeekShot,
+                                   std::clamp(replay_dof_menu_time_, 0.0,
+                                              std::max(0.0, state.duration)));
+                        } else {
+                            const double tk = shot_base_tick + replay_dof_menu_time_ * rate;
+                            if (valid_lite_seek_tick(tk, info.total_ticks))
+                                d.send(EditorAction::SeekReplayTick, tk);
+                        }
+                    }
+                    ImGui::Separator();
+                    ImGui::PushStyleColor(ImGuiCol_Text, t::danger);
+                    if (ImGui::MenuItem("Delete key", nullptr, false, valid_idx))
+                        d.send_pose(EditorAction::SetWave2PostFx, 13.0,
+                                    {13.0, replay_dof_menu_time_});
+                    if (ImGui::MenuItem("Clear all DOF keys", nullptr, false, true))
+                        d.send_pose(EditorAction::SetWave2PostFx, 14.0, {14.0});
+                    ImGui::PopStyleColor();
+                    k::EndPopupMenu();
                 }
             }
 

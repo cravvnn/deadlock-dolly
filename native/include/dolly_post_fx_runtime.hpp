@@ -24,6 +24,7 @@ struct OpticsSettings;
 
 namespace optical_dof {
 struct Settings;
+struct KeyframeTrack;
 }
 
 namespace dolly::depth {
@@ -35,7 +36,7 @@ namespace dolly::post_fx_runtime {
 void poll_editor_block(const unsigned char* memory) noexcept;
 
 void publish_view(float horizontal_fov_deg, double shot_phase, bool paused,
-                  double replay_time = -1.0) noexcept;
+                  double replay_time = -1.0, double dof_time_s = -1.0) noexcept;
 
 void publish_rack_focus(double distance, bool active) noexcept;
 
@@ -96,6 +97,7 @@ bool active_lut_srv(ID3D11Device* device, ID3D11ShaderResourceView*& out_srv,
 bool panel_settings(::post_fx::Settings& out) noexcept;
 bool panel_optics(::post_fx::OpticsSettings& out) noexcept;
 bool panel_optical_dof(::optical_dof::Settings& out) noexcept;
+bool panel_optical_dof_keyframes(::optical_dof::KeyframeTrack& out) noexcept;
 bool live_rack_focus_distance(float& out_dist) noexcept;
 
 bool lut_error(char* out, std::size_t size) noexcept;

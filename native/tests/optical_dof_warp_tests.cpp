@@ -189,6 +189,118 @@ void test_wire_contract() {
     expect(!optical_dof::decode(w).has_value(), "wire rejects NaN");
 }
 
+void test_keyframed_optical_dof_wire_and_pull(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
+    // 1. DLYODKF1 encode/decode + unsorted sorting + invalid rejection.
+    optical_dof::KeyframeTrack track{};
+    track.count = 2;
+    track.keys[0] = {1.0f, 1600.0f, 2.0f, 85.0f, 28.0f, optical_dof::kEaseLinear};
+    track.keys[1] = {0.0f, 100.0f, 1.4f, 50.0f, 20.0f, optical_dof::kEaseLinear};
+    const auto kw = optical_dof::encode_keyframes(track, 4u);
+    const auto dec = optical_dof::decode_keyframes(kw);
+    expect(dec.has_value() && dec->count == 2, "DLYODKF1 round-trip succeeds");
+    if (dec) {
+        expect(dec->keys[0].time_s == 0.0f && dec->keys[1].time_s == 1.0f,
+               "DLYODKF1 decode sorts ascending by time");
+        expect(optical_dof::find_key_near(*dec, 0.02) == 0, "find_key_near hits key 0");
+        expect(optical_dof::find_key_near(*dec, 0.5) == -1, "find_key_near misses midpoint");
+
+        // Linear midpoint: geometric focus = sqrt(100 * 1600) = 400 in; linear aperture = 1.7
+        optical_dof::Settings base{};
+        base.flags = optical_dof::kFlagEnabled;
+        const auto mid = optical_dof::evaluate_at(base, *dec, 0.5);
+        expect(std::fabs(mid.focus_distance - 400.0f) < 0.5f,
+               "log-space midpoint focus pull == 400 in");
+        expect(std::fabs(mid.aperture_fstop - 1.7f) < 0.01f, "linear midpoint aperture == 1.7");
+        expect(std::fabs(mid.focal_length_mm - 67.5f) < 0.1f, "linear midpoint focal == 67.5 mm");
+        expect(std::fabs(mid.max_coc_px - 24.0f) < 0.1f, "linear midpoint max_coc == 24 px");
+
+        // Hold easing holds key 0 until key 1.
+        auto hold_track = *dec;
+        hold_track.keys[0].easing = optical_dof::kEaseHold;
+        const auto held = optical_dof::evaluate_at(base, hold_track, 0.8);
+        expect(std::fabs(held.focus_distance - 100.0f) < 0.1f, "hold easing preserves key 0");
+
+        // Ease-in vs ease-out asymmetry at u=0.25.
+        auto ein = *dec;
+        ein.keys[0].easing = optical_dof::kEaseIn;
+        auto eout = *dec;
+        eout.keys[0].easing = optical_dof::kEaseOut;
+        const auto vin = optical_dof::evaluate_at(base, ein, 0.25);
+        const auto vout = optical_dof::evaluate_at(base, eout, 0.25);
+        expect(vin.focus_distance < vout.focus_distance, "ease_in lags ease_out at u=0.25");
+    }
+    auto bad = kw;
+    bad.rows[0].focus_distance = std::numeric_limits<float>::quiet_NaN();
+    expect(!optical_dof::decode_keyframes(bad).has_value(), "DLYODKF1 rejects NaN");
+    bad = kw;
+    bad.rows[0].easing = optical_dof::kEaseCount;
+    expect(!optical_dof::decode_keyframes(bad).has_value(), "DLYODKF1 rejects invalid easing");
+
+    // 2. Real DX11 WARP focus pull render: left half at 120 in, right half at 1600 in.
+    const std::uint32_t W = 128, H = 128;
+    std::vector<float> hdr(W * H * 4, 0.0f);
+    std::vector<float> dep(W * H, 0.0f);
+    for (std::uint32_t y = 0; y < H; ++y) {
+        for (std::uint32_t x = 0; x < W; ++x) {
+            const std::size_t idx = (y * W + x) * 4;
+            const float pat = (((x >> 1) + (y >> 1)) & 1) ? 0.95f : 0.05f;
+            dep[y * W + x] = x < W / 2 ? rev_z(120.0f) : rev_z(1600.0f);
+            hdr[idx + 0] = pat;
+            hdr[idx + 1] = pat;
+            hdr[idx + 2] = pat;
+            hdr[idx + 3] = 1.0f;
+        }
+    }
+    ComPtr<ID3D11Texture2D> htex, dtex;
+    ComPtr<ID3D11ShaderResourceView> hsrv, dsrv;
+    expect(make_hdr_tex(dev, W, H, hdr, htex, hsrv), "create pull HDR tex");
+    expect(make_depth_tex(dev, W, H, dep, dtex, dsrv), "create pull depth tex");
+
+    optical_dof::Settings base{};
+    base.flags = optical_dof::kFlagEnabled;
+    base.quality = optical_dof::kQualityBalanced;
+    optical_dof::KeyframeTrack pull{};
+    pull.count = 2;
+    pull.keys[0] = {0.0f, 120.0f, 1.4f, 85.0f, 24.0f, optical_dof::kEaseSmooth};
+    pull.keys[1] = {1.0f, 1600.0f, 1.4f, 85.0f, 24.0f, optical_dof::kEaseSmooth};
+
+    optical_dof_dx11::DepthInputs din{};
+    din.has_projection = false;
+    din.reversed_z = true;
+
+    auto region_contrast = [&](const std::vector<float>& img, std::uint32_t x0, std::uint32_t x1) {
+        double sum = 0.0;
+        int n = 0;
+        for (std::uint32_t y = 24; y < H - 24; ++y) {
+            for (std::uint32_t x = x0; x < x1 - 2; ++x) {
+                const float a = img[(y * W + x) * 4];
+                const float b = img[(y * W + (x + 2)) * 4];
+                sum += std::fabs(a - b);
+                ++n;
+            }
+        }
+        return sum / std::max(1, n);
+    };
+
+    optical_dof_dx11::Engine eng;
+    const auto s0 = optical_dof::evaluate_at(base, pull, 0.0);
+    expect(eng.render(dev, ctx, hsrv.Get(), dsrv.Get(), W, H, s0, din) != nullptr,
+           "render keyframed focus pull at t=0");
+    const auto img0 = readback_rgba16f(dev, ctx, eng.output_texture(), W, H);
+    const double near_t0 = region_contrast(img0, 12, W / 2 - 12);
+    const double far_t0 = region_contrast(img0, W / 2 + 12, W - 12);
+
+    const auto s1 = optical_dof::evaluate_at(base, pull, 1.0);
+    expect(eng.render(dev, ctx, hsrv.Get(), dsrv.Get(), W, H, s1, din) != nullptr,
+           "render keyframed focus pull at t=1");
+    const auto img1 = readback_rgba16f(dev, ctx, eng.output_texture(), W, H);
+    const double near_t1 = region_contrast(img1, 12, W / 2 - 12);
+    const double far_t1 = region_contrast(img1, W / 2 + 12, W - 12);
+
+    expect(near_t0 > far_t0 + 0.15, "keyframed focus pull t=0 keeps near sharp and blurs far");
+    expect(far_t1 > near_t1 + 0.15, "keyframed focus pull t=1 shifts sharpness to far plane");
+}
+
 void test_sky_nan_and_focus_plane_psnr(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
     const std::uint32_t W = 128, H = 128;
     std::vector<float> hdr(W * H * 4, 0.0f);
@@ -517,6 +629,7 @@ int main() {
     test_fg_bleed_and_pull_push_halo(dev.Get(), ctx.Get());
     test_anamorphic_catseye_rack_and_idle_reclaim(dev.Get(), ctx.Get());
     test_point_light_bokeh_smoothness(dev.Get(), ctx.Get());
+    test_keyframed_optical_dof_wire_and_pull(dev.Get(), ctx.Get());
     if (g_failures == 0) {
         std::printf("optical_dof_warp_tests: ALL PASSED\n");
         return 0;

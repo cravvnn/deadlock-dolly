@@ -39,6 +39,7 @@ import unittest
 from unittest import mock
 
 from dolly import (
+    actor_look_wire,
     anim_layers,
     anim_timeline,
     autosave,
@@ -49,6 +50,7 @@ from dolly import (
     custom_mesh_wire,
     demo_workspace_wire,
     dense_anim,
+    dxr_sun_wire,
     editor_dof,
     editor_wire,
     follow_camera,
@@ -461,6 +463,10 @@ def _build_rich_project(*, stage_map: str = "dl_midtown", session_mode: str = "s
             slot_mask=7, attach_aiming=True, aiming_fov=55.0, invert_map=True
         ),
         map_edits=me_state,
+        actor_look=actor_look_wire.ActorLookConfig(
+            overrides=(actor_look_wire.preset_override(actor_look_wire.PRESET_CEL_NPR, uid=10),)
+        ),
+        dxr_sun=dxr_sun_wire.preset_config(dxr_sun_wire.PRESET_GOLDEN, enabled=True),
         fx_filter=fx_filter.FxFilter(hide_all=True),
         cinema=cinema.CinemaSettings(look_at_uid=10, focus_uid=10, shake_preset="handheld", shake_intensity=0.8),
         confetti_enabled=True,
@@ -497,6 +503,8 @@ def _publish_all_shm_blocks(bridge: _AutoAckNativeBridge, project: Project) -> N
     bridge.configure_phys_shake(project.physical_shake)
     bridge.configure_pov_smooth(project.pov_smoothing)
     bridge.configure_proj_follow_v2(project.proj_follow_v2)
+    bridge.configure_actor_look(project.actor_look)
+    bridge.configure_dxr_sun(project.dxr_sun)
     bridge.configure_fx_filter((), project.fx_filter, available=True, stage=True, revision=3, tick=1200)
     bridge.configure_demo_workspace(flags=1, in_tick=1000, out_tick=2000)
     bridge.configure_cinema(project.cinema)
@@ -579,6 +587,12 @@ def _read_shm_snapshot(buf: bytearray, bridge: _AutoAckNativeBridge) -> dict:
     prj_blk = proj_follow_wire.unpack_proj_follow_v2(
         buf[proj_follow_wire.OFFSET:proj_follow_wire.OFFSET + proj_follow_wire.WIRE_SIZE]
     )
+    al_blk = actor_look_wire.unpack(
+        bytes(buf[actor_look_wire.OFFSET:actor_look_wire.OFFSET + actor_look_wire.BLOCK_BYTES])
+    )
+    dxr_blk = dxr_sun_wire.unpack(
+        bytes(buf[dxr_sun_wire.OFFSET:dxr_sun_wire.OFFSET + dxr_sun_wire.WIRE_BYTES])
+    )
     fxf_blk = fx_filter.unpack(bytes(buf[fx_filter.WIRE_OFFSET:fx_filter.WIRE_OFFSET + fx_filter.BLOCK_BYTES]))
     dws_blk = demo_workspace_wire.unpack(
         bytes(buf[demo_workspace_wire.WIRE_OFFSET:demo_workspace_wire.WIRE_OFFSET + demo_workspace_wire.BLOCK_BYTES])
@@ -627,6 +641,9 @@ def _read_shm_snapshot(buf: bytearray, bridge: _AutoAckNativeBridge) -> dict:
         "pov_smooth_enabled": bool(pov_blk and pov_blk.enabled),
         "proj_follow_aiming": bool(prj_blk and prj_blk["settings"].attach_aiming),
         "proj_follow_invert": bool(prj_blk and prj_blk["settings"].invert_map),
+        "actor_look_count": len(al_blk.overrides),
+        "actor_look_active": bool(al_blk.active),
+        "dxr_sun_enabled": bool(dxr_blk.enabled),
         "fx_filter_hide_all": bool(fxf_blk and (int(fxf_blk.get("flags", 0)) & fx_filter.FLAG_HIDE_ALL)),
         "demo_ws_loop": bool(dws_blk and dws_blk.get("in_tick") is not None),
         "cinema_look_uid": int(cnm_blk.look_at_uid) if cnm_blk else 0,
@@ -746,6 +763,9 @@ class E2ELifecycleSimulationTests(unittest.TestCase):
                 self.assertTrue(snap["pov_smooth_enabled"])
                 self.assertTrue(snap["proj_follow_aiming"])
                 self.assertTrue(snap["proj_follow_invert"])
+                self.assertEqual(snap["actor_look_count"], 1)
+                self.assertTrue(snap["actor_look_active"])
+                self.assertTrue(snap["dxr_sun_enabled"])
                 self.assertTrue(snap["fx_filter_hide_all"])
                 self.assertTrue(snap["demo_ws_loop"])
                 self.assertEqual(snap["cinema_look_uid"], 10)
@@ -830,6 +850,9 @@ class E2ELifecycleSimulationTests(unittest.TestCase):
                         self.assertFalse(after["pov_smooth_enabled"], label)
                         self.assertFalse(after["proj_follow_aiming"], label)
                         self.assertFalse(after["proj_follow_invert"], label)
+                        self.assertEqual(after["actor_look_count"], 0, label)
+                        self.assertFalse(after["actor_look_active"], label)
+                        self.assertFalse(after["dxr_sun_enabled"], label)
                         self.assertFalse(after["fx_filter_hide_all"], label)
                         self.assertFalse(after["demo_ws_loop"], label)
                         self.assertEqual(after["cinema_look_uid"], 0, label)
@@ -1157,6 +1180,8 @@ class E2ELifecycleSimulationTests(unittest.TestCase):
             self.assertEqual(loaded_stage.map_edits.rows, stage_proj.map_edits.rows)
             self.assertEqual(loaded_stage.map_edits.invert_map, stage_proj.map_edits.invert_map)
             self.assertEqual(loaded_stage.map_edits.map_name, stage_proj.map_edits.map_name)
+            self.assertEqual(loaded_stage.actor_look, stage_proj.actor_look)
+            self.assertEqual(loaded_stage.dxr_sun, stage_proj.dxr_sun)
             self.assertEqual(loaded_stage.weather, stage_proj.weather)
             self.assertEqual(len(loaded_stage.objects), 3)
             self.assertEqual(len(loaded_stage.camera_cuts), 2)
@@ -1182,6 +1207,8 @@ class E2ELifecycleSimulationTests(unittest.TestCase):
             self.assertEqual(loaded_replay.physical_shake, replay_proj.physical_shake)
             self.assertEqual(loaded_replay.pov_smoothing, replay_proj.pov_smoothing)
             self.assertEqual(loaded_replay.proj_follow_v2, replay_proj.proj_follow_v2)
+            self.assertEqual(loaded_replay.actor_look, replay_proj.actor_look)
+            self.assertEqual(loaded_replay.dxr_sun, replay_proj.dxr_sun)
 
             # 3. Autosave write -> read metadata -> load recovery -> clear.
             autosave_root = root / "autosave_box"
@@ -1207,6 +1234,8 @@ class E2ELifecycleSimulationTests(unittest.TestCase):
             self.assertEqual(recovered.map_edits.rows, stage_proj.map_edits.rows)
             self.assertEqual(recovered.map_edits.invert_map, stage_proj.map_edits.invert_map)
             self.assertEqual(recovered.map_edits.map_name, stage_proj.map_edits.map_name)
+            self.assertEqual(recovered.actor_look, stage_proj.actor_look)
+            self.assertEqual(recovered.dxr_sun, stage_proj.dxr_sun)
             self.assertEqual(recovered.weather, stage_proj.weather)
 
             autosave.clear_autosave(root=autosave_root)

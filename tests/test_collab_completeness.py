@@ -60,6 +60,8 @@ COLLAB_LOCAL_ONLY_PROJECT_FIELDS = frozenset({
     "exposure_pin",                 # local viewport exposure lock override
     "stage_map_events_paused",      # local Stage map event pause state
     "replay_hud_visible",           # local Replay HUD visibility toggle
+    "actor_look",                   # local C8-2 per-instance actor look shader overrides
+    "dxr_sun",                      # local C8-3 DXR 1.1 differential sun shadow overrides
 })
 
 # Project fields synced per-player under tl:<peer_id>:* (mirrored during True Follow).

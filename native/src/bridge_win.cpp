@@ -2023,7 +2023,24 @@ static void publish_weather_clock(const DemoState& demo, const confetti::Camera&
                                     motion ? motion->velocity : nullptr,
                                     motion ? motion->angular_velocity : nullptr);
     // The Post-FX lens warp uses the rendered FOV; grain follows the same clock.
-    post_fx_runtime::publish_view(camera.fov, shot_phase, clock.paused, clock.time);
+    // Keyframed Optical DOF evaluates against shot_phase during Play/export,
+    // Anim timeline time in Stage, and the shot playhead in Replay.
+    double dof_time_s = shot_phase;
+    if (dof_time_s < 0.0) {
+        if (stage) {
+            const auto aclock = scene_sandbox_runtime::anim_clock();
+            if (aclock.running)
+                dof_time_s = aclock.time;
+            else if (const auto timeline = editor_scene_anim_snapshot())
+                dof_time_s = double(timeline->playhead);
+            else
+                dof_time_s = 0.0;
+        } else {
+            const double ph = editor_snapshot().playhead;
+            dof_time_s = (std::isfinite(ph) && ph >= 0.0) ? ph : 0.0;
+        }
+    }
+    post_fx_runtime::publish_view(camera.fov, shot_phase, clock.paused, clock.time, dof_time_s);
     // Live Rack Focus for Optical DOF (HDR) outside Play cinematic / export
     // (Play cinematic publishes its own shot-time smoothed rack focus directly).
     if (shot_phase < 0.0) {

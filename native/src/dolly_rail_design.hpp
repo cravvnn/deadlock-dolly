@@ -163,7 +163,7 @@ struct SandboxUiState {
     // bone, Limb IK; empty when not drawn), 34 the Pose page Mirror button,
     // 35 its Poses (Pose Library) button, 36 / 37 the Limb IK legs Limit /
     // Stretch toggle (empty without both legs).
-    ImVec4 rig_rects[38]{};
+    ImVec4 rig_rects[39]{};
     ImVec4 key_rects[4]{};
     int pose_section = 4;
     int hand_side = 1;
@@ -847,6 +847,30 @@ struct RailDesignState {
     int map_piece_tool = 0;
     std::uint32_t anim_mod_hero_uid = 0;
     char anim_mod_donor[192]{};
+    struct ActorLookUiState {
+        std::uint32_t last_uid = 0xFFFFFFFFu;
+        double tint[3] = {1.0, 1.0, 1.0};
+        bool tint_dirty = false;
+        double tint_hold_until = -1.0, tint_commit_at = 0.0;
+        double emissive[3] = {1.0, 1.0, 1.0};
+        bool emissive_dirty = false;
+        double emissive_hold_until = -1.0, emissive_commit_at = 0.0;
+        double rim[3] = {0.4, 0.8, 1.0};
+        bool rim_dirty = false;
+        double rim_hold_until = -1.0, rim_commit_at = 0.0;
+        double shadow[3] = {0.18, 0.20, 0.32};
+        bool shadow_dirty = false;
+        double shadow_hold_until = -1.0, shadow_commit_at = 0.0;
+        bool fine_open = false;
+    } actor_look_stage, actor_look_replay;
+    struct DxrSunUiState {
+        double sun_color[3] = {1.00, 0.84, 0.62};
+        bool sun_dirty = false;
+        double sun_hold_until = -1.0, sun_commit_at = 0.0;
+        double shadow_tint[3] = {0.26, 0.34, 0.52};
+        bool shadow_dirty = false;
+        double shadow_hold_until = -1.0, shadow_commit_at = 0.0;
+    } dxr_sun_ui;
     bool test_killfeed_preview = false;
     int test_section_hover = -1;
 
@@ -897,6 +921,9 @@ struct RailDesignState {
         MapPieces,
         MapLamps,
         ExportAnimMod,
+        RigShader,
+        LookHeroShader,
+        MapSun,
         Count
     };
     static constexpr std::size_t kKaraSectionCount =
@@ -955,6 +982,9 @@ struct RailDesignState {
         {"map.pieces",            "Map pieces",        15, 0, 0, false, false, 3u},
         {"map.lamps",             "Map lamps",         15, 0, 1, false, false, 3u},
         {"export.anim_mod",       "Animation mod (.vpk)", 4, 1, 3, true, true, 2u},
+        {"rig.shader",            "Shader",            7,  0, 7, true,  true,  2u},
+        {"look.hero_shader",      "Hero shader",       3,  1, 4, true,  true,  1u},
+        {"map.sun",               "Sun & Ray Shadows", 15, 0, 2, true,  true,  3u},
     };
     static constexpr std::uint8_t home_tab_for(int sec, int mode) noexcept {
         if (sec == int(KaraSection::FxFilter) && mode == 0)
@@ -1016,6 +1046,7 @@ struct RailDesignState {
         case 4: return int(KaraSection::RigBone);
         case 5: return int(KaraSection::RigIk);
         case 6: return int(KaraSection::RigAppearance);
+        case 7: return int(KaraSection::RigShader);
         default: return -1;
         }
     }
@@ -1028,6 +1059,7 @@ struct RailDesignState {
         case KaraSection::RigBone: return 4;
         case KaraSection::RigIk: return 5;
         case KaraSection::RigAppearance: return 6;
+        case KaraSection::RigShader: return 7;
         default: return -1;
         }
     }

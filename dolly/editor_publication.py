@@ -978,6 +978,7 @@ def configure(app):
     publish_fx_filter(app, bridge)
     publish_demo_workspace(app, bridge)
     publish_wave_d1(app, bridge=bridge)
+    publish_frontier_d2(app, bridge=bridge)
     was_active = bool(getattr(app, "native_editor_active", False))
     active = bool(was_active or status.get("native_editor_active")) and bool(status.get("connected"))
     if not active and getattr(app, "_bone_picker_context", None):
@@ -1349,10 +1350,16 @@ def _resolve_wave_d1_bridge(app, bridge=None):
     return None
 
 
-def _write_wave_d1_block(bridge, method_name: str, obj, offset: int, seq_attr: str, pack_fn):
+def _write_wave_d1_block(bridge, method_name: str, obj, offset: int, seq_attr: str, pack_fn, *, force: bool = False):
     fn = getattr(bridge, method_name, None)
     if callable(fn):
-        res = fn(obj)
+        if force:
+            try:
+                res = fn(obj, force=True)
+            except TypeError:
+                res = fn(obj)
+        else:
+            res = fn(obj)
         return int(res) if isinstance(res, int) and res > 0 else (0 if res is False else 2)
     raw_fn = getattr(bridge, "publish_wire_block", None)
     if callable(raw_fn):
@@ -1674,6 +1681,74 @@ def publish_map_edits(app, bridge=None, *, force: bool = False) -> int:
     return seq
 
 
+def publish_actor_look(app, bridge=None, force: bool = False) -> int:
+    """Publish DLYMAT01 (C8-2 Per-Instance Native Actor Look)."""
+    from . import actor_look_wire as aw
+    target_bridge = _resolve_wave_d1_bridge(app, bridge)
+    if target_bridge is None:
+        return 0
+    cfg = getattr(getattr(app, "project", None), "actor_look", aw.ACTOR_LOOK_DEFAULT)
+    if not isinstance(cfg, aw.ActorLookConfig):
+        cfg = aw.ACTOR_LOOK_DEFAULT
+    cfg.validate()
+    if (not force
+            and getattr(app, "_native_actor_look_bridge", None) is target_bridge
+            and getattr(app, "_native_actor_look_cache", None) == cfg):
+        return 0
+    try:
+        seq = _write_wave_d1_block(
+            target_bridge, "configure_actor_look", cfg,
+            aw.OFFSET, "_actor_look_sequence",
+            lambda c: aw.pack(2, c),
+            force=force,
+        )
+    except Exception:  # noqa: BLE001 - a closed bridge must never break an edit
+        LOG.debug("Actor look publish deferred", exc_info=True)
+        return 0
+    if seq:
+        app._native_actor_look_bridge = target_bridge
+        app._native_actor_look_cache = cfg
+    return seq
+
+
+def publish_dxr_sun(app, bridge=None, force: bool = False) -> int:
+    """Publish DLYDXR01 (C8-3 DXR 1.1 Differential Sun Visibility & Sun Shadows)."""
+    from . import dxr_sun_wire
+    target_bridge = _resolve_wave_d1_bridge(app, bridge)
+    if target_bridge is None:
+        return 0
+    cfg = getattr(getattr(app, "project", None), "dxr_sun", dxr_sun_wire.DXR_SUN_DEFAULT)
+    if not isinstance(cfg, dxr_sun_wire.DxrSunConfig):
+        cfg = dxr_sun_wire.DXR_SUN_DEFAULT
+    cfg.validate()
+    if (not force
+            and getattr(app, "_native_dxr_sun_bridge", None) is target_bridge
+            and getattr(app, "_native_dxr_sun_cache", None) == cfg):
+        return 0
+    try:
+        seq = _write_wave_d1_block(
+            target_bridge, "configure_dxr_sun", cfg,
+            dxr_sun_wire.OFFSET, "_dxr_sun_sequence",
+            lambda c: dxr_sun_wire.pack(2, c),
+            force=force,
+        )
+    except Exception:  # noqa: BLE001 - a closed bridge must never break an edit
+        LOG.debug("DXR sun publish deferred", exc_info=True)
+        return 0
+    if seq:
+        app._native_dxr_sun_bridge = target_bridge
+        app._native_dxr_sun_cache = cfg
+    return seq
+
+
+def publish_frontier_d2(app, bridge=None, force: bool = False) -> dict[str, int]:
+    """Publish Frontier D2 wire blocks (DLYMAT01, DLYDXR01)."""
+    return {
+        "actor_look": publish_actor_look(app, bridge=bridge, force=force),
+        "dxr_sun": publish_dxr_sun(app, bridge=bridge, force=force),
+    }
+
+
 def publish_wave_d1(app, bridge=None, *, force: bool = False) -> dict[str, int]:
     """Publish all four Wave D1 wire blocks (DLYPSHK1, DLYPOVS1, DLYPRJ02, DLYMAP01)."""
     return {
@@ -1685,8 +1760,9 @@ def publish_wave_d1(app, bridge=None, *, force: bool = False) -> dict[str, int]:
 
 
 def publish_all(app, bridge=None, *, force: bool = False) -> dict[str, int]:
-    """Publish Wave D1 blocks alongside session startup / full refresh."""
+    """Publish Wave D1 and Frontier D2 blocks alongside session startup / full refresh."""
     results = publish_wave_d1(app, bridge=bridge, force=force)
+    results.update(publish_frontier_d2(app, bridge=bridge, force=force))
     publish_killfeed(app, bridge=bridge, force=force)
     publish_render_queue(app, bridge=bridge, force=force)
     publish_film_strip(app, bridge=bridge, force=force)

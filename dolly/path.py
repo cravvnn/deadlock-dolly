@@ -34,6 +34,8 @@ from .pov_smooth_wire import POV_SMOOTH_DEFAULT, PovSmoothConfig
 from .phys_shake_wire import PHYSICAL_SHAKE_DEFAULT, PhysicalShakeConfig
 from .proj_follow_wire import PROJ_FOLLOW_V2_DEFAULT, ProjFollowV2Settings
 from .map_edits import MAP_EDITS_DEFAULT, MapEditsState
+from .actor_look_wire import ActorLookConfig
+from .dxr_sun_wire import DxrSunConfig
 
 KILL_FEED_DEFAULT = KillFeedConfig()
 from .file_ops import replace_retrying
@@ -73,7 +75,8 @@ CUSTOM_MESH_FORMAT_VERSION = 32
 ANIM_LAYERS_FORMAT_VERSION = 33
 WAVE_D1_FORMAT_VERSION = 34
 SCENE_CONTEXT_FORMAT_VERSION = 35
-LATEST_FORMAT_VERSION = SCENE_CONTEXT_FORMAT_VERSION
+FRONTIER_D2_FORMAT_VERSION = 36
+LATEST_FORMAT_VERSION = FRONTIER_D2_FORMAT_VERSION
 WARMUP_SECONDS_DEFAULT = 2.0
 WARMUP_SECONDS_MIN = 0.0
 WARMUP_SECONDS_MAX = 600.0
@@ -1030,6 +1033,8 @@ class Project:
     exposure_pin: float = 0.0
     stage_map_events_paused: bool = False
     replay_hud_visible: bool = False
+    actor_look: ActorLookConfig = field(default_factory=ActorLookConfig)
+    dxr_sun: DxrSunConfig = field(default_factory=DxrSunConfig)
 
     def validate(self) -> None:
         if not isinstance(self.name, str) or len(self.name) > PROJECT_NAME_LIMIT:
@@ -1155,6 +1160,12 @@ class Project:
             raise ValueError("Stage map events pause must be true or false")
         if type(self.replay_hud_visible) is not bool:
             raise ValueError("Replay HUD visibility must be true or false")
+        if not isinstance(self.actor_look, ActorLookConfig):
+            raise ValueError("Actor look settings are invalid")
+        self.actor_look.validate()
+        if not isinstance(self.dxr_sun, DxrSunConfig):
+            raise ValueError("DXR sun settings are invalid")
+        self.dxr_sun.validate()
 
     def _validate_camera_rigs(self) -> None:
         if not isinstance(self.camera_rigs, list) or len(self.camera_rigs) > camera_rigs.MAX_CAMERA_RIGS:
@@ -1871,6 +1882,9 @@ class Project:
             or bool(self.stage_map_events_paused)
             or bool(self.replay_hud_visible)
         )
+        actor_look_data = self.actor_look.to_dict()
+        dxr_sun_data = self.dxr_sun.to_dict()
+        frontier_d2_used = bool(actor_look_data or dxr_sun_data)
         tier1_craft_used = (
             kill_feed_used
             or any(getattr(obj, "has_light_mount_ext", False) for obj in self.objects)
@@ -1918,6 +1932,7 @@ class Project:
             (bool(anim.get("layers")) or bool(anim.get("dense_streams")), ANIM_LAYERS_FORMAT_VERSION),
             (wave_d1_used, WAVE_D1_FORMAT_VERSION),
             (scene_context_used, SCENE_CONTEXT_FORMAT_VERSION),
+            (frontier_d2_used, FRONTIER_D2_FORMAT_VERSION),
         ):
             if used:
                 version = fmt_ver
@@ -1961,6 +1976,8 @@ class Project:
             **({"exposure_pin": round(float(self.exposure_pin), 4)} if abs(float(self.exposure_pin)) > 1e-9 else {}),
             **({"stage_map_events_paused": True} if self.stage_map_events_paused else {}),
             **({"replay_hud_visible": True} if self.replay_hud_visible else {}),
+            **({"actor_look": actor_look_data} if actor_look_data else {}),
+            **({"dxr_sun": dxr_sun_data} if dxr_sun_data else {}),
             **(self._multicam_dict() if multicam else {}),
             "start_tick": self.start_tick,
             "tick_rate": self.tick_rate,
@@ -2023,6 +2040,9 @@ class Project:
             (SCENE_CONTEXT_FORMAT_VERSION, (
                 "stage_map", "session_mode", "exposure_pin",
                 "stage_map_events_paused", "replay_hud_visible",
+            ), False),
+            (FRONTIER_D2_FORMAT_VERSION, (
+                "actor_look", "dxr_sun",
             ), False),
         ):
             if version >= min_ver:
@@ -2131,6 +2151,10 @@ class Project:
             if type(obj["replay_hud_visible"]) is not bool:
                 raise ValueError("Replay HUD visibility must be true or false")
             project.replay_hud_visible = obj["replay_hud_visible"]
+        if "actor_look" in obj and obj["actor_look"] is not None:
+            project.actor_look = ActorLookConfig.from_dict(obj["actor_look"])
+        if "dxr_sun" in obj and obj["dxr_sun"] is not None:
+            project.dxr_sun = DxrSunConfig.from_dict(obj["dxr_sun"])
         if project.proj_follow_v2.invert_map != project.map_edits.invert_map:
             inv = bool(project.proj_follow_v2.invert_map or project.map_edits.invert_map)
             project.proj_follow_v2 = project.proj_follow_v2.updated(invert_map=inv)

@@ -31,7 +31,8 @@ from .camera_feel import FEEL_INFO, CameraFeel
 from .kit_controls import boil_while
 from .kit_page import KitPage
 from .scale import px
-from .scene_page import CLUSTER_GAP
+
+CLUSTER_GAP = 6
 
 TITLE = "Controls"
 SUBTITLE = "Click a shortcut and press its replacement. Changes are saved across launches."

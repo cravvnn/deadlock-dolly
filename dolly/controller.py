@@ -4550,8 +4550,27 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             return True
 
     def apply_project_environment(self, project) -> None:
-        """Apply saved project setup CVars and session look/HUD toggles to an active session."""
-        if not self._alive() or self._console is None:
+        """Apply saved project setup CVars, session look/HUD toggles, and Frontier D2 wire state."""
+        if not self._alive():
+            return
+        bridge = self._native_bridge() if callable(getattr(self, "_native_bridge", None)) else None
+        if bridge is not None:
+            from . import actor_look_wire, dxr_sun_wire, optical_dof
+            for attr, method, cls_type, default_val in (
+                ("actor_look", "configure_actor_look", actor_look_wire.ActorLookConfig, actor_look_wire.ACTOR_LOOK_DEFAULT),
+                ("dxr_sun", "configure_dxr_sun", dxr_sun_wire.DxrSunConfig, dxr_sun_wire.DXR_SUN_DEFAULT),
+                ("optical_dof", "configure_optical_dof", optical_dof.OpticalDof, optical_dof.OPTICAL_DOF_DEFAULT),
+            ):
+                fn = getattr(bridge, method, None)
+                if callable(fn):
+                    val = getattr(project, attr, default_val)
+                    if not isinstance(val, cls_type):
+                        val = default_val
+                    try:
+                        fn(val)
+                    except Exception:
+                        LOG.debug("Applying saved %s to native bridge failed", attr, exc_info=True)
+        if self._console is None:
             return
         setup = getattr(project, "setup_values", None)
         if isinstance(setup, dict) and setup:
@@ -7333,7 +7352,9 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
     def _reset_world_wire_overlays(self, bridge):
         """Unconditionally reset every overlay/environment/Wave-D1/cut SHM wire block."""
         from . import (
+            actor_look_wire,
             cinema,
+            dxr_sun_wire,
             editor_dof,
             follow_camera,
             fx_filter,
@@ -7381,6 +7402,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             ("configure_pov_smooth", (pov_smooth_wire.POV_SMOOTH_DEFAULT,)),
             ("configure_proj_follow_v2", (proj_follow_wire.PROJ_FOLLOW_V2_DEFAULT,)),
             ("configure_projectile_follow_v2", (proj_follow_wire.PROJ_FOLLOW_V2_DEFAULT,)),
+            ("configure_actor_look", (actor_look_wire.ActorLookConfig(),)),
+            ("configure_dxr_sun", (dxr_sun_wire.DxrSunConfig(),)),
             ("configure_custom_mesh", ((),)),
             ("configure_camera_cuts", (None,)),
             ("configure_cinema", (cinema.CINEMA_DEFAULT,)),

@@ -1,6 +1,114 @@
 """Compatibility adapters wiring DollyApp to independent desktop page views."""
 from __future__ import annotations
 
+import tkinter as tk
+
+
+class VirtualTree:
+    """Headless selection and item store matching ttk.Treeview calls used by
+    DollyApp and in-game editor dispatch while legacy desktop tabs are deferred."""
+
+    def __init__(self):
+        self._items: list[str] = []
+        self._values: dict[str, tuple] = {}
+        self._selection: tuple[str, ...] = ()
+
+    def get_children(self, _item=""):
+        return tuple(self._items)
+
+    def delete(self, *items):
+        if not items:
+            return
+        drop = {str(item) for item in items}
+        self._items = [iid for iid in self._items if iid not in drop]
+        for iid in drop:
+            self._values.pop(iid, None)
+        self._selection = tuple(iid for iid in self._selection if iid not in drop)
+
+    def insert(self, _parent, index, iid=None, values=(), **_kw):
+        key = str(len(self._items)) if iid is None else str(iid)
+        if key in self._values:
+            self._items = [item for item in self._items if item != key]
+        if index == "end" or not isinstance(index, int):
+            self._items.append(key)
+        else:
+            self._items.insert(max(0, min(len(self._items), index)), key)
+        self._values[key] = tuple(values)
+        return key
+
+    def item(self, iid, option=None, **_kw):
+        values = self._values.get(str(iid), ())
+        if option == "values":
+            return values
+        if option is None:
+            return {"values": values}
+        return ""
+
+    def selection(self):
+        return self._selection
+
+    def selection_set(self, *items):
+        if len(items) == 1 and isinstance(items[0], (list, tuple, set)):
+            items = tuple(items[0])
+        wanted = [str(item) for item in items if str(item) in self._values]
+        self._selection = tuple(wanted)
+
+    def selection_remove(self, *items):
+        drop = {str(item) for item in items}
+        self._selection = tuple(iid for iid in self._selection if iid not in drop)
+
+    def see(self, _item):
+        return None
+
+    def focus(self, _item=None):
+        return self._selection[0] if self._selection else ""
+
+    def exists(self, item):
+        return str(item) in self._values
+
+
+def init_legacy_editor_stubs(app):
+    """Initialize lightweight state and headless tree stores for deferred
+    legacy Camera, Look, and Scene tabs so project loading, controller polling,
+    exporting, and in-game F8 dispatch never require their Tk widgets."""
+    root = app.root
+    app._legacy_tabs_built = set()
+    app.camera_view = None
+    app.look_view = None
+    app.scene_view = None
+    app.camera_page = None
+    app.look_page = None
+    app.scene_page = None
+    app.camera_curve_workspace = None
+    app.position_curve = None
+    app.rotation_curve = None
+    app.aspect_curve = None
+    app.capture_buttons = []
+    app._attach_players = {}
+    app.camera_tree = VirtualTree()
+    app.track_tree = VirtualTree()
+    app.value_tree = VirtualTree()
+    app.setup_tree = VirtualTree()
+    app.fixed_dialog = None
+    app.attach_enabled = tk.BooleanVar(root, value=False)
+    app.attach_player = tk.StringVar(root, value="")
+    app.attach_point = tk.StringVar(root, value="Eyes")
+    app.attach_bone = tk.StringVar(root, value="head")
+    app.attach_vars = {
+        name: tk.StringVar(root, value="0")
+        for name in ("forward", "right", "up", "pitch", "yaw", "roll")
+    }
+    app.attach_smoothing = tk.StringVar(root, value="0")
+    app.attach_hide = tk.BooleanVar(root, value=True)
+    app.attach_lock_vertical_aim = tk.BooleanVar(root, value=False)
+    app.attach_clearance = tk.StringVar(root, value="Exact offset")
+    app.source_blend = tk.StringVar(root, value="0")
+    app.citadel_enabled = tk.BooleanVar(root, value=False)
+    app.citadel_sensor = tk.DoubleVar(root, value=1.0)
+    app.citadel_sensor_text = tk.StringVar(root, value="Sensor size · 1.00")
+    app.citadel_focus_internal = tk.DoubleVar(root, value=0.0)
+    app.citadel_focus_text = tk.StringVar(root, value="Focus distance · 200 in")
+
 
 def build_library(app):
     from .ui.library_page import LibraryActions, LibraryPage, LibraryState
@@ -337,6 +445,8 @@ def build_settings(app):
         discord_presence_initial=app.app_settings.discord_presence,
         nvidia_dlss_initial=app.app_settings.nvidia_dlss,
         ui_scale_initial=getattr(app.app_settings, "ui_scale", "auto"),
+        show_legacy_desktop_editors_initial=bool(getattr(app.app_settings, "full_editor", False)),
+        show_legacy_desktop_editors=getattr(app, "show_legacy_desktop_editors", None),
     )
     commands = SettingsActions(
         browse_game=app._browse_game,
@@ -364,9 +474,11 @@ def build_settings(app):
         refresh_previews=getattr(app, "_refresh_character_previews", None),
         save_ui_scale=getattr(app, "_save_ui_scale_preference", None),
         restart_app=getattr(app, "_restart_for_ui_scale", None),
+        save_legacy_editors=getattr(app, "_save_legacy_editors_preference", None),
     )
     view = SettingsPage(app.settings_tab, state, commands, root=app.root, on_error=app._error)
     app.settings_view = view
+    app.legacy_editors_checkbox = view.legacy_editors_checkbox
     app.auto_updates = view.auto_updates
     app.nvidia_dlss = view.nvidia_dlss
     app.discord_presence = view.discord_presence

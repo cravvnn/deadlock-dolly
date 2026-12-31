@@ -727,6 +727,7 @@ dolly/WorkspaceEligibilityApi.tla
 dolly/__init__.py
 dolly/__main__.py
 dolly/_runtime_generated.py
+dolly/actor_look_wire.py
 dolly/anim_audio.py
 dolly/anim_layers.py
 dolly/anim_timeline.py
@@ -786,6 +787,7 @@ dolly/dialogs.py
 dolly/discord_ipc.py
 dolly/discord_presence.py
 dolly/display.py
+dolly/dxr_sun_wire.py
 dolly/edit_order.py
 dolly/editing_assets.py
 dolly/editing_session.py
@@ -1031,6 +1033,8 @@ native/include/WriterAdmission.cfg
 native/include/WriterAdmission.mutants.json
 native/include/WriterAdmission.tla
 native/include/WriterAdmissionApi.tla
+native/include/dolly_actor_look_dx11.hpp
+native/include/dolly_actor_look_wire.hpp
 native/include/dolly_anim_layers.hpp
 native/include/dolly_anim_timeline.hpp
 native/include/dolly_atmosphere.hpp
@@ -1064,6 +1068,9 @@ native/include/dolly_depth_scene.hpp
 native/include/dolly_depth_sequence.hpp
 native/include/dolly_depth_viewport.hpp
 native/include/dolly_dx11_device_sentinel.hpp
+native/include/dolly_dxr_sun_dx11.hpp
+native/include/dolly_dxr_sun_dxil_generated.hpp
+native/include/dolly_dxr_sun_wire.hpp
 native/include/dolly_edit_order.hpp
 native/include/dolly_editor.hpp
 native/include/dolly_effects.hpp
@@ -1288,6 +1295,7 @@ native/replay_tracks/go.sum
 native/replay_tracks/main.go
 native/replay_tracks/main_test.go
 native/shaders/dolly_atmosphere.hlsl
+native/shaders/dolly_dxr_sun_rayquery.hlsl
 native/shaders/dolly_env_render.hlsl
 native/shaders/dolly_lens_rain.hlsl
 native/shaders/dolly_precip.hlsl
@@ -1334,6 +1342,7 @@ native/src/ViewportSubrectContract.cfg
 native/src/ViewportSubrectContract.mutants.json
 native/src/ViewportSubrectContract.tla
 native/src/bridge_win.cpp
+native/src/dolly_actor_look_dx11.cpp
 native/src/dolly_anim_keys.hpp
 native/src/dolly_anim_layers.cpp
 native/src/dolly_anim_panel.cpp
@@ -1372,6 +1381,8 @@ native/src/dolly_depth_readback_win.cpp
 native/src/dolly_depth_scene_win.cpp
 native/src/dolly_depth_sequence_win.cpp
 native/src/dolly_dx11_state_scope.hpp
+native/src/dolly_dxr_sun_dx11.cpp
+native/src/dolly_dxr_sun_dx12_win.cpp
 native/src/dolly_editor_win.cpp
 native/src/dolly_effects.cpp
 native/src/dolly_env_render_dx11.cpp
@@ -1486,6 +1497,7 @@ native/src/native_gameplay_effects_win.hpp
 native/src/native_minimap_win.hpp
 native/src/native_relief_win.hpp
 native/src/native_team_colors_win.hpp
+native/tests/actor_look_warp_tests.cpp
 native/tests/anim_dock_regressions.hpp
 native/tests/anim_layers_tests.cpp
 native/tests/anim_timeline_tests.cpp
@@ -1517,6 +1529,7 @@ native/tests/depth_scene_smoke.cpp
 native/tests/depth_sequence_tests.cpp
 native/tests/depth_tests.cpp
 native/tests/dx11_resize_export_fault_tests.cpp
+native/tests/dxr_sun_warp_tests.cpp
 native/tests/effect_tests.cpp
 native/tests/exr_multichannel_tests.cpp
 native/tests/face_pins_tests.cpp
@@ -1695,6 +1708,8 @@ tests/test_bone_picker_recovery.py
 tests/test_bridge_close.py
 tests/test_bridge_lifetime.py
 tests/test_build_tooling.py
+tests/test_c82_actor_look.py
+tests/test_c83_dxr_sun.py
 tests/test_camera_blends.py
 tests/test_camera_cuts.py
 tests/test_camera_ease.py
@@ -1837,6 +1852,7 @@ tests/test_wave1_closeout_and_sidecar.py
 tests/test_wave2_abi5_unhide.py
 tests/test_wave2_features.py
 tests/test_wave2_patch_tools.py
+tests/test_wave3b_companion_desk.py
 tests/test_wave_d1_integration.py
 tests/test_weather.py
 tests/test_weather_d13.py

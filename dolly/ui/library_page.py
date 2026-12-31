@@ -50,6 +50,9 @@ CAPTURE_INFO = "In-game camera capture follows this switch; set the shortcut in 
 STAGE_SUBTITLE = "Choose a live map, open it in Dolly, then stage and frame your shots inside Deadlock."
 STAGE_INFO = ("Open a live map with no replay. Place characters and props, "
               "author a camera path and record inside Deadlock.")
+IN_GAME_EDITOR_NOTE = (
+    "All live camera, curve, look, rig, shader, volume, and map editing happens inside Deadlock with F8."
+)
 STAGE_DRIVER_NOTE = "Stage mode needs the Native camera driver."
 SKIP_MODS_LABEL = "Skip game mods (vanilla assets)"
 REPLAY_CONTROLS_INFO = ("Live replay controls: loop region, tick stepping, and hiding "
@@ -244,7 +247,7 @@ class LibraryPage:
         KitButton(toolbar, text="Refresh", command=commands.refresh_replays, width=button_width).grid(
             row=0, column=3, padx=(gap, 0))
         holder = ttk.Frame(library.body, style="Card.TFrame", height=1)
-        holder.pack(fill="x", pady=(px(s, 20), 0))
+        holder.pack(fill="x", pady=(px(s, 14), 0))
         table, self.replay_tree = commands.tree(holder, ("name", "size", "modified", "workspace"),
                                                 ("Replay", "Size", "Modified", "Workspace"),
                                                 (px(s, 199), px(s, 85), px(s, 137),
@@ -265,6 +268,16 @@ class LibraryPage:
                                                   style="Chip.Card.TLabel")
         self._workspace_chips = []
         self._workspace_strip_shown = False
+        self.replay_f8_note = ttk.Label(
+            library.body, text=IN_GAME_EDITOR_NOTE, style="Stage.CardMuted.TLabel",
+            wraplength=px(s, 560), justify="left")
+        self.replay_f8_note.pack(side="bottom", anchor="w", pady=(px(s, 6), 0))
+        library.body.bind(
+            "<Configure>",
+            lambda e, lbl=self.replay_f8_note, pad=px(s, 4): lbl.configure(
+                wraplength=max(px(s, 240), e.width - pad)),
+            add="+",
+        )
 
         stage = self.stage_card = page.add_card("Stage Map", info=STAGE_INFO)
         row, _ = form_row(stage.body, "Map")
@@ -290,6 +303,16 @@ class LibraryPage:
         self.custom_map_note_label = ttk.Label(stage.body, textvariable=self.custom_map_note,
                                                style="Stage.CardMuted.TLabel")
         self._custom_map_row = crow
+        self.stage_f8_note = ttk.Label(
+            stage.body, text=IN_GAME_EDITOR_NOTE, style="Stage.CardMuted.TLabel",
+            wraplength=px(s, 560), justify="left")
+        self.stage_f8_note.pack(side="bottom", anchor="w", pady=(px(s, 12), 0))
+        stage.body.bind(
+            "<Configure>",
+            lambda e, lbl=self.stage_f8_note, pad=px(s, 4): lbl.configure(
+                wraplength=max(px(s, 240), e.width - pad)),
+            add="+",
+        )
         self._syncing = False
         self._traces = [(self.stage_map_label, self.stage_map_label.trace_add("write", self._map_chosen)),
                         (self.stage_map, self.stage_map.trace_add("write", lambda *_: self._show_map())),

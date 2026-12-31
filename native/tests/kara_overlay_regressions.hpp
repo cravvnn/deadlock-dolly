@@ -19,6 +19,8 @@ static void kara_overlay_spec_regressions(const char* output) {
     const auto saved_pov_smooth = dolly::editor_pov_smooth_config();
     const auto saved_proj_v2 = dolly::editor_proj_follow_v2_config();
     const auto saved_map_edit = dolly::editor_map_edit_snapshot();
+    const auto saved_actor_look = dolly::editor_actor_look_snapshot();
+    const auto saved_dxr_sun = dolly::editor_dxr_sun_snapshot();
     const auto saved_fx = dolly::fx_filter_stub;
     const auto saved_ws = dolly::demo_workspace_stub;
     const auto saved_ev_hook = dolly::preview_replay_events_hook;
@@ -1071,6 +1073,72 @@ static void kara_overlay_spec_regressions(const char* output) {
             panel.kara_section_set_collapsed(8, false);
         }
 
+        // 2c) Keyframed Optical DOF (HDR) with inline Kara diamonds + Anim & Replay timeline lanes.
+        {
+            std::vector<unsigned char> kf_mem(dolly::kMappingBytes);
+            ::optical_dof::Wire dwire{};
+            std::memcpy(dwire.magic, ::optical_dof::kWireMagic, 8);
+            dwire.sequence = 106u;
+            dwire.abi = ::optical_dof::kWireAbi;
+            dwire.flags = ::optical_dof::kFlagEnabled | ::optical_dof::kFlagCatseye;
+            dwire.blades = 7u;
+            dwire.aperture_fstop = 1.8f;
+            dwire.focal_length_mm = 85.0f;
+            dwire.focus_distance = 140.0f;
+            dwire.sensor_width_mm = 36.0f;
+            dwire.max_coc_px = 28.0f;
+            dwire.anamorphic_squeeze = 1.0f;
+            dwire.catseye_strength = 0.35f;
+            dwire.bokeh_highlight_boost = 1.0f;
+            dwire.bokeh_threshold = 1.5f;
+            dwire.near_bias = 1.0f;
+            dwire.far_bias = 1.0f;
+            dwire.pull_push_strength = 0.85f;
+            dwire.quality = ::optical_dof::kQualityBalanced;
+            std::memcpy(kf_mem.data() + ::optical_dof::kWireOffset, &dwire, sizeof(dwire));
+            ::optical_dof::KeyframeTrack kt{};
+            kt.count = 3;
+            kt.keys[0] = {1.45f, 140.0f, 1.8f, 85.0f, 28.0f, ::optical_dof::kEaseSmooth};
+            kt.keys[1] = {3.05f, 640.0f, 2.4f, 65.0f, 24.0f, ::optical_dof::kEaseOut};
+            kt.keys[2] = {4.65f, 1400.0f, 2.8f, 50.0f, 20.0f, ::optical_dof::kEaseHold};
+            const auto kw = ::optical_dof::encode_keyframes(kt, 106u);
+            std::memcpy(kf_mem.data() + ::optical_dof::kKeyframesWireOffset, &kw, sizeof(kw));
+            dolly::post_fx_runtime::poll_editor_block(kf_mem.data());
+            const double saved_odof_playhead = snapshot.playhead;
+            snapshot.playhead = 1.45;
+            panel.kara_section_set_collapsed(7, false);
+            panel.kara_section_set_collapsed(8, true);
+            panel.kara_section_set_collapsed(11, true);
+            // Already in Anim dock with Look drawer open: proves inline gold diamonds + Anim Optical DOF lane together.
+            settle(20);
+            capture("42_optical_dof_keyframed");
+            // Replay timeline capture: place 3 DOF keys across the Replay camera span and open Look drawer.
+            snapshot.playhead = 15.0;
+            ::optical_dof::KeyframeTrack rkt{};
+            rkt.count = 3;
+            rkt.keys[0] = {0.0f, 140.0f, 1.8f, 85.0f, 28.0f, ::optical_dof::kEaseSmooth};
+            rkt.keys[1] = {30.0f, 640.0f, 2.4f, 65.0f, 24.0f, ::optical_dof::kEaseOut};
+            rkt.keys[2] = {60.0f, 1400.0f, 2.8f, 50.0f, 20.0f, ::optical_dof::kEaseHold};
+            const auto rkw = ::optical_dof::encode_keyframes(rkt, 108u);
+            std::memcpy(kf_mem.data() + ::optical_dof::kKeyframesWireOffset, &rkw, sizeof(rkw));
+            dolly::post_fx_runtime::poll_editor_block(kf_mem.data());
+            panel.set_dock_mode(0);
+            panel.open_rail_tab(dolly::OverlayPanel::kRailTabLook, false);
+            settle(20);
+            capture("43_optical_dof_replay_timeline");
+            snapshot.playhead = saved_odof_playhead;
+            panel.set_dock_mode(3);
+            panel.open_rail_tab(dolly::OverlayPanel::kRailTabLook, false);
+            // Reset keyframes back to empty so later captures see static default.
+            ::optical_dof::KeyframeTrack empty_kt{};
+            const auto empty_kw = ::optical_dof::encode_keyframes(empty_kt, 110u);
+            std::memcpy(kf_mem.data() + ::optical_dof::kKeyframesWireOffset, &empty_kw,
+                        sizeof(empty_kw));
+            dolly::post_fx_runtime::poll_editor_block(kf_mem.data());
+            panel.kara_section_set_collapsed(8, false);
+            panel.kara_section_set_collapsed(11, false);
+        }
+
         // 3) Kara Section Pop-Out Floating Panel: Lens & grain popped out beside Look drawer.
         panel.kara_section_set_collapsed(7, true);
         panel.kara_section_set_collapsed(11, true);
@@ -1981,6 +2049,128 @@ static void kara_overlay_spec_regressions(const char* output) {
                 dolly::scene_sandbox_stub = saved_sb_local;
                 settle(10);
             }
+
+            // Frontier D2 Kara UI WARP preview shots + zero-overlap & action assertions:
+            //   1. warp_kara_c82_rig_shader     (Stage Rig -> Shader pill + Replay Look Hero shader)
+            //   2. warp_kara_c75_weather_volumes (Stage Weather -> Volumes tab)
+            //   3. warp_kara_c83_map_sun         (Stage Map -> Sun & Ray Shadows)
+            {
+                panel.kara_section_reset(-1);
+                snapshot.stage = true;
+                panel.set_rail_mode(1, false);
+                panel.set_dock_mode(3);
+                settle(15);
+
+                // 1. C8-2 Stage Rig -> Shader pill (Action 285).
+                std::uint32_t hero_uid = 1u;
+                for (std::uint32_t i = 0; i < dolly::scene_sandbox_stub.count; ++i) {
+                    if (dolly::scene_sandbox_stub.items[i].rig()) {
+                        hero_uid = dolly::scene_sandbox_stub.items[i].uid;
+                        break;
+                    }
+                }
+                {
+                    auto al_cfg = std::make_shared<dolly::actor_look_wire::Config>();
+                    al_cfg->sequence = 10;
+                    al_cfg->count = 2;
+                    al_cfg->rows[0] = dolly::actor_look_wire::preset_row(
+                        dolly::actor_look_wire::kPresetCelNpr, hero_uid);
+                    al_cfg->rows[1] = dolly::actor_look_wire::preset_row(
+                        dolly::actor_look_wire::kPresetRimLit,
+                        dolly::actor_look_wire::kUidAllHeroes);
+                    dolly::editor_set_actor_look_for_test(al_cfg);
+                }
+                panel.open_rail_tab(dolly::OverlayPanel::kRailTabRig, false);
+                settle(30);
+                activate_in_tab(dolly::OverlayPanel::kRailTabRig, "Shader##rig-section-shader");
+                settle(25);
+                require(panel.sandbox_pose_section() == 7,
+                        "C8-2: Stage Rig Shader pill did not activate pose section 7");
+                const ImVec4 rig_hdr = panel.rail_rig_header_rect();
+                const ImVec4 face_pill = panel.sandbox_rig_rect(8);
+                const ImVec4 shader_pill = panel.sandbox_rig_rect(38);
+                require(non_empty(shader_pill) && shader_pill.x >= rig_hdr.x - 0.5f &&
+                            shader_pill.z <= rig_hdr.z + 0.5f &&
+                            std::abs(shader_pill.y - face_pill.y) <= 1.5f &&
+                            shader_pill.x >= face_pill.z - 1.5f,
+                        "C8-2: Shader pill misaligned or spilled outside 360dp Rig column");
+                const ImVec4 rig_r = panel.rail_drawer_rect(dolly::OverlayPanel::kRailTabRig);
+                require(rect_w(rig_r) > 360.f && rect_h(rig_r) > 300.f && rig_r.w <= 1069.f,
+                        "C8-2: Stage Rig Shader drawer out of 1080p bounds");
+                capture("warp_kara_c82_rig_shader");
+
+                observed_actions.clear();
+                activate_in_tab(dolly::OverlayPanel::kRailTabRig, "Chrome##rig-shd-pre-2");
+                bool saw_rig_shader = false;
+                for (const auto& a : observed_actions) {
+                    if (a.action == dolly::EditorAction::SetActorLook &&
+                        a.value == double(dolly::actor_look_wire::kOpSetPreset) &&
+                        a.pose[0] == double(hero_uid) &&
+                        a.pose[1] == double(dolly::actor_look_wire::kPresetChrome))
+                        saw_rig_shader = true;
+                }
+                require(saw_rig_shader,
+                        "C8-2: Stage Rig Shader preset did not emit Action 285 with exact uid/preset");
+                panel.close_rail_drawers();
+                settle(12);
+
+                // Verify Replay Look -> Hero shader collapsible section targets uid 0.
+                switch_replay_dock();
+                panel.kara_section_set_collapsed(44, false, 0); // LookHeroShader
+                panel.open_rail_tab(dolly::OverlayPanel::kRailTabLook, false);
+                settle(30);
+                observed_actions.clear();
+                activate_in_tab(dolly::OverlayPanel::kRailTabLook, "Cel##look-shd-pre-1");
+                bool saw_replay_shader = false;
+                for (const auto& a : observed_actions) {
+                    if (a.action == dolly::EditorAction::SetActorLook &&
+                        a.value == double(dolly::actor_look_wire::kOpSetPreset) &&
+                        a.pose[0] == 0.0 &&
+                        a.pose[1] == double(dolly::actor_look_wire::kPresetCelNpr))
+                        saw_replay_shader = true;
+                }
+                require(saw_replay_shader,
+                        "C8-2: Replay Look Hero shader did not emit Action 285 for All Heroes (uid=0)");
+                panel.close_rail_drawers();
+                settle(12);
+
+                // 2. C8-3 Stage Map -> Sun & Ray Shadows (Action 287).
+                snapshot.stage = true;
+                panel.set_rail_mode(1, false);
+                panel.set_dock_mode(3);
+                settle(12);
+                {
+                    auto sun_cfg = std::make_shared<dolly::dxr_sun_wire::Config>(
+                        dolly::dxr_sun_wire::preset_config(dolly::dxr_sun_wire::kPresetGolden,
+                                                           true));
+                    sun_cfg->sequence = 10;
+                    dolly::editor_set_dxr_sun_for_test(sun_cfg);
+                }
+                panel.kara_section_set_collapsed(40, true, 1);  // MapPieces
+                panel.kara_section_set_collapsed(41, true, 1);  // MapLamps
+                panel.kara_section_set_collapsed(45, false, 1); // MapSun
+                panel.open_rail_tab(dolly::OverlayPanel::kRailTabMap, false);
+                settle(35);
+                const ImVec4 sun_r = panel.rail_drawer_rect(dolly::OverlayPanel::kRailTabMap);
+                require(rect_w(sun_r) > 360.f && rect_h(sun_r) > 300.f && sun_r.w < 735.f,
+                        "C8-3: Stage Map Sun & Ray Shadows drawer overlapped Anim timeline at 1080p");
+                capture("warp_kara_c83_map_sun");
+
+                observed_actions.clear();
+                activate_in_tab(dolly::OverlayPanel::kRailTabMap, "Noon##map-sun-pre-2");
+                bool saw_sun_preset = false;
+                for (const auto& a : observed_actions) {
+                    if (a.action == dolly::EditorAction::SetDxrSun &&
+                        a.value == double(dolly::dxr_sun_wire::kOpSetPreset) &&
+                        a.pose[0] == double(dolly::dxr_sun_wire::kPresetNoon) &&
+                        a.pose[1] == 1.0)
+                        saw_sun_preset = true;
+                }
+                require(saw_sun_preset,
+                        "C8-3: Map Sun & Ray Shadows Noon pill did not emit Action 287 kOpSetPreset");
+                panel.close_rail_drawers();
+                settle(10);
+            }
         }
 
         panel.kara_section_reset(-1);
@@ -2013,6 +2203,8 @@ static void kara_overlay_spec_regressions(const char* output) {
     dolly::editor_set_pov_smooth_config_for_test(&saved_pov_smooth);
     dolly::editor_set_proj_follow_v2_config_for_test(&saved_proj_v2);
     dolly::editor_set_map_edit_snapshot_for_test(saved_map_edit);
+    dolly::editor_set_actor_look_for_test(saved_actor_look);
+    dolly::editor_set_dxr_sun_for_test(saved_dxr_sun);
     dolly::fx_filter_stub = saved_fx;
     dolly::demo_workspace_stub = saved_ws;
     dolly::preview_replay_events_hook = saved_ev_hook;

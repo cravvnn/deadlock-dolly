@@ -151,6 +151,7 @@ struct RawObjectRead {
     bool has_bounds = false;
     float light_color[3]{};
     float light_range = 256.0f;
+    char model_name[128]{};
 };
 
 struct BackupSnapshot {
@@ -520,15 +521,13 @@ inline bool classify_vtable(std::uintptr_t vt, bool& out_is_light, std::uint8_t&
         out_piece_class = kPieceStaticProp;
         return true;
     }
-    if (matches_vtable(vt, base, gRtVtableAnimatableObject) ||
-        matches_vtable(vt, base, gRtVtableMeshBuilderObject)) {
+    if (matches_vtable(vt, base, gRtVtableAnimatableObject)) {
         out_piece_class = kPieceDynamicProp;
         return true;
     }
-    if (matches_vtable(vt, base, gRtVtableInstancedMeshObject)) {
-        out_piece_class = kPieceInstancedProp;
-        return true;
-    }
+    // Reject CInstancedMeshSceneObject (particles.dll instanced particle meshes)
+    // and CMeshBuilderSceneObject (scenesystem internal procedural FX/ribbons):
+    // neither represents editable map geometry.
     if (matches_vtable(vt, base, gRtVtableClutterObject)) {
         out_piece_class = kPieceClutter;
         return true;
@@ -568,6 +567,37 @@ bool seh_read_object_info(void* obj, RawObjectRead& out) noexcept {
             out.has_bounds = true;
         } else {
             out.has_bounds = false;
+        }
+        out.model_name[0] = '\0';
+        const void* res_handle = *reinterpret_cast<const void* const*>(bytes + kObjectRenderableHandle);
+        if (valid_pointer(res_handle)) {
+            const void* model_data = *reinterpret_cast<const void* const*>(res_handle);
+            if (valid_pointer(model_data)) {
+                const char* name_ptr = *reinterpret_cast<const char* const*>(
+                    static_cast<const unsigned char*>(model_data) + 0x08);
+                if (valid_pointer(name_ptr)) {
+                    std::size_t n = 0;
+                    bool ok_ascii = true;
+                    while (n + 1 < sizeof(out.model_name)) {
+                        const unsigned char ch = static_cast<unsigned char>(name_ptr[n]);
+                        if (ch == '\0')
+                            break;
+                        if (ch < 0x20 || ch > 0x7E) {
+                            ok_ascii = false;
+                            break;
+                        }
+                        out.model_name[n++] = static_cast<char>(ch);
+                    }
+                    out.model_name[n] = '\0';
+                    const bool looks_like_asset =
+                        ok_ascii && n >= 6 &&
+                        (std::strstr(out.model_name, ".vmdl") != nullptr ||
+                         std::strncmp(out.model_name, "models/", 7) == 0 ||
+                         std::strncmp(out.model_name, "maps/", 5) == 0);
+                    if (!looks_like_asset)
+                        out.model_name[0] = '\0';
+                }
+            }
         }
         if (base && barn_vt_rva && out.vtable == base + barn_vt_rva) {
             std::memcpy(out.light_color, bytes + kObjectBarnDesc + kBarnDescColor,
@@ -1514,6 +1544,10 @@ void register_piece_locked(void* obj, const RawObjectRead& raw, std::uint8_t pie
     if (gSceneBase.load(std::memory_order_acquire) && !is_backed_up_obj(obj)) {
         if ((raw.type_flags & kObjectTypeDisabledBit) != 0)
             return;
+        if ((raw.type_flags & kObjectTypeOverlay) != 0)
+            return;
+        if (raw.model_name[0] && is_excluded_fx_model_name(raw.model_name))
+            return;
     }
 
     const std::size_t base = ptr_hash(obj) & kCacheMask;
@@ -1711,6 +1745,45 @@ void set_cvar_resolver(FindCvarDataFn fn) noexcept {
     gCvarResolver.store(fn, std::memory_order_release);
 }
 
+bool is_excluded_fx_model_name(const char* name) noexcept {
+    if (!name || !name[0])
+        return false;
+    char low[128]{};
+    std::size_t n = 0;
+    while (n + 1 < sizeof(low) && name[n]) {
+        unsigned char c = static_cast<unsigned char>(name[n]);
+        if (c == '\\')
+            c = '/';
+        else if (c >= 'A' && c <= 'Z')
+            c = static_cast<unsigned char>(c - 'A' + 'a');
+        low[n++] = static_cast<char>(c);
+    }
+    low[n] = '\0';
+    static constexpr const char* kPatterns[] = {
+        "smoke",
+        "steam_blob",
+        "steam_card",
+        "steam_column",
+        "fog_plane",
+        "fog_cube",
+        "fog_card",
+        "funnelcloud",
+        "pollution_cloud",
+        "cloudtest",
+        "models/effects/",
+        "models/particle/",
+        "blockout_glow",
+        "mesh_overlay",
+        "factory_dust",
+        "fx_model",
+    };
+    for (const char* pat : kPatterns) {
+        if (std::strstr(low, pat) != nullptr)
+            return true;
+    }
+    return false;
+}
+
 void compose_piece_transform(const float orig_matrix[3][4], const float pivot_pos[3],
                              const float target_pos[3], const float delta_angles[3], float scale,
                              const float orig_mins[3], const float orig_maxs[3],
@@ -1847,6 +1920,14 @@ void scan_scene_world(void* world, std::uint32_t frame) noexcept {
                 register_lamp_locked(0, lpos, raw.light_range, obj, light_kind, world, world_gen,
                                      f);
             } else {
+                // In CSceneWorld's dynamic list (+0xC0), real map entities (prop_dynamic,
+                // prop_physics, func_brush, breakables) always carry a valid CHandle owner,
+                // whereas particles.dll C_OP_RenderModels smoke/steam/debris swarms spawn
+                // ownerless dynamic CSceneAnimatableObject/CSceneObject instances. Static
+                // worldnode props live in kWorldStaticList (+0xA0) and stay unaffected.
+                if (list_off == kWorldDynamicList && !is_backed_up_obj(obj) &&
+                    (raw.owner == 0u || raw.owner == kNoOwner))
+                    continue;
                 register_piece_locked(obj, raw, piece_class, raw.owner, f, true, epoch);
             }
         }

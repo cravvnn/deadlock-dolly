@@ -60,6 +60,7 @@ CONTROL_BYTES = 2 * 1024 * 1024
 # Stage FX multi-CP animation page (DLYFX002) a 16 KiB page, and the Stage
 # Constraints page (DLYCON01) a 16 KiB page last; no existing offsets move.
 MAPPING_BYTES = CONTROL_BYTES + 24576 + 4096 + 32768 + 32768 + 12288 + 65536 + 8192 + 4096 + 16384 + 16384 + 16384 + 8192 + 4096 + 32768 + 8192 + 16384 + 131072
+assert MAPPING_BYTES == 2531328
 PAYLOAD_OFFSET = 1024
 MAX_PAYLOAD_BYTES = CONTROL_BYTES - PAYLOAD_OFFSET
 CONTROL = struct.Struct("<8s6IQ2I2d512s")
@@ -316,12 +317,17 @@ class NativeBridge(MediaTransport):
         self._editor_anim_wave_sequence = 0
         self._editor_anim_bus_sequence = 0
         self._post_fx_sequence = 0
+        self._optical_dof_keys_sequence = 0
         self._fx_filter_sequence = 0
         self._demo_workspace_sequence = 0
         self._phys_shake_sequence = 0
         self._pov_smooth_sequence = 0
         self._proj_follow_v2_sequence = 0
         self._map_edits_sequence = 0
+        self._actor_look_sequence = 0
+        self._actor_look_cache = None
+        self._dxr_sun_sequence = 0
+        self._dxr_sun_cache = None
         self._editor_attach_sequence = 0
         self._shader_loading = False
         self._shader_loading_stage = False
@@ -1890,7 +1896,7 @@ class NativeBridge(MediaTransport):
                 lambda odd: settings.pack_optics_wire(odd))
 
     def configure_optical_dof(self, settings):
-        """Publish DLYODOF1 (W3-2 Pre-Tonemap 5-Stage 'True Lens Fill' Optical DOF)."""
+        """Publish DLYODOF1 and DLYODKF1 (W3-2 Optical DOF settings + keyframe track)."""
         from . import optical_dof
         if not isinstance(settings, optical_dof.OpticalDof):
             raise ValueError("Optical DOF settings are invalid")
@@ -1899,9 +1905,14 @@ class NativeBridge(MediaTransport):
             self._check_open()
             if len(self._mapping) < optical_dof.WIRE_OFFSET + optical_dof.WIRE_STRUCT.size:
                 return 0
-            return self._publish_block(
+            seq = self._publish_block(
                 optical_dof.WIRE_OFFSET, "_optical_dof_sequence",
                 lambda odd: normalized.pack_wire(odd))
+            if len(self._mapping) >= optical_dof.KEYFRAMES_WIRE_OFFSET + optical_dof.KEYFRAMES_WIRE_BYTES:
+                self._publish_block(
+                    optical_dof.KEYFRAMES_WIRE_OFFSET, "_optical_dof_keys_sequence",
+                    lambda odd: normalized.pack_keyframes_wire(odd))
+            return seq
 
     def configure_killfeed(self, settings, *, player_teams=(), followed_userid=0, followed_team=0):
         """Publish DLYKFD01 (Drop 2 C3-4 Clean Kill-Feed & Follow-only Projectile config)."""
@@ -2007,6 +2018,50 @@ class NativeBridge(MediaTransport):
             return self._publish_block(
                 map_edits.OFFSET, "_map_edits_sequence",
                 lambda odd: map_edits.pack_map_edit_wire(normalized, seq=odd & ~1))
+
+    def configure_actor_look(self, config=None, *, force: bool = False) -> int:
+        """Publish DLYMAT01 (C8-2 Per-Instance Native Actor Look)."""
+        from . import actor_look_wire as aw
+        if config is None:
+            config = aw.ACTOR_LOOK_DEFAULT
+        if not isinstance(config, aw.ActorLookConfig):
+            raise ValueError("Actor look settings must be an ActorLookConfig")
+        config.validate()
+        payload = aw.pack(0, config)
+        digest = hashlib.sha256(payload).digest()
+        with self._lock:
+            self._check_open()
+            if len(self._mapping) < aw.OFFSET + aw.BLOCK_BYTES:
+                return 0
+            if not force and self._actor_look_cache == digest:
+                return self._actor_look_sequence
+            seq = self._publish_block(
+                aw.OFFSET, "_actor_look_sequence",
+                lambda _odd: payload)
+            self._actor_look_cache = digest
+            return seq
+
+    def configure_dxr_sun(self, config=None, *, force: bool = False) -> int:
+        """Publish DLYDXR01 (C8-3 DXR 1.1 Differential Sun Visibility & Sun Shadows)."""
+        from . import dxr_sun_wire
+        if config is None:
+            config = dxr_sun_wire.DXR_SUN_DEFAULT
+        if not isinstance(config, dxr_sun_wire.DxrSunConfig):
+            raise ValueError("DXR sun settings must be a DxrSunConfig")
+        config.validate()
+        payload = dxr_sun_wire.pack(0, config)
+        digest = hashlib.sha256(payload).digest()
+        with self._lock:
+            self._check_open()
+            if len(self._mapping) < dxr_sun_wire.OFFSET + dxr_sun_wire.WIRE_BYTES:
+                return 0
+            if not force and self._dxr_sun_cache == digest:
+                return self._dxr_sun_sequence
+            seq = self._publish_block(
+                dxr_sun_wire.OFFSET, "_dxr_sun_sequence",
+                lambda _odd: payload)
+            self._dxr_sun_cache = digest
+            return seq
 
     def configure_fx_filter(self, items, fx, *, available=True, stage=False, revision=0, tick=0,
                             key=0):

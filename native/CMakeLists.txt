@@ -391,6 +391,40 @@ if(WIN32)
         set_tests_properties(native_custom_mesh_warp_tests PROPERTIES TIMEOUT 60)
     endif()
 
+    add_library(dolly_actor_look_dx11 STATIC src/dolly_actor_look_dx11.cpp)
+    target_include_directories(dolly_actor_look_dx11 PUBLIC include src)
+    target_link_libraries(dolly_actor_look_dx11 PUBLIC dolly_depth_scene d3d11 d3dcompiler)
+    if(MSVC)
+        target_compile_options(dolly_actor_look_dx11 PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    if(BUILD_TESTING)
+        add_executable(actor_look_warp_tests tests/actor_look_warp_tests.cpp)
+        target_link_libraries(actor_look_warp_tests PRIVATE dolly_actor_look_dx11)
+        target_compile_definitions(actor_look_warp_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        if(MSVC)
+            target_compile_options(actor_look_warp_tests PRIVATE /W4 /EHsc /permissive-)
+        endif()
+        add_test(NAME native_actor_look_warp_tests COMMAND actor_look_warp_tests)
+        set_tests_properties(native_actor_look_warp_tests PROPERTIES TIMEOUT 60)
+    endif()
+
+    add_library(dolly_dxr_sun_dx11 STATIC src/dolly_dxr_sun_dx11.cpp src/dolly_dxr_sun_dx12_win.cpp)
+    target_include_directories(dolly_dxr_sun_dx11 PUBLIC include src)
+    target_link_libraries(dolly_dxr_sun_dx11 PUBLIC dolly_depth_scene d3d11 dxgi d3dcompiler dxguid)
+    if(MSVC)
+        target_compile_options(dolly_dxr_sun_dx11 PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    if(BUILD_TESTING)
+        add_executable(dxr_sun_warp_tests tests/dxr_sun_warp_tests.cpp)
+        target_link_libraries(dxr_sun_warp_tests PRIVATE dolly_dxr_sun_dx11 windowscodecs ole32)
+        target_compile_definitions(dxr_sun_warp_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        if(MSVC)
+            target_compile_options(dxr_sun_warp_tests PRIVATE /W4 /EHsc /permissive-)
+        endif()
+        add_test(NAME native_dxr_sun_warp_tests COMMAND dxr_sun_warp_tests)
+        set_tests_properties(native_dxr_sun_warp_tests PROPERTIES TIMEOUT 90)
+    endif()
+
     # Pinned, unmodified Dear ImGui core and official backends. No game assets,
     # online dependency fetches or third-party installer are needed to build.
     add_library(dolly_overlay STATIC
@@ -425,7 +459,7 @@ if(WIN32)
     target_compile_definitions(dolly_overlay PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
         IMGUI_IMPL_WIN32_DISABLE_GAMEPAD)
     target_link_libraries(dolly_overlay PUBLIC dolly_path dolly_depth_scene minhook d3d11 dxgi d3dcompiler dwmapi gdi32 mfuuid ole32 shell32 bcrypt
-        dolly_env_dx11 dolly_weather dolly_atmosphere_dx11 dolly_lens_rain_dx11 dolly_post_fx_dx11 dolly_shutter_dx11 dolly_linear_accum_dx11 dolly_optical_dof_dx11 dolly_hero_relight_dx11 dolly_custom_mesh_dx11 dolly_camera_pip_dx11 dolly_sandbox_catalog dolly_sandbox_catalog_dx11 dolly_scene_sandbox)
+        dolly_env_dx11 dolly_weather dolly_atmosphere_dx11 dolly_lens_rain_dx11 dolly_post_fx_dx11 dolly_shutter_dx11 dolly_linear_accum_dx11 dolly_optical_dof_dx11 dolly_hero_relight_dx11 dolly_custom_mesh_dx11 dolly_actor_look_dx11 dolly_dxr_sun_dx11 dolly_camera_pip_dx11 dolly_sandbox_catalog dolly_sandbox_catalog_dx11 dolly_scene_sandbox)
 
     add_library(DollyNative SHARED src/bridge_win.cpp src/dolly_editor_win.cpp
         src/dolly_confetti.cpp

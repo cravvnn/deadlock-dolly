@@ -87,16 +87,16 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(editor_wire.SANDBOX_ANIM_ACTIONS,
                          ("scene_anim_timeline", "scene_anim_clip", "scene_anim_pose_key",
                           "scene_anim_move_key"))
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-105:-101], editor_wire.SANDBOX_ANIM_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-108:-104], editor_wire.SANDBOX_ANIM_ACTIONS)
         # Light softness (184) follows the Anim actions, then the filmmaker pack.
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-101:-100], editor_wire.SANDBOX_LIGHT_ACTIONS)
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-100:-97], editor_wire.SANDBOX_FILMMAKER_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-104:-103], editor_wire.SANDBOX_LIGHT_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-103:-100], editor_wire.SANDBOX_FILMMAKER_ACTIONS)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         for name, number in (("SceneAnimTimeline", 180), ("SceneAnimClip", 181),
                              ("SceneAnimPoseKey", 182), ("SceneAnimMoveKey", 183),
                              ("SceneSandboxSetSoftness", 184)):
             self.assertIn(f"{name}) == {number}", header)
-        self.assertIn("kEditorActionLast) == 284", header)
+        self.assertIn("kEditorActionLast) == 287", header)
 
     def test_every_native_timeline_send_puts_the_time_in_the_pose(self):
         # scene_anim_timeline carries value 0 and the op's value in pose[1]

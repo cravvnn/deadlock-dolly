@@ -26,8 +26,7 @@ from . import (
     __version__, attach_camera, dialogs, editor_session, gui_layout, player_layer, screenshot_ui,
     ui_theme,
 )
-from .ui import (art, camera_page, chrome, controls_page, export_page, fonts, library_page as replay_page, look_page,
-                 scene_page,
+from .ui import (art, chrome, controls_page, export_page, fonts, library_page as replay_page,
                  settings_page, shot_commands, widgets, window_bars, window_chrome)
 from .ui.action_proxy import ActionProxy
 from .ui.backdrop import Backdrop
@@ -575,7 +574,7 @@ class DollyApp:
             "allow_mod_overrides": bool(self.app_settings.allow_mod_overrides),
             "skip_game_mods": bool(self.app_settings.skip_game_mods),
             "classic_map_no_snow": bool(self.app_settings.classic_map_no_snow),
-            "full_editor": True,
+            "show_legacy_desktop_editors": bool(getattr(self.app_settings, "full_editor", False)),
             "video_path": str(default_video_path(
                 self.project.name,
                 Path(self.app_settings.export_folder) if self.app_settings.export_folder else None)),
@@ -610,6 +609,7 @@ class DollyApp:
             "replay_folder": self.app_settings.replay_folder,
             "launch_options": self.app_settings.launch_options,
         })
+        self.full_editor = self.show_legacy_desktop_editors
         self._pov_project = self._take_range = self._fx_adopted_key = None
         self._player_encode_cancel = None
         self._player_encode_progress = 0
@@ -873,29 +873,29 @@ class DollyApp:
         self.replays_tab = self.setup_tab
         self._playback_hosts = {}
         self.navigation = {}
+        show_legacy = bool(self.show_legacy_desktop_editors.get())
+        legacy_tabs = {self.camera_tab, self.cvar_tab, self.scene_tab}
         for title, icon, tab in (("Home", "home", self.setup_tab), ("Camera", "camera", self.camera_tab),
                                  ("Look", "look", self.cvar_tab), ("Scene", "scene", self.scene_tab),
                                  ("Export", "export", self.export_tab),
                                  ("Tools", "tools", self.tools_tab),
                                  ("Controls", "controls", self.controls_tab),
                                  ("Settings", "settings", self.settings_tab)):
-            self.notebook.add(tab, text=title)
+            visible = show_legacy if tab in legacy_tabs else True
+            self.notebook.add(tab, text=title, state="normal" if visible else "hidden")
             self.navigation[str(tab)] = self.sidebar.add_item(
-                str(tab), title, icon, lambda page=tab: self._select_page(page))
+                str(tab), title, icon, lambda page=tab: self._select_page(page), visible=visible)
+        gui_layout.init_legacy_editor_stubs(self)
         self._build_setup()
         gui_layout.build_settings(self)
         self._build_keybinds()
-        gui_layout.build_camera(self)
-        self._build_fixed_dialog()
-        gui_layout.build_look(self)
-        gui_layout.build_scene(self)
-        self._refresh_weather()
-        self._refresh_citadel_dof()
         self._build_export()
         self._build_tools()
-        self._apply_editor_mode()
         gui_layout.build_playback(self, workspace)
         self._build_shell()
+        self._apply_editor_mode()
+        self._refresh_weather()
+        self._refresh_citadel_dof()
         self.notebook.bind("<<NotebookTabChanged>>", self._tab_changed)
         self._tab_changed()
         self.log_dialog = tk.Toplevel(self.root)
@@ -935,11 +935,11 @@ class DollyApp:
                                  primary=self.play_replay_button)
         self._show_session_header()
         from .ui import studio_tools_page
-        for tab, page in ((self.camera_tab, camera_page), (self.cvar_tab, look_page),
-                          (self.scene_tab, scene_page), (self.export_tab, export_page),
+        for tab, page in ((self.export_tab, export_page),
                           (self.tools_tab, studio_tools_page),
                           (self.controls_tab, controls_page), (self.settings_tab, settings_page)):
             self.stage.register_page(str(tab), title=page.TITLE, subtitle=page.SUBTITLE)
+        self._register_built_legacy_headers()
         self.stage.set_rail_gutter(KitPage.GUTTER)
         self.stage.set_cancel(self.cancel_startup_button)
         self._log_link_text = tk.StringVar(value="Show log")
@@ -976,12 +976,113 @@ class DollyApp:
     def _build_setup(self):
         gui_layout.build_library(self)
 
-    def _apply_editor_mode(self):
-        # Old saved full_editor=False values must not hide desktop tools.
-        self.full_editor.set(True)
+    def _legacy_tab_map(self):
+        return {
+            str(self.camera_tab): "camera",
+            str(self.cvar_tab): "look",
+            str(self.scene_tab): "scene",
+        }
+
+    def _register_legacy_header(self, kind):
+        stage = getattr(self, "stage", None)
+        if stage is None or not hasattr(stage, "register_page"):
+            return
+        if kind == "camera":
+            from .ui import camera_page
+            stage.register_page(str(self.camera_tab), title=camera_page.TITLE, subtitle=camera_page.SUBTITLE)
+        elif kind == "look":
+            from .ui import look_page
+            stage.register_page(str(self.cvar_tab), title=look_page.TITLE, subtitle=look_page.SUBTITLE)
+        elif kind == "scene":
+            from .ui import scene_page
+            stage.register_page(str(self.scene_tab), title=scene_page.TITLE, subtitle=scene_page.SUBTITLE)
+
+    def _register_built_legacy_headers(self):
+        for kind in getattr(self, "_legacy_tabs_built", ()):
+            self._register_legacy_header(kind)
+
+    def _ensure_legacy_tab_built(self, tab):
+        built = getattr(self, "_legacy_tabs_built", None)
+        if built is None:
+            built = self._legacy_tabs_built = set()
+        kind = self._legacy_tab_map().get(str(tab))
+        if kind is None or kind in built:
+            return False
+        if kind == "camera":
+            prev_idx = self._selection_index(getattr(self, "camera_tree", None))
+            selected_time = (
+                self.project.keyframes[prev_idx].time
+                if prev_idx is not None and 0 <= prev_idx < len(self.project.keyframes)
+                else None
+            )
+            gui_layout.build_camera(self)
+            built.add("camera")
+            self._register_legacy_header("camera")
+            segment_entry = getattr(self, "segment_entry", None)
+            if segment_entry is not None:
+                replay_timing = self.capture_mode.get() == "Replay timing"
+                segment_entry.configure(state="disabled" if replay_timing else "normal")
+            self._refresh_keys(selected_time)
+            roster = getattr(self, "attach_roster", None)
+            if roster is not None:
+                self._attach_roster_changed(roster)
+            bones = getattr(self, "attach_bones", None)
+            if bones is not None:
+                self._attach_bones_changed(bones)
+        elif kind == "look":
+            prev_track = self._selection_index(getattr(self, "track_tree", None))
+            if getattr(self, "fixed_dialog", None) is None:
+                self._build_fixed_dialog()
+            gui_layout.build_look(self)
+            built.add("look")
+            self._register_legacy_header("look")
+            self._refresh_tracks(prev_track)
+            self._refresh_fixed()
+            status = getattr(self, "_poll_controller_status", None)
+            if isinstance(status, dict):
+                self._sync_debug_view_from_status(status)
+        elif kind == "scene":
+            gui_layout.build_scene(self)
+            built.add("scene")
+            self._register_legacy_header("scene")
+            self._refresh_weather()
+        return True
+
+    def _ensure_legacy_editors_built(self):
+        changed = False
         for tab in (self.camera_tab, self.cvar_tab, self.scene_tab):
-            self.notebook.tab(tab, state="normal")
+            if self._ensure_legacy_tab_built(tab):
+                changed = True
+        return changed
+
+    def _apply_editor_mode(self):
+        show_legacy = bool(self.show_legacy_desktop_editors.get())
+        legacy_tabs = (self.camera_tab, self.cvar_tab, self.scene_tab)
+        if show_legacy:
+            self._ensure_legacy_editors_built()
+        else:
+            current = self.notebook.select()
+            if current in {str(tab) for tab in legacy_tabs}:
+                self._select_page(self.setup_tab)
+        state = "normal" if show_legacy else "hidden"
+        for tab in legacy_tabs:
+            self.notebook.tab(tab, state=state)
+        sidebar = getattr(self, "sidebar", None)
+        if sidebar is not None and hasattr(sidebar, "set_visible_items"):
+            sidebar.set_visible_items({str(tab): show_legacy for tab in legacy_tabs})
         self._tab_changed()
+
+    def _save_legacy_editors_preference(self):
+        DollyApp._save_bool_pref(
+            self, "full_editor", self.show_legacy_desktop_editors,
+            "Save legacy desktop editors preference",
+            on_ok=lambda _on: self._apply_editor_mode(),
+            status=lambda on: (
+                "Legacy desktop editors (Camera, Look, Scene) enabled."
+                if on else
+                "Legacy desktop editors hidden. Live editing happens inside Deadlock with F8."
+            ),
+        )
 
     def _save_layout_paths(self):
         def save():
@@ -999,6 +1100,7 @@ class DollyApp:
         self._guard("Open output folder", open_folder)
 
     def _select_page(self, tab):
+        self._ensure_legacy_tab_built(tab)
         if str(tab) == self.notebook.select():
             self._host_timeline(tab)
             return
@@ -1053,6 +1155,8 @@ class DollyApp:
             if self.notebook.select() != tab:
                 return
             page = self._tall_page(tab)
+            if page is None:
+                return
             if page.winfo_width() != self.notebook.winfo_width() and passes > 1:
                 self._schedule_refit(tab, passes - 1)
                 return
@@ -1076,7 +1180,8 @@ class DollyApp:
         if not hasattr(self, "timeline_frame"):
             return
         selected = self.notebook.select()
-        if _event is not None and selected == getattr(self, "_last_synced_tab", None):
+        built_now = self._ensure_legacy_tab_built(selected)
+        if _event is not None and not built_now and selected == getattr(self, "_last_synced_tab", None):
             return
         self._last_synced_tab = selected
         if animate_sidebar:
@@ -1094,6 +1199,13 @@ class DollyApp:
                     stage.show_page(selected)
             except tk.TclError:
                 pass
+        if built_now:
+            page = self._tall_page(selected)
+            if page is not None:
+                try:
+                    page.layout_now()
+                except tk.TclError:
+                    pass
         if selected == str(getattr(self, "tools_tab", "")):
             tools_page = getattr(self, "tools_page", None)
             if tools_page is not None:
@@ -4667,7 +4779,7 @@ class DollyApp:
         return math.exp(min(1.0, max(0.0, float(value))) * math.log(10001.0)) - 1.0
 
     def _refresh_citadel_dof(self):
-        if not hasattr(self, "citadel_dof_checkbox") or not hasattr(self, "citadel_enabled"):
+        if getattr(self, "citadel_dof_checkbox", None) is None or getattr(self, "citadel_enabled", None) is None:
             return
         from dolly.editor_dof import citadel_values_at
         enabled, sensor, focus = citadel_values_at(self.project, self._citadel_playhead())
@@ -4996,7 +5108,9 @@ class DollyApp:
 
     def _capture_mode_changed(self, _event=None):
         replay_timing = self.capture_mode.get() == "Replay timing"
-        self.segment_entry.configure(state="disabled" if replay_timing else "normal")
+        segment_entry = getattr(self, "segment_entry", None)
+        if segment_entry is not None:
+            segment_entry.configure(state="disabled" if replay_timing else "normal")
         self.capture_hint.set(
             "Replay timing: capture pauses the replay and records its current time."
             if replay_timing else "Timed shot: fly between views; spacing sets their arrival times.")
@@ -5834,6 +5948,7 @@ class DollyApp:
             elif reading:
                 text = "Hero tracks: reading them from the replay…"
             elif cover <= 0.0:
+                from .ui import scene_page
                 text = scene_page.TRAILS_NONE
             else:
                 until = weather_model.track_covered_until(ranges, start) - start
@@ -6130,6 +6245,9 @@ class DollyApp:
         self._refresh_weather()
 
     def _show_fixed_values(self):
+        if getattr(self, "fixed_dialog", None) is None:
+            self._build_fixed_dialog()
+            self._refresh_fixed()
         self.fixed_dialog.deiconify()
         self.fixed_dialog.lift()
 
@@ -6371,16 +6489,16 @@ class DollyApp:
                 self._smoothing_packed = True
             recording = (self.video_export.status().get("state")
                          if self.video_export is not None else None)
-            if hasattr(self, "camera_curve_workspace"):
-                self.camera_curve_workspace.set_enabled(available and recording not in ACTIVE_STATES
+            workspace = getattr(self, "camera_curve_workspace", None)
+            if workspace is not None:
+                workspace.set_enabled(available and recording not in ACTIVE_STATES
                     and not getattr(self, "_layer_queue", None) and not getattr(self, "_active_layer_take", None)
                     and not getattr(self, "_bone_picker_context", None) and not getattr(self, "preview_attach", False))
             else:
-                self.aspect_curve.set_enabled(available)
-                if hasattr(self, "rotation_curve"):
-                    self.rotation_curve.set_enabled(available)
-                if hasattr(self, "position_curve"):
-                    self.position_curve.set_enabled(available)
+                for curve_name in ("aspect_curve", "rotation_curve", "position_curve"):
+                    curve = getattr(self, curve_name, None)
+                    if curve is not None:
+                        curve.set_enabled(available)
             startup_buttons = (
                 (self.launch_button, available),
                 (self.connect_button, available and not connected and stage not in ("not_launched", "game_closed")),
@@ -6393,7 +6511,7 @@ class DollyApp:
             for button, enabled in startup_buttons:
                 _set_widget_state(button, "normal" if enabled else "disabled")
             capture_available = available and connected and stage in ("replay_ready", "editing_ready")
-            for button in self.capture_buttons:
+            for button in getattr(self, "capture_buttons", ()):
                 _set_widget_state(button, "normal" if capture_available else "disabled")
             seek_button = getattr(self, "seek_button", None)
             if seek_button is not None:
@@ -6912,23 +7030,21 @@ class DollyApp:
         return value
 
     def _refresh_curve(self):
-        if not any(hasattr(self, name) for name in ("aspect_curve", "rotation_curve", "position_curve")):
+        if not any(getattr(self, name, None) is not None
+                   for name in ("camera_curve_workspace", "aspect_curve", "rotation_curve", "position_curve")):
             return
         selected_index = self._selection_index(self.camera_tree)
         shot_time = getattr(self, "shot_time", None)
         current_time = float(shot_time.get()) if shot_time is not None else 0.0
-        if hasattr(self, "camera_curve_workspace"):
-            self.camera_curve_workspace.set_project(self.project, selected_index, current_time)
+        workspace = getattr(self, "camera_curve_workspace", None)
+        if workspace is not None:
+            workspace.set_project(self.project, selected_index, current_time)
             return
-        if hasattr(self, "position_curve"):
-            self.position_curve.set_project(self.project, selected_index=selected_index,
-                                            current_time=current_time)
-        if hasattr(self, "rotation_curve"):
-            self.rotation_curve.set_project(self.project, selected_index=selected_index,
-                                            current_time=current_time)
-        if hasattr(self, "aspect_curve"):
-            self.aspect_curve.set_project(self.project, selected_index=selected_index,
-                                          current_time=current_time)
+        for curve_name in ("position_curve", "rotation_curve", "aspect_curve"):
+            curve = getattr(self, curve_name, None)
+            if curve is not None:
+                curve.set_project(self.project, selected_index=selected_index,
+                                  current_time=current_time)
 
     def _anim_curve_context(self):
         objects = list(getattr(self.project, "objects", None) or [])
@@ -7253,7 +7369,7 @@ class DollyApp:
         return candidate
 
     def _selection_index(self, tree):
-        return shot_commands.selection_index(tree.selection())
+        return shot_commands.selection_index(tree.selection() if tree is not None else ())
 
     def _read_key(self):
         values = {field: _finite(self.key_vars[field].get(), label) for field, label in zip(FIELDS, FIELD_LABELS)}
@@ -7349,7 +7465,7 @@ class DollyApp:
             self._refresh_attach_card(key)
 
     def _refresh_attach_card(self, key):
-        if not hasattr(self, "attach_enabled"):
+        if getattr(self, "attach_enabled", None) is None or getattr(self, "attach_bone_combo", None) is None:
             return
         self.attach_enabled.set(key.source == "attach")
         self.source_blend.set(_number(key.source_blend))
@@ -7381,7 +7497,7 @@ class DollyApp:
                 break
 
     def _attach_roster_changed(self, roster):
-        if not hasattr(self, "attach_player_combo"):
+        if getattr(self, "attach_player_combo", None) is None:
             return
         players = roster.get("players", []) if isinstance(roster, dict) else []
         available = bool(roster.get("available")) if isinstance(roster, dict) else False
@@ -7411,7 +7527,7 @@ class DollyApp:
             self.attach_note.configure(text="No players in the loaded replay yet.")
 
     def _attach_bones_changed(self, bones):
-        if not hasattr(self, "attach_bone_combo"):
+        if getattr(self, "attach_bone_combo", None) is None:
             return
         player = self._attach_players.get(self.attach_player.get())
         from .native_effects import model_token
@@ -8016,12 +8132,10 @@ class DollyApp:
         self.time_text.set(f"{float(value):.3f}".rstrip("0").rstrip("."))
         if getattr(self, "dragging", False):
             self._fast_scrub(float(value))
-        if hasattr(self, "aspect_curve"):
-            self.aspect_curve.set_current_time(float(value))
-        if hasattr(self, "rotation_curve"):
-            self.rotation_curve.set_current_time(float(value))
-        if hasattr(self, "position_curve"):
-            self.position_curve.set_current_time(float(value))
+        for curve_name in ("aspect_curve", "rotation_curve", "position_curve"):
+            curve = getattr(self, curve_name, None)
+            if curve is not None:
+                curve.set_current_time(float(value))
 
     def _timeline_limit(self, time=0.0):
         duration = max(0.0, float(self.project.duration))
@@ -8030,15 +8144,15 @@ class DollyApp:
         return max(1.0, duration, min(max(0.0, float(time)), duration))
 
     def _set_time(self, time):
-        self.slider.configure(to=self._timeline_limit(time))
+        slider = getattr(self, "slider", None)
+        if slider is not None:
+            slider.configure(to=self._timeline_limit(time))
         self.shot_time.set(time)
         self.time_text.set(_number(time))
-        if hasattr(self, "aspect_curve"):
-            self.aspect_curve.set_current_time(float(time))
-        if hasattr(self, "rotation_curve"):
-            self.rotation_curve.set_current_time(float(time))
-        if hasattr(self, "position_curve"):
-            self.position_curve.set_current_time(float(time))
+        for curve_name in ("aspect_curve", "rotation_curve", "position_curve"):
+            curve = getattr(self, curve_name, None)
+            if curve is not None:
+                curve.set_current_time(float(time))
         if not getattr(self, "playing", False):
             self._refresh_citadel_dof()
 
@@ -8272,7 +8386,9 @@ class DollyApp:
             if selected_time is not None and key.time == selected_time:
                 self.camera_tree.selection_set(str(index))
                 self.camera_tree.see(str(index))
-        self.slider.configure(to=self._timeline_limit())
+        slider = getattr(self, "slider", None)
+        if slider is not None:
+            slider.configure(to=self._timeline_limit())
         if hasattr(self, "path_summary"):
             self.path_summary.set(f"{len(self.project.keyframes)} cameras · {self.project.duration:.2f} s")
         if hasattr(self, "selected_text") and not self.camera_tree.selection():
@@ -8296,7 +8412,9 @@ class DollyApp:
             self.track_tree.selection_set(str(selected))
             self.track_tree.see(str(selected))
         self._select_track()
-        self.slider.configure(to=self._timeline_limit())
+        slider = getattr(self, "slider", None)
+        if slider is not None:
+            slider.configure(to=self._timeline_limit())
 
     def _refresh_fixed(self):
         self.setup_tree.delete(*self.setup_tree.get_children())

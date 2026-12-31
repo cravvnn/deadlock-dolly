@@ -3769,8 +3769,11 @@ void editor_framing_checks() {
                         std::uint32_t(EditorAction::MapEditAction) == 282 &&
                         std::uint32_t(EditorAction::ExportVnmClipMod) == 283 &&
                         std::uint32_t(EditorAction::UnifiedTimelineHistory) == 284 &&
-                        kEditorActionLast == EditorAction::UnifiedTimelineHistory,
-                    "Camera cut action ids moved");
+                        std::uint32_t(EditorAction::SetActorLook) == 285 &&
+                        std::uint32_t(EditorAction::ReservedVdbVolume) == 286 &&
+                        std::uint32_t(EditorAction::SetDxrSun) == 287 &&
+                        kEditorActionLast == EditorAction::SetDxrSun,
+                    "Camera cut and Frontier D2 action ids moved");
             require(editor_enqueue(EditorAction::SetCameraInterpolation, 0.0) &&
                         editor_enqueue(EditorAction::SetCameraInterpolation, 3.0) &&
                         !editor_enqueue(EditorAction::SetCameraInterpolation, -1.0) &&
@@ -4328,9 +4331,10 @@ void anim_wave_wire_checks() {
     // right after the Anim page; the Collab and FX filter pages follow it.
     static_assert(kEditorAnimWaveOffset == 2269184 && kEditorCollabOffset == 2277376 &&
                       kEditorFxFilterOffset == 2281472 && kEditorStageFxCpOffset == 2297856 &&
-                      kEditorStageConstraintsOffset == 2314240 && kMappingBytes == 2531328 &&
+                      kEditorStageConstraintsOffset == 2314240 &&
+                      kMappingBytes == 2531328 &&
                       kEditorDemoWorkspaceOffset == 2294784,
-                  "DLYWAV01 page offset and mapping size");
+                  "DLYWAV01 page offsets and mapping size");
     static_assert(kEditorAnimAudioOffset == kEditorSceneSandboxOffset + 29184 &&
                       sizeof(EditorAnimAudioConfig) == 3312,
                   "DLYAUD01 stays unchanged");
@@ -5607,6 +5611,60 @@ void run() {
     editor_heartbeat_reconnect_checks();
     anim_wave_wire_checks();
     collab_wire_checks();
+    {
+        // Frontier D2: DLYMAT01 (285) and DLYDXR01 (287) decode,
+        // action validation, and unconditional disconnect cleanup.
+        std::vector<unsigned char> memory(kMappingBytes);
+        EditorConfig cfg{};
+        std::memcpy(cfg.magic, "DLYEDIT1", 8);
+        cfg.sequence = 0x8200;
+        cfg.abi = kEditorAbi;
+        cfg.enabled = 1;
+        cfg.owner = std::uint32_t(EditorOwner::Panel);
+        cfg.owner_sequence = 0x8201;
+        cfg.speed = 400;
+        cfg.sensitivity = .08;
+        cfg.ack_event = gLastEvent;
+        std::memcpy(memory.data() + kEditorConfigOffset, &cfg, sizeof(cfg));
+
+        actor_look_wire::Config al{};
+        al.count = 1;
+        al.rows[0] = actor_look_wire::preset_row(actor_look_wire::kPresetCelNpr, 7u);
+        const auto al_blk = actor_look_wire::encode(al, 4u);
+        std::memcpy(memory.data() + actor_look_wire::kOffset, &al_blk, sizeof(al_blk));
+
+        const auto sun = dxr_sun_wire::preset_config(dxr_sun_wire::kPresetGolden, true);
+        const auto sun_blk = dxr_sun_wire::encode(sun, 4u);
+        std::memcpy(memory.data() + dxr_sun_wire::kOffset, &sun_blk, sizeof(sun_blk));
+
+        editor_worker_tick(memory.data(), true);
+        const auto al_snap = editor_actor_look_snapshot();
+        const auto sun_snap = editor_dxr_sun_snapshot();
+        require(al_snap && al_snap->count == 1 && al_snap->active() &&
+                    actor_look_dx11::wants_render(),
+                "DLYMAT01 did not decode or activate actor_look_dx11");
+        require(sun_snap && sun_snap->enabled() &&
+                    sun_snap->preset == dxr_sun_wire::kPresetGolden &&
+                    dxr_sun_dx11::wants_render(),
+                "DLYDXR01 did not decode or activate dxr_sun_dx11");
+
+        const CameraPose ok_pose{7.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+        require(editor_enqueue(EditorAction::SetActorLook, double(actor_look_wire::kOpSetPreset),
+                               &ok_pose) &&
+                    !editor_enqueue(EditorAction::SetActorLook,
+                                    double(actor_look_wire::kOpCount), &ok_pose) &&
+                    !editor_enqueue(EditorAction::ReservedVdbVolume, 0.0, &ok_pose) &&
+                    editor_enqueue(EditorAction::SetDxrSun, double(dxr_sun_wire::kOpSetPreset),
+                                   &ok_pose) &&
+                    !editor_enqueue(EditorAction::SetDxrSun, double(dxr_sun_wire::kOpCount),
+                                    &ok_pose),
+                "Actions 285..287 enqueue validation failed");
+
+        editor_worker_tick(memory.data(), false);
+        require(!editor_actor_look_snapshot() && !actor_look_dx11::wants_render() &&
+                    !editor_dxr_sun_snapshot() && !dxr_sun_dx11::wants_render(),
+                "Disconnect did not clear Frontier D2 snapshots and DX11 globals");
+    }
 
     std::cout
         << "Actual native callback smoke tests passed (synthetic Windows memory; no game runtime claim)\n";

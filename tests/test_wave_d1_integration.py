@@ -855,11 +855,11 @@ class StageClipEventsAndToolingTests(unittest.TestCase):
 
     def test_action_and_format_version_constants(self):
         from dolly import editor_actions
-        self.assertEqual(editor_wire.LAST_ACTION, 284)
+        self.assertEqual(editor_wire.LAST_ACTION, 287)
         self.assertEqual(path.WAVE_D1_FORMAT_VERSION, 34)
         self.assertGreaterEqual(path.LATEST_FORMAT_VERSION, 34)
         names = editor_actions.ACTION_ORDER + editor_wire.EXTRA_ACTIONS
-        self.assertEqual(len(names), 285)
+        self.assertEqual(len(names), 288)
         self.assertEqual(names[279], "set_pov_smoothing")
         self.assertEqual(names[280], "set_physical_shake")
         self.assertEqual(names[281], "set_projectile_follow_v2")

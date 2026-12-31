@@ -205,7 +205,22 @@ def handle_pick_commit(app, event: dict[str, Any], bridge, publish) -> None:
                     else:
                         from dataclasses import replace as _dc_replace
                         proj.cinema = _dc_replace(cur_cine, focus_uid=0)
-                nxt = odof.updated(focus_distance=commit.distance)
+                if getattr(odof, "keyframes", ()):
+                    # Preserve keyframed focus pulls: picking a 3D surface auto-keys focus at the playhead.
+                    if getattr(getattr(app, "controller", None), "_stage_map", None):
+                        t_now = float(getattr(app, "_anim_playhead", 0.0) or 0.0)
+                    else:
+                        shot_time = getattr(app, "shot_time", None)
+                        raw_t = shot_time.get() if hasattr(shot_time, "get") else shot_time
+                        if raw_t is None:
+                            raw_t = getattr(app, "_editor_playhead", 0.0)
+                        t_now = float(raw_t or 0.0)
+                    nxt = odof.upsert_keyframe(t_now, focus_distance=commit.distance)
+                else:
+                    nxt = odof.updated(focus_distance=commit.distance)
+                record = getattr(app, "_record_undo", None)
+                if callable(record) and nxt != odof:
+                    record()
                 proj.optical_dof = nxt
                 pub_odof = getattr(bridge, "configure_optical_dof", None) if bridge is not None else None
                 if callable(pub_odof):
@@ -213,8 +228,12 @@ def handle_pick_commit(app, event: dict[str, Any], bridge, publish) -> None:
                 mark = getattr(app, "_mark_dirty", None)
                 if callable(mark):
                     mark()
-                app.status_text.set(
-                    f"Optical DOF focus distance set to picked surface ({commit.distance:.0f} u).")
+                if getattr(nxt, "keyframes", ()):
+                    app.status_text.set(
+                        f"Keyframed Optical DOF focus to picked surface ({commit.distance:.0f} u).")
+                else:
+                    app.status_text.set(
+                        f"Optical DOF focus distance set to picked surface ({commit.distance:.0f} u).")
                 publish()
                 return
             editor_dispatch.dispatch(

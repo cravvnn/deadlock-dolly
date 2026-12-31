@@ -149,7 +149,7 @@ class StudioToolsPage:
     @staticmethod
     def _add_detail_fields(detail, specs, meta_var):
         for idx, (lbl, var) in enumerate(specs):
-            drow = detail.row(top=0 if idx == 0 else ROW_GAP, height=18)
+            drow = detail.row(top=None if idx == 0 else ROW_GAP, height=18)
             drow.label(lbl, width=SIDE_LABEL_W, tone="muted")
             drow.gap(8)
             drow.label(textvariable=var, width=SIDE_VALUE_W, tone="text")
@@ -180,9 +180,9 @@ class StudioToolsPage:
 
         detail = self.moment_detail_card = side.add_card("Selected Moment", edge="card_edge_pinned")
         self.moment_sel_demo = tk.StringVar(detail.host, value="None selected")
-        self.moment_sel_hero = tk.StringVar(detail.host, value="—")
-        self.moment_sel_event = tk.StringVar(detail.host, value="—")
-        self.moment_sel_tick = tk.StringVar(detail.host, value="—")
+        self.moment_sel_hero = tk.StringVar(detail.host, value="-")
+        self.moment_sel_event = tk.StringVar(detail.host, value="-")
+        self.moment_sel_tick = tk.StringVar(detail.host, value="-")
         self.moment_sel_meta = tk.StringVar(detail.host, value="Select a moment from the catalog to inspect or jump.")
         self._add_detail_fields(
             detail,
@@ -206,7 +206,7 @@ class StudioToolsPage:
         )
         self.stage_action_buttons = []
         for idx, (title, desc, btn_lbl, cb) in enumerate(rows):
-            r = card.row(top=0 if idx == 0 else 14)
+            r = card.row(top=None if idx == 0 else 14)
             r.label(title, width=380, tone="text")
             r.push()
             btn = r.button(btn_lbl, cb, kind="primary" if idx == 2 else "secondary", width=144)
@@ -217,7 +217,7 @@ class StudioToolsPage:
             "Capture, Audio & Collab", edge="card_edge_pinned"
         )
         self.side_action_buttons = []
-        cap.row(top=0, height=16).label("Performance & Audio", tone="dim")
+        cap.row(top=None, height=16).label("Performance & Audio", tone="dim")
         for lbl, cb in (
             ("Face Capture…", self._commands.open_face_capture),
             ("Voiceline & Audio Studio…", self._commands.open_sound_browser),
@@ -240,7 +240,7 @@ class StudioToolsPage:
         self.history_tree, _ = card.treeview(
             (("file", "Output file", 250, 140, True, "w"), ("fps", "FPS", 68, 52, False, "e"),
              ("codec", "Codec", 130, 84, False, "w"), ("size", "Resolution", 118, 84, False, "e")),
-            block_height=224, top=4,
+            block_height=224, top=None,
             on_select=lambda _e: self._sync_history_detail(),
             on_double=lambda _e: self._on_recall_take(),
         )
@@ -251,8 +251,8 @@ class StudioToolsPage:
 
         detail = self.history_detail_card = side.add_card("Take Details", edge="card_edge_pinned")
         self.history_sel_file = tk.StringVar(detail.host, value="None selected")
-        self.history_sel_format = tk.StringVar(detail.host, value="—")
-        self.history_sel_passes = tk.StringVar(detail.host, value="—")
+        self.history_sel_format = tk.StringVar(detail.host, value="-")
+        self.history_sel_passes = tk.StringVar(detail.host, value="-")
         self.history_sel_meta = tk.StringVar(
             detail.host, value="Select a take to recall its Export settings or open its folder."
         )
@@ -311,9 +311,9 @@ class StudioToolsPage:
         idx = self._selected_moment_index()
         if idx is None:
             self.moment_sel_demo.set("None selected")
-            self.moment_sel_hero.set("—")
-            self.moment_sel_event.set("—")
-            self.moment_sel_tick.set("—")
+            self.moment_sel_hero.set("-")
+            self.moment_sel_event.set("-")
+            self.moment_sel_tick.set("-")
             self.moment_sel_meta.set("Select a moment from the catalog to inspect or jump.")
             return
         r = self._moment_rows[idx]
@@ -377,8 +377,8 @@ class StudioToolsPage:
         idx = self._selected_history_index()
         if idx is None:
             self.history_sel_file.set("None selected")
-            self.history_sel_format.set("—")
-            self.history_sel_passes.set("—")
+            self.history_sel_format.set("-")
+            self.history_sel_passes.set("-")
             self.history_sel_meta.set("Select a take to recall its Export settings or open its folder.")
             return
         r = self._history_rows[idx]

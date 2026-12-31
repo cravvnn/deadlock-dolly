@@ -101,6 +101,7 @@ public:
     void kara_section_reset(int mode = -1);
     void set_cam_tab(int tab) noexcept;
     void set_follow_tab(int tab) noexcept;
+    void set_weather_tab(int tab) noexcept;
     int kara_drawer_cols(unsigned tab, int mode = -1) const noexcept;
     bool kara_section_is_floating(int section_idx, int mode = -1) const noexcept;
     bool kara_section_is_collapsed(int section_idx, int mode = -1) const noexcept;
@@ -1408,6 +1409,14 @@ private:
     double replay_cam_menu_time_ = 0.0;
     double replay_cam_menu_tick_ = 0.0;
     std::uint32_t replay_cam_menu_rev_ = 0;
+    struct ReplayDofDrag {
+        bool armed = false, dragging = false;
+        int index = -1;
+        float origin_x = 0.f;
+        double origin_time = 0.0, draft_time = 0.0;
+    } replay_dof_drag_{};
+    int replay_dof_menu_index_ = -1;
+    double replay_dof_menu_time_ = 0.0;
     ImVec4 capture_prompt_rect_{};
 };
 

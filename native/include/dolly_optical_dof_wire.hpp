@@ -154,4 +154,213 @@ inline std::optional<Settings> decode(const Wire& w) noexcept {
     return s;
 }
 
+// Keyframed Optical DOF wire block (DLYODKF1): seqlocked 920-byte block placed at
+// offset 2,329,216 (immediately after DLYDXR01, strictly inside the DLYCON01 16 KiB
+// tail -> zero SHM growth). Animates focus_distance, aperture_fstop, focal_length_mm,
+// and max_coc_px across Replay, Stage, Play cinematic, and fixed-step export.
+inline constexpr char kKeyframesWireMagic[8] = {'D', 'L', 'Y', 'O', 'D', 'K', 'F', '1'};
+inline constexpr std::uint32_t kKeyframesWireAbi = 1;
+inline constexpr std::size_t kKeyframesWireOffset = dolly::kEditorStageConstraintsOffset + 14976;
+inline constexpr std::uint32_t kMaxKeyframes = 32;
+
+inline constexpr std::uint32_t kEaseSmooth = 0;
+inline constexpr std::uint32_t kEaseLinear = 1;
+inline constexpr std::uint32_t kEaseIn = 2;
+inline constexpr std::uint32_t kEaseOut = 3;
+inline constexpr std::uint32_t kEaseHold = 4;
+inline constexpr std::uint32_t kEaseCount = 5;
+inline constexpr float kKeyframeTimeTol = 0.04f;
+
+#pragma pack(push, 1)
+struct KeyframeRow {
+    float time_s;
+    float focus_distance;
+    float aperture_fstop;
+    float focal_length_mm;
+    float max_coc_px;
+    std::uint32_t easing;
+    std::uint32_t reserved;
+};
+
+struct KeyframesWire {
+    char magic[8];
+    std::uint32_t sequence;
+    std::uint32_t abi;
+    std::uint32_t flags;
+    std::uint32_t count;
+    KeyframeRow rows[kMaxKeyframes];
+};
+#pragma pack(pop)
+
+static_assert(sizeof(KeyframeRow) == 28, "Python <5f2I Optical DOF keyframe row must match");
+static_assert(sizeof(KeyframesWire) == 920, "Python DLYODKF1 wire block must be 920 bytes");
+static_assert(offsetof(KeyframesWire, sequence) == 8, "Seqlocked block layout");
+static_assert(offsetof(KeyframesWire, rows) == 24, "DLYODKF1 header size must match");
+static_assert(kKeyframesWireOffset == 2329216,
+              "DLYODKF1 offset matches dolly/optical_dof.py KEYFRAMES_WIRE_OFFSET");
+static_assert(kKeyframesWireOffset + sizeof(KeyframesWire) <=
+                  dolly::kEditorStageConstraintsOffset + dolly::kEditorStageConstraintsPageBytes,
+              "DLYODKF1 fits strictly inside the DLYCON01 16 KiB tail");
+
+struct Keyframe {
+    float time_s = 0.0f;
+    float focus_distance = kDefFocusDist;
+    float aperture_fstop = kDefFstop;
+    float focal_length_mm = kDefFocalMm;
+    float max_coc_px = kDefMaxCocPx;
+    std::uint32_t easing = kEaseSmooth;
+};
+
+struct KeyframeTrack {
+    std::uint32_t count = 0;
+    Keyframe keys[kMaxKeyframes]{};
+};
+
+inline float ease_weight(float u, std::uint32_t easing) noexcept {
+    const float t = clamp_f(u, 0.0f, 1.0f);
+    switch (easing) {
+    case kEaseLinear:
+        return t;
+    case kEaseIn:
+        return t * t * t;
+    case kEaseOut: {
+        const float inv = 1.0f - t;
+        return 1.0f - inv * inv * inv;
+    }
+    case kEaseHold:
+        return 0.0f;
+    case kEaseSmooth:
+    default:
+        return t * t * (3.0f - 2.0f * t);
+    }
+}
+
+inline std::optional<KeyframeTrack> decode_keyframes(const KeyframesWire& w) noexcept {
+    if (std::memcmp(w.magic, kKeyframesWireMagic, sizeof(w.magic)) != 0 ||
+        w.abi != kKeyframesWireAbi || w.count > kMaxKeyframes)
+        return std::nullopt;
+    KeyframeTrack track{};
+    track.count = w.count;
+    for (std::uint32_t i = 0; i < w.count; ++i) {
+        const auto& r = w.rows[i];
+        if (!std::isfinite(r.time_s) || !std::isfinite(r.focus_distance) ||
+            !std::isfinite(r.aperture_fstop) || !std::isfinite(r.focal_length_mm) ||
+            !std::isfinite(r.max_coc_px) || r.easing >= kEaseCount)
+            return std::nullopt;
+        Keyframe k{};
+        k.time_s = clamp_f(r.time_s, 0.0f, 86400.0f);
+        k.focus_distance = clamp_f(r.focus_distance, kMinFocusDist, kMaxFocusDist);
+        k.aperture_fstop = clamp_f(r.aperture_fstop, kMinFstop, kMaxFstop);
+        k.focal_length_mm = clamp_f(r.focal_length_mm, kMinFocalMm, kMaxFocalMm);
+        k.max_coc_px = clamp_f(r.max_coc_px, kMinMaxCocPx, kMaxMaxCocPx);
+        k.easing = r.easing;
+        track.keys[i] = k;
+    }
+    // Keep track strictly sorted ascending by time_s (insertion sort, N <= 32).
+    for (std::uint32_t i = 1; i < track.count; ++i) {
+        const Keyframe cur = track.keys[i];
+        std::uint32_t j = i;
+        while (j > 0 && track.keys[j - 1].time_s > cur.time_s) {
+            track.keys[j] = track.keys[j - 1];
+            --j;
+        }
+        track.keys[j] = cur;
+    }
+    return track;
+}
+
+inline KeyframesWire encode_keyframes(const KeyframeTrack& track,
+                                      std::uint32_t sequence) noexcept {
+    KeyframesWire w{};
+    std::memcpy(w.magic, kKeyframesWireMagic, sizeof(w.magic));
+    w.sequence = sequence;
+    w.abi = kKeyframesWireAbi;
+    w.flags = 0;
+    const std::uint32_t n = track.count <= kMaxKeyframes ? track.count : kMaxKeyframes;
+    w.count = n;
+    for (std::uint32_t i = 0; i < n; ++i) {
+        const auto& k = track.keys[i];
+        w.rows[i].time_s = clamp_f(k.time_s, 0.0f, 86400.0f);
+        w.rows[i].focus_distance = clamp_f(k.focus_distance, kMinFocusDist, kMaxFocusDist);
+        w.rows[i].aperture_fstop = clamp_f(k.aperture_fstop, kMinFstop, kMaxFstop);
+        w.rows[i].focal_length_mm = clamp_f(k.focal_length_mm, kMinFocalMm, kMaxFocalMm);
+        w.rows[i].max_coc_px = clamp_f(k.max_coc_px, kMinMaxCocPx, kMaxMaxCocPx);
+        w.rows[i].easing = k.easing < kEaseCount ? k.easing : kEaseSmooth;
+        w.rows[i].reserved = 0;
+    }
+    return w;
+}
+
+inline Settings evaluate_at(const Settings& base, const KeyframeTrack& track,
+                            double time_s) noexcept {
+    if (track.count == 0)
+        return base;
+    Settings out = base;
+    const float t = std::isfinite(time_s) ? clamp_f(static_cast<float>(time_s), 0.0f, 86400.0f)
+                                          : 0.0f;
+    if (track.count == 1 || t <= track.keys[0].time_s) {
+        const auto& k0 = track.keys[0];
+        out.focus_distance = k0.focus_distance;
+        out.aperture_fstop = k0.aperture_fstop;
+        out.focal_length_mm = k0.focal_length_mm;
+        out.max_coc_px = k0.max_coc_px;
+        return out;
+    }
+    const auto& kn = track.keys[track.count - 1];
+    if (t >= kn.time_s) {
+        out.focus_distance = kn.focus_distance;
+        out.aperture_fstop = kn.aperture_fstop;
+        out.focal_length_mm = kn.focal_length_mm;
+        out.max_coc_px = kn.max_coc_px;
+        return out;
+    }
+    for (std::uint32_t i = 0; i + 1 < track.count; ++i) {
+        const auto& a = track.keys[i];
+        const auto& b = track.keys[i + 1];
+        if (a.time_s <= t && t <= b.time_s) {
+            const float span = b.time_s - a.time_s;
+            if (span <= 1e-6f || a.easing == kEaseHold) {
+                out.focus_distance = a.focus_distance;
+                out.aperture_fstop = a.aperture_fstop;
+                out.focal_length_mm = a.focal_length_mm;
+                out.max_coc_px = a.max_coc_px;
+                return out;
+            }
+            const float w = ease_weight((t - a.time_s) / span, a.easing);
+            const double la = std::log(double(a.focus_distance < kMinFocusDist ? kMinFocusDist
+                                                                               : a.focus_distance));
+            const double lb = std::log(double(b.focus_distance < kMinFocusDist ? kMinFocusDist
+                                                                               : b.focus_distance));
+            const float focus = static_cast<float>(std::exp(la * (1.0 - double(w)) + lb * double(w)));
+            out.focus_distance = clamp_f(focus, kMinFocusDist, kMaxFocusDist);
+            out.aperture_fstop =
+                clamp_f(a.aperture_fstop + (b.aperture_fstop - a.aperture_fstop) * w, kMinFstop,
+                        kMaxFstop);
+            out.focal_length_mm =
+                clamp_f(a.focal_length_mm + (b.focal_length_mm - a.focal_length_mm) * w,
+                        kMinFocalMm, kMaxFocalMm);
+            out.max_coc_px = clamp_f(a.max_coc_px + (b.max_coc_px - a.max_coc_px) * w,
+                                     kMinMaxCocPx, kMaxMaxCocPx);
+            return out;
+        }
+    }
+    return out;
+}
+
+inline int find_key_near(const KeyframeTrack& track, double time_s,
+                         double tol = 0.045) noexcept {
+    if (track.count == 0 || !std::isfinite(time_s))
+        return -1;
+    int best = -1;
+    double best_d = tol;
+    for (std::uint32_t i = 0; i < track.count; ++i) {
+        const double d = std::fabs(double(track.keys[i].time_s) - time_s);
+        if (d <= best_d) {
+            best_d = d;
+            best = int(i);
+        }
+    }
+    return best;
+}
+
 }  // namespace optical_dof

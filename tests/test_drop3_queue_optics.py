@@ -49,10 +49,10 @@ class TestDrop3RenderQueueAndWal(unittest.TestCase):
         self.assertEqual(media_wire.MAPPING_BYTES, 12288)
         self.assertEqual(owire.WIRE_OFFSET, 7216)
         self.assertLessEqual(owire.WIRE_OFFSET + owire.WIRE_SIZE, media_wire.STATUS_OFFSET)
-        self.assertEqual(editor_wire.LAST_ACTION, 284)
+        self.assertEqual(editor_wire.LAST_ACTION, 287)
         from dolly.editor_actions import ACTION_ORDER
         action_names = ACTION_ORDER + editor_wire.EXTRA_ACTIONS
-        self.assertEqual(len(action_names), 285)
+        self.assertEqual(len(action_names), 288)
         self.assertEqual(action_names[264], "render_queue_add_current")
         self.assertEqual(action_names[265], "render_queue_pause_resume")
         self.assertEqual(action_names[266], "render_queue_skip_job")
@@ -467,6 +467,159 @@ class TestDrop3OpticalAndTiledStills(unittest.TestCase):
             self.assertEqual(res["state"], "completed")
             # Must NOT stop on poll 0 (index 1); must stop only on poll 2 (index 3) after playing=True->False.
             self.assertEqual(stopped_at, [(3, False)])
+
+
+class TestKeyframedOpticalDof(unittest.TestCase):
+    def test_dlyodkf1_wire_layout_roundtrip_and_evaluation(self):
+        from dolly import optical_dof as odof_mod
+
+        self.assertEqual(odof_mod.KEYFRAMES_WIRE_OFFSET, 2329216)
+        self.assertEqual(odof_mod.KEYFRAMES_WIRE_BYTES, 920)
+        self.assertLessEqual(
+            odof_mod.KEYFRAMES_WIRE_OFFSET + odof_mod.KEYFRAMES_WIRE_BYTES,
+            object_wire.SCENE_CONSTRAINTS_OFFSET + object_wire.SCENE_CONSTRAINTS_PAGE_BYTES,
+        )
+
+        dof = odof_mod.OpticalDof(enabled=True)
+        dof = dof.upsert_keyframe(1.0, focus_distance=1600.0, aperture_fstop=2.0,
+                                  focal_length_mm=85.0, max_coc_px=28.0, easing="linear")
+        dof = dof.upsert_keyframe(0.0, focus_distance=100.0, aperture_fstop=1.4,
+                                  focal_length_mm=50.0, max_coc_px=20.0, easing="linear")
+        self.assertEqual([k.time for k in dof.keyframes], [0.0, 1.0])
+
+        raw = dof.pack_keyframes_wire(sequence=4)
+        self.assertEqual(len(raw), odof_mod.KEYFRAMES_WIRE_BYTES)
+        unpacked = odof_mod.OpticalDof.unpack_keyframes_wire(raw)
+        self.assertEqual(len(unpacked), 2)
+        self.assertAlmostEqual(unpacked[0].focus_distance, 100.0, places=3)
+        self.assertAlmostEqual(unpacked[1].focus_distance, 1600.0, places=3)
+
+        # Geometric focus midpoint sqrt(100 * 1600) == 400 in; linear aperture == 1.7.
+        mid = dof.evaluate_at(0.5)
+        self.assertAlmostEqual(mid.focus_distance, 400.0, places=2)
+        self.assertAlmostEqual(mid.aperture_fstop, 1.7, places=3)
+        self.assertAlmostEqual(mid.focal_length_mm, 67.5, places=2)
+        self.assertAlmostEqual(mid.max_coc_px, 24.0, places=2)
+
+        # Hold easing holds key 0 until key 1.
+        dof_hold = dof.set_keyframe_easing(0.0, "hold")
+        self.assertAlmostEqual(dof_hold.evaluate_at(0.8).focus_distance, 100.0, places=3)
+        # Ease-in vs ease-out asymmetry at u=0.25.
+        ein = dof.set_keyframe_easing(0.0, "ease_in").evaluate_at(0.25)
+        eout = dof.set_keyframe_easing(0.0, "ease_out").evaluate_at(0.25)
+        self.assertLess(ein.focus_distance, eout.focus_distance)
+
+        # Project JSON roundtrip & omission when cleared.
+        proj = path.Project(name="DofKeyTest", optical_dof=dof)
+        saved = proj.to_dict()
+        self.assertIn("optical_dof", saved)
+        self.assertEqual(len(saved["optical_dof"]["keyframes"]), 2)
+        loaded = path.Project.from_dict(saved)
+        self.assertEqual(loaded.optical_dof, dof)
+
+        cleared = dof.clear_keyframes().updated(enabled=False)
+        self.assertEqual(cleared.keyframes, ())
+        self.assertNotIn("keyframes", cleared.to_dict())
+        self.assertEqual(odof_mod.OPTICAL_DOF_DEFAULT.to_dict(), {})
+
+    def test_editor_dispatch_ops_12_to_15_and_click_to_focus_autokey(self):
+        from types import SimpleNamespace
+        from dolly import editor_dispatch, optical_dof as odof_mod, viewport_pick
+
+        class _Var:
+            def __init__(self, v=""):
+                self.v = v
+            def get(self):
+                return self.v
+            def set(self, v):
+                self.v = v
+
+        written = []
+        class _FakeBridge:
+            def configure_optical_dof(self, cfg):
+                written.append(cfg)
+
+        proj = path.Project(name="DofDispatch", optical_dof=odof_mod.OpticalDof(enabled=True))
+        undo_history = []
+        dirty = []
+        app = SimpleNamespace(
+            project=proj,
+            controller=SimpleNamespace(_stage_map=None, sync_optical_dof_suppression=lambda _on: None),
+            status_text=_Var(),
+            shot_time=_Var(1.25),
+            _anim_playhead=0.0,
+            _record_undo=lambda: undo_history.append(proj.optical_dof),
+            _mark_dirty=lambda: dirty.append(True),
+        )
+        bridge = _FakeBridge()
+
+        # op 12: upsert keyframes at 0.0s and 2.0s
+        editor_dispatch.dispatch(
+            app,
+            {"action": "set_wave2_post_fx", "value": 12.0,
+             "pose": [12.0, 0.0, 120.0, 1.8, 85.0, 28.0, 0.0]},
+            bridge, publish=lambda: None,
+        )
+        editor_dispatch.dispatch(
+            app,
+            {"action": "set_wave2_post_fx", "value": 12.0,
+             "pose": [12.0, 2.0, 1200.0, 2.8, 50.0, 20.0, 1.0]},
+            bridge, publish=lambda: None,
+        )
+        self.assertEqual(len(app.project.optical_dof.keyframes), 2)
+        self.assertEqual(len(written), 2)
+        self.assertEqual(len(undo_history), 2)
+
+        # op 15: change easing of key at 0.0s to ease_out (3)
+        editor_dispatch.dispatch(
+            app,
+            {"action": "set_wave2_post_fx", "value": 15.0,
+             "pose": [15.0, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0]},
+            bridge, publish=lambda: None,
+        )
+        self.assertEqual(app.project.optical_dof.keyframes[0].easing, "ease_out")
+
+        # Click-to-Focus on a 3D surface while keyframed auto-keys at Replay shot_time (1.25s)!
+        raw_val = viewport_pick.INTENT_DOF_FOCUS_TARGET | (viewport_pick.KIND_WORLD_SURFACE << 8)
+        viewport_pick.handle_pick_commit(
+            app,
+            {"value": float(raw_val), "pose": [0.0, 0.0, 0.0, 480.0, 0.0, 0.0, 0.0]},
+            bridge, publish=lambda: None,
+        )
+        self.assertEqual(len(app.project.optical_dof.keyframes), 3)
+        mid_k = app.project.optical_dof.keyframes[1]
+        self.assertAlmostEqual(mid_k.time, 1.25, places=3)
+        self.assertAlmostEqual(mid_k.focus_distance, 480.0, places=2)
+
+        # op 16: atomically retime middle keyframe from 1.25s -> 1.60s
+        undo_before_retime = len(undo_history)
+        editor_dispatch.dispatch(
+            app,
+            {"action": "set_wave2_post_fx", "value": 16.0,
+             "pose": [16.0, 1.25, 1.60, 0.0, 0.0, 0.0, 0.0]},
+            bridge, publish=lambda: None,
+        )
+        self.assertEqual(len(undo_history), undo_before_retime + 1)
+        self.assertAlmostEqual(app.project.optical_dof.keyframes[1].time, 1.60, places=3)
+        self.assertAlmostEqual(app.project.optical_dof.keyframes[1].focus_distance, 480.0, places=2)
+
+        # op 13: delete middle key at 1.60s
+        editor_dispatch.dispatch(
+            app,
+            {"action": "set_wave2_post_fx", "value": 13.0,
+             "pose": [13.0, 1.60, 0.0, 0.0, 0.0, 0.0, 0.0]},
+            bridge, publish=lambda: None,
+        )
+        self.assertEqual(len(app.project.optical_dof.keyframes), 2)
+
+        # op 14: clear all keyframes
+        editor_dispatch.dispatch(
+            app,
+            {"action": "set_wave2_post_fx", "value": 14.0,
+             "pose": [14.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]},
+            bridge, publish=lambda: None,
+        )
+        self.assertEqual(app.project.optical_dof.keyframes, ())
 
 
 if __name__ == "__main__":

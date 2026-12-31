@@ -29,6 +29,11 @@ TITLE = "Settings"
 SUBTITLE = "Set the game and replay paths, replay graphics profiles, ReShade and update checks."
 UPDATES_INFO = "Nothing downloads or installs until you choose Update now."
 UPDATE_STATUS = "Checks published Latest releases; experimental pre-releases are ignored."
+LEGACY_EDITORS_LABEL = "Show legacy desktop editors (Camera, Look, Scene)"
+LEGACY_EDITORS_INFO = (
+    "All live camera, curve, look, rig, shader, volume, and map editing happens inside "
+    "Deadlock with F8. Enable this only if you need the older out-of-game Camera, Look, and Scene tabs."
+)
 LABEL_WIDTH = 125
 INDENT = 135
 
@@ -78,6 +83,8 @@ class SettingsState:
     discord_presence_initial: bool = True
     nvidia_dlss_initial: bool = False
     ui_scale_initial: str = "auto"
+    show_legacy_desktop_editors_initial: bool = False
+    show_legacy_desktop_editors: tk.Variable | None = None
 
 
 @dataclass(frozen=True)
@@ -107,6 +114,7 @@ class SettingsActions:
     refresh_previews: Callable[..., object] | None = None
     save_ui_scale: Callable[..., object] | None = None
     restart_app: Callable[..., object] | None = None
+    save_legacy_editors: Callable[..., object] | None = None
 
 
 class SettingsPage:
@@ -129,7 +137,7 @@ class SettingsPage:
         self.update_status_text = updates.text(textvariable=self.update_status, top=15)
 
         display = self.display_card = page.add_card(
-            "Interface Scale",
+            "Interface & Preferences",
             info="Adjusts the desktop app's zoom for 1080p, 1440p, ultrawide, and high-DPI monitors. "
                  "Auto follows your Windows display scale.")
         self.ui_scale_choice = tk.StringVar(
@@ -148,6 +156,19 @@ class SettingsPage:
         else:
             self.ui_scale_restart_button = None
         display.text(textvariable=self.ui_scale_status, top=15)
+        self.show_legacy_desktop_editors = (
+            state.show_legacy_desktop_editors
+            if state.show_legacy_desktop_editors is not None
+            else tk.BooleanVar(page, value=state.show_legacy_desktop_editors_initial)
+        )
+        legacy_row = display.row(height=18, top=15)
+        self.legacy_editors_checkbox = legacy_row.check(
+            LEGACY_EDITORS_LABEL,
+            self.show_legacy_desktop_editors,
+            commands.save_legacy_editors or (lambda: None),
+        )
+        legacy_row.gap(5)
+        self.legacy_editors_info = legacy_row.info(LEGACY_EDITORS_INFO)
 
         tools = self.tools_card = page.add_card("Troubleshooting & Recovery")
         trouble_buttons = [

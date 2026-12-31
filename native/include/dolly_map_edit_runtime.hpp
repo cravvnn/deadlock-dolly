@@ -22,8 +22,10 @@ inline constexpr std::size_t kObjectBoundsBlock = 0x20;
 inline constexpr std::size_t kBoundsBlockMins = 0x00;
 inline constexpr std::size_t kBoundsBlockMaxs = 0x10;
 inline constexpr std::size_t kObjectPropMatrix = 0x30;
+inline constexpr std::size_t kObjectRenderableHandle = 0x78;
 inline constexpr std::size_t kObjectFlags = 0x90;
 inline constexpr std::size_t kObjectTypeFlags = 0x98;
+inline constexpr std::uint64_t kObjectTypeOverlay = 0x2000ULL;
 inline constexpr std::uint64_t kObjectTypeDisabledBit = 1ULL << 60;
 inline constexpr std::size_t kObjectRenderByte = 0xB2;
 inline constexpr std::uint8_t kObjectRenderHiddenBit = 0x10;
@@ -261,6 +263,10 @@ void set_light_cvar_slots_for_test(void** baked_slot, void** stationary_slot,
 
 // Clears all static state (for isolated unit tests).
 void reset_for_test() noexcept;
+
+// Reports whether a CModel / renderable asset path is a non-editable FX card,
+// smoke/steam plume, volumetric cloud, particle model, or overlay sheet.
+bool is_excluded_fx_model_name(const char* name) noexcept;
 
 // Pure math helper exposed for testing: composes orig_matrix with delta
 // position/angles/scale around pivot_pos and transforms orig_mins/orig_maxs.

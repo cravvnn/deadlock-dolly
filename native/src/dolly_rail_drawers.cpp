@@ -10,6 +10,7 @@
 #include "dolly_rig_pose.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
 #include "dolly_map_edit_runtime.hpp"
+#include "dolly_dxr_sun_dx11.hpp"
 #include "dolly_reshade.hpp"
 #include "dolly_weather_runtime.hpp"
 #include "dolly_lens_rain_runtime.hpp"
@@ -2359,18 +2360,24 @@ enum PoseSection : int {
     kSectionBone,
     kSectionIk,
     kSectionAppearance,
+    kSectionShader,
     kSectionCount
 };
 constexpr const char* kSectionLabels[kSectionCount] = {
     "Quick pose##rig-section-quick", "Hands##rig-section-hands", "Face##rig-section-face",
     "Extras##rig-section-extras", "Selected bone##rig-section-bone", "Limb IK##rig-section-ik",
-    "Appearance##rig-section-appearance"};
+    "Appearance##rig-section-appearance", "Shader##rig-section-shader"};
 constexpr int section_rect(int section) {
-    return section == kSectionIk ? 14 : section == kSectionAppearance ? 21 : 6 + section;
+    return section == kSectionIk ? 14
+           : section == kSectionAppearance ? 21
+           : section == kSectionShader ? 38
+           : 6 + section;
 }
 
 constexpr int section_key_rect(int section) {
-    return section == kSectionAppearance ? -1 : section == kSectionIk ? 33 : 28 + section;
+    return (section == kSectionAppearance || section == kSectionShader) ? -1
+           : section == kSectionIk ? 33
+           : 28 + section;
 }
 
 bool pose_section_header(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
@@ -4288,6 +4295,306 @@ void pose_library_popup(RailDesignState& d, unsigned selected_index, bool posed,
     pop_kara_popup_style();
 }
 
+// C8-2 shared Kara Actor Shader editor used by Stage Rig -> Shader (per-hero uid)
+// and Replay Look -> Hero shader (uid = 0 All Heroes).
+const char* actor_look_preset_short_name(std::uint32_t preset) noexcept {
+    switch (preset) {
+    case actor_look_wire::kPresetCelNpr: return "Cel";
+    case actor_look_wire::kPresetChrome: return "Chrome";
+    case actor_look_wire::kPresetHologram: return "Holo";
+    case actor_look_wire::kPresetMatteClay: return "Clay";
+    case actor_look_wire::kPresetGoldStatue: return "Gold";
+    case actor_look_wire::kPresetSilhouette: return "Silhouette";
+    case actor_look_wire::kPresetRimLit: return "Rim";
+    default: return "Custom";
+    }
+}
+
+void draw_actor_look_editor(RailDesignState& d, RailDesignState::ActorLookUiState& ui,
+                            std::uint32_t target_uid, const char* pfx, bool locked,
+                            bool measuring, bool* color_popup_out = nullptr) {
+    namespace al = actor_look_wire;
+    const auto snap = editor_actor_look_snapshot();
+    const al::Row* found = snap ? snap->find(target_uid) : nullptr;
+    const al::Row row = found ? *found : al::default_row(target_uid);
+    const bool row_enabled = (row.flags & al::kFlagEnabled) != 0;
+    const double now = ImGui::GetTime();
+    if (ui.last_uid != target_uid) {
+        ui.last_uid = target_uid;
+        ui.tint_dirty = ui.emissive_dirty = ui.rim_dirty = ui.shadow_dirty = false;
+        ui.tint_hold_until = ui.emissive_hold_until = ui.rim_hold_until =
+            ui.shadow_hold_until = -1.0;
+    }
+    auto sync_rgb = [&](const float src[3], double dst[3], bool dirty, double hold) {
+        if (!dirty && now >= hold) {
+            dst[0] = src[0];
+            dst[1] = src[1];
+            dst[2] = src[2];
+        }
+    };
+    sync_rgb(row.tint_rgb, ui.tint, ui.tint_dirty, ui.tint_hold_until);
+    sync_rgb(row.emissive_rgb, ui.emissive, ui.emissive_dirty, ui.emissive_hold_until);
+    sync_rgb(row.rim_rgb, ui.rim, ui.rim_dirty, ui.rim_hold_until);
+    sync_rgb(row.shadow_tint_rgb, ui.shadow, ui.shadow_dirty, ui.shadow_hold_until);
+
+    char id[80];
+    {
+        bool en = row_enabled;
+        std::snprintf(id, sizeof(id), "Enable override##%s-en", pfx);
+        if (k::Checkbox(id, &en, locked) && !measuring) {
+            d.send_pose(EditorAction::SetActorLook, double(al::kOpSetEnabled),
+                        {double(target_uid), en ? 1.0 : 0.0});
+        }
+        k::ItemTooltip("Override hero surface shading without affecting the world.");
+    }
+    k::VGap(8);
+    struct PresetBtn {
+        std::uint32_t preset;
+        const char* label;
+    };
+    static constexpr PresetBtn kPresetRows[2][4] = {
+        {{al::kPresetDefault, "Default"},
+         {al::kPresetCelNpr, "Cel"},
+         {al::kPresetChrome, "Chrome"},
+         {al::kPresetHologram, "Holo"}},
+        {{al::kPresetGoldStatue, "Gold"},
+         {al::kPresetMatteClay, "Clay"},
+         {al::kPresetRimLit, "Rim"},
+         {al::kPresetSilhouette, "Silhouette"}},
+    };
+    for (int r = 0; r < 2; ++r) {
+        if (r > 0)
+            k::VGap(4);
+        k::BeginRow(28, 4);
+        const float pw = std::floor((k::Avail() - 12.0f) * 0.25f);
+        for (int c = 0; c < 4; ++c) {
+            const auto& pb = kPresetRows[r][c];
+            const bool sel = (pb.preset == al::kPresetDefault)
+                                 ? (!row_enabled || row.preset == al::kPresetDefault)
+                                 : (row_enabled && row.preset == pb.preset);
+            std::snprintf(id, sizeof(id), "%s##%s-pre-%u", pb.label, pfx, pb.preset);
+            if (k::Tab(id, sel, c == 3 ? 0.0f : pw, locked) && !measuring) {
+                ui.tint_hold_until = ui.emissive_hold_until = ui.rim_hold_until =
+                    ui.shadow_hold_until = -1.0;
+                d.send_pose(EditorAction::SetActorLook, double(al::kOpSetPreset),
+                            {double(target_uid), double(pb.preset)});
+            }
+        }
+        k::EndRow();
+    }
+    k::VGap(10);
+    k::Divider();
+    k::VGap(10);
+
+    auto draw_swatch_row = [&](const char* label, const char* tag, const char* tip,
+                               double rgb[3], bool& dirty, double& hold_until,
+                               double& commit_at, auto&& on_send) {
+        char sw_id[64], pop_id[64], hsv_id[64];
+        std::snprintf(sw_id, sizeof(sw_id), "##%s-%s-sw", pfx, tag);
+        std::snprintf(pop_id, sizeof(pop_id), "##%s-%s-pop", pfx, tag);
+        std::snprintf(hsv_id, sizeof(hsv_id), "##%s-%s-hsv", pfx, tag);
+        k::BeginRow(34, 8);
+        k::Label(label, 76);
+        ColorSwatchOpts o{sw_id, pop_id, hsv_id, tip, 240.f, 264.f, 220.f};
+        o.hand_cursor = true;
+        o.check_disabled = true;
+        o.frame_style = true;
+        o.popup_open_out = color_popup_out;
+        kara_color_swatch_popup(
+            rgb, dirty, commit_at, now, measuring, o,
+            [&](const double c[3]) {
+                if (on_send(c))
+                    hold_until = now + 0.8;
+            },
+            [] {});
+        k::EndRow();
+    };
+
+    {
+        f::Greyed off_g(locked);
+        draw_swatch_row(
+            "Tint", "tint", "Pick hero surface tint colour.", ui.tint, ui.tint_dirty,
+            ui.tint_hold_until, ui.tint_commit_at, [&](const double c[3]) {
+                const double str = row.tint_strength > 1e-4f ? double(row.tint_strength) : 0.5;
+                return d.send_pose(EditorAction::SetActorLook, double(al::kOpSetTint),
+                                   {double(target_uid), std::clamp(c[0], 0.0, 1.0),
+                                    std::clamp(c[1], 0.0, 1.0), std::clamp(c[2], 0.0, 1.0), str});
+            });
+        k::VGap(6);
+        std::snprintf(id, sizeof(id), "Tint mix###%s-tint-str", pfx);
+        stream_scene_slider(
+            d, id, double(row.tint_strength), 0.0f, 1.0f, "%.2f", 76, f::Resets(0.0f), now,
+            measuring, "Blend strength of the Tint colour.", [&](double v) {
+                return d.send_pose(EditorAction::SetActorLook, double(al::kOpSetTint),
+                                   {double(target_uid), ui.tint[0], ui.tint[1], ui.tint[2],
+                                    std::clamp(v, 0.0, 1.0)});
+            });
+
+        k::VGap(8);
+        draw_swatch_row(
+            "Emissive", "em", "Pick hero emissive glow colour.", ui.emissive, ui.emissive_dirty,
+            ui.emissive_hold_until, ui.emissive_commit_at, [&](const double c[3]) {
+                const double str =
+                    row.emissive_strength > 1e-4f ? double(row.emissive_strength) : 0.5;
+                return d.send_pose(EditorAction::SetActorLook, double(al::kOpSetEmissive),
+                                   {double(target_uid), std::clamp(c[0], 0.0, 1.0),
+                                    std::clamp(c[1], 0.0, 1.0), std::clamp(c[2], 0.0, 1.0), str});
+            });
+        k::VGap(6);
+        std::snprintf(id, sizeof(id), "Glow###%s-em-str", pfx);
+        stream_scene_slider(
+            d, id, double(row.emissive_strength), 0.0f, 4.0f, "%.2f", 76, f::Resets(0.0f), now,
+            measuring, "Self-lit emissive glow strength.", [&](double v) {
+                return d.send_pose(EditorAction::SetActorLook, double(al::kOpSetEmissive),
+                                   {double(target_uid), ui.emissive[0], ui.emissive[1],
+                                    ui.emissive[2], std::clamp(v, 0.0, 4.0)});
+            });
+
+        k::VGap(10);
+        std::snprintf(id, sizeof(id), "Roughness###%s-rough", pfx);
+        stream_scene_slider(
+            d, id, double(row.roughness_bias), -1.0f, 1.0f, "%+.2f", 76, f::Resets(0.0f), now,
+            measuring, "Negative sharpens glossy reflections; positive makes matte clay.",
+            [&](double v) {
+                return d.send_pose(EditorAction::SetActorLook, double(al::kOpSetSurface),
+                                   {double(target_uid), std::clamp(v, -1.0, 1.0),
+                                    double(row.metallic), double(row.outline_width),
+                                    double(row.toon_bands)});
+            });
+
+        k::VGap(8);
+        std::snprintf(id, sizeof(id), "Metallic###%s-metal", pfx);
+        stream_scene_slider(
+            d, id, double(row.metallic), 0.0f, 1.0f, "%.2f", 76, f::Resets(0.0f), now, measuring,
+            "Metallic specular response (chrome, gold, brushed steel).", [&](double v) {
+                return d.send_pose(EditorAction::SetActorLook, double(al::kOpSetSurface),
+                                   {double(target_uid), double(row.roughness_bias),
+                                    std::clamp(v, 0.0, 1.0), double(row.outline_width),
+                                    double(row.toon_bands)});
+            });
+
+        k::VGap(8);
+        std::snprintf(id, sizeof(id), "Rim###%s-rim", pfx);
+        stream_scene_slider(
+            d, id, double(row.rim_strength), 0.0f, 3.0f, "%.2f", 76, f::Resets(0.0f), now,
+            measuring, "Fresnel edge rim glow strength.", [&](double v) {
+                return d.send_pose(EditorAction::SetActorLook, double(al::kOpSetRim),
+                                   {double(target_uid), ui.rim[0], ui.rim[1], ui.rim[2],
+                                    std::clamp(v, 0.0, 3.0), double(row.rim_power)});
+            });
+
+        k::VGap(8);
+        std::snprintf(id, sizeof(id), "Ink outline###%s-outline", pfx);
+        stream_scene_slider(
+            d, id, double(row.outline_width), 0.0f, 3.0f, "%.1f px", 76, f::Resets(0.0f), now,
+            measuring, "Silhouette and depth-crease ink outline width in pixels.", [&](double v) {
+                return d.send_pose(EditorAction::SetActorLook, double(al::kOpSetSurface),
+                                   {double(target_uid), double(row.roughness_bias),
+                                    double(row.metallic), std::clamp(v, 0.0, 3.0),
+                                    double(row.toon_bands)});
+            });
+
+        k::VGap(10);
+        std::snprintf(id, sizeof(id), "Fine-tune##%s-fine", pfx);
+        k::Disclosure(id, &ui.fine_open);
+        if (ui.fine_open) {
+            k::VGap(8);
+            std::snprintf(id, sizeof(id), "Exposure###%s-exp", pfx);
+            stream_scene_slider(
+                d, id, double(row.exposure), -2.0f, 2.0f, "%+.2f EV", 76, f::Resets(0.0f), now,
+                measuring, "Per-hero exposure adjustment in stops.", [&](double v) {
+                    return d.send_pose(EditorAction::SetActorLook, double(al::kOpSetGrade),
+                                       {double(target_uid), std::clamp(v, -2.0, 2.0),
+                                        double(row.saturation), double(row.contrast)});
+                });
+            k::VGap(8);
+            std::snprintf(id, sizeof(id), "Saturation###%s-sat", pfx);
+            stream_scene_slider(
+                d, id, double(row.saturation), 0.0f, 2.0f, "%.2f", 76, f::Resets(1.0f), now,
+                measuring, "Per-hero colour saturation.", [&](double v) {
+                    return d.send_pose(EditorAction::SetActorLook, double(al::kOpSetGrade),
+                                       {double(target_uid), double(row.exposure),
+                                        std::clamp(v, 0.0, 2.0), double(row.contrast)});
+                });
+            k::VGap(8);
+            std::snprintf(id, sizeof(id), "Contrast###%s-con", pfx);
+            stream_scene_slider(
+                d, id, double(row.contrast), 0.5f, 2.0f, "%.2f", 76, f::Resets(1.0f), now,
+                measuring, "Per-hero tonal contrast.", [&](double v) {
+                    return d.send_pose(EditorAction::SetActorLook, double(al::kOpSetGrade),
+                                       {double(target_uid), double(row.exposure),
+                                        double(row.saturation), std::clamp(v, 0.5, 2.0)});
+                });
+            k::VGap(8);
+            {
+                static const char* const kBandLabels[6]{"Off", "2", "3", "4", "5", "6"};
+                int band_idx = (row.toon_bands >= 2 && row.toon_bands <= 6)
+                                   ? int(row.toon_bands - 1)
+                                   : 0;
+                k::BeginRow(30, 8);
+                k::Label("Cel bands", 76);
+                std::snprintf(id, sizeof(id), "##%s-bands", pfx);
+                if (k::Segmented(id, &band_idx, kBandLabels, 6, 0, locked) && !measuring) {
+                    const std::uint32_t bands = band_idx == 0 ? 0u : std::uint32_t(band_idx + 1);
+                    d.send_pose(EditorAction::SetActorLook, double(al::kOpSetSurface),
+                                {double(target_uid), double(row.roughness_bias),
+                                 double(row.metallic), double(row.outline_width), double(bands)});
+                }
+                k::EndRow();
+            }
+            k::VGap(8);
+            draw_swatch_row(
+                "Rim color", "rimc", "Pick Fresnel rim light colour.", ui.rim, ui.rim_dirty,
+                ui.rim_hold_until, ui.rim_commit_at, [&](const double c[3]) {
+                    const double str = row.rim_strength > 1e-4f ? double(row.rim_strength) : 1.0;
+                    return d.send_pose(EditorAction::SetActorLook, double(al::kOpSetRim),
+                                       {double(target_uid), std::clamp(c[0], 0.0, 1.0),
+                                        std::clamp(c[1], 0.0, 1.0), std::clamp(c[2], 0.0, 1.0),
+                                        str, double(row.rim_power)});
+                });
+            k::VGap(8);
+            draw_swatch_row(
+                "Shadow tint", "shdc", "Pick shadow tint colour for stylized shading.", ui.shadow,
+                ui.shadow_dirty, ui.shadow_hold_until, ui.shadow_commit_at,
+                [&](const double c[3]) {
+                    return d.send_pose(EditorAction::SetActorLook, double(al::kOpSetShadowTint),
+                                       {double(target_uid), std::clamp(c[0], 0.0, 1.0),
+                                        std::clamp(c[1], 0.0, 1.0), std::clamp(c[2], 0.0, 1.0)});
+                });
+            k::VGap(8);
+            {
+                bool unlit = (row.flags & al::kFlagUnlit) != 0;
+                bool scan = (row.flags & al::kFlagHologramScan) != 0;
+                k::BeginRow(20, 14);
+                std::snprintf(id, sizeof(id), "Unlit##%s-unlit", pfx);
+                if (k::Checkbox(id, &unlit, locked) && !measuring) {
+                    std::uint32_t nf = row.flags | al::kFlagEnabled;
+                    nf = unlit ? (nf | al::kFlagUnlit) : (nf & ~al::kFlagUnlit);
+                    d.send_pose(EditorAction::SetActorLook, double(al::kOpSetFlags),
+                                {double(target_uid), double(nf)});
+                }
+                std::snprintf(id, sizeof(id), "Scanlines##%s-scan", pfx);
+                if (k::Checkbox(id, &scan, locked) && !measuring) {
+                    std::uint32_t nf = row.flags | al::kFlagEnabled;
+                    nf = scan ? (nf | al::kFlagHologramScan) : (nf & ~al::kFlagHologramScan);
+                    d.send_pose(EditorAction::SetActorLook, double(al::kOpSetFlags),
+                                {double(target_uid), double(nf)});
+                }
+                k::EndRow();
+            }
+        }
+    }
+    k::VGap(12);
+    k::BeginRow(30, 8);
+    std::snprintf(id, sizeof(id), "Reset shader##%s-reset", pfx);
+    if (k::Button(id, 0, k::Btn::Secondary, locked || !found) && !measuring) {
+        ui.tint_hold_until = ui.emissive_hold_until = ui.rim_hold_until =
+            ui.shadow_hold_until = -1.0;
+        d.send_pose(EditorAction::SetActorLook, double(al::kOpReset), {double(target_uid), 0.0});
+    }
+    k::EndRow();
+}
+
 void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
               unsigned selected_index, const scene_sandbox_runtime::RigInfo* rig_info,
               const rig::Pose* pose, bool stage_mode, bool hero_take_recording) {
@@ -4334,7 +4641,8 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
                                          (features & rig::kFeatureExtras) != 0,
                                          true,
                                          ik_mask != 0,
-                                         appearance_offered(look)};
+                                         appearance_offered(look),
+                                         true};
     if (sandbox.pose_section >= 0 && sandbox.pose_section < kSectionCount &&
         !offered[sandbox.pose_section] && !d.measuring)
         sandbox.pose_section = kSectionBone;
@@ -4769,6 +5077,8 @@ bool rig_pose_section_offered(SandboxUiState& sandbox, const ss::Item& item,
         auto& look = appearance_of(sandbox, item, rig_info);
         return appearance_offered(look);
     }
+    case kSectionShader:
+        return true;
     default: return false;
     }
 }
@@ -4859,6 +5169,14 @@ void rig_pose_section_summary(SandboxUiState& sandbox, const ss::Item& item,
             std::snprintf(out, out_cap, "Custom");
         break;
     }
+    case kSectionShader: {
+        if (const auto al_snap = editor_actor_look_snapshot()) {
+            if (const auto* r = al_snap->find(item.uid);
+                r && (r->flags & actor_look_wire::kFlagEnabled) != 0)
+                std::snprintf(out, out_cap, "%s", actor_look_preset_short_name(r->preset));
+        }
+        break;
+    }
     case kSectionBone: {
         const char* bone_name = nullptr;
         if (rig_info && sandbox.rig_bone_key)
@@ -4882,7 +5200,8 @@ void rig_pose_section_summary(SandboxUiState& sandbox, const ss::Item& item,
 
 void rig_pose_section_body(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
                            unsigned selected_index, const scene_sandbox_runtime::RigInfo* rig_info,
-                           const rig::Pose* pose, int pose_sec) {
+                           const rig::Pose* pose, int pose_sec,
+                           bool* color_popup_out = nullptr) {
     const std::uint32_t features = rig_info ? rig_info->detail_features : 0u;
     const std::uint32_t ik_mask = rig_info ? rig_info->ik_mask : 0u;
     const bool bind_mode = rig_info && rig_info->preset == rig::Preset::Bind;
@@ -4919,6 +5238,12 @@ void rig_pose_section_body(RailDesignState& d, SandboxUiState& sandbox, const ss
     case kSectionAppearance:
         k::VGap(12);
         appearance_section(d, sandbox, item, selected_index, rig_info, pose);
+        break;
+    case kSectionShader:
+        k::VGap(12);
+        draw_actor_look_editor(d, d.actor_look_stage, item.uid, "rig-shd",
+                               editor_recording_locks_cameras(editor_recording_status().state),
+                               d.measuring, color_popup_out);
         break;
     case kSectionBone:
         k::VGap(12);
@@ -4964,9 +5289,9 @@ int draw_rig_pose_category_bar(RailDesignState& d, RailDesignState::SectionLayou
                                const rig::Pose* pose, bool measuring) {
     static constexpr int kOrder[kSectionCount]{
         kSectionQuick, kSectionIk, kSectionHands, kSectionFace,
-        kSectionExtras, kSectionAppearance, kSectionBone};
+        kSectionShader, kSectionExtras, kSectionAppearance, kSectionBone};
     static constexpr const char* kShortNames[kSectionCount]{
-        "Body", "Hands", "Face", "Extras", "Bone", "IK", "Looks"};
+        "Body", "Hands", "Face", "Extras", "Bone", "IK", "Looks", "Shader"};
     std::vector<int> tabs;
     tabs.reserve(kSectionCount);
     for (int ps : kOrder) {
@@ -7275,11 +7600,19 @@ std::string optical_dof_summary() {
     post_fx_runtime::panel_optical_dof(odof);
     if (!odof.enabled())
         return "Off";
+    ::optical_dof::KeyframeTrack keys{};
+    post_fx_runtime::panel_optical_dof_keyframes(keys);
     cinema::Settings c{};
     const bool tracking = odof.rack_link() && editor_cinema_config(c) && c.focus_enabled();
-    char buf[48];
-    if (tracking)
+    char buf[64];
+    if (tracking && keys.count > 0)
+        std::snprintf(buf, sizeof(buf), "f/%.1f \xC2\xB7 Track \xC2\xB7 %uk", odof.aperture_fstop,
+                      unsigned(keys.count));
+    else if (tracking)
         std::snprintf(buf, sizeof(buf), "f/%.1f \xC2\xB7 Track", odof.aperture_fstop);
+    else if (keys.count > 0)
+        std::snprintf(buf, sizeof(buf), "f/%.1f \xC2\xB7 %u %s", odof.aperture_fstop,
+                      unsigned(keys.count), keys.count == 1 ? "key" : "keys");
     else
         std::snprintf(buf, sizeof(buf), "f/%.1f", odof.aperture_fstop);
     return std::string(buf);
@@ -7330,7 +7663,42 @@ std::string lens_grain_summary(const post_fx::Settings& p, const post_fx::Optics
 void draw_post_fx_optical_dof(RailDesignState& d, const EditorSnapshot& s, bool locked) {
     ::optical_dof::Settings odof{};
     post_fx_runtime::panel_optical_dof(odof);
+    ::optical_dof::KeyframeTrack odof_keys{};
+    post_fx_runtime::panel_optical_dof_keyframes(odof_keys);
     const bool off = locked || s.playing;
+    double cur_t = 0.0;
+    double max_seek_t = s.duration;
+    bool can_seek_t = s.camera_count > 0;
+    if (s.stage) {
+        const auto aclock = scene_sandbox_runtime::anim_clock();
+        const auto tl = editor_scene_anim_snapshot();
+        if (aclock.running)
+            cur_t = aclock.time;
+        else if (tl)
+            cur_t = double(tl->playhead);
+        else
+            cur_t = s.playhead;
+        if (tl) {
+            max_seek_t = double(tl->duration);
+            can_seek_t = max_seek_t > 0.0;
+        }
+    } else {
+        cur_t = s.playing ? s.phase : s.playhead;
+    }
+    if (!std::isfinite(cur_t) || cur_t < 0.0)
+        cur_t = 0.0;
+    const auto eval_odof = ::optical_dof::evaluate_at(odof, odof_keys, cur_t);
+    const int on_key_idx = ::optical_dof::find_key_near(odof_keys, cur_t);
+    const double active_key_t =
+        (on_key_idx >= 0) ? double(odof_keys.keys[on_key_idx].time_s) : cur_t;
+    int prev_key_idx = -1, next_key_idx = -1;
+    for (std::uint32_t i = 0; i < odof_keys.count; ++i) {
+        const double kt = double(odof_keys.keys[i].time_s);
+        if (kt < cur_t - 0.045)
+            prev_key_idx = int(i);
+        if (next_key_idx < 0 && kt > cur_t + 0.045)
+            next_key_idx = int(i);
+    }
     auto send_odof_flags = [&](std::uint32_t flags, std::uint32_t blades, std::uint32_t quality) {
         send_pose(d, EditorAction::SetWave2PostFx, 8.0, 8.0, double(flags), double(blades),
                   double(quality));
@@ -7346,6 +7714,27 @@ void draw_post_fx_optical_dof(RailDesignState& d, const EditorSnapshot& s, bool 
     auto send_odof_fill = [&](float boost, float thresh, float nb, float fb, float pp) {
         send_pose(d, EditorAction::SetWave2PostFx, 11.0, 11.0, double(boost), double(thresh),
                   double(nb), double(fb), double(pp));
+    };
+    auto send_odof_key = [&](double t_s, float focus, float fstop, float focal, float max_coc,
+                             int ease = -1) {
+        send_pose(d, EditorAction::SetWave2PostFx, 12.0, 12.0, t_s, double(focus), double(fstop),
+                  double(focal), double(max_coc), double(ease));
+    };
+    auto send_odof_del_key = [&](double t_s) {
+        send_pose(d, EditorAction::SetWave2PostFx, 13.0, 13.0, t_s);
+    };
+    auto send_odof_clear_keys = [&]() { send_pose(d, EditorAction::SetWave2PostFx, 14.0, 14.0); };
+    auto send_odof_easing = [&](double t_s, int ease) {
+        send_pose(d, EditorAction::SetWave2PostFx, 15.0, 15.0, t_s, double(ease));
+    };
+    auto jump_to_key = [&](double target_t) {
+        if (!can_seek_t || !std::isfinite(target_t))
+            return;
+        const double clamped = std::clamp(target_t, 0.0, std::max(0.0, max_seek_t));
+        if (s.stage)
+            send_pose(d, EditorAction::SceneAnimTimeline, 0.0, 1.0, clamped);
+        else
+            d.send(EditorAction::SeekShot, clamped);
     };
     k::BeginRow(18, 8);
     bool odof_en = odof.enabled();
@@ -7378,40 +7767,176 @@ void draw_post_fx_optical_dof(RailDesignState& d, const EditorSnapshot& s, bool 
         f::Greyed target_dim(off);
         draw_focus_target(d, "-odof", kPostFxIndent, kPostFxLabel);
     }
-    k::VGap(kPostFxGap);
-    release_slider(d, "Aperture###odof-fstop", odof.aperture_fstop, 1.2f, 22.f, "f/%.1f",
-                   kPostFxLabel, kPostFxIndent, f::Resets(2.8f, off), [&](double v) {
-                       send_odof_lens(float(v), odof.focal_length_mm, odof.focus_distance,
-                                      odof.sensor_width_mm);
-                   });
-    k::VGap(kPostFxGap);
-    release_slider(d, "Focal length###odof-focal", odof.focal_length_mm, 14.f, 200.f, "%.0f mm",
-                   kPostFxLabel, kPostFxIndent, f::Resets(50.f, off), [&](double v) {
-                       send_odof_lens(odof.aperture_fstop, float(v), odof.focus_distance,
-                                      odof.sensor_width_mm);
-                   });
-    k::VGap(kPostFxGap);
-    float displayed_focus = odof.focus_distance;
+    float displayed_focus = eval_odof.focus_distance;
     float live_track_dist = 0.0f;
     if (tracking_target && post_fx_runtime::live_rack_focus_distance(live_track_dist))
         displayed_focus = live_track_dist;
+
+    // Inline 14x18 Kara keyframe diamond matching key_diamond() in Rig, Lights, Fog & Curves.
+    auto draw_odof_diamond = [&](const char* id, const char* prop_label) {
+        const float sc = k::Scale();
+        const ImRect cell = k::Place(14.0f, 18.0f);
+        ImGui::SetCursorScreenPos(cell.Min);
+        const ImGuiID gid = ImGui::GetID(id);
+        ImGui::ItemAdd(cell, gid);
+        bool hovered = false, held = false;
+        const bool disabled = off || (GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled) != 0;
+        const bool pressed =
+            !d.measuring && !disabled && ImGui::ButtonBehavior(cell, gid, &hovered, &held);
+        auto* dl = ImGui::GetWindowDrawList();
+        const ImVec2 c((cell.Min.x + cell.Max.x) * 0.5f, (cell.Min.y + cell.Max.y) * 0.5f);
+        const float r = (hovered ? 6.5f : 6.0f) * sc;
+        const ImVec2 pts[4]{ImVec2(c.x, c.y - r), ImVec2(c.x + r, c.y), ImVec2(c.x, c.y + r),
+                            ImVec2(c.x - r, c.y)};
+        const float alpha = disabled ? 0.45f : 1.0f;
+        auto faded = [&](ImVec4 col) {
+            col.w *= alpha;
+            return t::U32(col);
+        };
+        if (on_key_idx >= 0) {
+            dl->AddConvexPolyFilled(pts, 4, faded(t::key_gold));
+        } else if (odof_keys.count > 0) {
+            dl->AddConvexPolyFilled(pts, 4, faded(hovered ? t::text_primary : t::text_muted));
+        } else {
+            const ImVec2 inner[4]{ImVec2(c.x, c.y - r + sc), ImVec2(c.x + r - sc, c.y),
+                                  ImVec2(c.x, c.y + r - sc), ImVec2(c.x - r + sc, c.y)};
+            dl->AddPolyline(inner, 4, faded(hovered ? t::text_muted : t::text_dim),
+                            ImDrawFlags_Closed, 1.2f * sc);
+        }
+        if (hovered) {
+            if (!disabled)
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            char tip[160];
+            if (on_key_idx >= 0)
+                std::snprintf(tip, sizeof(tip),
+                              "%s keyed at %.2f s - click to remove\nRight-click for easing & keys",
+                              prop_label, active_key_t);
+            else if (odof_keys.count > 0)
+                std::snprintf(tip, sizeof(tip),
+                              "%s animated - click to key at %.2f s\nRight-click for easing & keys",
+                              prop_label, cur_t);
+            else
+                std::snprintf(tip, sizeof(tip),
+                              "Click to key %s at %.2f s (shows on timeline)", prop_label, cur_t);
+            k::ShowTooltip(tip);
+            if (!disabled && !d.measuring && ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+                ImGui::OpenPopup("##odof-key-ctx");
+        }
+        if (pressed) {
+            if (on_key_idx >= 0)
+                send_odof_del_key(active_key_t);
+            else
+                send_odof_key(cur_t, displayed_focus, eval_odof.aperture_fstop,
+                              eval_odof.focal_length_mm, eval_odof.max_coc_px);
+        }
+    };
+
+    if (k::BeginPopupMenu("##odof-key-ctx")) {
+        char hdr[64];
+        std::snprintf(hdr, sizeof(hdr), "Optical DOF \xC2\xB7 %.2f s", active_key_t);
+        ImGui::PushStyleColor(ImGuiCol_Text, t::text_muted);
+        ImGui::TextUnformatted(hdr);
+        ImGui::PopStyleColor();
+        ImGui::Separator();
+        if (odof_keys.count > 0) {
+            int seg_idx = (on_key_idx >= 0) ? on_key_idx : 0;
+            if (on_key_idx < 0) {
+                for (std::uint32_t i = 0; i < odof_keys.count; ++i) {
+                    if (double(odof_keys.keys[i].time_s) <= cur_t + 1e-4)
+                        seg_idx = int(i);
+                }
+            }
+            static const char* const kEaseItems[5]{"Smooth", "Linear", "Ease in", "Ease out",
+                                                   "Hold"};
+            const int cur_ease =
+                int((std::min)(odof_keys.keys[seg_idx].easing, ::optical_dof::kEaseCount - 1u));
+            for (int ei = 0; ei < 5; ++ei) {
+                if (ImGui::MenuItem(kEaseItems[ei], nullptr, cur_ease == ei, !off))
+                    send_odof_easing(double(odof_keys.keys[seg_idx].time_s), ei);
+            }
+            ImGui::Separator();
+            if (ImGui::MenuItem("Previous key", nullptr, false,
+                                !off && can_seek_t && prev_key_idx >= 0))
+                jump_to_key(double(odof_keys.keys[prev_key_idx].time_s));
+            if (ImGui::MenuItem("Next key", nullptr, false,
+                                !off && can_seek_t && next_key_idx >= 0))
+                jump_to_key(double(odof_keys.keys[next_key_idx].time_s));
+            ImGui::Separator();
+            ImGui::PushStyleColor(ImGuiCol_Text, t::danger);
+            if (ImGui::MenuItem("Clear all DOF keys", nullptr, false, !off))
+                send_odof_clear_keys();
+            ImGui::PopStyleColor();
+        } else {
+            if (ImGui::MenuItem("Add keyframe here", nullptr, false, !off))
+                send_odof_key(cur_t, displayed_focus, eval_odof.aperture_fstop,
+                              eval_odof.focal_length_mm, eval_odof.max_coc_px);
+        }
+        k::EndPopupMenu();
+    }
+
+    k::VGap(kPostFxGap);
+    k::BeginColumns(6, (std::max)(40.0f, k::Avail() - 20.0f));
+    release_slider(d, "Aperture###odof-fstop", eval_odof.aperture_fstop, 1.2f, 22.f, "f/%.1f",
+                   kPostFxLabel, kPostFxIndent, f::Resets(2.8f, off), [&](double v) {
+                       if (odof_keys.count > 0)
+                           send_odof_key(active_key_t, eval_odof.focus_distance, float(v),
+                                         eval_odof.focal_length_mm, eval_odof.max_coc_px);
+                       else
+                           send_odof_lens(float(v), odof.focal_length_mm, odof.focus_distance,
+                                          odof.sensor_width_mm);
+                   });
+    k::NextColumn();
+    draw_odof_diamond("##odof-key-fstop", "Aperture");
+    k::EndColumns();
+    k::VGap(kPostFxGap);
+    k::BeginColumns(6, (std::max)(40.0f, k::Avail() - 20.0f));
+    release_slider(d, "Focal length###odof-focal", eval_odof.focal_length_mm, 14.f, 200.f,
+                   "%.0f mm", kPostFxLabel, kPostFxIndent, f::Resets(50.f, off), [&](double v) {
+                       if (odof_keys.count > 0)
+                           send_odof_key(active_key_t, eval_odof.focus_distance,
+                                         eval_odof.aperture_fstop, float(v), eval_odof.max_coc_px);
+                       else
+                           send_odof_lens(odof.aperture_fstop, float(v), odof.focus_distance,
+                                          odof.sensor_width_mm);
+                   });
+    k::NextColumn();
+    draw_odof_diamond("##odof-key-focal", "Focal length");
+    k::EndColumns();
+    k::VGap(kPostFxGap);
+    k::BeginColumns(6, (std::max)(40.0f, k::Avail() - 20.0f));
     f::SliderOpts focus_opts = f::Resets(320.f, f::Map::Log1p);
     focus_opts.disabled = off || tracking_target;
     release_slider(d, "Focus dist###odof-focus", displayed_focus, 10.f, 5000.f,
                    tracking_target ? "%.0f in (track)" : "%.0f in", kPostFxLabel, kPostFxIndent,
                    focus_opts, [&](double v) {
-                       send_odof_lens(odof.aperture_fstop, odof.focal_length_mm, float(v),
-                                      odof.sensor_width_mm);
+                       if (odof_keys.count > 0)
+                           send_odof_key(active_key_t, float(v), eval_odof.aperture_fstop,
+                                         eval_odof.focal_length_mm, eval_odof.max_coc_px);
+                       else
+                           send_odof_lens(odof.aperture_fstop, odof.focal_length_mm, float(v),
+                                          odof.sensor_width_mm);
                    });
     if (tracking_target)
         k::ItemTooltip("Driven live by Focus target. Set Focus target to Manual or uncheck Link "
                        "Rack Focus to drag manually.");
+    k::NextColumn();
+    draw_odof_diamond("##odof-key-focus", "Focus dist");
+    k::EndColumns();
     k::VGap(kPostFxGap);
-    release_slider(d, "Max blur###odof-coc", odof.max_coc_px, 2.f, 64.f, "%.0f px", kPostFxLabel,
-                   kPostFxIndent, f::Resets(24.f, off), [&](double v) {
-                       send_odof_shape(float(v), odof.blade_rotation, odof.anamorphic_squeeze,
-                                       odof.catseye_strength);
+    k::BeginColumns(6, (std::max)(40.0f, k::Avail() - 20.0f));
+    release_slider(d, "Max blur###odof-coc", eval_odof.max_coc_px, 2.f, 64.f, "%.0f px",
+                   kPostFxLabel, kPostFxIndent, f::Resets(24.f, off), [&](double v) {
+                       if (odof_keys.count > 0)
+                           send_odof_key(active_key_t, eval_odof.focus_distance,
+                                         eval_odof.aperture_fstop, eval_odof.focal_length_mm,
+                                         float(v));
+                       else
+                           send_odof_shape(float(v), odof.blade_rotation, odof.anamorphic_squeeze,
+                                           odof.catseye_strength);
                    });
+    k::NextColumn();
+    draw_odof_diamond("##odof-key-coc", "Max blur");
+    k::EndColumns();
     k::VGap(kPostFxGap);
     const char* blade_items[]{"Circle", "5 Blades", "6 Blades", "7 Blades", "8 Blades", "9 Blades"};
     int b_idx = (odof.blades == 0) ? 0 : std::clamp(int(odof.blades) - 4, 1, 5);
@@ -8353,7 +8878,8 @@ void OverlayPanel::draw_stage_rig_section(const EditorSnapshot& s, int section_i
     if (draw_kara_section_header(d, sec, section_idx,
                                  RailDesignState::kSectionMeta[section_idx].title, nullptr,
                                  summary[0] ? summary : nullptr, floating, measuring, &opts)) {
-        rig_pose_section_body(d, sandbox, item, selected_index, rig_info.get(), pose, pose_sec);
+        rig_pose_section_body(d, sandbox, item, selected_index, rig_info.get(), pose, pose_sec,
+                              &sandbox_color_popup_);
     }
 }
 void OverlayPanel::set_post_fx_open(bool open, bool more) {
@@ -10078,6 +10604,24 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
         }
         break;
     }
+    case Sec::LookHeroShader: {
+        f::Greyed dim(!live, !visual_live);
+        const auto al_snap = editor_actor_look_snapshot();
+        const auto* all_row = al_snap ? al_snap->find(actor_look_wire::kUidAllHeroes) : nullptr;
+        const char* badge =
+            (all_row && (all_row->flags & actor_look_wire::kFlagEnabled) != 0)
+                ? actor_look_preset_short_name(all_row->preset)
+                : nullptr;
+        if (draw_kara_section_header(
+                d, sec, section_idx, "Hero shader",
+                "Applies a stylized or PBR shader override across all heroes in this replay.",
+                badge, floating, measuring)) {
+            k::VGap(12);
+            draw_actor_look_editor(d, d.actor_look_replay, actor_look_wire::kUidAllHeroes,
+                                   "look-shd", locked, measuring, &sandbox_color_popup_);
+        }
+        break;
+    }
     case Sec::LookDebug: {
         f::Greyed dim(!live, !visual_live);
         if (draw_kara_section_header(
@@ -11237,6 +11781,7 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
     case Sec::RigExtras:
     case Sec::RigAppearance:
     case Sec::RigBone:
+    case Sec::RigShader:
         draw_stage_rig_section(s, section_idx, floating, measuring);
         break;
     case Sec::SettingsGizmos: {
@@ -11621,6 +12166,212 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
         }
         break;
     }
+    case Sec::MapSun: {
+        f::Greyed dim(!live, !visual_live);
+        namespace dxr = dxr_sun_wire;
+        const auto sun_ptr = editor_dxr_sun_snapshot();
+        const dxr::Config sun_cfg = sun_ptr ? *sun_ptr : dxr::Config{};
+        const auto sun_st = dxr_sun_dx11::backend_status();
+        const double now_sun = ImGui::GetTime();
+        auto& sui = d.dxr_sun_ui;
+        if (!sui.sun_dirty && now_sun >= sui.sun_hold_until) {
+            for (int c = 0; c < 3; ++c)
+                sui.sun_color[c] = sun_cfg.sun_color_rgb[c];
+        }
+        if (!sui.shadow_dirty && now_sun >= sui.shadow_hold_until) {
+            for (int c = 0; c < 3; ++c)
+                sui.shadow_tint[c] = sun_cfg.shadow_tint_rgb[c];
+        }
+        auto preset_badge = [&](std::uint32_t p) -> const char* {
+            switch (p) {
+            case dxr::kPresetGolden: return "Golden";
+            case dxr::kPresetNoon: return "Noon";
+            case dxr::kPresetDusk: return "Dusk";
+            case dxr::kPresetLowDrama: return "Low";
+            default: return "Custom";
+            }
+        };
+        const char* sun_badge = sun_cfg.enabled() ? preset_badge(sun_cfg.preset) : nullptr;
+        if (draw_kara_section_header(
+                d, sec, section_idx, "Sun & Ray Shadows",
+                "Adjustable directional sun shadows with automatic DXR 1.1 hardware raytracing "
+                "or depth-raymarch fallback.",
+                sun_badge, floating, measuring)) {
+            k::VGap(12);
+            bool sun_en = sun_cfg.enabled();
+            if (k::Checkbox("Custom sun shadows##map-sun-enabled", &sun_en, locked) &&
+                !measuring) {
+                d.send_pose(EditorAction::SetDxrSun, double(dxr::kOpSetEnabled),
+                            {sun_en ? 1.0 : 0.0});
+            }
+            k::VGap(4);
+            {
+                char status_line[96]{};
+                const bool dxr_active = (sun_st.backend == dxr_sun_dx11::BackendKind::Dxr11);
+                const bool dxr_ready = sun_st.dxr_supported && !sun_st.wine_detected;
+                const char* backend_lbl = dxr_active ? "DXR 1.1 (RTX)"
+                                          : dxr_ready ? "Depth raymarch (DXR ready)"
+                                                      : "Depth raymarch";
+                if (sun_cfg.enabled() && sun_st.last_ms > 0.005)
+                    std::snprintf(status_line, sizeof(status_line), "%s \xC2\xB7 %.2f ms",
+                                  backend_lbl, sun_st.last_ms);
+                else
+                    std::snprintf(status_line, sizeof(status_line), "%s", backend_lbl);
+                k::Text(status_line, t::text_dim, k::Role::Small, 16);
+            }
+            k::VGap(10);
+            {
+                struct SunPresetBtn {
+                    std::uint32_t preset;
+                    const char* label;
+                };
+                static constexpr SunPresetBtn kSunPresets[4] = {
+                    {dxr::kPresetGolden, "Golden"},
+                    {dxr::kPresetNoon, "Noon"},
+                    {dxr::kPresetDusk, "Dusk"},
+                    {dxr::kPresetLowDrama, "Low"},
+                };
+                k::BeginRow(28, 4);
+                const float pw = std::floor((k::Avail() - 12.0f) * 0.25f);
+                for (int pi = 0; pi < 4; ++pi) {
+                    char pid[40];
+                    std::snprintf(pid, sizeof(pid), "%s##map-sun-pre-%u", kSunPresets[pi].label,
+                                  kSunPresets[pi].preset);
+                    const bool active_p =
+                        sun_cfg.enabled() && sun_cfg.preset == kSunPresets[pi].preset;
+                    if (k::Tab(pid, active_p, pi == 3 ? 0.0f : pw, locked) && !measuring) {
+                        sui.sun_hold_until = sui.shadow_hold_until = -1.0;
+                        d.send_pose(EditorAction::SetDxrSun, double(dxr::kOpSetPreset),
+                                    {double(kSunPresets[pi].preset), 1.0});
+                    }
+                }
+                k::EndRow();
+            }
+            k::VGap(12);
+            {
+                f::Greyed sun_off(!sun_cfg.enabled() || locked);
+                stream_scene_slider(
+                    d, "Azimuth###map-sun-az", double(sun_cfg.azimuth_deg), dxr::kAzimuthMin,
+                    dxr::kAzimuthMax, "%.0f\xC2\xB0", 104, f::Resets(42.0f), now_sun, measuring,
+                    "Sun compass angle around the map.", [&](double v) {
+                        return d.send_pose(EditorAction::SetDxrSun, double(dxr::kOpSetAngles),
+                                           {std::clamp(v, double(dxr::kAzimuthMin),
+                                                       double(dxr::kAzimuthMax)),
+                                            double(sun_cfg.elevation_deg),
+                                            double(sun_cfg.softness_deg)});
+                    });
+                k::VGap(8);
+                stream_scene_slider(
+                    d, "Elevation###map-sun-el", double(sun_cfg.elevation_deg), dxr::kElevationMin,
+                    dxr::kElevationMax, "%.0f\xC2\xB0", 104, f::Resets(22.0f), now_sun, measuring,
+                    "Sun height above the horizon. Lower angles cast longer shadows.",
+                    [&](double v) {
+                        return d.send_pose(EditorAction::SetDxrSun, double(dxr::kOpSetAngles),
+                                           {double(sun_cfg.azimuth_deg),
+                                            std::clamp(v, double(dxr::kElevationMin),
+                                                       double(dxr::kElevationMax)),
+                                            double(sun_cfg.softness_deg)});
+                    });
+                k::VGap(8);
+                stream_scene_slider(
+                    d, "Shadow darkness###map-sun-dark", double(sun_cfg.shadow_darkness),
+                    dxr::kShadowDarknessMin, dxr::kShadowDarknessMax, "%.2f", 104,
+                    f::Resets(0.65f), now_sun, measuring,
+                    "How deeply occluded surfaces darken in shadow.", [&](double v) {
+                        return d.send_pose(EditorAction::SetDxrSun, double(dxr::kOpSetLook),
+                                           {std::clamp(v, 0.0, 1.0), double(sun_cfg.sun_intensity),
+                                            double(sun_cfg.bounce_lift), 0.0, 0.0, 0.0});
+                    });
+                k::VGap(8);
+                stream_scene_slider(
+                    d, "Softness###map-sun-soft", double(sun_cfg.softness_deg), dxr::kSoftnessMin,
+                    dxr::kSoftnessMax, "%.2f\xC2\xB0", 104, f::Resets(1.6f), now_sun, measuring,
+                    "Sun disc angular radius controlling penumbra softness.", [&](double v) {
+                        return d.send_pose(EditorAction::SetDxrSun, double(dxr::kOpSetAngles),
+                                           {double(sun_cfg.azimuth_deg),
+                                            double(sun_cfg.elevation_deg),
+                                            std::clamp(v, double(dxr::kSoftnessMin),
+                                                       double(dxr::kSoftnessMax))});
+                    });
+                k::VGap(8);
+                stream_scene_slider(
+                    d, "Sun lift###map-sun-lift", double(sun_cfg.sun_intensity),
+                    dxr::kSunIntensityMin, dxr::kSunIntensityMax, "%.2f", 104, f::Resets(1.25f),
+                    now_sun, measuring, "Direct sunlight warmth and highlight lift on lit faces.",
+                    [&](double v) {
+                        return d.send_pose(EditorAction::SetDxrSun, double(dxr::kOpSetLook),
+                                           {double(sun_cfg.shadow_darkness),
+                                            std::clamp(v, double(dxr::kSunIntensityMin),
+                                                       double(dxr::kSunIntensityMax)),
+                                            double(sun_cfg.bounce_lift), 0.0, 0.0, 0.0});
+                    });
+                k::VGap(8);
+                k::BeginRow(34, 8);
+                k::Label("Sun", 36);
+                {
+                    ColorSwatchOpts o{"##map-sun-col-sw", "##map-sun-col-pop", "##map-sun-col-hsv",
+                                      "Pick direct sunlight tint colour."};
+                    o.hand_cursor = true;
+                    o.check_disabled = true;
+                    o.frame_style = true;
+                    o.popup_open_out = &sandbox_color_popup_;
+                    kara_color_swatch_popup(
+                        sui.sun_color, sui.sun_dirty, sui.sun_commit_at, now_sun, measuring, o,
+                        [&](const double c[3]) {
+                            if (d.send_pose(EditorAction::SetDxrSun, double(dxr::kOpSetSunColor),
+                                            {std::clamp(c[0], 0.0, 1.0),
+                                             std::clamp(c[1], 0.0, 1.0),
+                                             std::clamp(c[2], 0.0, 1.0)}))
+                                sui.sun_hold_until = now_sun + 0.8;
+                        },
+                        [] {});
+                }
+                k::Spring(54.0f + 8.0f + 96.0f);
+                k::Label("Shadow", 54);
+                {
+                    ColorSwatchOpts o{"##map-sun-shd-sw", "##map-sun-shd-pop", "##map-sun-shd-hsv",
+                                      "Pick cool ambient shadow tint colour."};
+                    o.hand_cursor = true;
+                    o.check_disabled = true;
+                    o.frame_style = true;
+                    o.popup_open_out = &sandbox_color_popup_;
+                    kara_color_swatch_popup(
+                        sui.shadow_tint, sui.shadow_dirty, sui.shadow_commit_at, now_sun,
+                        measuring, o,
+                        [&](const double c[3]) {
+                            if (d.send_pose(EditorAction::SetDxrSun,
+                                            double(dxr::kOpSetShadowTint),
+                                            {std::clamp(c[0], 0.0, 1.0),
+                                             std::clamp(c[1], 0.0, 1.0),
+                                             std::clamp(c[2], 0.0, 1.0)}))
+                                sui.shadow_hold_until = now_sun + 0.8;
+                        },
+                        [] {});
+                }
+                k::EndRow();
+                k::VGap(8);
+                stream_scene_slider(
+                    d, "Bounce lift###map-sun-bounce", double(sun_cfg.bounce_lift),
+                    dxr::kBounceLiftMin, dxr::kBounceLiftMax, "%.2f", 104, f::Resets(0.20f),
+                    now_sun, measuring, "Soft indirect sky bounce filling deep shadows.",
+                    [&](double v) {
+                        return d.send_pose(EditorAction::SetDxrSun, double(dxr::kOpSetLook),
+                                           {double(sun_cfg.shadow_darkness),
+                                            double(sun_cfg.sun_intensity),
+                                            std::clamp(v, 0.0, 1.0), 0.0, 0.0, 0.0});
+                    });
+            }
+            k::VGap(12);
+            k::BeginRow(30, 8);
+            if (k::Button("Reset sun##map-sun-reset", 0, k::Btn::Secondary, locked) &&
+                !measuring) {
+                sui.sun_hold_until = sui.shadow_hold_until = -1.0;
+                d.send_pose(EditorAction::SetDxrSun, double(dxr::kOpReset), {});
+            }
+            k::EndRow();
+        }
+        break;
+    }
     default:
         break;
     }
@@ -11788,8 +12539,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             }
             bool drew_rig_content = false;
             if (tab == kRailTabWeather && col == vis_cols[0]) {
-                static const char* const kWxTabs[4]{"Conditions", "Sky and fog",
-                                                    "Ground and lens", "Particles"};
+                static const char* const kWxTabs[4]{"Conditions", "Sky & fog", "Ground",
+                                                    "Particles"};
                 d.weather_tab = std::clamp(d.weather_tab, 0, 3);
                 if (k::Segmented("##wx-page-tabs", &d.weather_tab, kWxTabs, 4, 0))
                     sec.dirty_measure = true;
@@ -11801,7 +12552,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     const int active_ps = draw_rig_pose_category_bar(
                         d, &sec, d.sandbox, ritem, rig_info_hold.get(), rig_pose, measuring);
                     rig_pose_section_body(d, d.sandbox, ritem, rig_sel, rig_info_hold.get(),
-                                          rig_pose, active_ps);
+                                          rig_pose, active_ps, &sandbox_color_popup_);
                     drew_rig_content = true;
                 } else if (d.sandbox.rig_page == 1) {
                     clip_page(d, d.sandbox, ritem, rig_sel, rig_pose);

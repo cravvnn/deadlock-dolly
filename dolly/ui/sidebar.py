@@ -111,11 +111,12 @@ def _blend_rgba(first: bytes, second: bytes, amount: float) -> bytes:
 
 class NavItem:
 
-    def __init__(self, sidebar, key, title, icon, command, top):
+    def __init__(self, sidebar, key, title, icon, command, top, *, visible=True):
         self.key = key
         self.title = title
         self.icon = icon
         self.top = top
+        self.visible = bool(visible)
         self._sidebar = sidebar
         self._command = command
         self._state = "normal"
@@ -233,39 +234,115 @@ class Sidebar(tk.Canvas):
         self._resized()
 
 
-    def add_item(self, key, title, icon, command):
-        top = px(self.ui_scale, NAV_TOP) + len(self.items) * self._row
-        item = NavItem(self, key, title, icon, command, top)
-        item.strip = self.create_image(0, top, anchor="nw")
+    def add_item(self, key, title, icon, command, *, visible=True):
+        visible = bool(visible)
+        visible_count = sum(1 for existing in self.items.values() if existing.visible)
+        top = px(self.ui_scale, NAV_TOP) + visible_count * self._row if visible else -self._row
+        item = NavItem(self, key, title, icon, command, top, visible=visible)
+        state = "normal" if visible else "hidden"
+        item.strip = self.create_image(0, top, anchor="nw", state=state)
         if self._glide is not None:
             self.tag_lower(item.strip, self._glide)
         item.images = self._icon_cells(icon)
         icon_x, icon_y = px(self.ui_scale, ICON_X), top + px(self.ui_scale, ICON_Y)
         if item.images is not None:
-            item.glyph = self.create_image(icon_x, icon_y, anchor="nw", image=item.images[0], tags=("nav_ink",))
+            item.glyph = self.create_image(icon_x, icon_y, anchor="nw", image=item.images[0],
+                                           state=state, tags=("nav_ink",))
         else:
             item.glyph = self.create_text(icon_x, top + self._row // 2, anchor="w", text=GLYPHS.get(icon, ""),
                                           font=fonts.font(self, "icon"), fill=ui_theme.TOKENS["muted"],
-                                          tags=("nav_ink",))
+                                          state=state, tags=("nav_ink",))
         item.label = self.create_text(px(self.ui_scale, LABEL_X), top + px(self.ui_scale, LABEL_Y), anchor="w",
                                       text=title, font=fonts.font(self, "body"), fill=ui_theme.TOKENS["muted"],
-                                      tags=("nav_ink",))
+                                      state=state, tags=("nav_ink",))
         self.items[key] = item
         self.tag_raise(self._bar)
         self.tag_raise(self._ring)
         self._paint()
-        self._warm_rows([item])
+        if visible:
+            self._warm_rows([item])
         return item
 
+    def visible_keys(self) -> tuple[str, ...]:
+        return tuple(key for key, item in self.items.items() if item.visible)
+
+    def visible_items(self) -> list[NavItem]:
+        return [item for item in self.items.values() if item.visible]
+
+    def set_item_visible(self, key, visible: bool) -> None:
+        self.set_visible_items({key: bool(visible)})
+
+    def set_visible_items(self, visibility) -> None:
+        changed = False
+        for key, flag in visibility.items():
+            item = self.items.get(key)
+            if item is not None and item.visible != bool(flag):
+                item.visible = bool(flag)
+                changed = True
+        if not changed:
+            return
+        animator = getattr(self._top, "_dolly_animator", None)
+        if self._glide_y is not None:
+            if animator is not None:
+                animator.stop(self._slide)
+            self._glide_y = None
+            if self._glide is not None:
+                self.itemconfigure(self._glide, state="hidden")
+        if self._hover is not None and not self.items[self._hover].visible:
+            self._hover = None
+        if self._focus is not None and not self.items[self._focus].visible:
+            self._focus = None
+        if self._selected is not None and not self.items[self._selected].visible:
+            self._selected = None
+        s = self.ui_scale
+        nav_top = px(s, NAV_TOP)
+        icon_x = px(s, ICON_X)
+        icon_y_off = px(s, ICON_Y)
+        label_x = px(s, LABEL_X)
+        label_y_off = px(s, LABEL_Y)
+        visible_index = 0
+        for item in self.items.values():
+            if animator is not None:
+                animator.stop(item.motion)
+            if not item.visible:
+                item.top = -self._row
+                item.level = 0.0
+                item.look = None
+                self.itemconfigure(item.strip, state="hidden")
+                self.itemconfigure(item.glyph, state="hidden")
+                self.itemconfigure(item.label, state="hidden")
+                continue
+            new_top = nav_top + visible_index * self._row
+            visible_index += 1
+            moved = item.top != new_top or str(self.itemcget(item.strip, "state")) == "hidden"
+            item.top = new_top
+            if moved:
+                self.coords(item.strip, 0, new_top)
+                if item.images is not None:
+                    self.coords(item.glyph, icon_x, new_top + icon_y_off)
+                else:
+                    self.coords(item.glyph, icon_x, new_top + self._row // 2)
+                self.coords(item.label, label_x, new_top + label_y_off)
+                self.itemconfigure(item.strip, state="normal")
+                self.itemconfigure(item.glyph, state="normal")
+                self.itemconfigure(item.label, state="normal")
+                item.look = None
+        self.tag_raise("nav_ink")
+        self.tag_raise(self._bar)
+        self.tag_raise(self._ring)
+        self._paint()
+        self._warm_rows(self.visible_items())
+
     def select(self, key):
-        key = key if key in self.items else None
+        key = key if (key in self.items and self.items[key].visible) else None
         if key == self._selected:
             return
         previous, self._selected = self._selected, key
-        if previous is not None and key is not None and tween.smooth(self):
+        prev_item = self.items.get(previous) if previous is not None else None
+        if prev_item is not None and prev_item.visible and key is not None and tween.smooth(self):
             target = self.items[key]
             self._row_image(target.top, "selected")
-            start = self._glide_y if self._glide_y is not None else self.items[previous].top
+            start = self._glide_y if self._glide_y is not None else prev_item.top
             self._show_glide(start)
             tween.Animator.of(self).run(self._slide, tween.SLIDE_MS, self._slide_to, start=start, end=target.top,
                                         done=self._slid)
@@ -280,19 +357,21 @@ class Sidebar(tk.Canvas):
 
     def _paint(self):
         for key, item in self.items.items():
+            if not item.visible:
+                continue
             moving = self._moving(item.motion)
             if not moving:
                 item.level = 1.0 if key == self._hover and item.enabled() else 0.0
             self._draw_row(item, self._look(item, item.level), frame=moving)
         selected = self.items.get(self._selected)
         if self._glide_y is None:
-            if selected is not None:
+            if selected is not None and selected.visible:
                 self.coords(self._bar, 0, selected.top, px(self.ui_scale, BAR_WIDTH), selected.top + self._row)
                 self.itemconfigure(self._bar, state="normal")
             else:
                 self.itemconfigure(self._bar, state="hidden")
         focused = self.items.get(self._focus)
-        if focused is not None:
+        if focused is not None and focused.visible:
             inset = hairline(self.ui_scale)
             self.coords(self._ring, inset, focused.top + inset,
                         self._width - 2 * inset, focused.top + self._row - inset)
@@ -342,7 +421,7 @@ class Sidebar(tk.Canvas):
     def _hover_to(self, key, hovered):
         """Ramp row ``key`` to its hover face (120 ms) or back to rest (180 ms)."""
         item = self.items.get(key)
-        if item is None:
+        if item is None or not item.visible:
             return
         target = 1.0 if hovered and item.enabled() else 0.0
         animator = tween.Animator.of(self)
@@ -384,7 +463,7 @@ class Sidebar(tk.Canvas):
         self._paint()
 
     def _warm_rows(self, items):
-        due = [(item.key, step) for item in items for step in range(1, LAST_STEP)
+        due = [(item.key, step) for item in items if item.visible for step in range(1, LAST_STEP)
                if (item.key, step) not in self._warming]
         if due:
             self._warming.update(due)
@@ -394,7 +473,7 @@ class Sidebar(tk.Canvas):
         self._warming.discard(due)
         key, step = due
         item = self.items.get(key)
-        if item is not None and self._fill_image is not None:
+        if item is not None and item.visible and self._fill_image is not None:
             self._row_image(item.top, step)
             if item.images is not None:
                 self._icon_step(item, step)
@@ -523,7 +602,7 @@ class Sidebar(tk.Canvas):
             if item.look is not None:
                 item.look = (None, *item.look[1:])
         self._paint()
-        if self._glide_y is not None and self._selected in self.items:
+        if self._glide_y is not None and self._selected in self.items and self.items[self._selected].visible:
             self._row_image(self.items[self._selected].top, "selected")
 
     def _resized(self, _event=None):
@@ -531,7 +610,7 @@ class Sidebar(tk.Canvas):
         if height == self._fill_height:
             return
         self.prepare_height(height)
-        self._warm_rows(self.items.values())
+        self._warm_rows(self.visible_items())
 
     def _row_image(self, top, fade):
         image = self._rows.get((top, fade))
@@ -589,7 +668,7 @@ class Sidebar(tk.Canvas):
 
     def _item_at(self, y):
         for item in self.items.values():
-            if item.top <= y < item.top + self._row:
+            if item.visible and item.top <= y < item.top + self._row:
                 return item
         return None
 
@@ -618,7 +697,7 @@ class Sidebar(tk.Canvas):
             item.invoke()
 
     def _keys(self):
-        return [key for key, item in self.items.items() if item.enabled()]
+        return [key for key, item in self.items.items() if item.visible and item.enabled()]
 
     def _focus_in(self, _event):
         keys = self._keys()

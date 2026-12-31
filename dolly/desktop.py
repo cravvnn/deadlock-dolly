@@ -116,10 +116,11 @@ def bundle_self_test(report_path: Path, *, hidden: bool = False) -> int:
         app_ui.notebook.select(app_ui.camera_tab)
         app_ui.full_editor.set(False)
         app_ui._apply_editor_mode()
-        assert app_ui.notebook.select() == str(app_ui.camera_tab)
-        assert app_ui.notebook.tab(app_ui.camera_tab, "state") == "normal"
-        assert app_ui.notebook.tab(app_ui.cvar_tab, "state") == "normal"
-        report["checks"]["all_editor_pages_available"] = True
+        assert app_ui.notebook.select() == str(app_ui.setup_tab)
+        assert app_ui.notebook.tab(app_ui.camera_tab, "state") == "hidden"
+        assert app_ui.notebook.tab(app_ui.cvar_tab, "state") == "hidden"
+        assert app_ui.notebook.tab(app_ui.scene_tab, "state") == "hidden"
+        report["checks"]["companion_desk_default_5_tabs"] = True
         from .discord_presence import APPLICATION_ID
         assert APPLICATION_ID.isascii() and APPLICATION_ID.isdecimal()
         assert app_ui._discord_presence is None, "Bundle checks must not publish Discord activity"

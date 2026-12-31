@@ -4438,6 +4438,7 @@ _COLLAB_VIEWER_ONLY_BLOCKED = frozenset({
     "destroy_ragdolls", "reshade",
     "set_wave2_post_fx", "set_shader_curve", "scene_pose_library_v2",
     "set_post_fx_optics",
+    "set_actor_look", "reserved_vdb_volume", "set_dxr_sun",
 }) | frozenset(DOF_ACTIONS) | frozenset(CINEMA_ACTIONS) | frozenset(LENS_ACTIONS) \
    | frozenset(STAGE_SETTING_ACTIONS) | frozenset(SCENE_APPEARANCE_EXTRA_ACTIONS) \
    | frozenset(EXPOSURE_AND_PLATE_ACTIONS) | frozenset(POST_FX_ACTIONS) \
@@ -5846,6 +5847,12 @@ def _dispatch(app, event, bridge, *, publish):
         _dispatch_export_vnmclip_mod(app, event, bridge, publish)
     elif action == "unified_timeline_history":
         _dispatch_unified_timeline_history(app, event, bridge, publish)
+    elif action == "set_actor_look":
+        _dispatch_actor_look_action(app, event, bridge, publish)
+    elif action == "reserved_vdb_volume":
+        return
+    elif action == "set_dxr_sun":
+        _dispatch_dxr_sun_action(app, event, bridge, publish)
     elif action == "object_picker_open":
         _object_picker_open(app, bridge, publish)
     elif action == "object_picker_cancel":
@@ -7195,12 +7202,13 @@ def _dispatch_wave2_action(app, action, event, bridge, publish):
                 cfg["pre_tonemap_post_fx"] = bool(pose[1] >= 0.5)
                 cfg["odt_mode"] = max(0, min(3, int(round(pose[2]))))
                 cfg["lut_shaper"] = max(0, min(2, int(round(pose[3]))))
-            elif op in (8, 9, 10, 11):
+            elif op in (8, 9, 10, 11, 12, 13, 14, 15, 16):
                 from . import optical_dof as odof_mod
                 proj = getattr(app, "project", None)
                 cur = getattr(proj, "optical_dof", odof_mod.OPTICAL_DOF_DEFAULT)
                 if not isinstance(cur, odof_mod.OpticalDof):
                     cur = odof_mod.OPTICAL_DOF_DEFAULT
+                status_msg = ""
                 if op == 8:
                     fl = int(round(pose[1])) & odof_mod.FLAG_MASK
                     nxt = cur.updated(
@@ -7225,7 +7233,7 @@ def _dispatch_wave2_action(app, action, event, bridge, publish):
                         anamorphic_squeeze=float(pose[3]),
                         catseye_strength=float(pose[4]),
                     )
-                else:
+                elif op == 11:
                     nxt = cur.updated(
                         bokeh_highlight_boost=float(pose[1]),
                         bokeh_threshold=float(pose[2]),
@@ -7233,6 +7241,36 @@ def _dispatch_wave2_action(app, action, event, bridge, publish):
                         far_bias=float(pose[4]),
                         pull_push_strength=float(pose[5]),
                     )
+                elif op == 12:
+                    t_key = float(pose[1])
+                    ease_raw = int(round(pose[6]))
+                    ease_arg = ease_raw if 0 <= ease_raw < len(odof_mod.EASING_MODES) else None
+                    nxt = cur.upsert_keyframe(
+                        t_key,
+                        focus_distance=float(pose[2]),
+                        aperture_fstop=float(pose[3]),
+                        focal_length_mm=float(pose[4]),
+                        max_coc_px=float(pose[5]),
+                        easing=ease_arg,
+                    )
+                    status_msg = f"Keyframed Optical DOF at {t_key:.2f}s ({len(nxt.keyframes)} keys)."
+                elif op == 13:
+                    t_key = float(pose[1])
+                    nxt = cur.delete_keyframe(t_key)
+                    status_msg = f"Removed Optical DOF key at {t_key:.2f}s ({len(nxt.keyframes)} left)."
+                elif op == 14:
+                    nxt = cur.clear_keyframes()
+                    status_msg = "Cleared Optical DOF keyframes."
+                elif op == 15:
+                    t_key = float(pose[1])
+                    ease_code = max(0, min(len(odof_mod.EASING_MODES) - 1, int(round(pose[2]))))
+                    nxt = cur.set_keyframe_easing(t_key, ease_code)
+                    status_msg = f"Optical DOF easing: {odof_mod.EASING_LABELS[ease_code]}."
+                else:
+                    old_t = float(pose[1])
+                    new_t = float(pose[2])
+                    nxt = cur.retime_keyframe(old_t, new_t)
+                    status_msg = f"Moved Optical DOF key to {new_t:.2f}s."
                 if proj is not None:
                     record = getattr(app, "_record_undo", None)
                     if callable(record) and cur != nxt:
@@ -7240,7 +7278,12 @@ def _dispatch_wave2_action(app, action, event, bridge, publish):
                     proj.optical_dof = nxt
                     mark = getattr(app, "_mark_dirty", None)
                     if callable(mark) and cur != nxt:
-                        mark()
+                        prev_grp = getattr(app, "_history_edit_group", None)
+                        app._history_edit_group = f"optical_dof:{op}" if op in (9, 10, 11, 12) else None
+                        try:
+                            mark()
+                        finally:
+                            app._history_edit_group = prev_grp
                 pub_odof = getattr(bridge, "configure_optical_dof", None) if bridge is not None else None
                 if callable(pub_odof):
                     pub_odof(nxt)
@@ -7251,6 +7294,8 @@ def _dispatch_wave2_action(app, action, event, bridge, publish):
                         sync_fn(nxt.enabled)
                     except Exception:  # noqa: BLE001 - never break dispatch
                         pass
+                if status_msg and hasattr(app, "status_text"):
+                    app.status_text.set(status_msg)
                 publish()
                 return
         else:
@@ -8761,6 +8806,7 @@ _UNIFIED_STAGE_ACTIONS = frozenset({
     "object_place", "object_delete", "object_transform",
     "scene_ragdoll_settle", "scene_pose_library_v2",
     "set_post_fx_optics", "reset_atmosphere",
+    "set_actor_look", "set_dxr_sun",
 }) | frozenset(WEATHER_FIELDS) | frozenset(SURFACE_ACTIONS) | frozenset(ATMOSPHERE_ACTIONS) \
    | frozenset(ATMOSPHERE_EXTRA_ACTIONS) | frozenset(POST_FX_ACTIONS) | frozenset(FX_FILTER_ACTIONS)
 _UNIFIED_STAGE_NON_EDIT = frozenset({
@@ -8884,6 +8930,9 @@ def _capture_domain_slice(app, domain: str):
             getattr(proj, "weather", None),
             getattr(proj, "post_fx", None),
             getattr(proj, "fx_filter", None),
+            getattr(proj, "actor_look", None),
+            getattr(proj, "dxr_sun", None),
+            getattr(proj, "optical_dof", None),
         )
     return None
 
@@ -8947,7 +8996,7 @@ def _restore_domain_slice(app, domain: str, snap, bridge=None) -> None:
             proj.anim_audio = clone_plain(anim_audio)
         return
     if domain == "stage":
-        objs, weather_s, post_fx_s, fx_filter_s = snap
+        objs, weather_s, post_fx_s, fx_filter_s = snap[:4]
         proj.objects = _clone_objects(objs)
         if weather_s is not None:
             proj.weather = weather_s
@@ -8955,6 +9004,17 @@ def _restore_domain_slice(app, domain: str, snap, bridge=None) -> None:
             proj.post_fx = post_fx_s
         if fx_filter_s is not None:
             proj.fx_filter = fx_filter_s
+        if len(snap) >= 6:
+            actor_look_s, dxr_s = snap[4:6]
+            if actor_look_s is not None:
+                proj.actor_look = actor_look_s
+                editor_publication.publish_actor_look(app, bridge=bridge, force=True)
+            if dxr_s is not None:
+                proj.dxr_sun = dxr_s
+                editor_publication.publish_dxr_sun(app, bridge=bridge, force=True)
+        if len(snap) >= 7 and snap[6] is not None:
+            proj.optical_dof = snap[6]
+            editor_publication.publish_optical_dof(app, bridge=bridge, force=True)
 
 
 def _dispatch_set_pov_smoothing(app, event: dict, bridge, publish) -> None:
@@ -9498,6 +9558,114 @@ def _dispatch_unified_timeline_history(app, event: dict, bridge, publish) -> Non
         if hasattr(app, "status_text"):
             app.status_text.set(f"Undid {joined} edit.")
     publish()
+
+
+# ---------------------------------------------------------------------------
+# Frontier D2 Actions (285, 287): Actor Look, DXR Sun
+# ---------------------------------------------------------------------------
+
+def _padded_pose_values(event: dict, count: int = 7) -> list[float]:
+    raw_pose = event.get("pose") or ()
+    vals: list[float] = []
+    for item in list(raw_pose)[:count]:
+        if isinstance(item, bool) or not isinstance(item, (int, float)):
+            raise ValueError("Action pose values must be numbers")
+        f = float(item)
+        vals.append(f if math.isfinite(f) else 0.0)
+    if len(vals) < count:
+        vals.extend([0.0] * (count - len(vals)))
+    return vals
+
+
+def _dispatch_actor_look_action(app, event: dict, bridge, publish) -> None:
+    """Action 285: C8-2 Per-Instance Native Actor Look (DLYMAT01)."""
+    from . import actor_look_wire as aw, editor_publication
+
+    raw_val = event.get("value", 0)
+    if isinstance(raw_val, bool) or not isinstance(raw_val, (int, float)) or not math.isfinite(raw_val):
+        raise ValueError("Invalid actor look action value")
+    pose = _padded_pose_values(event, 7)
+    cur = getattr(app.project, "actor_look", aw.ACTOR_LOOK_DEFAULT)
+    if not isinstance(cur, aw.ActorLookConfig):
+        cur = aw.ACTOR_LOOK_DEFAULT
+    updated = aw.apply_action(cur, raw_val, pose)
+    op = int(round(float(raw_val)))
+    merge_ops = (
+        aw.OP_SET_TINT, aw.OP_SET_EMISSIVE, aw.OP_SET_RIM,
+        aw.OP_SET_SURFACE, aw.OP_SET_GRADE, aw.OP_SET_SHADOW_TINT,
+    )
+    uid_key = max(0, int(round(pose[0]))) if math.isfinite(pose[0]) else 0
+    merge_key = f"actor_look:{op}:{uid_key}" if op in merge_ops else None
+    if op == aw.OP_RESET:
+        msg = "Actor look reset."
+    elif op == aw.OP_SET_PRESET:
+        pid = max(0, min(aw.PRESET_COUNT - 1, int(round(pose[1])) if math.isfinite(pose[1]) else 0))
+        msg = f"Actor look preset: {aw.PRESET_LABELS[pid]}."
+    elif op == aw.OP_SET_ENABLED:
+        msg = "Actor look enabled." if updated.active else "Actor look disabled."
+    else:
+        msg = "Updated actor look."
+
+    app.project.actor_look = updated
+    if hasattr(app, "_mark_dirty"):
+        prev = getattr(app, "_history_edit_group", None)
+        app._history_edit_group = merge_key
+        try:
+            app._mark_dirty()
+        finally:
+            app._history_edit_group = prev
+
+    editor_publication.publish_actor_look(app, bridge=bridge, force=True)
+    if hasattr(app, "status_text"):
+        app.status_text.set(msg)
+    publish()
+
+
+def _dispatch_dxr_sun_action(app, event: dict, bridge, publish) -> None:
+    """Action 287: C8-3 DXR 1.1 Differential Sun Visibility & Sun Shadows (DLYDXR01)."""
+    from . import dxr_sun_wire as dsw, editor_publication
+
+    raw_val = event.get("value", 0)
+    if (isinstance(raw_val, bool) or not isinstance(raw_val, (int, float))
+            or not math.isfinite(raw_val) or raw_val != int(raw_val)):
+        raise ValueError("Invalid DXR sun action op")
+    op = int(raw_val)
+    if not 0 <= op < dsw.OP_COUNT:
+        raise ValueError(f"Unknown DXR sun op: {op}")
+
+    pose = _padded_pose_values(event, 7)
+    cur = getattr(app.project, "dxr_sun", dsw.DXR_SUN_DEFAULT)
+    if not isinstance(cur, dsw.DxrSunConfig):
+        cur = dsw.DXR_SUN_DEFAULT
+    updated = dsw.apply_action(cur, op, pose)
+    app.project.dxr_sun = updated
+
+    merge_ops = (
+        dsw.OP_SET_ANGLES, dsw.OP_SET_LOOK,
+        dsw.OP_SET_SUN_COLOR, dsw.OP_SET_SHADOW_TINT,
+    )
+    merge_key = f"dxr_sun:{op}" if op in merge_ops else None
+    if hasattr(app, "_mark_dirty"):
+        prev = getattr(app, "_history_edit_group", None)
+        app._history_edit_group = merge_key
+        try:
+            app._mark_dirty()
+        finally:
+            app._history_edit_group = prev
+
+    editor_publication.publish_dxr_sun(app, bridge=bridge, force=True)
+    if op == dsw.OP_RESET:
+        msg = "DXR sun reset."
+    elif op == dsw.OP_SET_ENABLED:
+        msg = "DXR sun shadows on." if updated.enabled else "DXR sun shadows off."
+    elif op == dsw.OP_SET_PRESET:
+        msg = f"DXR sun preset: {dsw.PRESET_NAMES[updated.preset].replace('_', ' ')}."
+    else:
+        msg = "Updated DXR sun."
+    if hasattr(app, "status_text"):
+        app.status_text.set(msg)
+    publish()
+
 
 
 

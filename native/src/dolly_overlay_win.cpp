@@ -19,6 +19,8 @@
 #include "dolly_weather_runtime.hpp"
 #include "dolly_hero_relight_dx11.hpp"
 #include "dolly_custom_mesh_dx11.hpp"
+#include "dolly_actor_look_dx11.hpp"
+#include "dolly_dxr_sun_dx11.hpp"
 #include "dolly_optical_sampler.hpp"
 #include "dolly_lens_rain_runtime.hpp"
 #include "dolly_post_fx_runtime.hpp"
@@ -158,6 +160,7 @@ ImGuiContext* imgui = nullptr;
 OverlayPanel panel_ui;
 std::atomic<HWND> game_window{nullptr};
 bool win32_ready = false, dx11_ready = false, last_panel = false;
+std::uint32_t dxr_sun_frame_index = 0;
 depth::LiveDepth depth_live;
 std::shared_ptr<depth::SceneTracker> depth_tracker;
 bool media_suspended = false;
@@ -462,6 +465,8 @@ void release_gpu_pipeline_resources() noexcept {
     player_capture::hero_matte_reset_resources();
     hero_relight::release_gpu();
     custom_mesh_dx11::release_gpu();
+    actor_look_dx11::release_gpu();
+    dxr_sun_dx11::release_gpu();
     video::reset_resources();
     reshade_release_device();
     weather_runtime::release();
@@ -884,6 +889,8 @@ void suspend_media(IDXGISwapChain* chain) {
     player_capture::hero_matte_reset_resources();
     hero_relight::release_gpu();
     custom_mesh_dx11::release_gpu();
+    actor_look_dx11::release_gpu();
+    dxr_sun_dx11::release_gpu();
     optical_sampler::clear_config();
     video::reset_resources();
     pip_abort_burst(true);
@@ -1022,16 +1029,20 @@ void render_overlay(IDXGISwapChain* chain) {
         if (crypto_recording)
             crypto_frame_latched = true;
         const bool hero_relight_on = hero_relight::wants_render();
+        const bool actor_look_on = actor_look_dx11::wants_render();
         const bool custom_mesh_on = custom_mesh_dx11::wants_render();
+        const bool dxr_sun_on = dxr_sun_dx11::wants_render();
+        const bool hero_matte_needed =
+            hero_relight_on || actor_look_on || dxr_sun_dx11::wants_hero_matte();
         const auto opt_params = optical_sampler::active_frame_params();
-        player_capture::hero_matte_set_armed(media_session_active() && hero_relight_on);
-        if (media_session_active() && hero_relight_on)
+        player_capture::hero_matte_set_armed(media_session_active() && hero_matte_needed);
+        if (media_session_active() && hero_matte_needed)
             hero_matte_latched = true;
         const bool shutter_linear = video::shutter_linear_active();
         const bool shutter_active = video::shutter_accumulating();
         if (media_session_active() &&
-            (hdr_recording || hdr_probing || hdr_live_fx || crypto_recording || hero_relight_on ||
-             opt_params.active)) {
+            (hdr_recording || hdr_probing || hdr_live_fx || crypto_recording ||
+             hero_matte_needed || opt_params.active)) {
             depth::install_scene_hooks(device, immediate);
             depth::install_crypto_multidraw_hooks();
             if (hdr_tap::install_hooks(device, immediate)) {
@@ -1069,7 +1080,8 @@ void render_overlay(IDXGISwapChain* chain) {
                                        snapshot.state == video::State::recording ||
                                        editor.focused || weather_runtime::wants_scene_depth() ||
                                        post_fx_runtime::wants_scene_depth() ||
-                                       hero_relight_on || custom_mesh_on)) {
+                                       hero_relight_on || actor_look_on || custom_mesh_on ||
+                                       dxr_sun_on)) {
             UINT depth_width = snapshot.width, depth_height = snapshot.height;
             if ((!depth_width || !depth_height) && chain) {
                 ID3D11Texture2D* buffer = nullptr;
@@ -1089,7 +1101,8 @@ void render_overlay(IDXGISwapChain* chain) {
                 depth_live.request(video::wants_depth() || reshade_available() ||
                                    weather_runtime::wants_scene_depth() ||
                                    post_fx_runtime::wants_scene_depth() ||
-                                   hero_relight_on || custom_mesh_on);
+                                   hero_relight_on || actor_look_on || custom_mesh_on ||
+                                   dxr_sun_on);
                 depth::set_white_clear(video::wants_white_clear());
                 const bool matte_hooks =
                     (video::wants_white_clear() || video::wants_shot_only()) && !depth_live.hooks();
@@ -1274,6 +1287,21 @@ void render_overlay(IDXGISwapChain* chain) {
             dof_hdr_srv != nullptr);
     }
     const auto plate = video::current_plate();
+    const float overlay_time_s = static_cast<float>(pip_now * 0.001);
+    const bool dxr_sun_on_render = dxr_sun_dx11::wants_render();
+    const bool actor_look_on_render = actor_look_dx11::wants_render();
+    if (!pip_skip_effects && !suppress_pre_tm_for_ui && dxr_sun_on_render && scene_sample) {
+        std::uint32_t mw = 0, mh = 0;
+        ID3D11ShaderResourceView* matte_srv =
+            dxr_sun_dx11::wants_hero_matte() ? player_capture::hero_matte_srv(mw, mh) : nullptr;
+        DeviceStateScope dxr_sun_scope;
+        dxr_sun_dx11::render(device, immediate, target, scene_sample, ++dxr_sun_frame_index,
+                             nullptr, nullptr, matte_srv, mw, mh);
+    }
+    if (!pip_skip_effects && !suppress_pre_tm_for_ui && actor_look_on_render && scene_sample) {
+        DeviceStateScope actor_look_scope;
+        actor_look_dx11::render(device, immediate, target, scene_sample, overlay_time_s);
+    }
     depth::SceneFrame custom_mesh_depth_frame{};
     Microsoft::WRL::ComPtr<ID3D11Texture2D> custom_mesh_depth_hold;
     if (!pip_skip_effects && !suppress_pre_tm_for_ui && hero_relight::wants_render() &&

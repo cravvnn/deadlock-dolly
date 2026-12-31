@@ -35,6 +35,7 @@ constexpr double kGrainRate = 60.0;
 std::shared_ptr<const pfx::Wire> gBlock;
 std::shared_ptr<const pfx::OpticsWire> gOpticsBlock;
 std::shared_ptr<const ::optical_dof::Wire> gOpticalDofBlock;
+std::shared_ptr<const ::optical_dof::KeyframesWire> gOpticalDofKeysBlock;
 std::atomic<double> gRackFocusDist{0.0};
 std::atomic<bool> gRackFocusActive{false};
 ::optical_dof_dx11::Engine gOpticalDof;
@@ -55,6 +56,7 @@ struct View {
     double shot_phase = -1.0;
     bool paused = false;
     double time = -1.0;
+    double dof_time_s = -1.0;
 };
 std::mutex gViewMutex;
 View gView;
@@ -297,6 +299,15 @@ pfx::OpticsSettings current_optics() noexcept {
     return ::optical_dof::Settings{};
 }
 
+::optical_dof::KeyframeTrack current_optical_dof_keyframes() noexcept {
+    const auto block = std::atomic_load(&gOpticalDofKeysBlock);
+    if (block) {
+        if (const auto decoded = ::optical_dof::decode_keyframes(*block))
+            return *decoded;
+    }
+    return ::optical_dof::KeyframeTrack{};
+}
+
 void build_lut(const pfx::Settings& s) {
     if (!s.on(pfx::kToggleLut))
         return;
@@ -355,6 +366,10 @@ void poll_editor_block(const unsigned char* memory) noexcept {
                          [](const ::optical_dof::Wire& w) {
                              return ::optical_dof::decode(w).has_value();
                          });
+        accept_seqlocked(memory + ::optical_dof::kKeyframesWireOffset, gOpticalDofKeysBlock,
+                         [](const ::optical_dof::KeyframesWire& w) {
+                             return ::optical_dof::decode_keyframes(w).has_value();
+                         });
         if (const auto settings = current())
             build_lut(*settings);
     } catch (...) {
@@ -362,13 +377,14 @@ void poll_editor_block(const unsigned char* memory) noexcept {
 }
 
 void publish_view(float horizontal_fov_deg, double shot_phase, bool paused,
-                  double replay_time) noexcept {
+                  double replay_time, double dof_time_s) noexcept {
     View next;
     next.valid = true;
     next.fov = std::isfinite(horizontal_fov_deg) ? horizontal_fov_deg : 0.0f;
     next.shot_phase = std::isfinite(shot_phase) ? shot_phase : -1.0;
     next.paused = paused;
     next.time = std::isfinite(replay_time) ? replay_time : -1.0;
+    next.dof_time_s = std::isfinite(dof_time_s) ? dof_time_s : -1.0;
     std::lock_guard<std::mutex> lock(gViewMutex);
     gView = next;
 }
@@ -396,14 +412,18 @@ std::uint32_t settings_generation() noexcept {
     static std::shared_ptr<const pfx::Wire> seen;
     static std::shared_ptr<const pfx::OpticsWire> seen_optics;
     static std::shared_ptr<const ::optical_dof::Wire> seen_odof;
+    static std::shared_ptr<const ::optical_dof::KeyframesWire> seen_odof_keys;
     static std::uint32_t generation = 0;
     auto now = std::atomic_load(&gBlock);
     auto now_optics = std::atomic_load(&gOpticsBlock);
     auto now_odof = std::atomic_load(&gOpticalDofBlock);
-    if (now != seen || now_optics != seen_optics || now_odof != seen_odof) {
+    auto now_odof_keys = std::atomic_load(&gOpticalDofKeysBlock);
+    if (now != seen || now_optics != seen_optics || now_odof != seen_odof ||
+        now_odof_keys != seen_odof_keys) {
         seen = std::move(now);
         seen_optics = std::move(now_optics);
         seen_odof = std::move(now_odof);
+        seen_odof_keys = std::move(now_odof_keys);
         ++generation;
     }
     return generation;
@@ -440,6 +460,20 @@ bool panel_optical_dof(::optical_dof::Settings& out) noexcept {
         out = *decoded;
         return true;
     }
+    return false;
+}
+
+bool panel_optical_dof_keyframes(::optical_dof::KeyframeTrack& out) noexcept {
+    const auto block = std::atomic_load(&gOpticalDofKeysBlock);
+    if (!block) {
+        out = ::optical_dof::KeyframeTrack{};
+        return false;
+    }
+    if (const auto decoded = ::optical_dof::decode_keyframes(*block)) {
+        out = *decoded;
+        return true;
+    }
+    out = ::optical_dof::KeyframeTrack{};
     return false;
 }
 
@@ -503,10 +537,21 @@ ID3D11ShaderResourceView* render_optical_dof(ID3D11Device* device, ID3D11DeviceC
                                              std::uint32_t hdr_w, std::uint32_t hdr_h,
                                              const depth::SceneFrame* scene_sample) noexcept {
     try {
-        const auto odof = current_optical_dof();
-        if (!odof.enabled() || !device || !context || !linear_hdr_srv || !scene_sample ||
+        const auto base_odof = current_optical_dof();
+        if (!base_odof.enabled() || !device || !context || !linear_hdr_srv || !scene_sample ||
             !video::post_fx_allowed())
             return nullptr;
+        View view;
+        {
+            std::lock_guard<std::mutex> lock(gViewMutex);
+            view = gView;
+        }
+        const double eval_t = (view.valid && view.dof_time_s >= 0.0)
+                                  ? view.dof_time_s
+                                  : ((view.valid && view.shot_phase >= 0.0) ? view.shot_phase
+                                                                            : 0.0);
+        const auto odof =
+            ::optical_dof::evaluate_at(base_odof, current_optical_dof_keyframes(), eval_t);
         depth::DepthViewportRect vp{};
         ID3D11ShaderResourceView* depth_srv = prepare_depth(device, context, scene_sample, vp);
         if (!depth_srv)
@@ -521,7 +566,7 @@ ID3D11ShaderResourceView* render_optical_dof(ID3D11Device* device, ID3D11DeviceC
             din.vp_min = static_cast<float>(gCalib.projection.viewport_min);
             din.vp_max = static_cast<float>(gCalib.projection.viewport_max);
         }
-        if (gRackFocusActive.load(std::memory_order_acquire)) {
+        if (odof.rack_link() && gRackFocusActive.load(std::memory_order_acquire)) {
             din.focus_override = static_cast<float>(gRackFocusDist.load(std::memory_order_relaxed));
             din.focus_override_active = true;
         }

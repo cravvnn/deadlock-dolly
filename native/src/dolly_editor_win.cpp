@@ -39,6 +39,8 @@
 #include "dolly_boundless_look.hpp"
 #include "dolly_camera_pip.hpp"
 #include "dolly_player_capture.hpp"
+#include "dolly_actor_look_dx11.hpp"
+#include "dolly_dxr_sun_dx11.hpp"
 namespace dolly {
 // dolly_anim_panel.cpp (dolly_anim_keys.hpp): commit the Anim clock as the
 // editor playhead before a keyable edit or a Stage capture.
@@ -96,6 +98,10 @@ std::shared_ptr<const proj_follow_wire::Config> gProjFollowV2Config;
 std::uint32_t gProjFollowV2Sequence = 0;
 std::shared_ptr<const map_edit_wire::Config> gMapEditConfig;
 std::uint32_t gMapEditSequence = 0;
+std::shared_ptr<const actor_look_wire::Config> gActorLookConfig;
+std::uint32_t gActorLookSequence = 0;
+std::shared_ptr<const dxr_sun_wire::Config> gDxrSunConfig;
+std::uint32_t gDxrSunSequence = 0;
 std::shared_ptr<const rig::PoseConfig> gSceneRigConfig;
 std::uint32_t gSceneRigSequence = 0;
 // DLYLAY01: additive 128 KiB Animation Layers page (polled strictly BEFORE DLYANM01).
@@ -1810,6 +1816,32 @@ void editor_set_map_edit_snapshot_for_test(
     std::shared_ptr<const map_edit_wire::Config> snap) noexcept {
     std::atomic_store(&gMapEditConfig, std::move(snap));
 }
+std::shared_ptr<const actor_look_wire::Config> editor_actor_look_snapshot() noexcept {
+    if (!gConnected.load())
+        return {};
+    return std::atomic_load(&gActorLookConfig);
+}
+void editor_set_actor_look_for_test(
+    std::shared_ptr<const actor_look_wire::Config> snap) noexcept {
+    if (snap)
+        actor_look_dx11::update_config(*snap);
+    else
+        actor_look_dx11::clear();
+    std::atomic_store(&gActorLookConfig, std::move(snap));
+}
+std::shared_ptr<const dxr_sun_wire::Config> editor_dxr_sun_snapshot() noexcept {
+    if (!gConnected.load())
+        return {};
+    return std::atomic_load(&gDxrSunConfig);
+}
+void editor_set_dxr_sun_for_test(
+    std::shared_ptr<const dxr_sun_wire::Config> snap) noexcept {
+    if (snap)
+        dxr_sun_dx11::update_config(*snap);
+    else
+        dxr_sun_dx11::clear();
+    std::atomic_store(&gDxrSunConfig, std::move(snap));
+}
 EditorBinding editor_replay_key(ReplayKey key) noexcept {
     const unsigned index = unsigned(key);
     if (index >= kReplayKeyCount)
@@ -3099,6 +3131,20 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         if (action == EditorAction::UnifiedTimelineHistory && value > 1.0)
             return false;
     }
+    if (action == EditorAction::ReservedVdbVolume)
+        return false;
+    if (action == EditorAction::SetActorLook || action == EditorAction::SetDxrSun) {
+        if (!pose_override || !std::isfinite(value) || value != std::floor(value) || value < 0.0 ||
+            value > 4294967295.0)
+            return false;
+        for (int i = 0; i < 7; ++i)
+            if (!std::isfinite((*pose_override)[i]))
+                return false;
+        if (action == EditorAction::SetActorLook && value >= double(actor_look_wire::kOpCount))
+            return false;
+        if (action == EditorAction::SetDxrSun && value >= double(dxr_sun_wire::kOpCount))
+            return false;
+    }
     if (action == EditorAction::SetDebugView &&
         (!state.ready || !state.debug_view_available || state.busy || state.playing ||
          state.blender_exporting ||
@@ -4162,6 +4208,65 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                     }
                 }
             }
+            // DLYMAT01: C8-2 Per-Instance Native Actor Look overrides (DLYMSH01 page tail).
+            {
+                auto* al_source = memory + actor_look_wire::kOffset;
+                auto* al_sequence = reinterpret_cast<volatile LONG*>(al_source + 8);
+                const LONG al_first = InterlockedCompareExchange(al_sequence, 0, 0);
+                if (!(al_first & 1) && al_first &&
+                    std::uint32_t(al_first) != gActorLookSequence) {
+                    try {
+                        auto al_wire = std::make_unique<actor_look_wire::WireBlock>();
+                        std::memcpy(al_wire.get(), al_source, sizeof(actor_look_wire::WireBlock));
+                        MemoryBarrier();
+                        if (al_first == InterlockedCompareExchange(al_sequence, 0, 0)) {
+                            gActorLookSequence = std::uint32_t(al_first);
+                            auto dec = std::make_shared<actor_look_wire::Config>();
+                            if (actor_look_wire::decode(*al_wire, *dec)) {
+                                actor_look_dx11::update_config(*dec);
+                                std::atomic_store(
+                                    &gActorLookConfig,
+                                    std::shared_ptr<const actor_look_wire::Config>(std::move(dec)));
+                            } else {
+                                actor_look_dx11::clear();
+                                std::atomic_store(
+                                    &gActorLookConfig,
+                                    std::shared_ptr<const actor_look_wire::Config>{});
+                            }
+                        }
+                    } catch (...) {
+                    }
+                }
+            }
+            // DLYDXR01: C8-3 DXR 1.1 Differential Sun Visibility & Sun Shadows (DLYCON01 tail).
+            {
+                auto* sun_source = memory + dxr_sun_wire::kOffset;
+                auto* sun_sequence = reinterpret_cast<volatile LONG*>(sun_source + 8);
+                const LONG sun_first = InterlockedCompareExchange(sun_sequence, 0, 0);
+                if (!(sun_first & 1) && sun_first &&
+                    std::uint32_t(sun_first) != gDxrSunSequence) {
+                    dxr_sun_wire::Wire sun_wire{};
+                    std::memcpy(&sun_wire, sun_source, sizeof(sun_wire));
+                    MemoryBarrier();
+                    if (sun_first == InterlockedCompareExchange(sun_sequence, 0, 0)) {
+                        gDxrSunSequence = std::uint32_t(sun_first);
+                        dxr_sun_wire::Config dec{};
+                        if (dxr_sun_wire::decode(sun_wire, dec)) {
+                            try {
+                                dxr_sun_dx11::update_config(dec);
+                                std::atomic_store(
+                                    &gDxrSunConfig,
+                                    std::make_shared<const dxr_sun_wire::Config>(dec));
+                            } catch (...) {
+                            }
+                        } else {
+                            dxr_sun_dx11::clear();
+                            std::atomic_store(&gDxrSunConfig,
+                                              std::shared_ptr<const dxr_sun_wire::Config>{});
+                        }
+                    }
+                }
+            }
             // DLYFX003: Stage FX Extended Cue Overflow (cues 32..95, Drop 5 C4-2).
             {
                 auto* fxe_source = memory + stage_fx::kExtOffset;
@@ -4846,6 +4951,14 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
         editor_clear_capture_replace_prompt();
         std::atomic_store(&gObjectConfig, std::shared_ptr<const EditorObjectConfig>{});
         std::atomic_store(&gCameraList, std::shared_ptr<const EditorCameraList>{});
+        // Unconditionally clear Frontier D2 snapshots & DX11 render state on disconnect
+        // so neither Replay nor Stage ever leaks native globals across sessions.
+        std::atomic_store(&gActorLookConfig, std::shared_ptr<const actor_look_wire::Config>{});
+        gActorLookSequence = 0;
+        actor_look_dx11::clear();
+        std::atomic_store(&gDxrSunConfig, std::shared_ptr<const dxr_sun_wire::Config>{});
+        gDxrSunSequence = 0;
+        dxr_sun_dx11::clear();
         if (!gSceneSandboxCleared) {
             std::atomic_store(&gSceneSandboxWire,
                               std::shared_ptr<const SceneSandboxWireBlock>{});

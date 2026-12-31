@@ -485,7 +485,17 @@ WAVE_D1_C81_ACTIONS = (
     "unified_timeline_history",
 )
 EXTRA_ACTIONS += WAVE_D1_C81_ACTIONS
-LAST_ACTION = 284
+# Frontier D2 (C8-2 Actor Look, reserved slot 286, C8-3 DXR 1.1 Sun Shadows):
+#   285 set_actor_look: C8-2 Per-Instance Native Actor Look (DLYMAT01)
+#   286 reserved_vdb_volume: parked slot keeping Action 287 stable
+#   287 set_dxr_sun: C8-3 DXR 1.1 Differential Sun Visibility & Sun Shadows (DLYDXR01)
+FRONTIER_D2_ACTIONS = (
+    "set_actor_look",
+    "reserved_vdb_volume",
+    "set_dxr_sun",
+)
+EXTRA_ACTIONS += FRONTIER_D2_ACTIONS
+LAST_ACTION = 287
 CONFIG_SHUTTER_SAMPLES_SHIFT = 8
 CONFIG_SHUTTER_ANGLE_SHIFT = 11
 CONFIG_SHUTTER_PROFILE_SHIFT = 13

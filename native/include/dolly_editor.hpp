@@ -33,6 +33,8 @@
 #include "dolly_dense_anim.hpp"
 #include "dolly_curve_sculpt.hpp"
 #include "dolly_hero_portrait.hpp"
+#include "dolly_actor_look_wire.hpp"
+#include "dolly_dxr_sun_wire.hpp"
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -481,7 +483,14 @@ enum class EditorAction : std::uint32_t {
     SetProjectileFollowV2,
     MapEditAction,
     ExportVnmClipMod,
-    UnifiedTimelineHistory
+    UnifiedTimelineHistory,
+    // Frontier D2 (Actions 285..287):
+    //   285 SetActorLook: C8-2 per-instance actor shader look (DLYMAT01).
+    //   286 ReservedVdbVolume: parked slot keeping Action 287 stable.
+    //   287 SetDxrSun: C8-3 DXR 1.1 / depth-raymarch adjustable sun shadows (DLYDXR01).
+    SetActorLook,
+    ReservedVdbVolume,
+    SetDxrSun
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimClipboard) == 208,
@@ -678,10 +687,13 @@ static_assert(static_cast<std::uint32_t>(EditorAction::ApplyCameraRig) == 247 &&
                   static_cast<std::uint32_t>(EditorAction::SetProjectileFollowV2) == 281 &&
                   static_cast<std::uint32_t>(EditorAction::MapEditAction) == 282 &&
                   static_cast<std::uint32_t>(EditorAction::ExportVnmClipMod) == 283 &&
-                  static_cast<std::uint32_t>(EditorAction::UnifiedTimelineHistory) == 284,
-              "Stable Wave 1..Drop 7A, Wave D1, and C8-1 editor action IDs");
-constexpr EditorAction kEditorActionLast = EditorAction::UnifiedTimelineHistory;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 284, "Last editor action ID");
+                  static_cast<std::uint32_t>(EditorAction::UnifiedTimelineHistory) == 284 &&
+                  static_cast<std::uint32_t>(EditorAction::SetActorLook) == 285 &&
+                  static_cast<std::uint32_t>(EditorAction::ReservedVdbVolume) == 286 &&
+                  static_cast<std::uint32_t>(EditorAction::SetDxrSun) == 287,
+              "Stable Wave 1..Drop 7A, Wave D1, C8-1, and Frontier D2 editor action IDs");
+constexpr EditorAction kEditorActionLast = EditorAction::SetDxrSun;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 287, "Last editor action ID");
 constexpr std::uint32_t kAnimLayerOpAdd = 0, kAnimLayerOpDelete = 1,
                         kAnimLayerOpSelect = 2, kAnimLayerOpSetMode = 3,
                         kAnimLayerOpSetMask = 4, kAnimLayerOpSetWeight = 5,
@@ -1084,6 +1096,8 @@ constexpr bool editor_action_accepts_pose(EditorAction a) noexcept {
     case A::MapEditAction:
     case A::ExportVnmClipMod:
     case A::UnifiedTimelineHistory:
+    case A::SetActorLook:
+    case A::SetDxrSun:
         return true;
     default:
         return false;
@@ -1103,7 +1117,9 @@ static_assert(editor_action_accepts_pose(EditorAction::SetCameraEase) &&
                   editor_action_accepts_pose(EditorAction::SetProjectileFollowV2) &&
                   editor_action_accepts_pose(EditorAction::MapEditAction) &&
                   editor_action_accepts_pose(EditorAction::ExportVnmClipMod) &&
-                  editor_action_accepts_pose(EditorAction::UnifiedTimelineHistory),
+                  editor_action_accepts_pose(EditorAction::UnifiedTimelineHistory) &&
+                  editor_action_accepts_pose(EditorAction::SetActorLook) &&
+                  editor_action_accepts_pose(EditorAction::SetDxrSun),
               "Pose-carrying editor actions must be accepted by editor_enqueue");
 constexpr std::uint32_t kThreePointRigPresets = 3;
 constexpr std::uint32_t kPoseLibOps = 3;
@@ -2177,6 +2193,12 @@ void editor_set_proj_follow_v2_config_for_test(const proj_follow_wire::Config* c
 std::shared_ptr<const map_edit_wire::Config> editor_map_edit_snapshot() noexcept;
 void editor_set_map_edit_snapshot_for_test(
     std::shared_ptr<const map_edit_wire::Config> snap) noexcept;
+std::shared_ptr<const actor_look_wire::Config> editor_actor_look_snapshot() noexcept;
+void editor_set_actor_look_for_test(
+    std::shared_ptr<const actor_look_wire::Config> snap) noexcept;
+std::shared_ptr<const dxr_sun_wire::Config> editor_dxr_sun_snapshot() noexcept;
+void editor_set_dxr_sun_for_test(
+    std::shared_ptr<const dxr_sun_wire::Config> snap) noexcept;
 SceneSandboxRuntimeStatus editor_scene_sandbox_status() noexcept;
 bool editor_camera_list(EditorCameraList& out) noexcept;
 bool editor_bones_snapshot(EditorBones& out) noexcept;

@@ -138,7 +138,7 @@ void test_world_scan_vtable_filter_and_picking() {
 
     // 1. Static prop inside a baked architecture chunk (<= 24k HU diag),
     //    plus a zero-object_flags static prop (matching InitSceneObject),
-    //    plus a CMeshBuilderSceneObject with null bounds_block using inline world entry AABB.
+    //    plus a clutter prop with null bounds_block using inline world entry AABB.
     FakeSceneObject prop{};
     const float prop_pos[3]{200.0f, 0.0f, 40.0f};
     const float prop_min[3]{180.0f, -20.0f, 0.0f};
@@ -152,13 +152,13 @@ void test_world_scan_vtable_filter_and_picking() {
     zero_flag_prop.init(kBase + kVtableSceneObject, &world, zf_pos, zf_min, zf_max);
     *reinterpret_cast<std::uint64_t*>(zero_flag_prop.raw + kObjectFlags) = 0ULL;
 
-    FakeSceneObject mesh_builder{};
-    const float mb_pos[3]{500.0f, -300.0f, 50.0f};
-    const float mb_min[3]{480.0f, -320.0f, 20.0f};
-    const float mb_max[3]{520.0f, -280.0f, 80.0f};
-    mesh_builder.init(kBase + kVtableMeshBuilderObject, &world, mb_pos, mb_min, mb_max);
-    *reinterpret_cast<void**>(mesh_builder.raw + kObjectBoundsBlock) = nullptr;
-    *reinterpret_cast<std::uint64_t*>(mesh_builder.raw + kObjectFlags) = 0ULL;
+    FakeSceneObject clutter_prop{};
+    const float cl_pos[3]{500.0f, -300.0f, 50.0f};
+    const float cl_min[3]{480.0f, -320.0f, 20.0f};
+    const float cl_max[3]{520.0f, -280.0f, 80.0f};
+    clutter_prop.init(kBase + kVtableClutterObject, &world, cl_pos, cl_min, cl_max);
+    *reinterpret_cast<void**>(clutter_prop.raw + kObjectBoundsBlock) = nullptr;
+    *reinterpret_cast<std::uint64_t*>(clutter_prop.raw + kObjectFlags) = 0ULL;
 
     FakeSceneObject arch{};
     const float arch_pos[3]{0.0f, 0.0f, 0.0f};
@@ -221,10 +221,10 @@ void test_world_scan_vtable_filter_and_picking() {
     static_entries[6].obj = &envmap_proxy;
     static_entries[7].obj = &disabled_prop;
     static_entries[8].obj = &zero_flag_prop;
-    static_entries[9].obj = &mesh_builder;
+    static_entries[9].obj = &clutter_prop;
     for (int a = 0; a < 3; ++a) {
-        static_entries[9].mins[a] = mb_min[a];
-        static_entries[9].maxs[a] = mb_max[a];
+        static_entries[9].mins[a] = cl_min[a];
+        static_entries[9].maxs[a] = cl_max[a];
     }
     world.set_list(kWorldStaticList, static_entries, 10);
 
@@ -257,15 +257,15 @@ void test_world_scan_vtable_filter_and_picking() {
     require(cand.scene_object == &prop && cand.piece_class == kPieceStaticProp && cand.movable,
             "individual prop must beat enclosing architecture chunk and report movable=true");
 
-    // Picking CMeshBuilderSceneObject (null bounds_block, inline world entry AABB) must succeed.
-    const float ray_to_mb[3]{500.0f, -300.0f, 10.0f};
-    const float depth_mb[3]{500.0f, -300.0f, 50.0f};
-    PickedCandidate mb_cand{};
-    require(pick_piece_ray(ray_origin, ray_to_mb, true, depth_mb, mb_cand),
-            "CMeshBuilderSceneObject with inline world entry AABB must be pickable");
-    require(mb_cand.scene_object == &mesh_builder && mb_cand.piece_class == kPieceDynamicProp &&
-                mb_cand.movable,
-            "CMeshBuilderSceneObject hit must classify as movable kPieceDynamicProp");
+    // Picking CClutterSceneObject (null bounds_block, inline world entry AABB) must succeed.
+    const float ray_to_cl[3]{500.0f, -300.0f, 10.0f};
+    const float depth_cl[3]{500.0f, -300.0f, 50.0f};
+    PickedCandidate cl_cand{};
+    require(pick_piece_ray(ray_origin, ray_to_cl, true, depth_cl, cl_cand),
+            "CClutterSceneObject with inline world entry AABB must be pickable");
+    require(cl_cand.scene_object == &clutter_prop && cl_cand.piece_class == kPieceClutter &&
+                cl_cand.movable,
+            "CClutterSceneObject hit must classify as movable kPieceClutter");
 
     // Picking open architecture away from prop must hit the architecture chunk and mark hide-only.
     const float ray_to_arch[3]{1.0f, 0.6f, 0.2f};
@@ -769,13 +769,16 @@ void test_individual_pieces_visible_bounds_and_skinned_bones() {
     const float giant_max[3]{3400.0f, 2000.0f, 1500.0f};
     giant_arch.init(kBase + kVtableAggregateObject, &world, zero_pos, giant_min, giant_max);
 
-    FakeWorldEntry entries[5]{};
-    entries[0].obj = &prop_a;
-    entries[1].obj = &prop_b;
-    entries[2].obj = &identity_static;
-    entries[3].obj = &compact_arch;
-    entries[4].obj = &giant_arch;
-    world.set_list(kWorldDynamicList, entries, 5);
+    FakeWorldEntry stat_entries[3]{};
+    stat_entries[0].obj = &identity_static;
+    stat_entries[1].obj = &compact_arch;
+    stat_entries[2].obj = &giant_arch;
+    world.set_list(kWorldStaticList, stat_entries, 3);
+
+    FakeWorldEntry dyn_entries[2]{};
+    dyn_entries[0].obj = &prop_a;
+    dyn_entries[1].obj = &prop_b;
+    world.set_list(kWorldDynamicList, dyn_entries, 2);
 
     mw::Config empty_cfg{};
     sync_desired_with_generation(&empty_cfg, &world, 1u, nullptr, fake_sync_flags, fake_set_bounds,
@@ -1089,7 +1092,7 @@ void test_rtti_vtable_resolution_on_synthetic_pe() {
 
     agg.init(pe_base + shifted_vt_rva[0], &world, pos, bmin, bmax);
     prop.init(pe_base + shifted_vt_rva[1], &world, pos, bmin, bmax);
-    anim.init(pe_base + shifted_vt_rva[2], &world, pos, bmin, bmax);
+    anim.init(pe_base + shifted_vt_rva[2], &world, pos, bmin, bmax, 0x00010020u);
     clutter.init(pe_base + shifted_vt_rva[3], &world, pos, bmin, bmax);
     inst.init(pe_base + shifted_vt_rva[4], &world, pos, bmin, bmax);
     mesh.init(pe_base + shifted_vt_rva[5], &world, pos, bmin, bmax);
@@ -1103,19 +1106,22 @@ void test_rtti_vtable_resolution_on_synthetic_pe() {
     // Object using stale hardcoded build-6965 RVA must be rejected on this PE.
     stale_prop.init(pe_base + kVtableSceneObject, &world, pos, bmin, bmax);
 
-    FakeWorldEntry entries[11]{};
-    entries[0].obj = &agg;
-    entries[1].obj = &prop;
-    entries[2].obj = &anim;
-    entries[3].obj = &clutter;
-    entries[4].obj = &inst;
-    entries[5].obj = &mesh;
-    entries[6].obj = &barn;
-    entries[7].obj = &lpv;
-    entries[8].obj = &farp;
-    entries[9].obj = &slight;
-    entries[10].obj = &stale_prop;
-    world.set_list(kWorldDynamicList, entries, 11);
+    FakeWorldEntry stat_entries[6]{};
+    stat_entries[0].obj = &agg;
+    stat_entries[1].obj = &prop;
+    stat_entries[2].obj = &clutter;
+    stat_entries[3].obj = &inst;
+    stat_entries[4].obj = &mesh;
+    stat_entries[5].obj = &stale_prop;
+    world.set_list(kWorldStaticList, stat_entries, 6);
+
+    FakeWorldEntry dyn_entries[5]{};
+    dyn_entries[0].obj = &anim;
+    dyn_entries[1].obj = &barn;
+    dyn_entries[2].obj = &lpv;
+    dyn_entries[3].obj = &farp;
+    dyn_entries[4].obj = &slight;
+    world.set_list(kWorldDynamicList, dyn_entries, 5);
 
     mw::Config empty_cfg{};
     sync_desired_with_generation(&empty_cfg, &world, 1u, nullptr, fake_sync_flags, fake_set_bounds,
@@ -1123,8 +1129,8 @@ void test_rtti_vtable_resolution_on_synthetic_pe() {
     scan_scene_world(&world, 0u);
 
     const auto st = status();
-    require(st.observed_pieces == 6,
-            "RTTI scan on synthetic PE must classify all 6 geometry vtables and reject stale RVA");
+    require(st.observed_pieces == 4,
+            "RTTI scan on synthetic PE must accept 4 editable geometry vtables and reject Instanced/MeshBuilder/stale");
     require(st.observed_lamps == 2,
             "RTTI scan on synthetic PE must classify both BarnLight and CSceneLightObject");
 
@@ -1149,12 +1155,105 @@ void test_rtti_vtable_resolution_on_synthetic_pe() {
     fallback_prop.init(kFakeBase + kVtableSceneObject, &world, pos, bmin, bmax);
     FakeWorldEntry fb_entries[1]{};
     fb_entries[0].obj = &fallback_prop;
-    world.set_list(kWorldDynamicList, fb_entries, 1);
+    world.set_list(kWorldStaticList, fb_entries, 1);
+    world.set_list(kWorldDynamicList, nullptr, 0);
     sync_desired_with_generation(&empty_cfg, &world, 1u, nullptr, fake_sync_flags, fake_set_bounds,
                                  nullptr, fake_light_bounds);
     scan_scene_world(&world, 0u);
     require(status().observed_pieces == 1,
             "non-PE synthetic base must fall back to default kVtable* constants");
+    reset_for_test();
+}
+
+struct FakeModelData {
+    void* vtable = nullptr;
+    const char* name = nullptr;
+};
+struct FakeResHandle {
+    FakeModelData* data = nullptr;
+};
+
+void test_smoke_column_and_particle_fx_filtering() {
+    reset_for_test();
+    constexpr std::uintptr_t kBase = 0x7FF600000000ULL;
+    set_scene_module_base(kBase);
+
+    // Pure name classifier checks.
+    require(is_excluded_fx_model_name("models/hideout/chimney_smoke_card_a.vmdl"),
+            "chimney_smoke_card_a must be excluded");
+    require(is_excluded_fx_model_name("models/hideout/fortune_teller_smoke.vmdl"),
+            "fortune_teller_smoke must be excluded");
+    require(is_excluded_fx_model_name("models/effects/fog_plane_01.vmdl"),
+            "models/effects/fog_plane_01 must be excluded");
+    require(is_excluded_fx_model_name("models/effects/steam_blob_01.vmdl"),
+            "steam_blob_01 must be excluded");
+    require(is_excluded_fx_model_name("models/clouds/blender/sky_funnelcloud_hideout_01.vmdl"),
+            "sky_funnelcloud must be excluded");
+    require(is_excluded_fx_model_name("models/particle/skull.vmdl"),
+            "models/particle/ models must be excluded");
+    require(!is_excluded_fx_model_name("models/props_city/fire_hydrant.vmdl"),
+            "normal map prop fire_hydrant must remain editable");
+    require(!is_excluded_fx_model_name("models/props_street/street_lamp_01.vmdl"),
+            "normal map prop street_lamp_01 must remain editable");
+
+    FakeSceneWorld world{};
+    const float pos[3]{200.0f, 0.0f, 40.0f};
+    const float bmin[3]{180.0f, -20.0f, 0.0f};
+    const float bmax[3]{220.0f, 20.0f, 80.0f};
+
+    FakeModelData smoke_md{nullptr, "models/hideout/chimney_smoke_card_a.vmdl"};
+    FakeResHandle smoke_rh{&smoke_md};
+    FakeModelData prop_md{nullptr, "models/props_city/fire_hydrant.vmdl"};
+    FakeResHandle prop_rh{&prop_md};
+
+    // Static list: real prop kept; smoke card, overlay decal, instanced mesh, mesh builder skipped.
+    FakeSceneObject real_static{}, smoke_card{}, overlay_sheet{}, inst_particle{}, mb_fx{};
+    real_static.init(kBase + kVtableSceneObject, &world, pos, bmin, bmax);
+    *reinterpret_cast<void**>(real_static.raw + kObjectRenderableHandle) = &prop_rh;
+
+    smoke_card.init(kBase + kVtableSceneObject, &world, pos, bmin, bmax);
+    *reinterpret_cast<void**>(smoke_card.raw + kObjectRenderableHandle) = &smoke_rh;
+
+    overlay_sheet.init(kBase + kVtableSceneObject, &world, pos, bmin, bmax);
+    *reinterpret_cast<std::uint64_t*>(overlay_sheet.raw + kObjectTypeFlags) |= kObjectTypeOverlay;
+
+    inst_particle.init(kBase + kVtableInstancedMeshObject, &world, pos, bmin, bmax);
+    mb_fx.init(kBase + kVtableMeshBuilderObject, &world, pos, bmin, bmax);
+
+    FakeWorldEntry stat[5]{};
+    stat[0].obj = &real_static;
+    stat[1].obj = &smoke_card;
+    stat[2].obj = &overlay_sheet;
+    stat[3].obj = &inst_particle;
+    stat[4].obj = &mb_fx;
+    world.set_list(kWorldStaticList, stat, 5);
+
+    // Dynamic list: entity-owned real prop kept; ownerless particle C_OP_RenderModels smoke swarm
+    // (40 boxes like findingmatch_old_woman_smoke.vpcf) and entity-owned smoke prop skipped!
+    FakeSceneObject real_dyn{}, dyn_smoke_ent{}, particle_swarm[4]{};
+    real_dyn.init(kBase + kVtableAnimatableObject, &world, pos, bmin, bmax, 0x00020045u);
+    *reinterpret_cast<void**>(real_dyn.raw + kObjectRenderableHandle) = &prop_rh;
+
+    dyn_smoke_ent.init(kBase + kVtableAnimatableObject, &world, pos, bmin, bmax, 0x00020046u);
+    *reinterpret_cast<void**>(dyn_smoke_ent.raw + kObjectRenderableHandle) = &smoke_rh;
+
+    FakeWorldEntry dyn[6]{};
+    dyn[0].obj = &real_dyn;
+    dyn[1].obj = &dyn_smoke_ent;
+    for (int i = 0; i < 4; ++i) {
+        particle_swarm[i].init(kBase + kVtableAnimatableObject, &world, pos, bmin, bmax, kNoOwner);
+        dyn[2 + i].obj = &particle_swarm[i];
+    }
+    world.set_list(kWorldDynamicList, dyn, 6);
+
+    mw::Config empty_cfg{};
+    sync_desired_with_generation(&empty_cfg, &world, 1u, nullptr, fake_sync_flags, fake_set_bounds,
+                                 nullptr, fake_light_bounds);
+    scan_scene_world(&world, 0u);
+
+    require(status().observed_pieces == 2,
+            "smoke columns, particle swarms, overlays, and mesh-builder FX must all be excluded, "
+            "leaving only the 2 real map props");
     reset_for_test();
 }
 
@@ -1168,6 +1267,7 @@ int main() {
         test_individual_pieces_visible_bounds_and_skinned_bones();
         test_cvar_resolver_callback_and_fail_closed();
         test_rtti_vtable_resolution_on_synthetic_pe();
+        test_smoke_column_and_particle_fx_filtering();
         std::puts("map_edit_runtime_tests: OK");
         return 0;
     } catch (const std::exception& e) {
