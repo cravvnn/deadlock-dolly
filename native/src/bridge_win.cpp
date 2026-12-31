@@ -64,6 +64,7 @@
 #include "dolly_rig_constraints.hpp"
 #include "dolly_vnmclip.hpp"
 #include "dolly_map_edit_runtime.hpp"
+#include "dolly_cvar_unhide_wire.hpp"
 #include "dolly_pov_smooth_runtime.hpp"
 #include "dolly_proj_follow_runtime.hpp"
 
@@ -553,6 +554,7 @@ static void load_remote_definitions() {
 #include "native_camera_view.hpp"
 camera_view::Cache gCameraCache;
 #include "native_effects_win.hpp"
+#include "native_cvar_unhide_win.hpp"
 #include "native_relief_win.hpp"
 #include "native_gameplay_effects_win.hpp"
 
@@ -5726,6 +5728,8 @@ static DWORD WINAPI worker(void*) {
                 "The tier0 cvar interface does not match this native build. Use Console camera mode.");
             return 0;
         }
+        dolly::map_edit_runtime::set_cvar_resolver(&native_find_cvar_data_by_name);
+        run_native_cvar_unhide_sweep(gMemory, 0);
         gCameraCache = camera_view::resolve(
             client, gClient + gCompat.setup, gCompat.camera_layout_revision,
             gCompat.view_setup_delegate ? gClient + gCompat.view_setup_delegate : 0);
@@ -5877,6 +5881,7 @@ static DWORD WINAPI worker(void*) {
         for (;;) {
             minimap_guard_diagnostics();
             publish_follow_anchor(gMemory);
+            poll_native_cvar_unhide_request(gMemory);
             if (WaitForSingleObject(gEditor, 0) != WAIT_TIMEOUT) {
                 gWorkerError = 30;
                 release_worker_session();
@@ -6137,31 +6142,80 @@ static void report_unlocker(const char* stage, DWORD error) noexcept {
     } catch (...) {
     }
 }
+static std::wstring resolve_real_game_server_dll() {
+    const auto self = module_path(gModule);
+    if (self.empty())
+        return {};
+    // Expected path: <game_dir>\citadel_dolly_<id>\cvar_unlocker\bin\win64\server.dll
+    std::wstring cur = self;
+    std::wstring overlay_dir;
+    for (int step = 0; step < 5; ++step) {
+        const auto slash = cur.find_last_of(L"\\/");
+        if (slash == std::wstring::npos)
+            return {};
+        if (step == 4)
+            overlay_dir = cur.substr(slash + 1);
+        cur.resize(slash);
+    }
+    constexpr wchar_t kPrefix[] = L"citadel_dolly_";
+    if (overlay_dir.size() <= (sizeof(kPrefix) / sizeof(wchar_t) - 1) ||
+        _wcsnicmp(overlay_dir.c_str(), kPrefix, sizeof(kPrefix) / sizeof(wchar_t) - 1) != 0)
+        return {};
+    const std::wstring candidate = cur + L"\\citadel\\bin\\win64\\server.dll";
+    if (_wcsicmp(candidate.c_str(), self.c_str()) == 0)
+        return {};
+    return candidate;
+}
+
 static BOOL CALLBACK load_unlocker(PINIT_ONCE, PVOID, PVOID*) {
     if (!development_flags()) {
         report_unlocker("flags", 0);
         return TRUE;
     }
-    auto path = beside_module(L"dolly_cvar_unlocker.dll");
-    if (path.empty()) {
+    auto legacy_path = beside_module(L"dolly_cvar_unlocker.dll");
+    const bool has_legacy =
+        !legacy_path.empty() && GetFileAttributesW(legacy_path.c_str()) != INVALID_FILE_ATTRIBUTES;
+    if (has_legacy) {
+        SetLastError(0);
+        const auto hash = hash_file(legacy_path);
+        if (hash != reviewed::Unlocker::SHA256) {
+            // An unreadable file keeps the error from opening it; a changed one has none.
+            report_unlocker(hash.empty() ? "read" : "hash", hash.empty() ? GetLastError() : 0);
+            return TRUE;
+        }
+        HMODULE module =
+            LoadLibraryExW(legacy_path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+        if (!module) {
+            report_unlocker("load", GetLastError());
+            return TRUE;
+        }
+        gOriginalFactory = reinterpret_cast<Factory>(GetProcAddress(module, "CreateInterface"));
+        if (!gOriginalFactory) {
+            report_unlocker("export", GetLastError());
+            return TRUE;
+        }
+        gLegacyUnlockerLoaded.store(true, std::memory_order_release);
+        return TRUE;
+    }
+    // Native direct-server mode: forward CreateInterface directly to Deadlock's
+    // real server.dll and unhide ConVars/ConCommands natively inside DollyNative.dll.
+    const auto real_server = resolve_real_game_server_dll();
+    if (real_server.empty()) {
         report_unlocker("path", GetLastError());
         return TRUE;
     }
     SetLastError(0);
-    const auto hash = hash_file(path);
-    if (hash != reviewed::Unlocker::SHA256) {
-        // An unreadable file keeps the error from opening it; a changed one has none.
-        report_unlocker(hash.empty() ? "read" : "hash", hash.empty() ? GetLastError() : 0);
-        return TRUE;
-    }
-    HMODULE module = LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    HMODULE module = LoadLibraryExW(real_server.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!module) {
         report_unlocker("load", GetLastError());
         return TRUE;
     }
     gOriginalFactory = reinterpret_cast<Factory>(GetProcAddress(module, "CreateInterface"));
-    if (!gOriginalFactory)
+    if (!gOriginalFactory) {
         report_unlocker("export", GetLastError());
+        return TRUE;
+    }
+    gDirectServerMode.store(true, std::memory_order_release);
     return TRUE;
 }
 }

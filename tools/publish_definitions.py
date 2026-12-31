@@ -321,7 +321,7 @@ def profile_probe(profile: dict) -> dict:
     tier0_layout = derived_tier0_layout(profile)
     return {
         "format": definitions.FORMAT,
-        "native_abi": 4,
+        "native_abi": definitions.DEFAULT_NATIVE_ABI,
         "client": {"profiles": [client]},
         "engine": {
             "layouts": {"probe": _layout_row(engine_layout)},

@@ -19,7 +19,7 @@ from dolly import __version__
 from release_files import sha256
 from generate_compatibility import check_generated
 
-BRIDGE_ABI = 4
+BRIDGE_ABI = 5
 DLL_RELATIVE = Path("bin/win64/DollyNative.dll")
 AUDIO_RELATIVE = Path("bin/win64/DollyGameAudio.exe")
 REPLAY_INDEX_RELATIVE = Path("bin/win64/DollyReplayIndex.exe")

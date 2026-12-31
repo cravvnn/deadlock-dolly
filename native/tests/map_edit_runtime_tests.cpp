@@ -7,6 +7,14 @@
 
 #include "dolly_map_edit_runtime.hpp"
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -914,6 +922,242 @@ void test_individual_pieces_visible_bounds_and_skinned_bones() {
     reset_for_test();
 }
 
+struct CvarResolverFixture {
+    FakeConVar* baked = nullptr;
+    FakeConVar* stationary = nullptr;
+    FakeConVar* sun = nullptr;
+};
+CvarResolverFixture gResolverFixture{};
+
+std::uintptr_t test_find_cvar_data(const char* name) noexcept {
+    if (!name)
+        return 0;
+    if (std::strcmp(name, "sc_disable_baked_lighting") == 0)
+        return reinterpret_cast<std::uintptr_t>(gResolverFixture.baked);
+    if (std::strcmp(name, "lb_enable_stationary_lights") == 0)
+        return reinterpret_cast<std::uintptr_t>(gResolverFixture.stationary);
+    if (std::strcmp(name, "lb_enable_sunlight") == 0)
+        return reinterpret_cast<std::uintptr_t>(gResolverFixture.sun);
+    return 0;
+}
+
+void test_cvar_resolver_callback_and_fail_closed() {
+    reset_for_test();
+    constexpr std::uintptr_t kBase = 0x7FF600000000ULL;
+    set_scene_module_base(kBase);
+
+    FakeConVar baked_cv{}, stationary_cv{}, sun_cv{}, wrong_cv{}, override_baked_cv{};
+    baked_cv.init("sc_disable_baked_lighting", 0u);
+    stationary_cv.init("lb_enable_stationary_lights", 1u);
+    sun_cv.init("lb_enable_sunlight", 1u);
+    wrong_cv.init("unrelated_cvar", 0u);
+    override_baked_cv.init("sc_disable_baked_lighting", 0u);
+
+    FakeSceneWorld world{};
+    mw::Config cfg{};
+    cfg.all_lights_off = true;
+
+    // 1. Fail-closed: resolver returning a ConVar with a mismatched name must NOT mutate it.
+    gResolverFixture = {&wrong_cv, &stationary_cv, &sun_cv};
+    set_cvar_resolver(&test_find_cvar_data);
+    sync_desired_with_generation(&cfg, &world, 1u, nullptr, fake_sync_flags, fake_set_bounds,
+                                 nullptr, fake_light_bounds);
+    require(wrong_cv.value() == 0u && !status().baked_lighting_disabled,
+            "cvar resolver must fail closed on mismatched ConVar name");
+    require(stationary_cv.value() == 0u && sun_cv.value() == 0u,
+            "valid ConVars returned by cvar resolver must still toggle cleanly");
+
+    // Restore before switching baked pointer.
+    cfg.all_lights_off = false;
+    sync_desired_with_generation(&cfg, &world, 1u, nullptr, fake_sync_flags, fake_set_bounds,
+                                 nullptr, fake_light_bounds);
+    require(stationary_cv.value() == 1u && sun_cv.value() == 1u,
+            "cvar resolver restore must recover stationary & sunlight ConVars");
+
+    // 2. All 3 ConVars resolved via FindCvarDataFn callback (no hardcoded slot RVAs touched).
+    gResolverFixture = {&baked_cv, &stationary_cv, &sun_cv};
+    cfg.all_lights_off = true;
+    sync_desired_with_generation(&cfg, &world, 1u, nullptr, fake_sync_flags, fake_set_bounds,
+                                 nullptr, fake_light_bounds);
+    require(baked_cv.value() == 1u && stationary_cv.value() == 0u && sun_cv.value() == 0u &&
+                status().baked_lighting_disabled,
+            "cvar resolver must disable baked lightmaps, stationary lights, and sunlight");
+
+    cfg.all_lights_off = false;
+    sync_desired_with_generation(&cfg, &world, 1u, nullptr, fake_sync_flags, fake_set_bounds,
+                                 nullptr, fake_light_bounds);
+    require(baked_cv.value() == 0u && stationary_cv.value() == 1u && sun_cv.value() == 1u &&
+                !status().baked_lighting_disabled,
+            "cvar resolver must restore all 3 lighting ConVars cleanly");
+
+    // 3. Explicit unit-test slot overrides must still take precedence over cvar resolver.
+    void* override_slot = &override_baked_cv;
+    set_light_cvar_slots_for_test(&override_slot, nullptr, nullptr);
+    cfg.all_lights_off = true;
+    sync_desired_with_generation(&cfg, &world, 1u, nullptr, fake_sync_flags, fake_set_bounds,
+                                 nullptr, fake_light_bounds);
+    require(override_baked_cv.value() == 1u && baked_cv.value() == 0u &&
+                status().baked_lighting_disabled,
+            "gTest*Slot must take precedence over registered FindCvarDataFn resolver");
+
+    // 4. Clearing resolver via reset_for_test restores values and drops callback.
+    reset_for_test();
+    require(override_baked_cv.value() == 0u && stationary_cv.value() == 1u && sun_cv.value() == 1u,
+            "reset_for_test must restore ConVars and clear cvar resolver");
+    gResolverFixture = {};
+}
+
+void test_rtti_vtable_resolution_on_synthetic_pe() {
+    reset_for_test();
+
+    // Construct a minimal in-memory PE64 image with .rdata (0x1000..0x3000) and
+    // .data (0x3000..0x5000), placing all 10 scene object RTTI vtables at
+    // non-default shifted RVAs.
+    constexpr std::uint32_t kRdataVa = 0x1000;
+    constexpr std::uint32_t kRdataSz = 0x2000;
+    constexpr std::uint32_t kDataVa = 0x3000;
+    constexpr std::uint32_t kDataSz = 0x2000;
+    std::vector<unsigned char> pe(0x5000, 0);
+
+    IMAGE_DOS_HEADER dos{};
+    dos.e_magic = IMAGE_DOS_SIGNATURE;
+    dos.e_lfanew = 0x40;
+    std::memcpy(pe.data(), &dos, sizeof(dos));
+
+    IMAGE_NT_HEADERS64 nt{};
+    nt.Signature = IMAGE_NT_SIGNATURE;
+    nt.FileHeader.Machine = IMAGE_FILE_MACHINE_AMD64;
+    nt.FileHeader.NumberOfSections = 2;
+    nt.FileHeader.SizeOfOptionalHeader = sizeof(IMAGE_OPTIONAL_HEADER64);
+    nt.OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR64_MAGIC;
+    nt.OptionalHeader.SizeOfImage = std::uint32_t(pe.size());
+    std::memcpy(pe.data() + 0x40, &nt, sizeof(nt));
+
+    auto* secs = reinterpret_cast<IMAGE_SECTION_HEADER*>(
+        pe.data() + 0x40 + 4 + sizeof(IMAGE_FILE_HEADER) + nt.FileHeader.SizeOfOptionalHeader);
+    std::memcpy(secs[0].Name, ".rdata", 6);
+    secs[0].VirtualAddress = kRdataVa;
+    secs[0].Misc.VirtualSize = kRdataSz;
+    secs[0].SizeOfRawData = kRdataSz;
+    std::memcpy(secs[1].Name, ".data", 5);
+    secs[1].VirtualAddress = kDataVa;
+    secs[1].Misc.VirtualSize = kDataSz;
+    secs[1].SizeOfRawData = kDataSz;
+
+    const auto pe_base = reinterpret_cast<std::uintptr_t>(pe.data());
+    const char* mangled[10] = {
+        ".?AVCAggregateSceneObject@@",
+        ".?AVCSceneObject@@",
+        ".?AVCSceneAnimatableObject@@",
+        ".?AVCClutterSceneObject@@",
+        ".?AVCInstancedMeshSceneObject@@",
+        ".?AVCMeshBuilderSceneObject@@",
+        ".?AVCSceneBarnLightObject@@",
+        ".?AVCSceneLightProbeVolumeObject@@",
+        ".?AVCSceneFarfieldProbeVolumeObject@@",
+        ".?AVCSceneLightObject@@",
+    };
+    std::uintptr_t shifted_vt_rva[10]{};
+    for (int i = 0; i < 10; ++i) {
+        const std::uint32_t td_rva = kDataVa + 0x100u + std::uint32_t(i) * 0x80u;
+        const std::uint32_t name_rva = td_rva + 0x10u;
+        std::memcpy(pe.data() + name_rva, mangled[i], std::strlen(mangled[i]) + 1);
+
+        const std::uint32_t col_rva = kRdataVa + 0x100u + std::uint32_t(i) * 0x40u;
+        const std::uint32_t sig = 1u;
+        const std::uint32_t zero = 0u;
+        std::memcpy(pe.data() + col_rva + 0x0, &sig, 4);
+        std::memcpy(pe.data() + col_rva + 0x4, &zero, 4);
+        std::memcpy(pe.data() + col_rva + 0x8, &zero, 4);
+        std::memcpy(pe.data() + col_rva + 0xC, &td_rva, 4);
+
+        const std::uint32_t vt_meta_rva = kRdataVa + 0x800u + std::uint32_t(i) * 0x40u;
+        const std::uint64_t col_va = static_cast<std::uint64_t>(pe_base + col_rva);
+        std::memcpy(pe.data() + vt_meta_rva, &col_va, 8);
+        shifted_vt_rva[i] = vt_meta_rva + 8u;
+    }
+
+    set_scene_module_base(pe_base);
+
+    FakeSceneWorld world{};
+    FakeSceneObject agg{}, prop{}, anim{}, clutter{}, inst{}, mesh{}, barn{}, lpv{}, farp{},
+        slight{}, stale_prop{};
+    const float pos[3]{240.0f, 0.0f, 40.0f};
+    const float bmin[3]{220.0f, -20.0f, 0.0f};
+    const float bmax[3]{260.0f, 20.0f, 80.0f};
+    const float warm[3]{4000.0f, 3500.0f, 3000.0f};
+
+    agg.init(pe_base + shifted_vt_rva[0], &world, pos, bmin, bmax);
+    prop.init(pe_base + shifted_vt_rva[1], &world, pos, bmin, bmax);
+    anim.init(pe_base + shifted_vt_rva[2], &world, pos, bmin, bmax);
+    clutter.init(pe_base + shifted_vt_rva[3], &world, pos, bmin, bmax);
+    inst.init(pe_base + shifted_vt_rva[4], &world, pos, bmin, bmax);
+    mesh.init(pe_base + shifted_vt_rva[5], &world, pos, bmin, bmax);
+    barn.init(pe_base + shifted_vt_rva[6], &world, pos, bmin, bmax);
+    std::memcpy(barn.raw + kObjectBarnDesc + kBarnDescColor, warm, sizeof(warm));
+    barn.raw[kObjectBarnDesc + kBarnDescFlags] = kBarnFlagLit;
+    lpv.init(pe_base + shifted_vt_rva[7], &world, pos, bmin, bmax);
+    farp.init(pe_base + shifted_vt_rva[8], &world, pos, bmin, bmax);
+    slight.init(pe_base + shifted_vt_rva[9], &world, pos, bmin, bmax);
+    std::memcpy(slight.raw + kObjectLightDesc + kLightDescColor, warm, sizeof(warm));
+    // Object using stale hardcoded build-6965 RVA must be rejected on this PE.
+    stale_prop.init(pe_base + kVtableSceneObject, &world, pos, bmin, bmax);
+
+    FakeWorldEntry entries[11]{};
+    entries[0].obj = &agg;
+    entries[1].obj = &prop;
+    entries[2].obj = &anim;
+    entries[3].obj = &clutter;
+    entries[4].obj = &inst;
+    entries[5].obj = &mesh;
+    entries[6].obj = &barn;
+    entries[7].obj = &lpv;
+    entries[8].obj = &farp;
+    entries[9].obj = &slight;
+    entries[10].obj = &stale_prop;
+    world.set_list(kWorldDynamicList, entries, 11);
+
+    mw::Config empty_cfg{};
+    sync_desired_with_generation(&empty_cfg, &world, 1u, nullptr, fake_sync_flags, fake_set_bounds,
+                                 nullptr, fake_light_bounds);
+    scan_scene_world(&world, 0u);
+
+    const auto st = status();
+    require(st.observed_pieces == 6,
+            "RTTI scan on synthetic PE must classify all 6 geometry vtables and reject stale RVA");
+    require(st.observed_lamps == 2,
+            "RTTI scan on synthetic PE must classify both BarnLight and CSceneLightObject");
+
+    // Verify All lights off mutes both RTTI-resolved lamps and both RTTI-resolved probes.
+    mw::Config mute_all{};
+    mute_all.all_lights_off = true;
+    sync_desired_with_generation(&mute_all, &world, 1u, nullptr, fake_sync_flags, fake_set_bounds,
+                                 nullptr, fake_light_bounds);
+    require((barn.type_flags() & kObjectTypeDisabledBit) != 0 &&
+                (slight.type_flags() & kObjectTypeDisabledBit) != 0 &&
+                (lpv.type_flags() & kObjectTypeDisabledBit) != 0 &&
+                (farp.type_flags() & kObjectTypeDisabledBit) != 0,
+            "RTTI-resolved lamps and diffuse probes must mute under All lights off");
+
+    // Restore, then verify non-PE synthetic base still falls back to kVtable* defaults cleanly.
+    sync_desired_with_generation(&empty_cfg, &world, 1u, nullptr, fake_sync_flags, fake_set_bounds,
+                                 nullptr, fake_light_bounds);
+    reset_for_test();
+    constexpr std::uintptr_t kFakeBase = 0x10000000ULL;
+    set_scene_module_base(kFakeBase);
+    FakeSceneObject fallback_prop{};
+    fallback_prop.init(kFakeBase + kVtableSceneObject, &world, pos, bmin, bmax);
+    FakeWorldEntry fb_entries[1]{};
+    fb_entries[0].obj = &fallback_prop;
+    world.set_list(kWorldDynamicList, fb_entries, 1);
+    sync_desired_with_generation(&empty_cfg, &world, 1u, nullptr, fake_sync_flags, fake_set_bounds,
+                                 nullptr, fake_light_bounds);
+    scan_scene_world(&world, 0u);
+    require(status().observed_pieces == 1,
+            "non-PE synthetic base must fall back to default kVtable* constants");
+    reset_for_test();
+}
+
 } // namespace
 
 int main() {
@@ -922,6 +1166,8 @@ int main() {
         test_all_lights_off_preserves_probes_envmaps_and_dolly_lights();
         test_depth_occluded_camera_collision_picking();
         test_individual_pieces_visible_bounds_and_skinned_bones();
+        test_cvar_resolver_callback_and_fail_closed();
+        test_rtti_vtable_resolution_on_synthetic_pe();
         std::puts("map_edit_runtime_tests: OK");
         return 0;
     } catch (const std::exception& e) {

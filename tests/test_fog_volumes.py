@@ -189,7 +189,7 @@ class NativeFogCapabilityGateTests(unittest.TestCase):
     def test_verified_remote_pin_selects_native_first_and_falls_back_on_error(self):
         doc = definitions.parse({
             "format": 1,
-            "native_abi": 4,
+            "native_abi": 5,
             "fog_volume": {
                 "profiles": [{
                     "build": 6913,

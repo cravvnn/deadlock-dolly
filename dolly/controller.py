@@ -1380,6 +1380,17 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             evidence = settled
         else:
             evidence["settled_status"] = settled
+        if bridge is not None and hasattr(bridge, "cvar_unhide_status"):
+            try:
+                unhide = bridge.cvar_unhide_status()
+            except Exception:
+                unhide = None
+            if isinstance(unhide, dict) and unhide.get("direct_server_mode"):
+                if not unhide.get("ready"):
+                    return None
+                evidence["unlocker_command_registered"] = True
+                evidence["native_cvar_unhide"] = unhide
+                return evidence
         available = self._console_command_available("cvar_unhide")
         if available is False:
             return None
@@ -1880,14 +1891,39 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._startup_evidence["before_unlocker"] = info
                 if info.get("playing") is True:
                     raise RuntimeError("A replay is already loaded. Restart through Dolly, stay in the hideout, and initialize the unlocker before loading the replay.")
-                output = self._request("cvar_unhide", timeout=12, completion_patterns=(
-                    r"Removed hidden flags from \d+ concommands\b",
-                    r"Removed hidden flags from \d+ cvars\b"))
-                counts = {kind.lower(): int(count) for count, kind in re.findall(
-                    r"Removed hidden flags from (\d+) (concommands|cvars)\b", output, re.I)}
-                self._startup_evidence["confirmation_counts"] = counts
-                if not {"concommands", "cvars"} <= counts.keys():
-                    raise RuntimeError("Dolly could not confirm cvar_unhide completion. Keep the game in the hideout and retry Initialize unlocker. Empty console output alone does not prove the DLL failed to load. Export diagnostics if it persists; the replay has not been loaded by Dolly.")
+                native_unhide_done = False
+                bridge = self._native_bridge()
+                if bridge is not None and hasattr(bridge, "request_cvar_unhide"):
+                    try:
+                        pre_status = bridge.cvar_unhide_status()
+                    except Exception:
+                        pre_status = None
+                    if (isinstance(pre_status, dict)
+                            and (pre_status.get("direct_server_mode")
+                                 or (pre_status.get("ready") and not pre_status.get("legacy_unlocker_loaded")))):
+                        unhide = bridge.request_cvar_unhide(timeout=5.0)
+                        if not unhide.get("ready") or unhide.get("total_cvars", 0) <= 0:
+                            raise RuntimeError(
+                                "Dolly's built-in native cvar unhide could not verify tier0 ConVar lists. "
+                                "Keep the game in the hideout and retry Initialize unlocker.")
+                        counts = {
+                            "cvars": int(unhide.get("cvars_unhidden", 0)),
+                            "concommands": int(unhide.get("concommands_unhidden", 0)),
+                            "total_cvars": int(unhide.get("total_cvars", 0)),
+                            "total_concommands": int(unhide.get("total_concommands", 0)),
+                            "native": True,
+                        }
+                        self._startup_evidence["confirmation_counts"] = counts
+                        native_unhide_done = True
+                if not native_unhide_done:
+                    output = self._request("cvar_unhide", timeout=12, completion_patterns=(
+                        r"Removed hidden flags from \d+ concommands\b",
+                        r"Removed hidden flags from \d+ cvars\b"))
+                    counts = {kind.lower(): int(count) for count, kind in re.findall(
+                        r"Removed hidden flags from (\d+) (concommands|cvars)\b", output, re.I)}
+                    self._startup_evidence["confirmation_counts"] = counts
+                    if not {"concommands", "cvars"} <= counts.keys():
+                        raise RuntimeError("Dolly could not confirm cvar_unhide completion. Keep the game in the hideout and retry Initialize unlocker. Empty console output alone does not prove the DLL failed to load. Export diagnostics if it persists; the replay has not been loaded by Dolly.")
                 if isinstance(self._session, launcher.Session):
                     from .editing_session import verify_runtime
                     self._startup_evidence['editing_configuration'] = verify_runtime(

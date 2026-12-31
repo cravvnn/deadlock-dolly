@@ -1,6 +1,6 @@
 {
   "manifest_format": 1,
-  "native_abi": 4,
+  "native_abi": 5,
   "generated_utc": "2026-12-25",
   "generator": "tools/generate_profile.py",
   "reviewed_client_utc": "2026-12-25",

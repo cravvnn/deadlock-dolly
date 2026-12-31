@@ -30,44 +30,40 @@ can never remove or reinterpret something that shipped in the release.
 | ConVar bridge | `tier0.profiles` + `tier0.layouts` | accepts a new `tier0.dll` that reuses a named layout |
 | Editing configuration | `editing.configuration_modules` | extra accepted consumer hashes |
 | Stock cfg provenance | `editing.stock_provenance_files` | extra accepted `(bytes, sha1)` per reviewed stock path |
+| Reviewed Steam depots | `editing.reviewed_depots` | additive Steam depot manifest IDs accepted by stock provenance |
+| Runtime contracts | `runtime.profiles` | additive `preload`, `replay_camera` / minimap guard, `follow_target`, `follow_anchor`, `attach_runtime`, and `follow_capabilities` offsets |
 
-The cvar unlocker is deliberately **not** in the document. Dolly's bundled
-unlocker is a patched copy of one exact `server.dll`, so accepting a new server
-identity from the feed would let a stale unlocker run. A `server.dll` change
-always requires a rebuilt unlocker and therefore a Dolly release; see
-[What still needs a release](#what-still-needs-a-release).
+In Native mode (`DollyNative.dll`), Dolly unhides hidden/dev CVars directly
+inside `tier0.dll` (`VEngineCvar007`) and forwards straight to Deadlock's own
+`citadel/bin/win64/server.dll`, so a `server.dll` hotfix no longer requires a
+rebuilt `dolly_cvar_unlocker.dll` or a new `Dolly.exe` release. The legacy
+console-only driver still pins `unlocker_server_sha256` to match the bundled
+patched `server.dll`.
 
-Everything else stays release-locked on purpose: follow-anchor, clip-audio,
-particles and prop-creation tables are reviewed per exact build and are not in
-the published document, and a published tier0/engine entry cannot widen the
-movie-audio capture gate. The live replay stream swap is in the same group: its
-`engine.replay_stream` block (demo-buffer offsets, the two accepted
-`IDemoBuffer` vtables and the header-reader proof bytes) is compiled into
-`native/include/dolly_replay_stream_generated.hpp` by
-`tools/generate_compatibility.py`, and the bridge refuses the swap on any
-`engine2.dll` without one, even if a published entry accepts that engine for
-ordinary replay playback. The bundled stock-video pin in
-`assets/editing/stock-provenance.json` is also still required, because it is a
-content review rather than a binary identity.
+Clip audio, movie audio capture, and the live replay stream swap (`engine.replay_stream`)
+remain compiled and reviewed per exact build (`native/include/dolly_replay_stream_generated.hpp`
+via `tools/generate_compatibility.py`), and the bundled stock-video pin in
+`assets/editing/stock-provenance.json` is still required when Valve changes
+`cfg/video_defaults_*.txt` inside `pak01.dll`.
 
 ## What still needs a release
 
 Publishing definitions is not a universal bypass. A normal Dolly release is
 still required when:
 
-- **`server.dll` changed.** The bundled cvar unlocker is a patched copy of that
-  exact binary, so it must be rebuilt for the new server. `tools/check_game_update.py`
-  reports this as `CHANGED server.dll`.
 - **The reviewed camera code shape changed.** If the camera wrapper, its field
   layout or the cache decoder no longer match the reviewed code, the native
   bridge needs new code (`camera_layout_revision`), not new data.
-- **You need Follow, clip audio, particles, prop creation or movie audio for
-  the new build.** Those tables are compiled and reviewed per exact build.
+- **Fast Replay stream swap or movie/clip audio layouts changed.** Those tables
+  are compiled and reviewed per exact build.
 - **The stock video resources changed.** The pinned `cfg/video_defaults_*.txt`
   payloads inside `pak01.dll` are bundled, not published.
+- **You rely on the legacy Console-only camera driver and `server.dll` changed.**
+  In Native mode, `server.dll` updates are handled directly without a rebuild.
 
-A client-only hotfix, or an engine/tier0 change that keeps the reviewed replay
-and ConVar layouts, is the sweet spot: those need only the published file.
+Most Deadlock hotfixes (including `client.dll`, `server.dll`, `scenesystem.dll`,
+and layout-preserving `engine2.dll`/`tier0.dll` updates) now need only a quick
+`tools/analyze_update.py --write` push to `definitions.json`.
 
 ## Guarantees
 
@@ -89,8 +85,8 @@ and ConVar layouts, is the sweet spot: those need only the published file.
 ```json
 {
   "format": 1,
-  "native_abi": 4,
-  "updated": "2026-10-25T00:00:00Z",
+  "native_abi": 5,
+  "updated": "2026-12-30T00:00:00Z",
   "notes": "human-readable note",
   "modules": {
     "bin/win64/engine2.dll": {"accepted": ["<sha256>"]}
@@ -144,19 +140,13 @@ keep working without re-reviewing the layout.
 
 ```powershell
 # 0. Triage: what changed, and is this a data-only update?
-python tools/check_game_update.py
+py -3.12 tools/check_game_update.py
 
-# 1. Review the update as usual and generate the profile.
-python tools/generate_profile.py --game-dir "B:/SteamLibrary/steamapps/common/Deadlock" `
-    --previous native/profiles/<previous>-complete.json --label 2026-10-26
+# 1. Analyze installed Deadlock DLLs, diff supported CVars, and emit additive definitions.json (typically ~2-5 s).
+py -3.12 tools/analyze_update.py --write
 
-# 2. Append the reviewed build to the published document.
-python tools/publish_definitions.py `
-    --profile native/profiles/deadlock-2026-10-26-NNNN-complete.json `
-    --editing --stock
-
-# 3. Validate, review the diff, commit and push to the default branch.
-python tools/publish_definitions.py --check
+# 2. Validate, review the diff, commit and push to the default branch.
+py -3.12 tools/publish_definitions.py --check
 ```
 
 `--editing` copies the current `assets/editing/profile.json` consumer pins;

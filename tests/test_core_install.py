@@ -29,7 +29,7 @@ def tree(root):
 
 
 def doc(**changes):
-    value = {'format': 1, 'native_abi': 4, 'updated': '2026-10-25T00:00:00Z', 'notes': 'test',
+    value = {'format': 1, 'native_abi': 5, 'updated': '2026-10-25T00:00:00Z', 'notes': 'test',
              'modules': {}, 'engine': {'layouts': {}, 'profiles': []},
              'tier0': {'layouts': {}, 'profiles': []}, 'client': {'profiles': []}, 'editing': {}}
     value.update(changes)
@@ -222,7 +222,9 @@ class InstallTests(unittest.TestCase):
             self.assertEqual((overlay / 'cvar_unlocker/bin/win64/server.dll').read_bytes(), b'verified native fixture')
             self.assertEqual((overlay / 'cvar_unlocker/pak01_dir.vpk').read_bytes(), b'confetti fixture')
             self.assertEqual((overlay / 'cvar_unlocker/pak02_dir.vpk').read_bytes(), b'ui fixture')
-            self.assertTrue((overlay / 'cvar_unlocker/bin/win64/dolly_cvar_unlocker.dll').is_file())
+            # Native mode forwards CreateInterface directly to the game's real server.dll
+            # and unhides ConVars natively inside DollyNative.dll (no unlocker DLL staged).
+            self.assertFalse((overlay / 'cvar_unlocker/bin/win64/dolly_cvar_unlocker.dll').exists())
             return result
         with patch.object(launcher, '_check_runtime'), patch.object(launcher, 'PACKAGE_ROOT', self.package), \
              patch.object(launcher, 'EDITING_ROOT', editing), patch.object(game_processes, 'running_processes', return_value={'steam.exe'}), \

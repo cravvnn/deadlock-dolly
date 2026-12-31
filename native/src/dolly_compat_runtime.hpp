@@ -64,12 +64,11 @@ inline bool section_range(HMODULE module, const char* wanted, std::uintptr_t& st
 
 inline std::uintptr_t relative_target(std::uintptr_t instruction, std::size_t operand_offset,
                                       std::int32_t displacement) {
-    // Route the signed displacement through an unsigned operand to avoid the
-    // MSVC C4293 warning when the pointer arithmetic is the last operand.
-    const std::uint32_t bits = static_cast<std::uint32_t>(displacement);
+    // Widen the signed 32-bit displacement directly to int64_t so backward
+    // relative calls/jumps (displacement < 0) sign-extend instead of adding +4 GiB.
     return static_cast<std::uintptr_t>(
         static_cast<std::int64_t>(instruction) + static_cast<std::int64_t>(operand_offset)
-        + static_cast<std::int64_t>(bits));
+        + static_cast<std::int64_t>(displacement));
 }
 
 inline std::uintptr_t locate_caller(std::uintptr_t text, std::size_t size,

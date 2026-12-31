@@ -996,6 +996,121 @@ bool drop_update_offsets_match(std::uintptr_t address) noexcept {
     }
 }
 
+bool seh_module_text_range(HMODULE module, std::uintptr_t& out_start,
+                           std::size_t& out_size) noexcept {
+    out_start = 0;
+    out_size = 0;
+    if (!module)
+        return false;
+    __try {
+        const auto* base = reinterpret_cast<const unsigned char*>(module);
+        IMAGE_DOS_HEADER dos{};
+        std::memcpy(&dos, base, sizeof(dos));
+        if (dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew <= 0 || dos.e_lfanew >= 4096)
+            return false;
+        IMAGE_NT_HEADERS64 nt{};
+        std::memcpy(&nt, base + dos.e_lfanew, sizeof(nt));
+        if (nt.Signature != IMAGE_NT_SIGNATURE ||
+            nt.FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
+            nt.FileHeader.NumberOfSections == 0 || nt.FileHeader.NumberOfSections > 128)
+            return false;
+        const auto* sec = reinterpret_cast<const IMAGE_SECTION_HEADER*>(
+            base + dos.e_lfanew + 4u + sizeof(IMAGE_FILE_HEADER) +
+            nt.FileHeader.SizeOfOptionalHeader);
+        for (unsigned i = 0; i < nt.FileHeader.NumberOfSections; ++i, ++sec) {
+            char name[9]{};
+            std::memcpy(name, sec->Name, 8);
+            if (std::strcmp(name, ".text") != 0)
+                continue;
+            const std::size_t vsize = static_cast<std::size_t>(sec->Misc.VirtualSize);
+            const std::size_t rsize = static_cast<std::size_t>(sec->SizeOfRawData);
+            const std::size_t sz = (vsize && rsize) ? std::min(vsize, rsize)
+                                                    : (vsize ? vsize : rsize);
+            if (!sz || sz > nt.OptionalHeader.SizeOfImage ||
+                std::size_t(sec->VirtualAddress) + sz > nt.OptionalHeader.SizeOfImage)
+                return false;
+            out_start = reinterpret_cast<std::uintptr_t>(base) + sec->VirtualAddress;
+            out_size = sz;
+            return true;
+        }
+        return false;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        out_start = 0;
+        out_size = 0;
+        return false;
+    }
+}
+
+bool seh_find_unique_exact(std::uintptr_t start, std::size_t size, const unsigned char* pat,
+                           std::size_t pat_len, std::uintptr_t& out_va) noexcept {
+    out_va = 0;
+    if (!start || !pat || !pat_len || size < pat_len)
+        return false;
+    __try {
+        const auto* data = reinterpret_cast<const unsigned char*>(start);
+        std::uintptr_t found = 0;
+        std::size_t count = 0;
+        const std::size_t last = size - pat_len;
+        const unsigned char first = pat[0];
+        for (std::size_t i = 0; i <= last; ++i) {
+            if (data[i] != first)
+                continue;
+            if (std::memcmp(data + i, pat, pat_len) != 0)
+                continue;
+            found = start + i;
+            if (++count > 1)
+                return false;
+        }
+        if (count == 1) {
+            out_va = found;
+            return true;
+        }
+        return false;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        out_va = 0;
+        return false;
+    }
+}
+
+void resolve_client_normalizers_runtime(HMODULE client) noexcept {
+    std::uintptr_t text_start = 0;
+    std::size_t text_size = 0;
+    if (!seh_module_text_range(client, text_start, text_size))
+        return;
+
+    static constexpr unsigned char kLightNormalizeSig[] = {
+        0x48, 0x8b, 0xc4, 0x55, 0x56, 0x57, 0x48, 0x8d, 0x6c, 0x24, 0x90, 0x48, 0x81, 0xec, 0x70,
+        0x01, 0x00, 0x00, 0xf3, 0x0f, 0x10, 0x41, 0x24, 0x48, 0x8b, 0xf9, 0x0f, 0x29, 0x70, 0xc8,
+        0x0f, 0x57, 0xf6};
+    static constexpr unsigned char kDropUpdateSig[] = {
+        0x48, 0x8b, 0xc4, 0x53, 0x55, 0x56, 0x57, 0x41, 0x57, 0x48, 0x81, 0xec, 0xa0, 0x00, 0x00,
+        0x00, 0xf6, 0x82, 0x90, 0x00, 0x00, 0x00, 0x02, 0x45, 0x0f, 0xb6, 0xf8, 0x44, 0x0f, 0x29,
+        0x48, 0x98};
+    static constexpr unsigned char kDropDestroySig[] = {
+        0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0x01, 0x48, 0x8b, 0xd9, 0x48, 0x85, 0xc0,
+        0x74, 0x62, 0x83, 0xb8, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x75, 0x3f, 0x48, 0x8b, 0x90, 0xf0,
+        0x00, 0x00, 0x00, 0x48, 0x85, 0xd2};
+
+    std::uintptr_t norm_va = 0;
+    if (seh_find_unique_exact(text_start, text_size, kLightNormalizeSig, sizeof(kLightNormalizeSig),
+                              norm_va) &&
+        plausible_code(norm_va)) {
+        gNormalize = reinterpret_cast<NormalizeFn>(norm_va);
+    }
+
+    std::uintptr_t du_va = 0, dd_va = 0;
+    if (seh_find_unique_exact(text_start, text_size, kDropUpdateSig, sizeof(kDropUpdateSig),
+                              du_va) &&
+        seh_find_unique_exact(text_start, text_size, kDropDestroySig, sizeof(kDropDestroySig),
+                              dd_va) &&
+        bytes_match(du_va, kDropUpdatePrologue, sizeof(kDropUpdatePrologue)) &&
+        bytes_match(dd_va, kDropDestroyPrologue, sizeof(kDropDestroyPrologue)) &&
+        drop_update_offsets_match(du_va)) {
+        gDropUpdate = reinterpret_cast<DropUpdateFn>(du_va);
+        gDropDestroy = reinterpret_cast<DropDestroyFn>(dd_va);
+    }
+}
+
 void* scene_interface(const char* name, HMODULE module) noexcept {
     const auto create = reinterpret_cast<CreateInterfaceFn>(
         GetProcAddress(module, "CreateInterface"));
@@ -1965,9 +2080,11 @@ bool verify_modules(std::uintptr_t client_base) noexcept {
     gDropUpdate = nullptr;
     gDropDestroy = nullptr;
     const std::uint32_t client_size = module_image_size(client);
+    bool client_matched = false;
     for (const auto& row : kClientNormalizers) {
         if (client_size != row.image_size || !hash_matches(client, row.hash))
             continue;
+        client_matched = true;
         if (plausible_code(gClientBase + row.rva))
             gNormalize = reinterpret_cast<NormalizeFn>(gClientBase + row.rva);
         if (row.drop_update && row.drop_destroy &&
@@ -1981,6 +2098,8 @@ bool verify_modules(std::uintptr_t client_base) noexcept {
         }
         break;
     }
+    if (!client_matched)
+        resolve_client_normalizers_runtime(client);
     return true;
 }
 

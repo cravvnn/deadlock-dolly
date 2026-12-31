@@ -28,10 +28,45 @@ inline bool september_6731 = false;
 inline bool september_6739 = false;
 inline bool september_6742 = false;
 inline bool september_6745 = false;
+inline bool remote_attach = false;
+inline dolly_remote::AttachRuntimeRemoteProfile remote_attach_profile{};
+
+inline std::uintptr_t active_entity_list_rva() noexcept {
+    return remote_attach ? remote_attach_profile.entity_list
+                         : dolly::reviewed::FollowTarget::ENTITY_LIST;
+}
+inline std::uintptr_t active_player_pawn_vtable_rva() noexcept {
+    return remote_attach ? remote_attach_profile.player_pawn_vtable
+                         : dolly::reviewed::FollowTarget::PLAYER_PAWN_VTABLE;
+}
+inline std::uintptr_t active_familiar_clone_vtable_rva() noexcept {
+    return remote_attach ? remote_attach_profile.familiar_clone_pawn_vtable
+                         : dolly::reviewed::FollowTarget::FAMILIAR_CLONE_PAWN_VTABLE;
+}
+
 inline void configure_client(HMODULE client) {
     configured_client = client;
+    remote_attach = false;
+    remote_attach_profile = {};
     september_6745 = module_matches(client, dolly::reviewed::AttachRuntime::CLIENT_SHA256,
                                     dolly::reviewed::AttachRuntime::CLIENT_IMAGE_SIZE);
+    if (!september_6745 && gRemoteDefinitions.loaded) {
+        for (std::size_t i = 0; i < gRemoteDefinitions.attach_runtime_count; ++i) {
+            const auto& r = gRemoteDefinitions.attach_runtimes[i];
+            if (!module_matches(client, r.sha256, r.image_size))
+                continue;
+            unsigned char actual_init[sizeof(r.initializer_bytes)]{};
+            if (read_memory(reinterpret_cast<std::uintptr_t>(client) + r.initializer, actual_init,
+                            sizeof(actual_init)) &&
+                std::memcmp(actual_init, r.initializer_bytes, sizeof(actual_init)) == 0) {
+                remote_attach_profile = r;
+                remote_attach = true;
+                september_client = true;
+                september_entity_code = true;
+                return;
+            }
+        }
+    }
     september_6742 = module_matches(
         client, "255395880ac91d37c8b71124906f4f48737159a8cf4c9d1732035d1e27927657", 0x4150000);
     september_6739 = module_matches(
@@ -253,11 +288,15 @@ inline bool locate_entity_system(HMODULE client, std::uintptr_t& out) noexcept {
         return false;
     const std::uintptr_t size = nt.OptionalHeader.SizeOfImage;
     // The reviewed FollowTarget entity-list global is the same current
-    // CGameEntitySystem object the follow resolver uses. Prefer it, with the
-    // vtable check, before the legacy build-specific locator search.
+    // CGameEntitySystem object the follow resolver uses. Guard the direct
+    // global read so an unreviewed future client never reads a stale RVA.
     std::uintptr_t reviewed_system = 0;
-    if (read_value(base + dolly::reviewed::FollowTarget::ENTITY_LIST, reviewed_system) &&
-        reviewed_system) {
+    const bool allow_direct_entity_list =
+        (client == configured_client && (september_6745 || remote_attach)) ||
+        (nt.FileHeader.NumberOfSections == 0 &&
+         size == dolly::reviewed::AttachRuntime::CLIENT_IMAGE_SIZE);
+    if (allow_direct_entity_list &&
+        read_value(base + active_entity_list_rva(), reviewed_system) && reviewed_system) {
         // This is the exact global the reviewed Follow resolver reads. Its
         // object is not guaranteed to expose CGameEntitySystem's primary
         // vtable at offset zero, so validating that vtable here rejected the
@@ -271,8 +310,8 @@ inline bool locate_entity_system(HMODULE client, std::uintptr_t& out) noexcept {
         return false;
     if (client == configured_client && september_client) {
         std::uintptr_t candidate = 0, actual_vtable = 0;
-        const std::uintptr_t reviewed_vtable = september_6745
-                                                   ? dolly::reviewed::AttachRuntime::ENTITY_VTABLE
+        const std::uintptr_t reviewed_vtable = remote_attach    ? remote_attach_profile.entity_vtable
+                                               : september_6745 ? dolly::reviewed::AttachRuntime::ENTITY_VTABLE
                                                : september_6742   ? 0x2a40df0
                                                : september_6739   ? 0x2a40df0
                                                : september_6731   ? 0x2a0c900
@@ -282,7 +321,8 @@ inline bool locate_entity_system(HMODULE client, std::uintptr_t& out) noexcept {
                                                : september_hotfix ? 0x2a07c10
                                                                   : 0x2a07c30;
         if (!september_entity_code || vtable != base + reviewed_vtable ||
-            !read_value(base + (september_6745   ? dolly::reviewed::AttachRuntime::ENTITY_GLOBAL
+            !read_value(base + (remote_attach    ? remote_attach_profile.entity_global
+                                : september_6745 ? dolly::reviewed::AttachRuntime::ENTITY_GLOBAL
                                 : september_6742 ? 0x3d52a30
                                 : september_6739 ? 0x3d52a30
                                 : september_6731 ? 0x3d023a0
@@ -346,9 +386,8 @@ inline bool scan_identity_players(std::uintptr_t entity_system, std::vector<Play
     const auto base = reinterpret_cast<std::uintptr_t>(configured_client);
     if (!base)
         return false;
-    const std::uintptr_t player_vtable = base + dolly::reviewed::FollowTarget::PLAYER_PAWN_VTABLE;
-    const std::uintptr_t clone_vtable =
-        base + dolly::reviewed::FollowTarget::FAMILIAR_CLONE_PAWN_VTABLE;
+    const std::uintptr_t player_vtable = base + active_player_pawn_vtable_rva();
+    const std::uintptr_t clone_vtable = base + active_familiar_clone_vtable_rva();
     constexpr unsigned chunk_count = 0x40;
     constexpr unsigned chunk_slots = 512;
     constexpr std::size_t stride = dolly::reviewed::FollowTarget::IDENTITY_STRIDE;
@@ -1075,9 +1114,8 @@ inline bool walk_scene_entities(std::uintptr_t entity_system, const Offsets& off
     const auto base = reinterpret_cast<std::uintptr_t>(configured_client);
     if (!entity_system || !base)
         return false;
-    const std::uintptr_t player_vtable = base + dolly::reviewed::FollowTarget::PLAYER_PAWN_VTABLE;
-    const std::uintptr_t clone_vtable =
-        base + dolly::reviewed::FollowTarget::FAMILIAR_CLONE_PAWN_VTABLE;
+    const std::uintptr_t player_vtable = base + active_player_pawn_vtable_rva();
+    const std::uintptr_t clone_vtable = base + active_familiar_clone_vtable_rva();
     constexpr unsigned chunk_count = 0x40;
     constexpr unsigned chunk_slots = 512;
     constexpr std::size_t stride = dolly::reviewed::FollowTarget::IDENTITY_STRIDE;
@@ -1526,9 +1564,8 @@ inline bool walk_projectile_entities(std::uintptr_t entity_system, const Offsets
     const auto base = reinterpret_cast<std::uintptr_t>(configured_client);
     if (!entity_system || !base)
         return false;
-    const std::uintptr_t player_vtable = base + dolly::reviewed::FollowTarget::PLAYER_PAWN_VTABLE;
-    const std::uintptr_t clone_vtable =
-        base + dolly::reviewed::FollowTarget::FAMILIAR_CLONE_PAWN_VTABLE;
+    const std::uintptr_t player_vtable = base + active_player_pawn_vtable_rva();
+    const std::uintptr_t clone_vtable = base + active_familiar_clone_vtable_rva();
     constexpr unsigned chunk_count = 0x40;
     constexpr unsigned chunk_slots = 512;
     constexpr std::size_t stride = dolly::reviewed::FollowTarget::IDENTITY_STRIDE;

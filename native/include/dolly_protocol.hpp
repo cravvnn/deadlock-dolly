@@ -3,7 +3,7 @@
 #include <cstdint>
 
 namespace dolly {
-constexpr std::uint32_t kBridgeAbi = 4;
+constexpr std::uint32_t kBridgeAbi = 5;
 constexpr std::size_t kControlBytes = 2 * 1024 * 1024;
 // The editor blocks occupy the first +4096 tail; the attach roster
 // (native -> editor) follows at +4096 inside a second 4 KiB page. The Object

@@ -9,7 +9,7 @@
 // so the bridge keeps using the reviewed table compiled into the release.
 //
 //   DOLLY_DEFINITIONS 1
-//   abi 4
+//   abi 5
 //   +layout <name> <demo_global> <demo_table> <engine_table> <playing> <active>
 //           <paused> <seeking> <tick> <filename>
 //   +engine <sha256> <image_size> <layout>
@@ -19,6 +19,16 @@
 //   +client <sha256> <image_size> <setup> <caller> <vtable> <globals>
 //           <engine_client> <render_fraction> <revision> <delegate>
 //           <prologue_hex> <signature_hex|-> <mask_hex|->
+//   +minimap <client_sha256> <image_size> <update> <c0> <c1> <c2> <vtable>
+//            <range_read> <prefix_hex> <range_hex>
+//   +follow_anchor <client_sha256> <image_size> <controller> <observer_base>
+//                  <composition> <blend> <blend_caller> <rig> <manager>
+//                  <manager_table> <camera_table> <controller_table>
+//                  <entity_list> <observer_table> <services_table> <pawn_table>
+//                  <observer_services_offset> <local_player_table>
+//   +attach_rt <client_sha256> <image_size> <entity_list> <player_pawn_vt>
+//              <familiar_clone_vt> <initializer> <entity_vtable> <entity_global>
+//              <init_bytes_hex>
 //   end
 #pragma once
 
@@ -96,6 +106,50 @@ struct Tier0Profile {
     char layout[kNameLength + 1]{};
 };
 
+struct MinimapProfile {
+    char sha256[65]{};
+    std::uint32_t image_size = 0;
+    std::uintptr_t update = 0;
+    std::uintptr_t callers[3]{};
+    std::uintptr_t vtable = 0;
+    std::uintptr_t range_read = 0;
+    unsigned char update_prefix[32]{};
+    unsigned char range_read_bytes[15]{};
+};
+
+struct FollowAnchorRemoteProfile {
+    char sha256[65]{};
+    std::uint32_t image_size = 0;
+    std::uintptr_t controller = 0;
+    std::uintptr_t observer_base = 0;
+    std::uintptr_t composition = 0;
+    std::uintptr_t blend = 0;
+    std::uintptr_t blend_caller = 0;
+    std::uintptr_t rig = 0;
+    std::uintptr_t manager = 0;
+    std::uintptr_t manager_table = 0;
+    std::uintptr_t camera_table = 0;
+    std::uintptr_t controller_table = 0;
+    std::uintptr_t entity_list = 0;
+    std::uintptr_t observer_table = 0;
+    std::uintptr_t services_table = 0;
+    std::uintptr_t pawn_table = 0;
+    std::uintptr_t observer_services_offset = 0;
+    std::uintptr_t local_player_table = 0;
+};
+
+struct AttachRuntimeRemoteProfile {
+    char sha256[65]{};
+    std::uint32_t image_size = 0;
+    std::uintptr_t entity_list = 0;
+    std::uintptr_t player_pawn_vtable = 0;
+    std::uintptr_t familiar_clone_pawn_vtable = 0;
+    std::uintptr_t initializer = 0;
+    std::uintptr_t entity_vtable = 0;
+    std::uintptr_t entity_global = 0;
+    unsigned char initializer_bytes[21]{};
+};
+
 struct Definitions {
     bool loaded = false;
     unsigned abi = 0;
@@ -109,6 +163,12 @@ struct Definitions {
     Tier0Profile tier0[kMaxTier0];
     std::size_t cvar_layout_count = 0;
     CvarLayout cvar_layouts[kMaxLayouts];
+    std::size_t minimap_count = 0;
+    MinimapProfile minimaps[kMaxClients];
+    std::size_t follow_anchor_count = 0;
+    FollowAnchorRemoteProfile follow_anchors[kMaxClients];
+    std::size_t attach_runtime_count = 0;
+    AttachRuntimeRemoteProfile attach_runtimes[kMaxClients];
 };
 
 namespace detail {
@@ -346,6 +406,76 @@ inline bool parse_tier0(char** tokens, std::size_t count, Tier0Profile& profile)
     return true;
 }
 
+inline bool parse_minimap(char** tokens, std::size_t count, MinimapProfile& profile) {
+    if (count != 11)
+        return false;
+    std::uintptr_t image_size = 0;
+    std::size_t prefix_len = 0, range_len = 0;
+    if (!parse_sha256(tokens[1], profile.sha256) ||
+        !parse_hex(tokens[2], image_size, 8) || image_size > 0x40000000u ||
+        !parse_hex(tokens[3], profile.update) ||
+        !parse_hex(tokens[4], profile.callers[0]) ||
+        !parse_hex(tokens[5], profile.callers[1]) ||
+        !parse_hex(tokens[6], profile.callers[2]) ||
+        !parse_hex(tokens[7], profile.vtable) ||
+        !parse_hex(tokens[8], profile.range_read) ||
+        !parse_bytes(tokens[9], profile.update_prefix, sizeof(profile.update_prefix), prefix_len) ||
+        prefix_len != sizeof(profile.update_prefix) ||
+        !parse_bytes(tokens[10], profile.range_read_bytes, sizeof(profile.range_read_bytes),
+                     range_len) ||
+        range_len != sizeof(profile.range_read_bytes))
+        return false;
+    profile.image_size = static_cast<std::uint32_t>(image_size);
+    return true;
+}
+
+inline bool parse_follow_anchor(char** tokens, std::size_t count,
+                                FollowAnchorRemoteProfile& profile) {
+    if (count != 19)
+        return false;
+    std::uintptr_t image_size = 0;
+    if (!parse_sha256(tokens[1], profile.sha256) ||
+        !parse_hex(tokens[2], image_size, 8) || image_size > 0x40000000u)
+        return false;
+    std::uintptr_t* fields[16] = {
+        &profile.controller,       &profile.observer_base,
+        &profile.composition,      &profile.blend,
+        &profile.blend_caller,     &profile.rig,
+        &profile.manager,          &profile.manager_table,
+        &profile.camera_table,     &profile.controller_table,
+        &profile.entity_list,      &profile.observer_table,
+        &profile.services_table,   &profile.pawn_table,
+        &profile.observer_services_offset, &profile.local_player_table,
+    };
+    for (std::size_t i = 0; i < 16; ++i)
+        if (!parse_hex(tokens[3 + i], *fields[i]))
+            return false;
+    profile.image_size = static_cast<std::uint32_t>(image_size);
+    return true;
+}
+
+inline bool parse_attach_runtime(char** tokens, std::size_t count,
+                                 AttachRuntimeRemoteProfile& profile) {
+    if (count != 10)
+        return false;
+    std::uintptr_t image_size = 0;
+    std::size_t init_len = 0;
+    if (!parse_sha256(tokens[1], profile.sha256) ||
+        !parse_hex(tokens[2], image_size, 8) || image_size > 0x40000000u ||
+        !parse_hex(tokens[3], profile.entity_list) ||
+        !parse_hex(tokens[4], profile.player_pawn_vtable) ||
+        !parse_hex(tokens[5], profile.familiar_clone_pawn_vtable) ||
+        !parse_hex(tokens[6], profile.initializer) ||
+        !parse_hex(tokens[7], profile.entity_vtable) ||
+        !parse_hex(tokens[8], profile.entity_global) ||
+        !parse_bytes(tokens[9], profile.initializer_bytes, sizeof(profile.initializer_bytes),
+                     init_len) ||
+        init_len != sizeof(profile.initializer_bytes))
+        return false;
+    profile.image_size = static_cast<std::uint32_t>(image_size);
+    return true;
+}
+
 }
 
 inline bool parse(const char* data, std::size_t size, Definitions& out) {
@@ -371,9 +501,9 @@ inline bool parse(const char* data, std::size_t size, Definitions& out) {
         if (length) {
             std::memcpy(buffer.data(), data + begin, length);
             buffer[length] = '\0';
-            char* tokens[16]{};
+            char* tokens[24]{};
             std::size_t count = 0;
-            if (!detail::tokenize(buffer.data(), tokens, 16, count) || !count || saw_end)
+            if (!detail::tokenize(buffer.data(), tokens, 24, count) || !count || saw_end)
                 return false;
             const char* kind = tokens[0];
             if (std::strcmp(kind, "DOLLY_DEFINITIONS") == 0) {
@@ -424,6 +554,23 @@ inline bool parse(const char* data, std::size_t size, Definitions& out) {
                     !detail::parse_tier0(tokens, count, staged.tier0[staged.tier0_count]))
                     return false;
                 ++staged.tier0_count;
+            } else if (std::strcmp(kind, "+minimap") == 0) {
+                if (staged.minimap_count == kMaxClients ||
+                    !detail::parse_minimap(tokens, count, staged.minimaps[staged.minimap_count]))
+                    return false;
+                ++staged.minimap_count;
+            } else if (std::strcmp(kind, "+follow_anchor") == 0) {
+                if (staged.follow_anchor_count == kMaxClients ||
+                    !detail::parse_follow_anchor(
+                        tokens, count, staged.follow_anchors[staged.follow_anchor_count]))
+                    return false;
+                ++staged.follow_anchor_count;
+            } else if (std::strcmp(kind, "+attach_rt") == 0) {
+                if (staged.attach_runtime_count == kMaxClients ||
+                    !detail::parse_attach_runtime(
+                        tokens, count, staged.attach_runtimes[staged.attach_runtime_count]))
+                    return false;
+                ++staged.attach_runtime_count;
             } else {
                 return false;
             }

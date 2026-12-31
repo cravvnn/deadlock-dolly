@@ -25,6 +25,11 @@ inline constexpr RendererDiagnosticLayout kRendererDiagnosticLayouts[] = {
      0x436580, 0x498980, 0x1288, 0xfb8, 0x3fdb40, 0x1ec000, 0x42c204},
     {"ca0cd37c078fd070d9b8f4708fc892971d2a35f4c637624b366395e205723889", 0x4b7000, 0x6ac0017d,
      0x436580, 0x498980, 0x1288, 0xfb8, 0x3fdb40, 0x1ec000, 0x42c204},
+    // Build 6965: verified CRenderDeviceDx11 singleton (0x434700 -> 0x496b00),
+    // pending vertex-buffer retirement queue (+0x1288), D3D11RenderThread context
+    // (+0xfb8 / +0x40), CVertexBufferDx11 vtable (0x3fdb10), and .rdata bounds.
+    {"4be9f8cc87c3215b65497bd086a68dc40741dfdd999e742cae746d26398ca008", 0x4b5000, 0x6b1acc31,
+     0x434700, 0x496b00, 0x1288, 0xfb8, 0x3fdb10, 0x1ec000, 0x42ab18},
 };
 inline const RendererDiagnosticLayout*
 renderer_diagnostic_layout(const char* hash, std::uint32_t image_size,

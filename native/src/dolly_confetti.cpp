@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <vector>
 
 namespace dolly::confetti {
 namespace {
@@ -1034,6 +1035,200 @@ bool matches(const BuildOffsets& build) {
            matches(client + build.destroy, kDestroyBytes) &&
            matches(client + build.release, build.release_bytes);
 }
+const BuildOffsets* scanRuntimeBuildLocked(std::uintptr_t client_base) noexcept {
+    if (!client_base)
+        return nullptr;
+    IMAGE_DOS_HEADER dos{};
+    if (!readMem(client_base, dos) || dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew <= 0 ||
+        dos.e_lfanew > 0x4000)
+        return nullptr;
+    IMAGE_NT_HEADERS64 nt{};
+    if (!readMem(client_base + static_cast<std::uintptr_t>(dos.e_lfanew), nt) ||
+        nt.Signature != IMAGE_NT_SIGNATURE || nt.FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
+        nt.FileHeader.NumberOfSections == 0 || nt.FileHeader.NumberOfSections > 128)
+        return nullptr;
+    const std::uintptr_t image_size = static_cast<std::uintptr_t>(nt.OptionalHeader.SizeOfImage);
+    const std::uintptr_t sec_base = client_base + static_cast<std::uintptr_t>(dos.e_lfanew) + 4u +
+                                    sizeof(IMAGE_FILE_HEADER) +
+                                    nt.FileHeader.SizeOfOptionalHeader;
+    std::uintptr_t text_rva = 0;
+    std::size_t text_size = 0;
+    for (unsigned i = 0; i < nt.FileHeader.NumberOfSections; ++i) {
+        IMAGE_SECTION_HEADER sec{};
+        if (!readMem(sec_base + static_cast<std::uintptr_t>(i) * sizeof(sec), sec))
+            return nullptr;
+        char name[9]{};
+        std::memcpy(name, sec.Name, 8);
+        if (std::strcmp(name, ".text") != 0)
+            continue;
+        text_rva = static_cast<std::uintptr_t>(sec.VirtualAddress);
+        const std::size_t vsize = static_cast<std::size_t>(sec.Misc.VirtualSize);
+        const std::size_t rsize = static_cast<std::size_t>(sec.SizeOfRawData);
+        text_size = (vsize && rsize) ? std::min(vsize, rsize) : (vsize ? vsize : rsize);
+        break;
+    }
+    if (!text_rva || text_size < 64 || text_size > 0x08000000u ||
+        (image_size && text_rva + text_size > image_size))
+        return nullptr;
+
+    std::vector<unsigned char> text;
+    try {
+        text.resize(text_size);
+    } catch (...) {
+        return nullptr;
+    }
+    SIZE_T got = 0;
+    if (!ReadProcessMemory(GetCurrentProcess(),
+                           reinterpret_cast<const void*>(client_base + text_rva), text.data(),
+                           text_size, &got) ||
+        got != text_size)
+        return nullptr;
+
+    auto calls_target_in = [&](std::uintptr_t fn_rva, std::uintptr_t target_rva) -> bool {
+        if (fn_rva < text_rva || fn_rva >= text_rva + text_size)
+            return false;
+        const std::size_t start = static_cast<std::size_t>(fn_rva - text_rva);
+        const std::size_t end =
+            std::min<std::size_t>(start + 0x50, text_size >= 5 ? text_size - 4 : 0);
+        for (std::size_t pos = start; pos < end; ++pos) {
+            if (text[pos] != 0xE8)
+                continue;
+            std::int32_t rel = 0;
+            std::memcpy(&rel, text.data() + pos + 1, sizeof(rel));
+            const std::int64_t dest =
+                static_cast<std::int64_t>(text_rva + pos + 5) + static_cast<std::int64_t>(rel);
+            if (dest >= 0 && static_cast<std::uintptr_t>(dest) == target_rva)
+                return true;
+        }
+        return false;
+    };
+
+    // 1. Unique kCreateBytes (16 bytes) in .text.
+    std::uintptr_t create_rva = 0;
+    std::size_t create_count = 0;
+    for (std::size_t i = 0; i + kCreateBytes.size() <= text_size; ++i) {
+        if (text[i] != kCreateBytes[0])
+            continue;
+        if (std::memcmp(text.data() + i, kCreateBytes.data(), kCreateBytes.size()) == 0) {
+            create_rva = text_rva + i;
+            if (++create_count > 1)
+                return nullptr;
+        }
+    }
+    if (create_count != 1)
+        return nullptr;
+
+    // 2. First E8 rel32 call within 0x50 bytes of create_rva targeting a manager getter
+    //    whose first 8 bytes match: 48 8B 05 ?? ?? ?? ?? C3.
+    std::uintptr_t manager_rva = 0;
+    {
+        const std::size_t start = static_cast<std::size_t>(create_rva - text_rva);
+        const std::size_t end =
+            std::min<std::size_t>(start + 0x50, text_size >= 5 ? text_size - 4 : 0);
+        for (std::size_t pos = start; pos < end; ++pos) {
+            if (text[pos] != 0xE8)
+                continue;
+            std::int32_t rel = 0;
+            std::memcpy(&rel, text.data() + pos + 1, sizeof(rel));
+            const std::int64_t dest =
+                static_cast<std::int64_t>(text_rva + pos + 5) + static_cast<std::int64_t>(rel);
+            if (dest < static_cast<std::int64_t>(text_rva))
+                continue;
+            const std::uintptr_t cand = static_cast<std::uintptr_t>(dest);
+            if (cand + 8 > text_rva + text_size)
+                continue;
+            const unsigned char* head = text.data() + (cand - text_rva);
+            if (head[0] == 0x48 && head[1] == 0x8B && head[2] == 0x05 && head[7] == 0xC3) {
+                manager_rva = cand;
+                break;
+            }
+        }
+    }
+    if (!manager_rva)
+        return nullptr;
+
+    auto find_unique_exact_calling_manager = [&](const std::array<unsigned char, 16>& pat)
+        -> std::uintptr_t {
+        std::uintptr_t found = 0;
+        std::size_t count = 0;
+        for (std::size_t i = 0; i + pat.size() <= text_size; ++i) {
+            if (text[i] != pat[0])
+                continue;
+            if (std::memcmp(text.data() + i, pat.data(), pat.size()) != 0)
+                continue;
+            const std::uintptr_t cand = text_rva + i;
+            if (!calls_target_in(cand, manager_rva))
+                continue;
+            found = cand;
+            if (++count > 1)
+                return 0;
+        }
+        return count == 1 ? found : 0;
+    };
+
+    // 3. Unique transform, destroy, and masked release wrappers calling manager_rva.
+    const std::uintptr_t transform_rva = find_unique_exact_calling_manager(kTransformBytes);
+    const std::uintptr_t destroy_rva = find_unique_exact_calling_manager(kDestroyBytes);
+    if (!transform_rva || !destroy_rva)
+        return nullptr;
+
+    constexpr std::array<unsigned char, 31> kReleaseSig{
+        0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x8b, 0xda, 0xe8, 0x00, 0x00, 0x00, 0x00, 0x48, 0x85,
+        0xc0, 0x74, 0x00, 0xe8, 0x00, 0x00, 0x00, 0x00, 0x8b, 0xd3, 0x48, 0x8b, 0xc8, 0x4c, 0x8b,
+        0x00};
+    constexpr std::array<unsigned char, 31> kReleaseMask{
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 0, 1, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1,
+        1};
+    std::uintptr_t release_rva = 0;
+    std::size_t release_count = 0;
+    for (std::size_t i = 0; i + kReleaseSig.size() <= text_size; ++i) {
+        if (text[i] != kReleaseSig[0] ||
+            std::memcmp(text.data() + i, kReleaseSig.data(), 9) != 0)
+            continue;
+        bool ok = true;
+        for (std::size_t j = 9; j < kReleaseSig.size(); ++j) {
+            if (kReleaseMask[j] && text[i + j] != kReleaseSig[j]) {
+                ok = false;
+                break;
+            }
+        }
+        if (!ok)
+            continue;
+        const std::uintptr_t cand = text_rva + i;
+        if (!calls_target_in(cand, manager_rva))
+            continue;
+        release_rva = cand;
+        if (++release_count > 1)
+            return nullptr;
+    }
+    if (release_count != 1)
+        return nullptr;
+
+    // 4. Derive control = transform - 0x1A0 and verify kControlBytes (16 bytes).
+    constexpr std::uintptr_t kControlStride = 0x1A0;
+    if (transform_rva < text_rva + kControlStride)
+        return nullptr;
+    const std::uintptr_t control_rva = transform_rva - kControlStride;
+    if (control_rva + kControlBytes.size() > text_rva + text_size)
+        return nullptr;
+    if (std::memcmp(text.data() + (control_rva - text_rva), kControlBytes.data(),
+                    kControlBytes.size()) != 0)
+        return nullptr;
+
+    static BuildOffsets runtime_build{};
+    runtime_build = BuildOffsets{};
+    runtime_build.manager = manager_rva;
+    runtime_build.create = create_rva;
+    runtime_build.control = control_rva;
+    runtime_build.transform = transform_rva;
+    runtime_build.destroy = destroy_rva;
+    runtime_build.release = release_rva;
+    std::memcpy(runtime_build.manager_bytes.data(), text.data() + (manager_rva - text_rva),
+                runtime_build.manager_bytes.size());
+    std::memcpy(runtime_build.release_bytes.data(), text.data() + (release_rva - text_rva),
+                runtime_build.release_bytes.size());
+    return matches(runtime_build) ? &runtime_build : nullptr;
+}
 void* manager() {
     using Fn = void*(__fastcall*)();
     return reinterpret_cast<Fn>(client + manager_offset)();
@@ -1152,9 +1347,7 @@ const char* stateText(State value) {
 bool initialize(std::uintptr_t client_base) noexcept {
     std::scoped_lock lock(mutex);
     client = client_base;
-    for (const auto& build : kBuilds) {
-        if (!client || !matches(build))
-            continue;
+    auto adopt = [](const BuildOffsets& build) {
         manager_offset = build.manager;
         create_offset = build.create;
         control_offset = build.control;
@@ -1163,7 +1356,18 @@ bool initialize(std::uintptr_t client_base) noexcept {
         release_offset = build.release;
         resolvePausedSimLocked();
         setStateLocked(State::ready);
-        return true;
+    };
+    if (client) {
+        for (const auto& build : kBuilds) {
+            if (!matches(build))
+                continue;
+            adopt(build);
+            return true;
+        }
+        if (const BuildOffsets* runtime = scanRuntimeBuildLocked(client)) {
+            adopt(*runtime);
+            return true;
+        }
     }
     client = 0;
     paused_sim = PausedSimOffsets{};

@@ -33,7 +33,7 @@ from .weather import (ATMO_EXT_WIRE_OFFSET, ATMO_WIRE_OFFSET, LENS_WIRE_OFFSET,
                       WIRE_OFFSET as WEATHER_OFFSET, WeatherSettings, pack_trails_wire)
 from .media_transport import MediaTransport
 
-ABI = 4
+ABI = 5
 CONFETTI_FLAG = 8
 CONFETTI_DESPAWN_FLAG = 32
 CONFETTI_HEIGHT_SHIFT = 16
@@ -81,6 +81,16 @@ LOCAL_PAWN_POSE_ABI = 1
 LOCAL_PAWN_FLAG_VALID = 1
 LOCAL_PAWN_FLAG_EYE_Z = 2
 LOCAL_PAWN_FLAG_ANGLES = 4
+CVAR_UNHIDE_REQUEST_OFFSET = 2328832
+CVAR_UNHIDE_REQUEST = struct.Struct("<8s2I")
+CVAR_UNHIDE_REQUEST_MAGIC = b"DLYUNHR1"
+CVAR_UNHIDE_STATUS_OFFSET = 2328896
+CVAR_UNHIDE_STATUS = struct.Struct("<8s10I")
+CVAR_UNHIDE_STATUS_MAGIC = b"DLYUNHD1"
+CVAR_UNHIDE_STATUS_ABI = 1
+CVAR_UNHIDE_FLAG_READY = 1
+CVAR_UNHIDE_FLAG_DIRECT_SERVER = 2
+CVAR_UNHIDE_FLAG_LEGACY_UNLOCKER = 4
 CONFETTI_STATES = ("unavailable", "ready", "configured", "running", "waiting", "seeking",
                    "manager_unavailable", "create_failed")
 CONFETTI_DIAGNOSTIC_FIELDS = ("state", "handles", "starts", "start_failures", "frames",
@@ -245,6 +255,7 @@ class NativeBridge(MediaTransport):
         self._closed = False
         self._last_fault = None
         self._command = 0
+        self._unhide_seq = 0
         self._sequence = 0
         self._heartbeat = 0
         self._flags = 0
@@ -481,6 +492,70 @@ class NativeBridge(MediaTransport):
             result["state_name"] = CONFETTI_STATES[result["state"]]
             return result
         return None
+
+    def _cvar_unhide_status(self):
+        for _ in range(4):
+            first = self._load_sequence(CVAR_UNHIDE_STATUS_OFFSET + 8)
+            if first & 1:
+                continue
+            data = bytes(self._mapping[CVAR_UNHIDE_STATUS_OFFSET:
+                                      CVAR_UNHIDE_STATUS_OFFSET + CVAR_UNHIDE_STATUS.size])
+            if first != self._load_sequence(CVAR_UNHIDE_STATUS_OFFSET + 8):
+                continue
+            if not any(data):
+                return None
+            (magic, sequence, abi, flags, ack_seq, cvars_unhidden,
+             cmds_unhidden, total_cvars, total_cmds, sweeps, err) = CVAR_UNHIDE_STATUS.unpack(data)
+            if magic != CVAR_UNHIDE_STATUS_MAGIC or sequence != first or abi != CVAR_UNHIDE_STATUS_ABI:
+                return None
+            return {
+                "ready": bool(flags & CVAR_UNHIDE_FLAG_READY),
+                "direct_server_mode": bool(flags & CVAR_UNHIDE_FLAG_DIRECT_SERVER),
+                "legacy_unlocker_loaded": bool(flags & CVAR_UNHIDE_FLAG_LEGACY_UNLOCKER),
+                "ack_seq": ack_seq,
+                "cvars_unhidden": cvars_unhidden,
+                "concommands_unhidden": cmds_unhidden,
+                "total_cvars": total_cvars,
+                "total_concommands": total_cmds,
+                "sweeps": sweeps,
+                "error": err,
+            }
+        return None
+
+    def cvar_unhide_status(self):
+        with self._lock:
+            self._check_open()
+            return self._cvar_unhide_status() or {
+                "ready": False,
+                "direct_server_mode": False,
+                "legacy_unlocker_loaded": False,
+                "ack_seq": 0,
+                "cvars_unhidden": 0,
+                "concommands_unhidden": 0,
+                "total_cvars": 0,
+                "total_concommands": 0,
+                "sweeps": 0,
+                "error": 0,
+            }
+
+    def request_cvar_unhide(self, timeout=5.0):
+        deadline = self._clock() + max(0.2, float(timeout))
+        with self._lock:
+            self._check_open()
+            self._unhide_seq = (self._unhide_seq + 1) & 0xFFFFFFFF
+            if self._unhide_seq == 0:
+                self._unhide_seq = 1
+            seq = self._unhide_seq
+            self._mapping[CVAR_UNHIDE_REQUEST_OFFSET:
+                          CVAR_UNHIDE_REQUEST_OFFSET + CVAR_UNHIDE_REQUEST.size] = (
+                CVAR_UNHIDE_REQUEST.pack(CVAR_UNHIDE_REQUEST_MAGIC, seq, 1))
+        while True:
+            st = self.cvar_unhide_status()
+            if st.get("ack_seq") == seq:
+                return st
+            if self._clock() >= deadline:
+                return st
+            self._sleep(0.02)
 
     def _follow_anchor_diagnostics(self):
         for _ in range(4):

@@ -185,6 +185,17 @@ constexpr std::size_t kMaxBulkLightBackups = 2048;
 
 // Fixed-capacity static storage (zero heap allocations on hot paths).
 std::atomic<std::uintptr_t> gSceneBase{0};
+std::atomic<std::uintptr_t> gRtVtableAggregateObject{kVtableAggregateObject};
+std::atomic<std::uintptr_t> gRtVtableSceneObject{kVtableSceneObject};
+std::atomic<std::uintptr_t> gRtVtableAnimatableObject{kVtableAnimatableObject};
+std::atomic<std::uintptr_t> gRtVtableClutterObject{kVtableClutterObject};
+std::atomic<std::uintptr_t> gRtVtableInstancedMeshObject{kVtableInstancedMeshObject};
+std::atomic<std::uintptr_t> gRtVtableMeshBuilderObject{kVtableMeshBuilderObject};
+std::atomic<std::uintptr_t> gRtVtableBarnLightObject{kVtableBarnLightObject};
+std::atomic<std::uintptr_t> gRtVtableLightProbeVolumeObject{kVtableLightProbeVolumeObject};
+std::atomic<std::uintptr_t> gRtVtableFarfieldProbeVolumeObject{kVtableFarfieldProbeVolumeObject};
+std::atomic<std::uintptr_t> gRtVtableLightObject{kVtableLightObject};
+std::atomic<FindCvarDataFn> gCvarResolver{nullptr};
 std::atomic<void**> gTestBakedCvarSlot{nullptr};
 std::atomic<void**> gTestStationaryCvarSlot{nullptr};
 std::atomic<void**> gTestSunlightCvarSlot{nullptr};
@@ -295,6 +306,183 @@ inline bool is_backed_up_obj(void* obj) noexcept {
     return false;
 }
 
+inline bool matches_vtable(std::uintptr_t vt, std::uintptr_t base,
+                           const std::atomic<std::uintptr_t>& rva_atom) noexcept {
+    const std::uintptr_t rva = rva_atom.load(std::memory_order_acquire);
+    return rva != 0 && vt == base + rva;
+}
+
+void reset_runtime_vtables_to_defaults() noexcept {
+    gRtVtableAggregateObject.store(kVtableAggregateObject, std::memory_order_release);
+    gRtVtableSceneObject.store(kVtableSceneObject, std::memory_order_release);
+    gRtVtableAnimatableObject.store(kVtableAnimatableObject, std::memory_order_release);
+    gRtVtableClutterObject.store(kVtableClutterObject, std::memory_order_release);
+    gRtVtableInstancedMeshObject.store(kVtableInstancedMeshObject, std::memory_order_release);
+    gRtVtableMeshBuilderObject.store(kVtableMeshBuilderObject, std::memory_order_release);
+    gRtVtableBarnLightObject.store(kVtableBarnLightObject, std::memory_order_release);
+    gRtVtableLightProbeVolumeObject.store(kVtableLightProbeVolumeObject, std::memory_order_release);
+    gRtVtableFarfieldProbeVolumeObject.store(kVtableFarfieldProbeVolumeObject,
+                                             std::memory_order_release);
+    gRtVtableLightObject.store(kVtableLightObject, std::memory_order_release);
+}
+
+// Safely probes whether scene_base points to a live mapped PE64 image with
+// .rdata and .data sections. Returns false cleanly on synthetic fake bases.
+bool seh_probe_pe_sections(std::uintptr_t scene_base, std::uintptr_t& out_rdata_va,
+                           std::size_t& out_rdata_size, std::uintptr_t& out_data_va,
+                           std::size_t& out_data_size) noexcept {
+    out_rdata_va = 0;
+    out_rdata_size = 0;
+    out_data_va = 0;
+    out_data_size = 0;
+    if (!valid_pointer(reinterpret_cast<const void*>(scene_base)))
+        return false;
+    __try {
+        const auto* base = reinterpret_cast<const unsigned char*>(scene_base);
+        IMAGE_DOS_HEADER dos{};
+        std::memcpy(&dos, base, sizeof(dos));
+        if (dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew <= 0 || dos.e_lfanew >= 4096)
+            return false;
+        IMAGE_NT_HEADERS64 nt{};
+        std::memcpy(&nt, base + dos.e_lfanew, sizeof(nt));
+        if (nt.Signature != IMAGE_NT_SIGNATURE ||
+            nt.FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
+            nt.FileHeader.NumberOfSections == 0 || nt.FileHeader.NumberOfSections > 128)
+            return false;
+        const std::uint32_t image_size = nt.OptionalHeader.SizeOfImage;
+        const auto* sec = reinterpret_cast<const IMAGE_SECTION_HEADER*>(
+            base + dos.e_lfanew + 4u + sizeof(IMAGE_FILE_HEADER) +
+            nt.FileHeader.SizeOfOptionalHeader);
+        for (unsigned i = 0; i < nt.FileHeader.NumberOfSections; ++i, ++sec) {
+            char name[9]{};
+            std::memcpy(name, sec->Name, 8);
+            const std::size_t sz =
+                sec->Misc.VirtualSize ? std::size_t(sec->Misc.VirtualSize)
+                                      : std::size_t(sec->SizeOfRawData);
+            if (!sz || sz > 0x10000000u)
+                continue;
+            if (image_size &&
+                (std::size_t(sec->VirtualAddress) > image_size ||
+                 sz > image_size - std::size_t(sec->VirtualAddress)))
+                continue;
+            if (std::strcmp(name, ".rdata") == 0) {
+                out_rdata_va = sec->VirtualAddress;
+                out_rdata_size = sz;
+            } else if (std::strcmp(name, ".data") == 0) {
+                out_data_va = sec->VirtualAddress;
+                out_data_size = sz;
+            }
+        }
+        return out_rdata_size != 0 && out_data_size != 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        out_rdata_va = 0;
+        out_rdata_size = 0;
+        out_data_va = 0;
+        out_data_size = 0;
+        return false;
+    }
+}
+
+// Resolves all 10 primary (offset=0, cd_offset=0) scene object vtable RVAs in
+// one MSVC x64 RTTI CompleteObjectLocator sweep under SEH. Unresolved entries
+// remain 0.
+bool seh_resolve_scene_vtables_rtti(std::uintptr_t scene_base, std::uintptr_t rdata_va,
+                                    std::size_t rdata_size, std::uintptr_t data_va,
+                                    std::size_t data_size, std::uintptr_t out_rvas[10]) noexcept {
+    struct MangledTarget {
+        const char* str;
+        std::size_t len_with_nul;
+    };
+    static constexpr MangledTarget kTargets[10] = {
+        {".?AVCAggregateSceneObject@@", sizeof(".?AVCAggregateSceneObject@@")},
+        {".?AVCSceneObject@@", sizeof(".?AVCSceneObject@@")},
+        {".?AVCSceneAnimatableObject@@", sizeof(".?AVCSceneAnimatableObject@@")},
+        {".?AVCClutterSceneObject@@", sizeof(".?AVCClutterSceneObject@@")},
+        {".?AVCInstancedMeshSceneObject@@", sizeof(".?AVCInstancedMeshSceneObject@@")},
+        {".?AVCMeshBuilderSceneObject@@", sizeof(".?AVCMeshBuilderSceneObject@@")},
+        {".?AVCSceneBarnLightObject@@", sizeof(".?AVCSceneBarnLightObject@@")},
+        {".?AVCSceneLightProbeVolumeObject@@", sizeof(".?AVCSceneLightProbeVolumeObject@@")},
+        {".?AVCSceneFarfieldProbeVolumeObject@@",
+         sizeof(".?AVCSceneFarfieldProbeVolumeObject@@")},
+        {".?AVCSceneLightObject@@", sizeof(".?AVCSceneLightObject@@")},
+    };
+    for (int k = 0; k < 10; ++k)
+        out_rvas[k] = 0;
+    __try {
+        const std::uintptr_t starts[2] = {scene_base + rdata_va, scene_base + data_va};
+        const std::size_t sizes[2] = {rdata_size, data_size};
+        std::uint32_t desc_rvas[10]{};
+        int remaining = 10;
+
+        // Pass 1: locate TypeDescriptor RVAs from mangled class names in .rdata / .data.
+        for (int r = 0; r < 2 && remaining > 0; ++r) {
+            const auto* buf = reinterpret_cast<const unsigned char*>(starts[r]);
+            const std::size_t sz = sizes[r];
+            for (std::size_t i = 0; i + 19 <= sz && remaining > 0; ++i) {
+                if (buf[i] != '.' || buf[i + 1] != '?' || buf[i + 2] != 'A' || buf[i + 3] != 'V')
+                    continue;
+                for (int k = 0; k < 10; ++k) {
+                    if (desc_rvas[k] != 0)
+                        continue;
+                    const std::size_t need = kTargets[k].len_with_nul;
+                    if (i + need > sz)
+                        continue;
+                    if (std::memcmp(buf + i, kTargets[k].str, need) == 0) {
+                        const std::uintptr_t name_va = starts[r] + i;
+                        if (name_va >= scene_base + 0x10) {
+                            desc_rvas[k] = static_cast<std::uint32_t>(name_va - 0x10 - scene_base);
+                            --remaining;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Pass 2: locate primary CompleteObjectLocators (sig=1, offset=0, cd_offset=0)
+        // and the vtable pointer slot immediately following each COL pointer.
+        for (int r = 0; r < 2; ++r) {
+            const auto* buf = reinterpret_cast<const unsigned char*>(starts[r]);
+            const std::size_t sz = sizes[r];
+            for (std::size_t i = 0; i + 0x10 <= sz; i += 4) {
+                std::uint32_t sig = 0;
+                std::memcpy(&sig, buf + i, 4);
+                if (sig != 1u)
+                    continue;
+                std::uint32_t off = 0, cd_off = 0, desc = 0;
+                std::memcpy(&off, buf + i + 4, 4);
+                std::memcpy(&cd_off, buf + i + 8, 4);
+                std::memcpy(&desc, buf + i + 0x0C, 4);
+                if (off != 0u || cd_off != 0u || desc == 0u)
+                    continue;
+                for (int k = 0; k < 10; ++k) {
+                    if (out_rvas[k] != 0 || desc_rvas[k] != desc)
+                        continue;
+                    const std::uint64_t col_va = static_cast<std::uint64_t>(starts[r] + i);
+                    for (int sr = 0; sr < 2 && out_rvas[k] == 0; ++sr) {
+                        const auto* sbuf = reinterpret_cast<const unsigned char*>(starts[sr]);
+                        const std::size_t ssz = sizes[sr];
+                        for (std::size_t j = 0; j + 8 <= ssz; j += 8) {
+                            std::uint64_t q = 0;
+                            std::memcpy(&q, sbuf + j, 8);
+                            if (q == col_va) {
+                                out_rvas[k] = (starts[sr] + j + 8) - scene_base;
+                                break;
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        for (int k = 0; k < 10; ++k)
+            out_rvas[k] = 0;
+        return false;
+    }
+}
+
 // Classifies a CSceneObject vtable when gSceneBase is known (live game).
 // Returns true for real renderable map geometry or live lights; rejects all
 // invisible RT proxies, AO proxies, SDF volumes, cubemaps, decals, probes, and skybox.
@@ -307,20 +495,20 @@ inline bool classify_vtable(std::uintptr_t vt, bool& out_is_light, std::uint8_t&
         out_piece_class = kPieceStaticProp;
         return true;
     }
-    if (vt == base + kVtableBarnLightObject) {
+    if (matches_vtable(vt, base, gRtVtableBarnLightObject)) {
         out_is_light = true;
         out_light_kind = kLightBarn;
         out_piece_class = kPieceUnknown;
         return true;
     }
-    if (vt == base + kVtableLightObject) {
+    if (matches_vtable(vt, base, gRtVtableLightObject)) {
         out_is_light = true;
         out_light_kind = kLightScene;
         out_piece_class = kPieceUnknown;
         return true;
     }
-    if (vt == base + kVtableLightProbeVolumeObject ||
-        vt == base + kVtableFarfieldProbeVolumeObject) {
+    if (matches_vtable(vt, base, gRtVtableLightProbeVolumeObject) ||
+        matches_vtable(vt, base, gRtVtableFarfieldProbeVolumeObject)) {
         out_is_light = true;
         out_light_kind = kLightProbe;
         out_piece_class = kPieceUnknown;
@@ -328,23 +516,24 @@ inline bool classify_vtable(std::uintptr_t vt, bool& out_is_light, std::uint8_t&
     }
     out_is_light = false;
     out_light_kind = kLightSynthetic;
-    if (vt == base + kVtableSceneObject) {
+    if (matches_vtable(vt, base, gRtVtableSceneObject)) {
         out_piece_class = kPieceStaticProp;
         return true;
     }
-    if (vt == base + kVtableAnimatableObject || vt == base + kVtableMeshBuilderObject) {
+    if (matches_vtable(vt, base, gRtVtableAnimatableObject) ||
+        matches_vtable(vt, base, gRtVtableMeshBuilderObject)) {
         out_piece_class = kPieceDynamicProp;
         return true;
     }
-    if (vt == base + kVtableInstancedMeshObject) {
+    if (matches_vtable(vt, base, gRtVtableInstancedMeshObject)) {
         out_piece_class = kPieceInstancedProp;
         return true;
     }
-    if (vt == base + kVtableClutterObject) {
+    if (matches_vtable(vt, base, gRtVtableClutterObject)) {
         out_piece_class = kPieceClutter;
         return true;
     }
-    if (vt == base + kVtableAggregateObject) {
+    if (matches_vtable(vt, base, gRtVtableAggregateObject)) {
         out_piece_class = kPieceArchitecture;
         return true;
     }
@@ -356,6 +545,9 @@ inline bool classify_vtable(std::uintptr_t vt, bool& out_is_light, std::uint8_t&
 bool seh_read_object_info(void* obj, RawObjectRead& out) noexcept {
     if (!valid_pointer(obj))
         return false;
+    const std::uintptr_t base = gSceneBase.load(std::memory_order_acquire);
+    const std::uintptr_t barn_vt_rva = gRtVtableBarnLightObject.load(std::memory_order_acquire);
+    const std::uintptr_t light_vt_rva = gRtVtableLightObject.load(std::memory_order_acquire);
     __try {
         const auto* bytes = static_cast<const unsigned char*>(obj);
         out.vtable = *reinterpret_cast<const std::uintptr_t*>(bytes);
@@ -377,8 +569,7 @@ bool seh_read_object_info(void* obj, RawObjectRead& out) noexcept {
         } else {
             out.has_bounds = false;
         }
-        const std::uintptr_t base = gSceneBase.load(std::memory_order_acquire);
-        if (base && out.vtable == base + kVtableBarnLightObject) {
+        if (base && barn_vt_rva && out.vtable == base + barn_vt_rva) {
             std::memcpy(out.light_color, bytes + kObjectBarnDesc + kBarnDescColor,
                         sizeof(out.light_color));
             const float dx = out.has_bounds ? (out.maxs[0] - out.mins[0]) * 0.5f : 256.0f;
@@ -386,7 +577,7 @@ bool seh_read_object_info(void* obj, RawObjectRead& out) noexcept {
             const float dz = out.has_bounds ? (out.maxs[2] - out.mins[2]) * 0.5f : 256.0f;
             const float r = std::max({dx, dy, dz});
             out.light_range = (std::isfinite(r) && r >= 8.0f && r <= 16384.0f) ? r : 256.0f;
-        } else if (base && out.vtable == base + kVtableLightObject) {
+        } else if (base && light_vt_rva && out.vtable == base + light_vt_rva) {
             std::memcpy(out.light_color, bytes + kObjectLightDesc + kLightDescColor,
                         sizeof(out.light_color));
             float r = 256.0f;
@@ -468,23 +659,12 @@ void release_backup_bone_pools_locked(MapBackup& b) noexcept {
     release_bone_pool_locked(b.part.bone_pool_idx);
 }
 
-bool seh_resolve_bool_cvar_value(void** test_slot, std::uintptr_t ptr_rva,
-                                 const char* expected_name, std::size_t expected_len_with_nul,
-                                 unsigned char*& out_val_ptr) noexcept {
+bool seh_verify_cvar_data(void* cv, const char* expected_name, std::size_t expected_len_with_nul,
+                          unsigned char*& out_val_ptr) noexcept {
     out_val_ptr = nullptr;
-    void** slot = test_slot;
-    if (!slot) {
-        const std::uintptr_t base = gSceneBase.load(std::memory_order_acquire);
-        if (!base)
-            return false;
-        slot = reinterpret_cast<void**>(base + ptr_rva);
-    }
-    if (!valid_pointer(slot))
+    if (!valid_pointer(cv))
         return false;
     __try {
-        void* cv = *slot;
-        if (!valid_pointer(cv))
-            return false;
         auto* cv_bytes = static_cast<unsigned char*>(cv);
         const char* name = *reinterpret_cast<const char* const*>(cv_bytes + kConVarNameOff);
         if (!valid_pointer(name))
@@ -499,6 +679,54 @@ bool seh_resolve_bool_cvar_value(void** test_slot, std::uintptr_t ptr_rva,
         out_val_ptr = nullptr;
         return false;
     }
+}
+
+std::uintptr_t seh_call_cvar_resolver(FindCvarDataFn fn, const char* name) noexcept {
+    if (!fn || !name)
+        return 0;
+    __try {
+        return fn(name);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+bool seh_resolve_bool_cvar_value(void** test_slot, std::uintptr_t ptr_rva,
+                                 const char* expected_name, std::size_t expected_len_with_nul,
+                                 unsigned char*& out_val_ptr) noexcept {
+    out_val_ptr = nullptr;
+    if (test_slot) {
+        if (!valid_pointer(test_slot))
+            return false;
+        void* cv = nullptr;
+        __try {
+            cv = *test_slot;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+        return seh_verify_cvar_data(cv, expected_name, expected_len_with_nul, out_val_ptr);
+    }
+    const FindCvarDataFn resolver = gCvarResolver.load(std::memory_order_acquire);
+    if (resolver) {
+        const std::uintptr_t resolved = seh_call_cvar_resolver(resolver, expected_name);
+        if (resolved != 0) {
+            return seh_verify_cvar_data(reinterpret_cast<void*>(resolved), expected_name,
+                                        expected_len_with_nul, out_val_ptr);
+        }
+    }
+    const std::uintptr_t base = gSceneBase.load(std::memory_order_acquire);
+    if (!base)
+        return false;
+    void** slot = reinterpret_cast<void**>(base + ptr_rva);
+    if (!valid_pointer(slot))
+        return false;
+    void* cv = nullptr;
+    __try {
+        cv = *slot;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+    return seh_verify_cvar_data(cv, expected_name, expected_len_with_nul, out_val_ptr);
 }
 
 bool seh_apply_bool_cvar(BoolCvarBackup& bk, void** test_slot, std::uintptr_t ptr_rva,
@@ -647,11 +875,12 @@ bool seh_restore_bones(void* obj, void* expected_world, const BonePoolSlot& slot
 
 bool seh_is_animatable_obj(void* obj) noexcept {
     const std::uintptr_t base = gSceneBase.load(std::memory_order_acquire);
-    if (!base || !valid_pointer(obj))
+    const std::uintptr_t anim_rva = gRtVtableAnimatableObject.load(std::memory_order_acquire);
+    if (!base || !anim_rva || !valid_pointer(obj))
         return false;
     __try {
         const std::uintptr_t vt = *reinterpret_cast<const std::uintptr_t*>(obj);
-        return vt == base + kVtableAnimatableObject;
+        return vt == base + anim_rva;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
@@ -1451,7 +1680,35 @@ bool find_observed_for_row(const map_edit_wire::Row& row, void* world,
 } // namespace
 
 void set_scene_module_base(std::uintptr_t scene_base) noexcept {
+    if (!scene_base) {
+        reset_runtime_vtables_to_defaults();
+        gSceneBase.store(0, std::memory_order_release);
+        return;
+    }
+    std::uintptr_t rdata_va = 0, data_va = 0;
+    std::size_t rdata_size = 0, data_size = 0;
+    if (seh_probe_pe_sections(scene_base, rdata_va, rdata_size, data_va, data_size)) {
+        std::uintptr_t resolved[10]{};
+        seh_resolve_scene_vtables_rtti(scene_base, rdata_va, rdata_size, data_va, data_size,
+                                       resolved);
+        gRtVtableAggregateObject.store(resolved[0], std::memory_order_release);
+        gRtVtableSceneObject.store(resolved[1], std::memory_order_release);
+        gRtVtableAnimatableObject.store(resolved[2], std::memory_order_release);
+        gRtVtableClutterObject.store(resolved[3], std::memory_order_release);
+        gRtVtableInstancedMeshObject.store(resolved[4], std::memory_order_release);
+        gRtVtableMeshBuilderObject.store(resolved[5], std::memory_order_release);
+        gRtVtableBarnLightObject.store(resolved[6], std::memory_order_release);
+        gRtVtableLightProbeVolumeObject.store(resolved[7], std::memory_order_release);
+        gRtVtableFarfieldProbeVolumeObject.store(resolved[8], std::memory_order_release);
+        gRtVtableLightObject.store(resolved[9], std::memory_order_release);
+    } else {
+        reset_runtime_vtables_to_defaults();
+    }
     gSceneBase.store(scene_base, std::memory_order_release);
+}
+
+void set_cvar_resolver(FindCvarDataFn fn) noexcept {
+    gCvarResolver.store(fn, std::memory_order_release);
 }
 
 void compose_piece_transform(const float orig_matrix[3][4], const float pivot_pos[3],
@@ -2590,9 +2847,11 @@ void reset_for_test() noexcept {
     while (gCacheLock.test_and_set(std::memory_order_acquire)) {
     }
     seh_set_map_lighting_cvars_muted(false);
+    gCvarResolver.store(nullptr, std::memory_order_release);
     gTestBakedCvarSlot.store(nullptr, std::memory_order_release);
     gTestStationaryCvarSlot.store(nullptr, std::memory_order_release);
     gTestSunlightCvarSlot.store(nullptr, std::memory_order_release);
+    reset_runtime_vtables_to_defaults();
     gSceneBase.store(0, std::memory_order_release);
     drop_all_backups_no_write();
     clear_world_caches_locked(nullptr);

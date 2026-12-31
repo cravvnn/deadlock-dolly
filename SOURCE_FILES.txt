@@ -1052,6 +1052,7 @@ native/include/dolly_crypto_dx11.hpp
 native/include/dolly_cryptomatte.hpp
 native/include/dolly_curve_sculpt.hpp
 native/include/dolly_custom_mesh_dx11.hpp
+native/include/dolly_cvar_unhide_wire.hpp
 native/include/dolly_demo_workspace_wire.hpp
 native/include/dolly_dense_anim.hpp
 native/include/dolly_depth.hpp
@@ -1472,6 +1473,7 @@ native/src/dolly_wind_fluid_dx11.cpp
 native/src/dolly_zstd_lz4.hpp
 native/src/native_camera_view.hpp
 native/src/native_clock_drift_win.hpp
+native/src/native_cvar_unhide_win.hpp
 native/src/native_effects_win.hpp
 native/src/native_feature_status_win.hpp
 native/src/native_follow_anchor_win.hpp
@@ -1819,7 +1821,9 @@ tests/test_vpk_particle_thumbs.py
 tests/test_vpk_sounds.py
 tests/test_vpk_thumbnails.py
 tests/test_wave1_closeout_and_sidecar.py
+tests/test_wave2_abi5_unhide.py
 tests/test_wave2_features.py
+tests/test_wave2_patch_tools.py
 tests/test_wave_d1_integration.py
 tests/test_weather.py
 tests/test_weather_d13.py
@@ -2176,6 +2180,7 @@ tools/WindowCreate.cfg
 tools/WindowCreate.mutants.json
 tools/WindowCreate.tla
 tools/WindowCreateApi.tla
+tools/analyze_update.py
 tools/blender_parity_check.py
 tools/build_desktop.py
 tools/build_native.py

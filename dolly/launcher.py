@@ -95,7 +95,8 @@ def _quote(value: str) -> str:
     return '"' + value.replace("\\", "/").replace('"', '\\"') + '"'
 
 
-def _editing_gameinfo(paths: GamePaths, *, provenance: dict | None = None) -> str:
+def _editing_gameinfo(paths: GamePaths, *, provenance: dict | None = None,
+                      require_unlocker_server_pin: bool = True) -> str:
     from .compatibility import CAMERA_MODULE_RELATIVES, hash_file
     from .stock_provenance import CONFIGURATION_MODULES, verify
     try:
@@ -115,21 +116,22 @@ def _editing_gameinfo(paths: GamePaths, *, provenance: dict | None = None) -> st
             if hash_file(paths.game_dir / relative) not in accepted:
                 raise LaunchError("Dolly's editing configuration has not been reviewed for this game build. "
                                   "Update Dolly before launching. Your gameinfo.gi was not changed.")
-        server_hash = profile.get("unlocker_server_sha256")
-        if not isinstance(server_hash, str) or re.fullmatch(r"[0-9a-f]{64}", server_hash) is None:
-            raise ValueError("Invalid editing unlocker server fingerprint")
-        # The bundled cvar unlocker is a patched copy of this exact server
-        # binary, so a new server.dll always needs a matching Dolly release.
-        # Published definitions must not widen this gate.
-        if hash_file(paths.game_dir / "citadel/bin/win64/server.dll") != server_hash:
-            raise LaunchError("Dolly's cvar unlocker has not been reviewed for this server build. "
-                              "Update Dolly before launching. Your gameinfo.gi was not changed.")
+        if require_unlocker_server_pin:
+            server_hash = profile.get("unlocker_server_sha256")
+            if not isinstance(server_hash, str) or re.fullmatch(r"[0-9a-f]{64}", server_hash) is None:
+                raise ValueError("Invalid editing unlocker server fingerprint")
+            # Console legacy mode still loads the bundled third-party cvar
+            # unlocker DLL, which is pinned to its exact reviewed server.dll.
+            if hash_file(paths.game_dir / "citadel/bin/win64/server.dll") != server_hash:
+                raise LaunchError("Dolly's cvar unlocker has not been reviewed for this server build. "
+                                  "Update Dolly before launching. Your gameinfo.gi was not changed.")
         text = data.decode("utf-8")
         roots = _named(_parse(text), "GameInfo")
         if len(roots) != 1 or roots[0].children is None:
             raise ValueError("Invalid editing GameInfo block")
         receipt = verify(paths, EDITING_ROOT, profile, _steam_roots(),
-                         extra_files=published.stock_provenance_files)
+                         extra_files=published.stock_provenance_files,
+                         extra_reviewed_depots=published.reviewed_depots)
         if provenance is not None:
             provenance.update(receipt)
         return text
@@ -923,7 +925,7 @@ def _launch_locked(config_lock: contextlib.ExitStack, paths: GamePaths, demo: Pa
             probe.bind(("127.0.0.1", port))
         except OSError as exc:
             raise LaunchError(f"Console port {port} is busy. Close the previous Dolly/game session or choose another port.") from exc
-    dll = _verified_unlocker()
+    dll = None if native else _verified_unlocker()
     ui_override_pack = _verified_ui_override_pack() if native else None
     custom_map_spec = None
     if custom_map is not None:
@@ -949,7 +951,8 @@ def _launch_locked(config_lock: contextlib.ExitStack, paths: GamePaths, demo: Pa
     ident = time.strftime("%Y%m%d_%H%M%S", time.gmtime()) + "_" + uuid.uuid4().hex[:10]
     overlay = paths.game_dir / ("citadel_dolly_" + ident)
     configuration_provenance: dict = {}
-    editing = _editing_gameinfo(paths, provenance=configuration_provenance)
+    editing = _editing_gameinfo(paths, provenance=configuration_provenance,
+                                require_unlocker_server_pin=(native_dll is None))
     from . import editing_assets, editing_session
     config_files = editing_assets.load(EDITING_ROOT)
     session_dir = PACKAGE_ROOT / "logs" / ident
@@ -971,10 +974,13 @@ def _launch_locked(config_lock: contextlib.ExitStack, paths: GamePaths, demo: Pa
         editing_assets.deploy(overlay, config_files)
         shadow_vpk_info = None
         if native_dll is None:
+            assert dll is not None
             shutil.copyfile(dll, target / "server.dll")
         else:
             shutil.copyfile(native_dll, target / "server.dll")
-            shutil.copyfile(dll, target / "dolly_cvar_unlocker.dll")
+            # Native mode forwards CreateInterface directly to the game's real
+            # server.dll and unhides ConVars/ConCommands natively inside
+            # DollyNative.dll, so no third-party unlocker DLL is staged.
             # This mounted game search path exists before Deadlock starts, so
             # Source 2 resolves the custom particle systems as native assets.
             shutil.copyfile(_verified_confetti_pack(), target.parents[1] / "pak01_dir.vpk")

@@ -260,18 +260,64 @@ static bool follow_code_spans_match(const FollowAnchorProfile& profile) {
     return ok;
 }
 
+static FollowAnchorProfile gRemoteFollowAnchorProfile{};
+
 static CapabilityResult install_follow_anchor(HMODULE client) {
     gFollowAnchorProfile = nullptr;
+    bool from_remote = false;
     for (const auto& profile : kFollowAnchorProfiles)
         if (module_matches(client, profile.hash, profile.image_size)) {
             gFollowAnchorProfile = &profile;
             break;
         }
+    if (!gFollowAnchorProfile && gRemoteDefinitions.loaded) {
+        for (std::size_t i = 0; i < gRemoteDefinitions.follow_anchor_count; ++i) {
+            const auto& r = gRemoteDefinitions.follow_anchors[i];
+            if (!module_matches(client, r.sha256, r.image_size))
+                continue;
+            gRemoteFollowAnchorProfile = {};
+            gRemoteFollowAnchorProfile.hash = r.sha256;
+            gRemoteFollowAnchorProfile.image_size = r.image_size;
+            gRemoteFollowAnchorProfile.controller = r.controller;
+            gRemoteFollowAnchorProfile.observer_base = r.observer_base;
+            gRemoteFollowAnchorProfile.composition = r.composition;
+            gRemoteFollowAnchorProfile.blend = r.blend;
+            gRemoteFollowAnchorProfile.blend_caller = r.blend_caller;
+            gRemoteFollowAnchorProfile.rig = r.rig;
+            gRemoteFollowAnchorProfile.manager = r.manager;
+            gRemoteFollowAnchorProfile.manager_table = r.manager_table;
+            gRemoteFollowAnchorProfile.camera_table = r.camera_table;
+            gRemoteFollowAnchorProfile.controller_table = r.controller_table;
+            gRemoteFollowAnchorProfile.entity_list = r.entity_list;
+            gRemoteFollowAnchorProfile.observer_table = r.observer_table;
+            gRemoteFollowAnchorProfile.services_table = r.services_table;
+            gRemoteFollowAnchorProfile.pawn_table = r.pawn_table;
+            gRemoteFollowAnchorProfile.observer_services_offset = r.observer_services_offset;
+            gRemoteFollowAnchorProfile.local_player_table = r.local_player_table;
+            gFollowAnchorProfile = &gRemoteFollowAnchorProfile;
+            from_remote = true;
+            break;
+        }
+    }
     if (!gFollowAnchorProfile)
         return {CapabilityState::NotRequired,
                 CapabilityReason::None};
-    if (!follow_code_spans_match(*gFollowAnchorProfile))
-        return {CapabilityState::Unavailable, CapabilityReason::SignatureMismatch};
+    if (!from_remote) {
+        if (!follow_code_spans_match(*gFollowAnchorProfile))
+            return {CapabilityState::Unavailable, CapabilityReason::SignatureMismatch};
+    } else {
+        // Verify blend_caller actually invokes blend via a 5-byte relative CALL.
+        unsigned char call_bytes[5]{};
+        if (gFollowAnchorProfile->blend_caller < 5 ||
+            !read_memory(gClient + gFollowAnchorProfile->blend_caller - 5, call_bytes, 5) ||
+            call_bytes[0] != 0xE8)
+            return {CapabilityState::Unavailable, CapabilityReason::SignatureMismatch};
+        std::int32_t disp = 0;
+        std::memcpy(&disp, call_bytes + 1, 4);
+        if (compat_detail::relative_target(gClient + gFollowAnchorProfile->blend_caller - 5, 5,
+                                           disp) != gClient + gFollowAnchorProfile->blend)
+            return {CapabilityState::Unavailable, CapabilityReason::SignatureMismatch};
+    }
     struct Hooks {
         void* targets[2];
         void* callbacks[2];

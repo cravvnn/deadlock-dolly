@@ -4,13 +4,25 @@ MinimapUpdate gOriginalMinimapUpdate = nullptr;
 std::atomic<std::uint64_t> gMinimapSkipped{0};
 bool gMinimapGuardInstalled = false;
 
+struct ActiveMinimapProfile {
+    std::uintptr_t update = reviewed::ReplayCamera::MINIMAP_UPDATE;
+    std::uintptr_t callers[3] = {reviewed::ReplayCamera::MINIMAP_CALLERS[0],
+                                 reviewed::ReplayCamera::MINIMAP_CALLERS[1],
+                                 reviewed::ReplayCamera::MINIMAP_CALLERS[2]};
+    std::uintptr_t vtable = reviewed::ReplayCamera::MINIMAP_VTABLE;
+    std::uintptr_t range_read = reviewed::ReplayCamera::MINIMAP_RANGE_READ;
+    unsigned char update_prefix[32]{};
+    unsigned char range_read_bytes[15]{};
+};
+ActiveMinimapProfile gActiveMinimap{};
+
 __declspec(noinline) static void __fastcall minimap_update_hook(void* self, void* icon) {
     namespace profile = reviewed::ReplayCamera;
     const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
     bool known_caller = false;
-    for (auto site : profile::MINIMAP_CALLERS)
+    for (auto site : gActiveMinimap.callers)
         known_caller |= caller == gClient + site;
-    const MinimapIconLayout layout{gClient + profile::MINIMAP_VTABLE, profile::MINIMAP_ICON_TYPE,
+    const MinimapIconLayout layout{gClient + gActiveMinimap.vtable, profile::MINIMAP_ICON_TYPE,
                                    profile::MINIMAP_ICON_CAST_RANGE};
     const auto read = [](std::uintptr_t address, auto& value) noexcept {
         return read_value(address, value);
@@ -34,19 +46,49 @@ __declspec(noinline) static void __fastcall minimap_update_hook(void* self, void
 
 static bool install_minimap_guard(HMODULE client) {
     namespace profile = reviewed::ReplayCamera;
-    if (!module_matches(client, profile::CLIENT_SHA256, profile::MINIMAP_CLIENT_IMAGE_SIZE))
+    bool matched = false;
+    if (module_matches(client, profile::CLIENT_SHA256, profile::MINIMAP_CLIENT_IMAGE_SIZE)) {
+        gActiveMinimap.update = profile::MINIMAP_UPDATE;
+        for (std::size_t i = 0; i < 3; ++i)
+            gActiveMinimap.callers[i] = profile::MINIMAP_CALLERS[i];
+        gActiveMinimap.vtable = profile::MINIMAP_VTABLE;
+        gActiveMinimap.range_read = profile::MINIMAP_RANGE_READ;
+        std::memcpy(gActiveMinimap.update_prefix, profile::MINIMAP_UPDATE_PREFIX,
+                    sizeof(gActiveMinimap.update_prefix));
+        std::memcpy(gActiveMinimap.range_read_bytes, profile::MINIMAP_RANGE_READ_BYTES,
+                    sizeof(gActiveMinimap.range_read_bytes));
+        matched = true;
+    } else if (gRemoteDefinitions.loaded) {
+        for (std::size_t i = 0; i < gRemoteDefinitions.minimap_count; ++i) {
+            const auto& remote = gRemoteDefinitions.minimaps[i];
+            if (!module_matches(client, remote.sha256, remote.image_size))
+                continue;
+            gActiveMinimap.update = remote.update;
+            for (std::size_t j = 0; j < 3; ++j)
+                gActiveMinimap.callers[j] = remote.callers[j];
+            gActiveMinimap.vtable = remote.vtable;
+            gActiveMinimap.range_read = remote.range_read;
+            std::memcpy(gActiveMinimap.update_prefix, remote.update_prefix,
+                        sizeof(gActiveMinimap.update_prefix));
+            std::memcpy(gActiveMinimap.range_read_bytes, remote.range_read_bytes,
+                        sizeof(gActiveMinimap.range_read_bytes));
+            matched = true;
+            break;
+        }
+    }
+    if (!matched)
         return true;
-    const auto expected = gClient + profile::MINIMAP_VTABLE;
+    const auto expected = gClient + gActiveMinimap.vtable;
     if (compat_detail::locate_vtable(client, "CHudMinimap") != expected)
         return false;
-    unsigned char prefix[sizeof(profile::MINIMAP_UPDATE_PREFIX)]{};
-    unsigned char range[sizeof(profile::MINIMAP_RANGE_READ_BYTES)]{};
-    if (!read_memory(gClient + profile::MINIMAP_UPDATE, prefix, sizeof(prefix)) ||
-        std::memcmp(prefix, profile::MINIMAP_UPDATE_PREFIX, sizeof(prefix)) ||
-        !read_memory(gClient + profile::MINIMAP_RANGE_READ, range, sizeof(range)) ||
-        std::memcmp(range, profile::MINIMAP_RANGE_READ_BYTES, sizeof(range)))
+    unsigned char prefix[sizeof(gActiveMinimap.update_prefix)]{};
+    unsigned char range[sizeof(gActiveMinimap.range_read_bytes)]{};
+    if (!read_memory(gClient + gActiveMinimap.update, prefix, sizeof(prefix)) ||
+        std::memcmp(prefix, gActiveMinimap.update_prefix, sizeof(prefix)) ||
+        !read_memory(gClient + gActiveMinimap.range_read, range, sizeof(range)) ||
+        std::memcmp(range, gActiveMinimap.range_read_bytes, sizeof(range)))
         return false;
-    auto target = reinterpret_cast<void*>(gClient + profile::MINIMAP_UPDATE);
+    auto target = reinterpret_cast<void*>(gClient + gActiveMinimap.update);
     if (MH_CreateHook(target, reinterpret_cast<void*>(minimap_update_hook),
                       reinterpret_cast<void**>(&gOriginalMinimapUpdate)) != MH_OK ||
         !gOriginalMinimapUpdate || MH_EnableHook(target) != MH_OK)

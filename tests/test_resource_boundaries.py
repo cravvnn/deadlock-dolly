@@ -13,7 +13,7 @@ from dolly import definitions, game_logging, memory_watch
 
 class ResourceBoundaryTests(unittest.TestCase):
     def test_local_definitions_bounds_bytes_and_rejects_a_valid_oversized_prefix(self):
-        payload = json.dumps({'format': 1, 'native_abi': 4}).encode()
+        payload = json.dumps({'format': 1, 'native_abi': 5}).encode()
         with tempfile.TemporaryDirectory() as directory:
             cache = Path(directory) / 'definitions.json'
             real_open = Path.open

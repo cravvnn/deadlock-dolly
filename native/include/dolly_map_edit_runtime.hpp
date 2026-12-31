@@ -165,7 +165,14 @@ struct RuntimeStatus {
 
 // Configures the live scenesystem.dll base address so vtable classification
 // distinguishes real geometry/lights from invisible proxy/volume objects.
+// When scene_base points to a real PE64 image, the 10 primary vtable RVAs are
+// resolved dynamically via MSVC x64 RTTI; synthetic bases keep the kVtable* defaults.
 void set_scene_module_base(std::uintptr_t scene_base) noexcept;
+
+// Optional dynamic ConVarData* resolver (e.g. via tier0 ICvar) returning the
+// ConVarData* address for a ConVar name (name at +0x00, bool value at +0x58).
+using FindCvarDataFn = std::uintptr_t (*)(const char* name) noexcept;
+void set_cvar_resolver(FindCvarDataFn fn) noexcept;
 
 // Walks CSceneWorld static (+0xA0) and dynamic (+0xC0) object tables under SEH
 // to register real renderable map pieces and live dynamic/stationary map lights.

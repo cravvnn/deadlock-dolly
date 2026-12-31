@@ -257,6 +257,11 @@ int main() {
               "bundled rev-1 client profile stays exact-hash guarded");
     }
 
+    check(compat_detail::relative_target(0x10000000u, 5, -0x200) == 0x0ffffe05u,
+          "negative RIP-relative displacement sign-extends cleanly");
+    check(compat_detail::relative_target(0x10000000u, 5, 0x200) == 0x10000205u,
+          "positive RIP-relative displacement resolves cleanly");
+
     if (failures) {
         std::printf("%d compatibility locator test(s) failed\n", failures);
         return 1;

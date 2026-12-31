@@ -42,6 +42,7 @@ URL = f"https://raw.githubusercontent.com/{REPOSITORY}/{BRANCH}/{DEFINITIONS_PAT
 CACHE_NAME = "DOLLY_DEFINITIONS.json"
 NATIVE_NAME = "dolly_definitions.txt"
 FORMAT = 1
+DEFAULT_NATIVE_ABI = 5
 MAX_BYTES = 512 * 1024
 MAX_CLIENT_PROFILES = 32
 MAX_ENGINE_PROFILES = 64
@@ -49,7 +50,9 @@ MAX_TIER0_PROFILES = 64
 MAX_LAYOUTS = 16
 MAX_MODULE_PINS = 64
 MAX_STOCK_FILES = 256
+MAX_REVIEWED_DEPOTS = 256
 MAX_FOG_VOLUME_PROFILES = 32
+MAX_RUNTIME_PROFILES = 32
 
 FOG_VOLUME_SCHEMA_FIELDS = (
     "m_bActive",
@@ -144,6 +147,20 @@ class FogVolumeProfile:
     client_class: str = "C_EnvVolumetricFogVolume"
     live_verified: bool = False
     schema_fields: tuple[str, ...] = FOG_VOLUME_SCHEMA_FIELDS
+
+
+@dataclass(frozen=True)
+class RuntimeProfile:
+    """Additive per-client runtime contract offsets for ABI 5+."""
+
+    client_sha256: str
+    client_image_size: int
+    preload: dict | None = None
+    replay_camera: dict | None = None
+    follow_target: dict | None = None
+    follow_anchor: dict | None = None
+    attach_runtime: dict | None = None
+    follow_capabilities: dict | None = None
 
 
 # Offline read-only probe against retail Deadlock build 6913 (SourceRevision 11337474):
@@ -303,12 +320,15 @@ class Definitions:
     editing_modules: dict[str, tuple[str, ...]]
     stock_provenance_files: dict[str, tuple[tuple[int, str], ...]]
     fog_volume_profiles: tuple[FogVolumeProfile, ...] = ()
+    reviewed_depots: tuple[dict[str, str], ...] = ()
+    runtime_profiles: tuple[RuntimeProfile, ...] = ()
 
     @property
     def empty(self) -> bool:
         return not (self.modules or self.client_profiles or self.engine_profiles
                     or self.tier0_profiles or self.editing_modules
-                    or self.stock_provenance_files or self.fog_volume_profiles)
+                    or self.stock_provenance_files or self.fog_volume_profiles
+                    or self.reviewed_depots or self.runtime_profiles)
 
     def describe(self) -> str:
         pieces = []
@@ -320,10 +340,12 @@ class Definitions:
             pieces.append(f"{len(self.tier0_profiles)} tier0")
         if self.modules:
             pieces.append(f"{len(self.modules)} module")
-        if self.editing_modules:
+        if self.editing_modules or self.reviewed_depots:
             pieces.append("editing")
         if self.fog_volume_profiles:
             pieces.append(f"{len(self.fog_volume_profiles)} fog_volume")
+        if self.runtime_profiles:
+            pieces.append(f"{len(self.runtime_profiles)} runtime")
         return ", ".join(pieces) or "empty"
 
 
@@ -491,10 +513,168 @@ def _fog_volume_profile(value, field: str) -> FogVolumeProfile:
     )
 
 
-def parse(document, *, native_abi: int = 4) -> Definitions:
+def _spans(value, field: str, limit: int = 32) -> tuple[tuple[int, int], ...]:
+    items = _list(value, field, limit)
+    out: list[tuple[int, int]] = []
+    for idx, pair in enumerate(items):
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            raise DefinitionsError(f"definitions: {field}[{idx}] must be [rva, size]")
+        out.append((_number(pair[0], f"{field}[{idx}][0]"),
+                    _number(pair[1], f"{field}[{idx}][1]", 1024 * 1024)))
+    return tuple(out)
+
+
+def _runtime_profile(value, field: str) -> RuntimeProfile:
+    data = _object(value, field)
+    required = {"client_sha256", "client_image_size"}
+    optional = {"preload", "replay_camera", "follow_target", "follow_anchor",
+                "attach_runtime", "follow_capabilities"}
+    if not required <= set(data) or set(data) - required - optional:
+        raise DefinitionsError(f"definitions: {field} has unexpected fields")
+    client_sha256 = _sha256(data["client_sha256"], f"{field}.client_sha256")
+    client_image_size = _number(data["client_image_size"], f"{field}.client_image_size", 0x40000000)
+
+    preload = None
+    if "preload" in data and data["preload"] is not None:
+        raw = _object(data["preload"], f"{field}.preload")
+        preload = {
+            "resource_sha256": _sha256(raw["resource_sha256"], f"{field}.preload.resource_sha256"),
+            "resource_renderer_sha256": _sha256(
+                raw["resource_renderer_sha256"], f"{field}.preload.resource_renderer_sha256"),
+            "manager": _number(raw["manager"], f"{field}.preload.manager"),
+            "manager_vtable": _number(raw["manager_vtable"], f"{field}.preload.manager_vtable"),
+            "resource_global": _number(raw["resource_global"], f"{field}.preload.resource_global"),
+            "resource_vtable": _number(raw["resource_vtable"], f"{field}.preload.resource_vtable"),
+            "resource_query": _number(raw["resource_query"], f"{field}.preload.resource_query"),
+            "intro_global": _number(raw["intro_global"], f"{field}.preload.intro_global"),
+            "intro_vtable": _number(raw["intro_vtable"], f"{field}.preload.intro_vtable"),
+            "client_code_spans": _spans(raw.get("client_code_spans", []),
+                                        f"{field}.preload.client_code_spans"),
+        }
+
+    replay_camera = None
+    if "replay_camera" in data and data["replay_camera"] is not None:
+        raw = _object(data["replay_camera"], f"{field}.replay_camera")
+        replay_camera = {
+            "manager": _number(raw["manager"], f"{field}.replay_camera.manager"),
+            "manager_vtable": _number(raw["manager_vtable"], f"{field}.replay_camera.manager_vtable"),
+            "gameplay_camera_vtable": _number(
+                raw["gameplay_camera_vtable"], f"{field}.replay_camera.gameplay_camera_vtable"),
+            "rules_global": _number(raw["rules_global"], f"{field}.replay_camera.rules_global"),
+            "rules_vtable": _number(raw["rules_vtable"], f"{field}.replay_camera.rules_vtable"),
+            "hud_root": _number(raw["hud_root"], f"{field}.replay_camera.hud_root"),
+            "hud_root_vtable": _number(raw["hud_root_vtable"], f"{field}.replay_camera.hud_root_vtable"),
+            "code_spans": _spans(raw.get("code_spans", []), f"{field}.replay_camera.code_spans"),
+        }
+        if "minimap_update" in raw:
+            callers = _list(raw["minimap_callers"], f"{field}.replay_camera.minimap_callers", 3)
+            if len(callers) != 3:
+                raise DefinitionsError(f"definitions: {field}.replay_camera.minimap_callers must have 3 entries")
+            prefix = _hex_bytes(raw["minimap_update_prefix"],
+                                f"{field}.replay_camera.minimap_update_prefix", 32)
+            rbytes = _hex_bytes(raw["minimap_range_read_bytes"],
+                                f"{field}.replay_camera.minimap_range_read_bytes", 15)
+            if len(prefix) != 32 or len(rbytes) != 15:
+                raise DefinitionsError(f"definitions: {field}.replay_camera minimap bytes invalid length")
+            replay_camera.update({
+                "minimap_update": _number(raw["minimap_update"], f"{field}.replay_camera.minimap_update"),
+                "minimap_callers": tuple(_number(c, f"{field}.replay_camera.minimap_callers") for c in callers),
+                "minimap_vtable": _number(raw["minimap_vtable"], f"{field}.replay_camera.minimap_vtable"),
+                "minimap_range_read": _number(raw["minimap_range_read"], f"{field}.replay_camera.minimap_range_read"),
+                "minimap_update_prefix": prefix,
+                "minimap_range_read_bytes": rbytes,
+            })
+
+    follow_target = None
+    if "follow_target" in data and data["follow_target"] is not None:
+        raw = _object(data["follow_target"], f"{field}.follow_target")
+        sv = _list(raw["services_vtables"], f"{field}.follow_target.services_vtables", 4)
+        if not sv:
+            raise DefinitionsError(f"definitions: {field}.follow_target.services_vtables is empty")
+        follow_target = {
+            "controller_vtable": _number(raw["controller_vtable"], f"{field}.follow_target.controller_vtable"),
+            "observer_pawn_vtable": _number(raw["observer_pawn_vtable"], f"{field}.follow_target.observer_pawn_vtable"),
+            "player_pawn_vtable": _number(raw["player_pawn_vtable"], f"{field}.follow_target.player_pawn_vtable"),
+            "familiar_clone_pawn_vtable": _number(
+                raw["familiar_clone_pawn_vtable"], f"{field}.follow_target.familiar_clone_pawn_vtable"),
+            "services_vtables": tuple(_number(v, f"{field}.follow_target.services_vtables") for v in sv),
+            "controller_final_vtable": _number(
+                raw["controller_final_vtable"], f"{field}.follow_target.controller_final_vtable"),
+            "observer_services_offset": _number(
+                raw["observer_services_offset"], f"{field}.follow_target.observer_services_offset", 0x10000),
+            "entity_list": _number(raw["entity_list"], f"{field}.follow_target.entity_list"),
+            "controller": _number(raw["controller"], f"{field}.follow_target.controller"),
+            "observer_predicate": _number(raw["observer_predicate"], f"{field}.follow_target.observer_predicate") if "observer_predicate" in raw else None,
+            "get_observer_mode": _number(raw["get_observer_mode"], f"{field}.follow_target.get_observer_mode") if "get_observer_mode" in raw else None,
+            "get_observer_target": _number(raw["get_observer_target"], f"{field}.follow_target.get_observer_target") if "get_observer_target" in raw else None,
+            "player_predicate": _number(raw["player_predicate"], f"{field}.follow_target.player_predicate") if "player_predicate" in raw else None,
+            "player_data_predicate": _number(raw["player_data_predicate"], f"{field}.follow_target.player_data_predicate") if "player_data_predicate" in raw else None,
+            "controller_predicate": _number(raw["controller_predicate"], f"{field}.follow_target.controller_predicate") if "controller_predicate" in raw else None,
+            "target_spans": _spans(raw.get("target_spans", []), f"{field}.follow_target.target_spans"),
+            "health_context_spans": _spans(raw.get("health_context_spans", []),
+                                           f"{field}.follow_target.health_context_spans"),
+        }
+
+    follow_anchor = None
+    if "follow_anchor" in data and data["follow_anchor"] is not None:
+        raw = _object(data["follow_anchor"], f"{field}.follow_anchor")
+        keys = ("controller", "observer_base", "composition", "blend", "blend_caller",
+                "rig", "manager", "manager_table", "camera_table", "controller_table",
+                "entity_list", "observer_table", "services_table", "pawn_table",
+                "observer_services_offset", "local_player_table")
+        follow_anchor = {k: _number(raw[k], f"{field}.follow_anchor.{k}") for k in keys}
+
+    attach_runtime = None
+    if "attach_runtime" in data and data["attach_runtime"] is not None:
+        raw = _object(data["attach_runtime"], f"{field}.attach_runtime")
+        init_bytes = _hex_bytes(raw["initializer_bytes"], f"{field}.attach_runtime.initializer_bytes", 21)
+        if len(init_bytes) != 21:
+            raise DefinitionsError(f"definitions: {field}.attach_runtime.initializer_bytes must be 21 bytes")
+        attach_runtime = {
+            "entity_list": _number(raw["entity_list"], f"{field}.attach_runtime.entity_list"),
+            "player_pawn_vtable": _number(raw["player_pawn_vtable"], f"{field}.attach_runtime.player_pawn_vtable"),
+            "familiar_clone_pawn_vtable": _number(
+                raw["familiar_clone_pawn_vtable"], f"{field}.attach_runtime.familiar_clone_pawn_vtable"),
+            "initializer": _number(raw["initializer"], f"{field}.attach_runtime.initializer"),
+            "entity_vtable": _number(raw["entity_vtable"], f"{field}.attach_runtime.entity_vtable"),
+            "entity_global": _number(raw["entity_global"], f"{field}.attach_runtime.entity_global"),
+            "initializer_bytes": init_bytes,
+        }
+
+    follow_capabilities = None
+    if "follow_capabilities" in data and data["follow_capabilities"] is not None:
+        raw = _object(data["follow_capabilities"], f"{field}.follow_capabilities")
+        raw_refs = _object(raw.get("refs", {}), f"{field}.follow_capabilities.refs")
+        refs = {_text(k, f"{field}.follow_capabilities.refs.key", 64): _number(v, f"{field}.follow_capabilities.refs.{k}")
+                for k, v in raw_refs.items()}
+        follow_capabilities = {
+            "tier0_sha256": _sha256(raw["tier0_sha256"], f"{field}.follow_capabilities.tier0_sha256"),
+            "tier0_image_size": _number(raw["tier0_image_size"], f"{field}.follow_capabilities.tier0_image_size", 0x40000000),
+            "enabled_ref": _number(raw["enabled_ref"], f"{field}.follow_capabilities.enabled_ref"),
+            "follow_aim_ref": _number(raw["follow_aim_ref"], f"{field}.follow_capabilities.follow_aim_ref"),
+            "own_health_ref": _number(raw["own_health_ref"], f"{field}.follow_capabilities.own_health_ref"),
+            "refs": refs,
+            "client_spans": _spans(raw.get("client_spans", []), f"{field}.follow_capabilities.client_spans"),
+            "tier0_spans": _spans(raw.get("tier0_spans", []), f"{field}.follow_capabilities.tier0_spans"),
+            "own_health_spans": _spans(raw.get("own_health_spans", []), f"{field}.follow_capabilities.own_health_spans"),
+        }
+
+    return RuntimeProfile(
+        client_sha256=client_sha256,
+        client_image_size=client_image_size,
+        preload=preload,
+        replay_camera=replay_camera,
+        follow_target=follow_target,
+        follow_anchor=follow_anchor,
+        attach_runtime=attach_runtime,
+        follow_capabilities=follow_capabilities,
+    )
+
+
+def parse(document, *, native_abi: int = DEFAULT_NATIVE_ABI) -> Definitions:
     data = _object(document, "document")
     if set(data) - {"format", "native_abi", "updated", "notes", "modules", "engine",
-                    "tier0", "client", "editing", "fog_volume"}:
+                    "tier0", "client", "editing", "fog_volume", "runtime"}:
         raise DefinitionsError("definitions: document has unexpected fields")
     if data.get("format") != FORMAT or type(data.get("format")) is not int:
         raise DefinitionsError("definitions: unsupported format")
@@ -564,7 +744,7 @@ def parse(document, *, native_abi: int = 4) -> Definitions:
     )
 
     editing = _object(data.get("editing", {}), "editing")
-    if set(editing) - {"configuration_modules", "stock_provenance_files"}:
+    if set(editing) - {"configuration_modules", "stock_provenance_files", "reviewed_depots"}:
         raise DefinitionsError("definitions: editing has unexpected fields")
     editing_modules = {}
     for relative, value in _object(editing.get("configuration_modules", {}),
@@ -573,6 +753,21 @@ def parse(document, *, native_abi: int = 4) -> Definitions:
             raise DefinitionsError(f"definitions: unknown editing module {relative}")
         editing_modules[relative] = _module_hash_list(
             value if isinstance(value, list) else [value], f"editing.{relative}")
+
+    reviewed_depots: list[dict[str, str]] = []
+    for idx, mapping in enumerate(_list(editing.get("reviewed_depots", []),
+                                        "editing.reviewed_depots", MAX_REVIEWED_DEPOTS)):
+        row = _object(mapping, f"editing.reviewed_depots[{idx}]")
+        if not 1 <= len(row) <= 16:
+            raise DefinitionsError(f"definitions: invalid reviewed depot count at {idx}")
+        clean: dict[str, str] = {}
+        for depot_id, gid in row.items():
+            if (not isinstance(depot_id, str) or re.fullmatch(r"[1-9][0-9]{0,9}", depot_id) is None
+                    or not isinstance(gid, str) or re.fullmatch(r"[1-9][0-9]{0,19}", gid) is None
+                    or int(gid) >= 2**64):
+                raise DefinitionsError(f"definitions: invalid reviewed depot entry at {idx}")
+            clean[depot_id] = gid
+        reviewed_depots.append(clean)
 
     stock = {}
     for path, entry in _object(editing.get("stock_provenance_files", {}),
@@ -606,6 +801,15 @@ def parse(document, *, native_abi: int = 4) -> Definitions:
             _list(fog_volume.get("profiles", []), "fog_volume.profiles", MAX_FOG_VOLUME_PROFILES))
     )
 
+    runtime_sec = _object(data.get("runtime", {}), "runtime")
+    if set(runtime_sec) - {"profiles"}:
+        raise DefinitionsError("definitions: runtime has unexpected fields")
+    runtime_profiles = tuple(
+        _runtime_profile(item, f"runtime.profiles[{index}]")
+        for index, item in enumerate(
+            _list(runtime_sec.get("profiles", []), "runtime.profiles", MAX_RUNTIME_PROFILES))
+    )
+
     _check_references(engine_layouts, engine_profiles, "engine")
     _check_references(tier0_layouts, tier0_profiles, "tier0")
     return Definitions(
@@ -615,7 +819,23 @@ def parse(document, *, native_abi: int = 4) -> Definitions:
         client_profiles=client_profiles, editing_modules=editing_modules,
         stock_provenance_files=stock,
         fog_volume_profiles=fog_volume_profiles,
+        reviewed_depots=tuple(reviewed_depots),
+        runtime_profiles=runtime_profiles,
     )
+
+
+def runtime_profile_for(
+    client_sha256: str | None,
+    document: Definitions | None = None,
+) -> RuntimeProfile | None:
+    if not isinstance(client_sha256, str) or not client_sha256:
+        return None
+    key = client_sha256.casefold()
+    data = current() if document is None else document
+    for profile in data.runtime_profiles:
+        if profile.client_sha256 == key:
+            return profile
+    return None
 
 
 def fog_volume_profile_for(
@@ -644,7 +864,7 @@ def _check_references(layouts: dict, profiles: tuple, field: str) -> None:
             raise DefinitionsError(f"definitions: {field} profile names an unknown layout")
 
 
-def decode(raw: bytes, *, native_abi: int = 4) -> Definitions:
+def decode(raw: bytes, *, native_abi: int = DEFAULT_NATIVE_ABI) -> Definitions:
     if not isinstance(raw, (bytes, bytearray)):
         raise DefinitionsError("definitions: document is not bytes")
     if len(raw) > MAX_BYTES:
@@ -656,7 +876,7 @@ def decode(raw: bytes, *, native_abi: int = 4) -> Definitions:
     return parse(document, native_abi=native_abi)
 
 
-def load(path: Path, *, native_abi: int = 4) -> Definitions:
+def load(path: Path, *, native_abi: int = DEFAULT_NATIVE_ABI) -> Definitions:
     try:
         with Path(path).open("rb") as stream:
             raw = stream.read(MAX_BYTES + 1)
@@ -735,7 +955,7 @@ def _atomic_write(path: Path, raw: bytes) -> None:
 
 
 def refresh(url: str = URL, *, cache: Path | None = None, timeout: float = 8.0,
-            native_abi: int = 4) -> Definitions:
+            native_abi: int = DEFAULT_NATIVE_ABI) -> Definitions:
     raw = fetch(url, timeout=timeout)
     document = decode(raw, native_abi=native_abi)
     adopt(document)
@@ -754,7 +974,7 @@ def module_pins() -> dict[str, tuple[str, ...]]:
 
 def native_document(document: Definitions | None = None) -> str:
     data = current() if document is None else document
-    lines = ["DOLLY_DEFINITIONS 1", "abi 4"]
+    lines = ["DOLLY_DEFINITIONS 1", f"abi {DEFAULT_NATIVE_ABI}"]
     for name in sorted(data.engine_layouts):
         layout = data.engine_layouts[name]
         lines.append("+layout %s %s" % (
@@ -783,6 +1003,33 @@ def native_document(document: Definitions | None = None) -> str:
                 profile.engine_client, profile.render_fraction,
                 profile.camera_layout_revision, profile.view_setup_delegate,
                 profile.setup_prologue.hex(), signature, mask))
+    for rp in data.runtime_profiles:
+        rc = rp.replay_camera
+        if rc and "minimap_update" in rc:
+            c0, c1, c2 = rc["minimap_callers"]
+            lines.append(
+                "+minimap %s %#x %#x %#x %#x %#x %#x %#x %s %s" % (
+                    rp.client_sha256, rp.client_image_size, rc["minimap_update"],
+                    c0, c1, c2, rc["minimap_vtable"], rc["minimap_range_read"],
+                    rc["minimap_update_prefix"].hex(), rc["minimap_range_read_bytes"].hex()))
+        fa = rp.follow_anchor
+        if fa:
+            lines.append(
+                "+follow_anchor %s %#x %#x %#x %#x %#x %#x %#x %#x %#x %#x %#x %#x %#x %#x %#x %#x %#x" % (
+                    rp.client_sha256, rp.client_image_size,
+                    fa["controller"], fa["observer_base"], fa["composition"], fa["blend"],
+                    fa["blend_caller"], fa["rig"], fa["manager"], fa["manager_table"],
+                    fa["camera_table"], fa["controller_table"], fa["entity_list"],
+                    fa["observer_table"], fa["services_table"], fa["pawn_table"],
+                    fa["observer_services_offset"], fa["local_player_table"]))
+        ar = rp.attach_runtime
+        if ar:
+            lines.append(
+                "+attach_rt %s %#x %#x %#x %#x %#x %#x %#x %s" % (
+                    rp.client_sha256, rp.client_image_size,
+                    ar["entity_list"], ar["player_pawn_vtable"],
+                    ar["familiar_clone_pawn_vtable"], ar["initializer"],
+                    ar["entity_vtable"], ar["entity_global"], ar["initializer_bytes"].hex()))
     lines.append("end")
     return "\n".join(lines) + "\n"
 

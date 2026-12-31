@@ -47,7 +47,11 @@ def resolve_participant(monitor, identifier, roster, *, evidence=None):
         return struct.unpack('<Q', read(address, 8))[0]
     def uint(address):
         return struct.unpack('<I', read(address, 4))[0]
-    system = pointer(monitor.base + profile.ENTITY_LIST)
+    entity_list_rva = getattr(monitor, '_ft_entity_list', profile.ENTITY_LIST)
+    ctrl_vt = getattr(monitor, '_ft_controller_vtable', profile.CONTROLLER_VTABLE)
+    ply_vt = getattr(monitor, '_ft_player_pawn_vtable', profile.PLAYER_PAWN_VTABLE)
+    clone_vt = getattr(monitor, '_ft_familiar_clone_vtable', profile.FAMILIAR_CLONE_PAWN_VTABLE)
+    system = pointer(monitor.base + entity_list_rva)
     chunk = pointer(system + 8*(identifier >> 9)) if system else 0
     identity = chunk + profile.IDENTITY_STRIDE*(identifier & 0x1ff) if chunk else 0
     controller = pointer(identity) if identity else 0
@@ -59,7 +63,7 @@ def resolve_participant(monitor, identifier, roster, *, evidence=None):
         raise absent
     if (controller_handle & 0x7fff != identifier
             or pointer(controller + profile.ENTITY_IDENTITY) != identity
-            or pointer(controller) != monitor.base + profile.CONTROLLER_VTABLE):
+            or pointer(controller) != monitor.base + ctrl_vt):
         raise RuntimeError('The selected player controller changed. Select the player again.')
     matches = []
     seen = set()
@@ -84,8 +88,7 @@ def resolve_participant(monitor, identifier, roster, *, evidence=None):
         if not pawn or serial != handle:
             continue
         if (pointer(pawn + profile.ENTITY_IDENTITY) != pawn_identity
-                or pointer(pawn) not in (monitor.base + profile.PLAYER_PAWN_VTABLE,
-                                        monitor.base + profile.FAMILIAR_CLONE_PAWN_VTABLE)):
+                or pointer(pawn) not in (monitor.base + ply_vt, monitor.base + clone_vt)):
             continue
         if uint(pawn + profile.PAWN_CONTROLLER) == controller_handle:
             matches.append(dict(handle=handle, entity_index=index, controller_handle=controller_handle))

@@ -188,6 +188,35 @@ int main() {
     many += "end\n";
     require(!parse(many, empty));
 
+    // ABI 5 runtime records (+minimap, +follow_anchor, +attach_rt) parse cleanly
+    // and reject wrong field counts or byte lengths.
+    static const char* kAbi5Runtime =
+        "DOLLY_DEFINITIONS 1\n"
+        "abi 5\n"
+        "+minimap e1afea21fd2ad66380e0eef49b1e83e2539b3f2c4776e8f39e11f5b2db089f14 0x4663000 "
+        "0x1f78bd0 0x1f5f730 0x1f5f7d8 0x1f5fe34 0x2e70a80 0x1f78e43 "
+        "488bc45553564154415541564157488d68a84881ec20010000448b05a0333202 "
+        "488b8680000000f30f5ef0488b4808\n"
+        "+follow_anchor e1afea21fd2ad66380e0eef49b1e83e2539b3f2c4776e8f39e11f5b2db089f14 0x4663000 "
+        "0x408fd38 0x2d6cf78 0x69e3b0 0x6b52c0 0x69e5dc 0x3a64b50 0x3a63120 0x28f46c0 "
+        "0x28fc068 0x295bc80 0x37cd338 0x28d7b18 0x295daa0 0x28e47c0 0xe98 0x28e47c0\n"
+        "+attach_rt e1afea21fd2ad66380e0eef49b1e83e2539b3f2c4776e8f39e11f5b2db089f14 0x4663000 "
+        "0x37cd338 0x28e47c0 0x2b05710 0x225c4d0 0x2d5b920 0x4216e08 "
+        "83ec2048833a00488bda488bf9752333d2488bcbe8\n"
+        "end\n";
+    dolly_remote::Definitions abi5;
+    require(parse(kAbi5Runtime, abi5));
+    require(abi5.loaded && abi5.abi == 5);
+    require(abi5.minimap_count == 1 && abi5.minimaps[0].update == 0x1f78bd0 &&
+            abi5.minimaps[0].callers[2] == 0x1f5fe34);
+    require(abi5.follow_anchor_count == 1 && abi5.follow_anchors[0].composition == 0x69e3b0 &&
+            abi5.follow_anchors[0].observer_services_offset == 0xe98);
+    require(abi5.attach_runtime_count == 1 && abi5.attach_runtimes[0].entity_list == 0x37cd338 &&
+            abi5.attach_runtimes[0].initializer_bytes[0] == 0x83);
+    dolly_remote::Definitions bad_rt;
+    require(!parse("DOLLY_DEFINITIONS 1\nabi 5\n+minimap e1afea21fd2ad66380e0eef49b1e83e2539b3f2c4776e8f39e11f5b2db089f14 0x1\nend\n", bad_rt));
+    require(!parse("DOLLY_DEFINITIONS 1\nabi 5\n+attach_rt e1afea21fd2ad66380e0eef49b1e83e2539b3f2c4776e8f39e11f5b2db089f14 0x1 0x1 0x2 0x3 0x4 0x5 0x6 83ec\nend\n", bad_rt));
+
     std::puts("Remote definitions tests passed.");
     return 0;
 }

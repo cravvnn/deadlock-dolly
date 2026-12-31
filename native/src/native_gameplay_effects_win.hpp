@@ -581,15 +581,159 @@ static bool gameplay_controller_matches(std::uintptr_t client,
            actual == expected_vtable;
 }
 
+static bool resolve_gameplay_effects_runtime(HMODULE client,
+                                             GameplayEffectsProfile& out) noexcept {
+    out = GameplayEffectsProfile{};
+    if (!client)
+        return false;
+    const auto base = reinterpret_cast<std::uintptr_t>(client);
+    std::uintptr_t text = 0, data = 0;
+    std::size_t text_size = 0, data_size = 0;
+    if (!compat_detail::section_range(client, ".text", text, text_size) ||
+        !compat_detail::section_range(client, ".data", data, data_size))
+        return false;
+
+    // 1. CCitadelPostProcessingController singleton in .data (unique qword == primary vtable VA).
+    const std::uintptr_t controller_vtable =
+        compat_detail::locate_vtable(client, "CCitadelPostProcessingController");
+    if (!controller_vtable)
+        return false;
+    std::uintptr_t controller_hit = 0;
+    std::size_t controller_count = 0;
+    for (std::size_t i = 0; i + 8 <= data_size; i += 8) {
+        std::uint64_t q = 0;
+        std::memcpy(&q, reinterpret_cast<const void*>(data + i), sizeof(q));
+        if (q == static_cast<std::uint64_t>(controller_vtable)) {
+            controller_hit = data + i;
+            if (++controller_count > 1)
+                return false;
+        }
+    }
+    if (controller_count != 1)
+        return false;
+
+    const auto* text_bytes = reinterpret_cast<const unsigned char*>(text);
+
+    // 2. option helper (unique masked match in .text).
+    static constexpr unsigned char kOptionSig[] = {
+        0x66, 0x0f, 0x6e, 0xca, 0x4c, 0x8d, 0x1d, 0x00, 0x00, 0x00, 0x00,
+        0x66, 0x0f, 0x70, 0xc9, 0x00, 0x45, 0x8b, 0xd0, 0x4c, 0x8b, 0xc9};
+    static constexpr unsigned char kOptionMask[] = {
+        1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+    static_assert(sizeof(kOptionSig) == sizeof(kOptionMask), "option signature mask size mismatch");
+    std::size_t option_off = 0;
+    if (dolly::find_pattern(text_bytes, text_size, kOptionSig, kOptionMask, sizeof(kOptionSig),
+                            option_off) != 1)
+        return false;
+    const std::uintptr_t option_va = text + option_off;
+
+    // 3. screen_caller: unique masked match whose leading E8 rel32 targets option_va.
+    static constexpr unsigned char kScreenCallerSig[] = {
+        0xe8, 0x00, 0x00, 0x00, 0x00, 0x48, 0x8d, 0x8f, 0x10, 0x01, 0x00, 0x00, 0x89,
+        0x85, 0x58, 0x01, 0x00, 0x00, 0x44, 0x8b, 0xc3, 0xba, 0xd5, 0xdd, 0xf2, 0xa3};
+    static constexpr unsigned char kScreenCallerMask[] = {
+        1, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+    static_assert(sizeof(kScreenCallerSig) == sizeof(kScreenCallerMask),
+                  "screen_caller signature mask size mismatch");
+    auto find_unique_e8_caller = [&](const unsigned char* sig, const unsigned char* mask,
+                                     std::size_t len, std::uintptr_t target_va) -> std::uintptr_t {
+        if (!len || text_size < len)
+            return 0;
+        std::uintptr_t found_ret = 0;
+        std::size_t count = 0;
+        const std::size_t last = text_size - len;
+        for (std::size_t i = 0; i <= last; ++i) {
+            if (text_bytes[i] != 0xe8)
+                continue;
+            bool ok = true;
+            for (std::size_t j = 1; j < len; ++j) {
+                if (mask[j] && text_bytes[i + j] != sig[j]) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (!ok)
+                continue;
+            std::int32_t rel = 0;
+            std::memcpy(&rel, text_bytes + i + 1, sizeof(rel));
+            const std::uintptr_t call_target = static_cast<std::uintptr_t>(
+                static_cast<std::int64_t>(text + i + 5) + static_cast<std::int64_t>(rel));
+            if (call_target != target_va)
+                continue;
+            found_ret = text + i + 5;
+            if (++count > 1)
+                return 0;
+        }
+        return count == 1 ? found_ret : 0;
+    };
+    const std::uintptr_t screen_caller_va = find_unique_e8_caller(
+        kScreenCallerSig, kScreenCallerMask, sizeof(kScreenCallerSig), option_va);
+    if (!screen_caller_va)
+        return false;
+
+    // 4. weight helper (unique masked match in .text).
+    static constexpr unsigned char kWeightSig[] = {
+        0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83, 0xec, 0x40, 0x48, 0x8b, 0xd9, 0x33, 0xc9,
+        0xe8, 0x00, 0x00, 0x00, 0x00, 0x48, 0x8b, 0xf8, 0x48, 0x85, 0xc0, 0x75, 0x0e, 0x0f, 0x57,
+        0xc0};
+    static constexpr unsigned char kWeightMask[] = {
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        1};
+    static_assert(sizeof(kWeightSig) == sizeof(kWeightMask), "weight signature mask size mismatch");
+    std::size_t weight_off = 0;
+    if (dolly::find_pattern(text_bytes, text_size, kWeightSig, kWeightMask, sizeof(kWeightSig),
+                            weight_off) != 1)
+        return false;
+    const std::uintptr_t weight_va = text + weight_off;
+
+    // 5. weight_caller: unique masked match whose first E8 rel32 targets weight_va.
+    static constexpr unsigned char kWeightCallerSig[] = {
+        0xe8, 0x00, 0x00, 0x00, 0x00, 0x48, 0x8d, 0x94, 0x24, 0x98, 0x00, 0x00, 0x00, 0xf3, 0x0f,
+        0x11, 0x44, 0x24, 0x20, 0x48, 0x8d, 0x4c, 0x24, 0x20, 0xe8, 0x00, 0x00, 0x00, 0x00, 0xf3,
+        0x0f, 0x11, 0x84, 0x24, 0x98, 0x00, 0x00, 0x00, 0x0f, 0x28, 0xf0, 0x48, 0x83, 0xee, 0x24};
+    static constexpr unsigned char kWeightCallerMask[] = {
+        1, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+    static_assert(sizeof(kWeightCallerSig) == sizeof(kWeightCallerMask),
+                  "weight_caller signature mask size mismatch");
+    const std::uintptr_t weight_caller_va = find_unique_e8_caller(
+        kWeightCallerSig, kWeightCallerMask, sizeof(kWeightCallerSig), weight_va);
+    if (!weight_caller_va)
+        return false;
+
+    out.hash = "";
+    out.controller = controller_hit - base;
+    out.weight = weight_va - base;
+    out.weight_caller = weight_caller_va - base;
+    out.option = option_va - base;
+    out.screen_caller = screen_caller_va - base;
+    out.row_size = 36;
+    if (!read_memory(weight_va, out.weight_bytes.data(), out.weight_bytes.size()) ||
+        !read_memory(weight_caller_va - out.weight_call.size(), out.weight_call.data(),
+                     out.weight_call.size()) ||
+        !read_memory(option_va, out.option_bytes.data(), out.option_bytes.size()) ||
+        !read_memory(screen_caller_va - out.screen_call.size(), out.screen_call.data(),
+                     out.screen_call.size())) {
+        out = GameplayEffectsProfile{};
+        return false;
+    }
+    return true;
+}
+
 static CapabilityResult install_gameplay_effect_filter(HMODULE client) {
-    // Optional for older reviewed camera profiles. Never use these addresses
-    // for a signature-only camera match or a different client fingerprint.
+    // Fast path: exact reviewed client hash match. Fallback: runtime signature
+    // locator verified uniquely against CCitadelPostProcessingController + .text.
     const GameplayEffectsProfile* selected = nullptr;
     for (const auto& profile : kGameplayEffectsProfiles) {
         if (module_matches(client, profile.hash, profile.image_size)) {
             selected = &profile;
             break;
         }
+    }
+    if (!selected) {
+        static GameplayEffectsProfile gRuntimeGameplayProfile{};
+        if (resolve_gameplay_effects_runtime(client, gRuntimeGameplayProfile))
+            selected = &gRuntimeGameplayProfile;
     }
     if (!selected)
         return {CapabilityState::NotRequired, CapabilityReason::None};

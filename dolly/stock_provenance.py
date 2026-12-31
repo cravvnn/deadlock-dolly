@@ -205,7 +205,8 @@ def _video(paths, pins):
         raise ValueError('Stock video archive changed during verification')
 
 
-def verify(paths, editing_root, profile, steam_roots=(), extra_files=None):
+def verify(paths, editing_root, profile, steam_roots=(), extra_files=None,
+           extra_reviewed_depots=None):
     editing_root = Path(editing_root).absolute()
     raw, _stamp = _read(editing_root/'stock-provenance.json', 64 * 1024)
     if hashlib.sha256(raw).hexdigest() != profile.get('stock_provenance_sha256'):
@@ -256,7 +257,15 @@ def verify(paths, editing_root, profile, steam_roots=(), extra_files=None):
                        or not isinstance(gid, str) or re.fullmatch('[1-9][0-9]{0,19}', gid) is None
                        or int(gid) >= 2**64 for ident, gid in mapping.items())):
             raise ValueError('Invalid reviewed Steam depot identity')
-    known = identities in reviewed
+    all_reviewed = list(reviewed)
+    for mapping in (extra_reviewed_depots or ()):
+        if (not isinstance(mapping, dict) or not 1 <= len(mapping) <= 16
+                or any(re.fullmatch('[1-9][0-9]{0,9}', ident) is None
+                       or not isinstance(gid, str) or re.fullmatch('[1-9][0-9]{0,19}', gid) is None
+                       or int(gid) >= 2**64 for ident, gid in mapping.items())):
+            raise ValueError('Invalid published Steam depot identity')
+        all_reviewed.append(mapping)
+    known = identities in all_reviewed
     roots = list(dict.fromkeys([library, *(Path(root).absolute() for root in steam_roots)]))
     actual = {}; snapshots = {}; total = 0; receipt = []
     for ident, manifest in identities.items():

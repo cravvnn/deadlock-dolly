@@ -239,17 +239,47 @@ class PreloadMonitor:
         game = executable.parents[2]
         paths = (game/'citadel/bin/win64/client.dll', game/'bin/win64/resourcesystem.dll',
                  game/'bin/win64/rendersystemdx11.dll')
-        images = []
-        for path, expected in zip(paths, (CLIENT_SHA256, RESOURCE_SHA256, RESOURCE_RENDERER_SHA256)):
-            try:
-                data, observed = game_file(path)
-            except PreloadError as exc:
-                raise PreloadError('Cannot verify installed preload modules.') from exc
+        try:
+            client_data, client_observed = game_file(paths[0])
+            resource_data, resource_observed = game_file(paths[1])
+            renderer_data, renderer_observed = game_file(paths[2])
+        except PreloadError as exc:
+            raise PreloadError('Cannot verify installed preload modules.') from exc
+        from . import definitions as _defs
+        remote = _defs.runtime_profile_for(client_observed) if client_observed != CLIENT_SHA256 else None
+        rp = remote.preload if remote and remote.preload else None
+        if rp is not None:
+            exp_client = client_observed
+            exp_res = rp['resource_sha256']
+            exp_ren = rp['resource_renderer_sha256']
+            self._manager = rp['manager']
+            self._manager_vtable = rp['manager_vtable']
+            self._resource_global = rp['resource_global']
+            self._resource_vtable = rp['resource_vtable']
+            self._resource_query = rp['resource_query']
+            self._intro_global = rp['intro_global']
+            self._intro_vtable = rp['intro_vtable']
+            client_spans = rp.get('client_code_spans') or ()
+        else:
+            exp_client = CLIENT_SHA256
+            exp_res = RESOURCE_SHA256
+            exp_ren = RESOURCE_RENDERER_SHA256
+            self._manager = MANAGER
+            self._manager_vtable = MANAGER_VTABLE
+            self._resource_global = RESOURCE_GLOBAL
+            self._resource_vtable = RESOURCE_VTABLE
+            self._resource_query = RESOURCE_QUERY
+            self._intro_global = INTRO_GLOBAL
+            self._intro_vtable = INTRO_VTABLE
+            client_spans = CLIENT_CODE_SPANS
+        for path, observed, expected in zip(
+                paths, (client_observed, resource_observed, renderer_observed),
+                (exp_client, exp_res, exp_ren)):
             if observed != expected:
                 raise PreloadError(f'Preload verification is not supported for this game build '
                                    f'({path.name}: {observed}). Update Dolly or use manual startup; '
                                    'automatic replay loading was stopped.')
-            images.append(data)
+        images = [client_data, resource_data, renderer_data]
         try:
             self.memory = memory = _Memory(session, executable)
             bases = []
@@ -260,13 +290,13 @@ class PreloadMonitor:
                 bases.append(module[0])
             self.base, self.resource_base, self.renderer_base = bases
             for base, data, spans in (
-                    (self.base, images[0], CLIENT_CODE_SPANS),
-                    (self.renderer_base, images[2], ((RESOURCE_QUERY, 13),))):
+                    (self.base, images[0], client_spans),
+                    (self.renderer_base, images[2], ((self._resource_query, 13),))):
                 for rva, length in spans:
                     if memory.read(base+rva, length) != _image_bytes(data, rva, length):
                         raise PreloadError('Live preload code differs from the reviewed game build.')
-            self.identity = {'client_sha256': CLIENT_SHA256, 'resource_sha256': RESOURCE_SHA256,
-                             'renderer_sha256': RESOURCE_RENDERER_SHA256,
+            self.identity = {'client_sha256': exp_client, 'resource_sha256': exp_res,
+                             'renderer_sha256': exp_ren,
                              'method': 'reviewed_dashboard_preload', 'pid': session.pid}
             self.intro_sent = False
         except BaseException:
@@ -285,10 +315,17 @@ class PreloadMonitor:
 
     def _sample(self):
         memory = self.memory
-        raw = memory.read(self.base+MANAGER, _profile.MANAGER_SIZE)
-        if raw != memory.read(self.base+MANAGER, _profile.MANAGER_SIZE):
+        manager_rva = getattr(self, '_manager', MANAGER)
+        manager_vt = getattr(self, '_manager_vtable', MANAGER_VTABLE)
+        resource_global_rva = getattr(self, '_resource_global', RESOURCE_GLOBAL)
+        resource_vt = getattr(self, '_resource_vtable', RESOURCE_VTABLE)
+        resource_query_rva = getattr(self, '_resource_query', RESOURCE_QUERY)
+        intro_global_rva = getattr(self, '_intro_global', INTRO_GLOBAL)
+        intro_vt = getattr(self, '_intro_vtable', INTRO_VTABLE)
+        raw = memory.read(self.base+manager_rva, _profile.MANAGER_SIZE)
+        if raw != memory.read(self.base+manager_rva, _profile.MANAGER_SIZE):
             return {'coherent': False}
-        if struct.unpack_from('<Q', raw)[0] != self.base+MANAGER_VTABLE:
+        if struct.unpack_from('<Q', raw)[0] != self.base+manager_vt:
             raise _ReviewedBuildMismatch('Preload object type differs from the reviewed build.')
         completed, total = struct.unpack_from('<ii', raw, _profile.COMPLETED)
         if not 0 <= completed <= 10000000 or not 0 <= total <= 10000000:
@@ -302,33 +339,33 @@ class PreloadMonitor:
         # load. Until then it reads as a null (or not-yet-mapped) pointer; that
         # is "not started", not a build mismatch, so it must not abort automatic
         # startup. A non-null value still has to match the reviewed vtable.
-        system = memory.pointer(self.base+RESOURCE_GLOBAL)
+        system = memory.pointer(self.base+resource_global_rva)
         if not system:
             return {'coherent': False}
         try:
             vtable = memory.pointer(system)
         except PreloadError:
             return {'coherent': False}
-        if (vtable != self.renderer_base+RESOURCE_VTABLE
-                or memory.pointer(vtable+_profile.RESOURCE_QUERY_SLOT) != self.renderer_base+RESOURCE_QUERY):
+        if (vtable != self.renderer_base+resource_vt
+                or memory.pointer(vtable+_profile.RESOURCE_QUERY_SLOT) != self.renderer_base+resource_query_rva):
             raise _ReviewedBuildMismatch('Resource completion query differs from the reviewed build.')
         resource_done = memory.read(resource+_profile.RESOURCE_DONE, 1)[0] if resource else 1
-        if resource_done not in (0, 1) or raw != memory.read(self.base+MANAGER, _profile.MANAGER_SIZE):
+        if resource_done not in (0, 1) or raw != memory.read(self.base+manager_rva, _profile.MANAGER_SIZE):
             return {'coherent': False}
         intro_phase = None
         if not resource:
-            intro = memory.pointer(self.base+INTRO_GLOBAL)
+            intro = memory.pointer(self.base+intro_global_rva)
             if intro:
                 try:
                     state = memory.read(intro, _profile.INTRO_SIZE)
                 except PreloadError:
                     return {'coherent': False}
-                if struct.unpack_from('<Q', state)[0] != self.base+INTRO_VTABLE:
+                if struct.unpack_from('<Q', state)[0] != self.base+intro_vt:
                     raise _ReviewedBuildMismatch('Intro object type differs from the reviewed build.')
                 intro_phase = struct.unpack_from('<i', state, _profile.INTRO_PHASE)[0]
                 if intro_phase not in (0, 1, 2, 3):
                     raise _ReviewedBuildMismatch('Unrecognized Deadlock intro state.')
-                if (memory.pointer(self.base+INTRO_GLOBAL) != intro
+                if (memory.pointer(self.base+intro_global_rva) != intro
                         or memory.read(intro+_profile.INTRO_PHASE, 4) != state[_profile.INTRO_PHASE:_profile.INTRO_SIZE]):
                     return {'coherent': False}
         return {'coherent': True, 'started': bool(resource), 'completed': completed, 'total': total,

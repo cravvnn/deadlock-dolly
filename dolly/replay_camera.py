@@ -33,7 +33,30 @@ class ReplayCameraMonitor:
             data, observed = game_file(path)
         except PreloadError as exc:
             raise PreloadError('Replay camera verification requires the installed client.') from exc
-        if observed != CLIENT_SHA256:
+        from . import definitions as _defs
+        remote = _defs.runtime_profile_for(observed) if observed != CLIENT_SHA256 else None
+        rc = remote.replay_camera if remote and remote.replay_camera else None
+        if rc is not None:
+            self._client_sha256 = observed
+            self._manager = rc['manager']
+            self._manager_vtable = rc['manager_vtable']
+            self._gameplay_camera_vtable = rc['gameplay_camera_vtable']
+            self._rules_global = rc['rules_global']
+            self._rules_vtable = rc['rules_vtable']
+            self._hud_root = rc['hud_root']
+            self._hud_root_vtable = rc['hud_root_vtable']
+            spans = rc.get('code_spans') or ()
+        elif observed == CLIENT_SHA256:
+            self._client_sha256 = CLIENT_SHA256
+            self._manager = MANAGER
+            self._manager_vtable = MANAGER_VTABLE
+            self._gameplay_camera_vtable = GAMEPLAY_CAMERA_VTABLE
+            self._rules_global = RULES_GLOBAL
+            self._rules_vtable = RULES_VTABLE
+            self._hud_root = _profile.HUD_ROOT
+            self._hud_root_vtable = _profile.HUD_ROOT_VTABLE
+            spans = CODE_SPANS
+        else:
             raise PreloadError('Automatic replay camera handoff is unsupported for this game build. '
                                'Use manual startup or update Dolly.')
         try:
@@ -42,10 +65,10 @@ class ReplayCameraMonitor:
             if not module or module[1] != path.resolve():
                 raise PreloadError('Replay camera module differs from the reviewed installation.')
             self.base = module[0]
-            for rva, size in CODE_SPANS:
+            for rva, size in spans:
                 if self.memory.read(self.base+rva, size) != _image_bytes(data, rva, size):
                     raise PreloadError('Replay camera code differs from the reviewed game build.')
-            self.identity = {'client_sha256': CLIENT_SHA256, 'pid': session.pid,
+            self.identity = {'client_sha256': self._client_sha256, 'pid': session.pid,
                              'method': 'reviewed_stock_camera_handoff'}
         except BaseException:
             self.close()
@@ -64,30 +87,35 @@ class ReplayCameraMonitor:
         if self.memory is None:
             raise PreloadError('Replay camera monitor is closed.')
         m = self.memory
+        rules_global = getattr(self, '_rules_global', RULES_GLOBAL)
+        rules_vtable = getattr(self, '_rules_vtable', RULES_VTABLE)
+        manager = getattr(self, '_manager', MANAGER)
+        manager_vtable = getattr(self, '_manager_vtable', MANAGER_VTABLE)
+        gameplay_camera_vtable = getattr(self, '_gameplay_camera_vtable', GAMEPLAY_CAMERA_VTABLE)
         unavailable = {'coherent': False, 'ready': False}
         try:
-            rules = m.pointer(self.base+RULES_GLOBAL)
+            rules = m.pointer(self.base+rules_global)
             if not rules:
                 return unavailable
             rules_type = m.pointer(rules)
             raw_state = m.read(rules+_profile.RULES_STATE, 4)
-            before = m.read(self.base+MANAGER, _profile.MANAGER_SIZE)
+            before = m.read(self.base+manager, _profile.MANAGER_SIZE)
             current, previous = struct.unpack_from('<QQ', before, _profile.CURRENT_CAMERA)
             if not current:
                 return unavailable
             current_type = m.pointer(current)
             previous_type = m.pointer(previous) if previous else None
             if (raw_state != m.read(rules+_profile.RULES_STATE, 4)
-                    or m.pointer(self.base+RULES_GLOBAL) != rules
+                    or m.pointer(self.base+rules_global) != rules
                     or m.pointer(rules) != rules_type
-                    or m.read(self.base+MANAGER, _profile.MANAGER_SIZE) != before
+                    or m.read(self.base+manager, _profile.MANAGER_SIZE) != before
                     or m.pointer(current) != current_type
                     or (previous and m.pointer(previous) != previous_type)):
                 return unavailable
         except PreloadError:
             return unavailable
-        if (rules_type != self.base+RULES_VTABLE
-                or struct.unpack_from('<Q', before)[0] != self.base+MANAGER_VTABLE):
+        if (rules_type != self.base+rules_vtable
+                or struct.unpack_from('<Q', before)[0] != self.base+manager_vtable):
             raise PreloadError('Replay camera object type differs from the reviewed build.')
         state = struct.unpack('<i', raw_state)[0]
         blend = before[_profile.BLENDING]
@@ -98,7 +126,7 @@ class ReplayCameraMonitor:
             raise PreloadError('Replay camera state differs from the reviewed build.')
         return {'coherent': True, 'game_state': state, 'blending': bool(blend),
                 'camera_vtable_rva': hex(current_type-self.base),
-                'ready': state == 7 and not blend and current_type == self.base+GAMEPLAY_CAMERA_VTABLE}
+                'ready': state == 7 and not blend and current_type == self.base+gameplay_camera_vtable}
 
     def sample_startup(self):
         camera = self.sample()
@@ -107,19 +135,21 @@ class ReplayCameraMonitor:
         if not camera.get('coherent') or not camera.get('ready'):
             return result
         m = self.memory
+        hud_root_rva = getattr(self, '_hud_root', _profile.HUD_ROOT)
+        hud_root_vtable = getattr(self, '_hud_root_vtable', _profile.HUD_ROOT_VTABLE)
         try:
-            root = m.pointer(self.base+_profile.HUD_ROOT)
+            root = m.pointer(self.base+hud_root_rva)
             if not root:
                 return result
             root_type = m.pointer(root)
             count_bytes = m.read(root+_profile.HUD_TAKEOVER_COUNT, 4)
-            if (m.pointer(self.base+_profile.HUD_ROOT) != root
+            if (m.pointer(self.base+hud_root_rva) != root
                     or m.pointer(root) != root_type
                     or m.read(root+_profile.HUD_TAKEOVER_COUNT, 4) != count_bytes):
                 return dict(result, coherent=False)
         except PreloadError:
             return dict(result, coherent=False)
-        if root_type != self.base+_profile.HUD_ROOT_VTABLE:
+        if root_type != self.base+hud_root_vtable:
             raise PreloadError('Replay HUD object type differs from the reviewed build.')
         count = struct.unpack('<i', count_bytes)[0]
         if not 0 <= count <= 16:
