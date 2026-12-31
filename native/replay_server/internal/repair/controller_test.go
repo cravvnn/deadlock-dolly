@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/paralin/s2replay/protocol"
@@ -372,6 +373,273 @@ func TestRepairMissingControllersRejectsSameInAndOut(t *testing.T) {
 	if _, err := RepairMissingControllers(path, path); err == nil || errors.Is(err, ErrNotApplicable) {
 		t.Fatalf("expected non-ErrNotApplicable error for identical paths, got %v", err)
 	}
+}
+
+func TestRepairMissingControllersMultiFullPacketDeltaDetection(t *testing.T) {
+	// Allocate temp paths for a four-FullPacket demo whose orphaned pawn appears in a delta.
+	dir := t.TempDir()
+	inPath := filepath.Join(dir, "multi_full_delta.dem")
+	outPath := filepath.Join(dir, "multi_full_delta_repaired.dem")
+	outPath2 := filepath.Join(dir, "multi_full_delta_repaired_again.dem")
+
+	// Prepare the synthetic schema, userinfo metadata, SourceTV controller, and orphaned pawn.
+	fx := buildSyntheticSchema(t)
+	userInfos := map[int]*protocol.CMsgPlayerInfo{
+		3: {Name: ptr("LateSpawnHero"), Steamid: ptr(uint64(0x0110000100005678))},
+	}
+	sourceTV := makeControllerOp(t, fx.ctrlCls, 2, 436, map[string]any{"m_fFlags": uint64(0x200)})
+	pawn4 := makePawnOp(t, fx.pawnCls, 1600, 412, map[string]any{
+		"m_hController": encodeWireHandle(4, 95),
+		"m_iTeamNum":    uint64(2),
+		"m_CCitadelHeroComponent.m_spawnedHero.m_nHeroID": uint64(31),
+		"m_iHealth":    int64(640),
+		"m_iMaxHealth": int64(640),
+	})
+
+	// Write four SourceTV-only FullPackets followed by a delta packet creating the orphaned pawn.
+	writeSyntheticDemo(t, inPath, fx, userInfos, []syntheticFrame{
+		{kind: demofile.FullPacket, tick: 3, isDelta: false, ops: []entity.Op{sourceTV}, withSerializedSizes: true},
+		{kind: demofile.FullPacket, tick: 3843, isDelta: false, ops: []entity.Op{sourceTV}, withSerializedSizes: true},
+		{kind: demofile.FullPacket, tick: 7683, isDelta: false, ops: []entity.Op{sourceTV}, withSerializedSizes: true},
+		{kind: demofile.FullPacket, tick: 11523, isDelta: false, ops: []entity.Op{sourceTV}, withSerializedSizes: true},
+		{kind: demofile.Packet, tick: 11600, isDelta: true, ops: []entity.Op{pawn4}, withSerializedSizes: true},
+	})
+
+	// Run RepairMissingControllers and verify all four FullPackets received synthesized Ent[4].
+	rep, err := RepairMissingControllers(inPath, outPath)
+	if err != nil {
+		t.Fatalf("multi-FullPacket delta repair failed: %v", err)
+	}
+	if rep.PatchedPackets != 0 || rep.PatchedFullPackets != 4 || len(rep.Controllers) != 1 {
+		t.Fatalf("unexpected report for >=3 FullPacket delta demo: %+v", rep)
+	}
+	got := rep.Controllers[0]
+	if got.Index != 4 || got.Serial != 95 || got.PawnIndex != 1600 || got.PawnSerial != 412 ||
+		got.PlayerName != "LateSpawnHero" || got.SteamID != 0x0110000100005678 || got.HeroID != 31 {
+		t.Fatalf("unexpected controller spec: %+v", got)
+	}
+
+	// Confirm a second RepairMissingControllers pass returns ErrNotApplicable without creating output.
+	if _, err := RepairMissingControllers(outPath, outPath2); !errors.Is(err, ErrNotApplicable) {
+		t.Fatalf("second repair err = %v, want ErrNotApplicable", err)
+	}
+	if _, err := os.Stat(outPath2); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("second repair left output file behind: %v", err)
+	}
+}
+
+func TestRepairMissingControllersMultiFullPacketHealthyDeltaNoFalsePositive(t *testing.T) {
+	// Allocate temp paths for a healthy multi-FullPacket demo whose pawns spawn in deltas.
+	dir := t.TempDir()
+	inPath := filepath.Join(dir, "healthy_multi_full_delta.dem")
+	outPath := filepath.Join(dir, "out.dem")
+
+	// Prepare the synthetic schema, healthy controllers, and referencing pawns.
+	fx := buildSyntheticSchema(t)
+	sourceTV := makeControllerOp(t, fx.ctrlCls, 2, 436, map[string]any{"m_fFlags": uint64(0x200)})
+	ctrl1 := makeControllerOp(t, fx.ctrlCls, 1, 55, map[string]any{"m_fFlags": flagClient})
+	ctrl4 := makeControllerOp(t, fx.ctrlCls, 4, 95, map[string]any{"m_fFlags": flagClient})
+	pawn1 := makePawnOp(t, fx.pawnCls, 1600, 412, map[string]any{"m_hController": encodeWireHandle(1, 55)})
+	pawn4 := makePawnOp(t, fx.pawnCls, 1601, 413, map[string]any{"m_hController": encodeWireHandle(4, 95)})
+
+	// Write three FullPackets plus delta packets where pawn4 precedes ctrl4 by one tick.
+	writeSyntheticDemo(t, inPath, fx, nil, []syntheticFrame{
+		{kind: demofile.FullPacket, tick: 3, isDelta: false, ops: []entity.Op{ctrl1, sourceTV}, withSerializedSizes: true},
+		{kind: demofile.FullPacket, tick: 3843, isDelta: false, ops: []entity.Op{ctrl1, sourceTV}, withSerializedSizes: true},
+		{kind: demofile.FullPacket, tick: 7683, isDelta: false, ops: []entity.Op{ctrl1, sourceTV}, withSerializedSizes: true},
+		{kind: demofile.Packet, tick: 7700, isDelta: true, ops: []entity.Op{pawn1, pawn4}, withSerializedSizes: true},
+		{kind: demofile.Packet, tick: 7701, isDelta: true, ops: []entity.Op{ctrl4}, withSerializedSizes: true},
+	})
+
+	// Verify RepairMissingControllers filters out ctrl4 via everPresent and writes no output file.
+	if _, err := RepairMissingControllers(inPath, outPath); !errors.Is(err, ErrNotApplicable) {
+		t.Fatalf("healthy multi-FullPacket demo err = %v, want ErrNotApplicable", err)
+	}
+	if _, err := os.Stat(outPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("healthy demo left output file behind: %v", err)
+	}
+}
+
+func TestRepairMissingControllersRejectsCorruptProtobufRecords(t *testing.T) {
+	// Prepare a synthetic schema with SourceTV and one orphaned pawn referencing missing Ent[1].
+	fx := buildSyntheticSchema(t)
+	sourceTV := makeControllerOp(t, fx.ctrlCls, 2, 436, map[string]any{"m_fFlags": uint64(0x200)})
+	pawn1 := makePawnOp(t, fx.pawnCls, 1200, 77, map[string]any{
+		"m_hController": encodeWireHandle(1, 55),
+		"m_iTeamNum":    uint64(2),
+	})
+
+	// Define a writer that injects an optional raw record before or after SyncTick.
+	writeWithRawRecord := func(t *testing.T, path string, preSync *demofile.Record, postSync *demofile.Record) {
+		t.Helper()
+
+		// Create the demo file and write FileHeader, SendTables, and ClassInfo signon records.
+		w, err := demofile.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fh, err := (&protocol.CDemoFileHeader{DemoFileStamp: ptr("PBDEMS2\x00")}).MarshalVT()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(demofile.FileHeader, demofile.SignonTick, fh); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(demofile.SendTables, demofile.SignonTick, fx.sendTablesPayload); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(demofile.ClassInfo, demofile.SignonTick, fx.classInfoPayload); err != nil {
+			t.Fatal(err)
+		}
+
+		// Write ServerInfo in a SignonPacket, any pre-SyncTick record, and the SyncTick barrier.
+		siBytes, err := (&protocol.CSVCMsg_ServerInfo{MaxClasses: ptr(int32(16)), TickInterval: ptr(float32(1.0 / 64.0))}).MarshalVT()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var spw demofile.PacketWriter
+		spw.Add(index.MsgServerInfo, siBytes)
+		signonPkt, err := (&protocol.CDemoPacket{Data: spw.Bytes()}).MarshalVT()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(demofile.SignonPacket, demofile.SignonTick, signonPkt); err != nil {
+			t.Fatal(err)
+		}
+		if preSync != nil {
+			if _, err := w.Write(preSync.Kind, preSync.Tick, preSync.Payload); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := w.Write(demofile.SyncTick, demofile.SignonTick, nil); err != nil {
+			t.Fatal(err)
+		}
+
+		// Write one valid broken FullPacket so detection finds missing controller Ent[1].
+		var enc entity.Encoder
+		ops := []entity.Op{sourceTV, pawn1}
+		pe := &protocol.CSVCMsg_PacketEntities{
+			MaxEntries:         ptr(int32(4096)),
+			UpdatedEntries:     ptr(int32(len(ops))),
+			LegacyIsDelta:      ptr(false),
+			EntityData:         enc.Encode(ops, fx.schema.ClassIDBits),
+			SerializedEntities: entity.SerializedSizes(enc.Sizes),
+		}
+		peBytes, err := pe.MarshalVT()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pw demofile.PacketWriter
+		pw.Add(index.MsgPacketEntities, peBytes)
+		fpBytes, err := (&protocol.CDemoFullPacket{Packet: &protocol.CDemoPacket{Data: pw.Bytes()}}).MarshalVT()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(demofile.FullPacket, 3, fpBytes); err != nil {
+			t.Fatal(err)
+		}
+
+		// Append any post-SyncTick record, emit Stop, and finalize the demo header.
+		if postSync != nil {
+			if _, err := w.Write(postSync.Kind, postSync.Tick, postSync.Payload); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := w.Write(demofile.Stop, 50, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(demofile.Header{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Verify corrupt post-SyncTick CDemoStringTables fails the scan pass cleanly.
+	t.Run("corrupt CDemoStringTables after SyncTick", func(t *testing.T) {
+		// Write a demo whose post-SyncTick CDemoStringTables payload has a truncated varint.
+		dir := t.TempDir()
+		inPath := filepath.Join(dir, "bad_st.dem")
+		outPath := filepath.Join(dir, "out.dem")
+		writeWithRawRecord(t, inPath, nil, &demofile.Record{
+			Kind:    demofile.StringTables,
+			Tick:    12,
+			Payload: []byte{0x0a, 0x05, 0xff, 0xff},
+		})
+
+		// Verify RepairMissingControllers returns a CDemoStringTables error and leaves no output.
+		_, err := RepairMissingControllers(inPath, outPath)
+		if err == nil || errors.Is(err, ErrNotApplicable) || !strings.Contains(err.Error(), "CDemoStringTables") {
+			t.Fatalf("expected CDemoStringTables unmarshal error, got %v", err)
+		}
+		if _, statErr := os.Stat(outPath); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("failed repair left output file behind: %v", statErr)
+		}
+	})
+
+	// Verify corrupt CDemoPacket records skipped by PacketData fail the rewrite pass cleanly.
+	t.Run("corrupt CDemoPacket in rewrite pass", func(t *testing.T) {
+		// Write a demo with a wire-type-mismatched CDemoPacket rejected by UnmarshalVT in pass 2.
+		dir := t.TempDir()
+		inPath := filepath.Join(dir, "bad_pkt.dem")
+		outPath := filepath.Join(dir, "out.dem")
+		writeWithRawRecord(t, inPath, nil, &demofile.Record{
+			Kind:    demofile.Packet,
+			Tick:    25,
+			Payload: []byte{0x18, 0x01},
+		})
+
+		// Verify RepairMissingControllers returns a CDemoPacket error and leaves no output.
+		_, err := RepairMissingControllers(inPath, outPath)
+		if err == nil || errors.Is(err, ErrNotApplicable) || !strings.Contains(err.Error(), "CDemoPacket") {
+			t.Fatalf("expected CDemoPacket unmarshal error, got %v", err)
+		}
+		if _, statErr := os.Stat(outPath); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("failed repair left output file behind: %v", statErr)
+		}
+	})
+
+	// Verify corrupt pre-SyncTick CDemoFullPacket records skipped by ReadSignon fail rewrite.
+	t.Run("corrupt CDemoFullPacket in rewrite pass", func(t *testing.T) {
+		// Write a demo with a corrupt CDemoFullPacket before SyncTick so rewrite hits UnmarshalVT.
+		dir := t.TempDir()
+		inPath := filepath.Join(dir, "bad_fp_pre.dem")
+		outPath := filepath.Join(dir, "out.dem")
+		writeWithRawRecord(t, inPath, &demofile.Record{
+			Kind:    demofile.FullPacket,
+			Tick:    demofile.SignonTick,
+			Payload: []byte{0x12, 0x08, 0xff, 0xff},
+		}, nil)
+
+		// Verify RepairMissingControllers returns a CDemoFullPacket error and leaves no output.
+		_, err := RepairMissingControllers(inPath, outPath)
+		if err == nil || errors.Is(err, ErrNotApplicable) || !strings.Contains(err.Error(), "CDemoFullPacket") {
+			t.Fatalf("expected CDemoFullPacket unmarshal error, got %v", err)
+		}
+		if _, statErr := os.Stat(outPath); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("failed repair left output file behind: %v", statErr)
+		}
+	})
+
+	// Verify corrupt post-SyncTick CDemoFullPacket records fail the scan pass cleanly.
+	t.Run("corrupt CDemoFullPacket in scan pass", func(t *testing.T) {
+		// Write a demo with a corrupt CDemoFullPacket after SyncTick so scan hits UnmarshalVT.
+		dir := t.TempDir()
+		inPath := filepath.Join(dir, "bad_fp_post.dem")
+		outPath := filepath.Join(dir, "out.dem")
+		writeWithRawRecord(t, inPath, nil, &demofile.Record{
+			Kind:    demofile.FullPacket,
+			Tick:    30,
+			Payload: []byte{0x12, 0x08, 0xff, 0xff},
+		})
+
+		// Verify RepairMissingControllers returns a CDemoFullPacket error and leaves no output.
+		_, err := RepairMissingControllers(inPath, outPath)
+		if err == nil || errors.Is(err, ErrNotApplicable) || !strings.Contains(err.Error(), "CDemoFullPacket") {
+			t.Fatalf("expected CDemoFullPacket unmarshal error, got %v", err)
+		}
+		if _, statErr := os.Stat(outPath); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("failed repair left output file behind: %v", statErr)
+		}
+	})
 }
 
 type syntheticFixture struct {

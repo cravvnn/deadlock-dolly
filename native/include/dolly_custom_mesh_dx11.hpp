@@ -174,6 +174,8 @@ ID3D11Texture2D* render_explicit(ID3D11Device* device, ID3D11DeviceContext* ctx,
                                  const atmosphere::Settings* atmo = nullptr,
                                  const D3D11_VIEWPORT* explicit_vp = nullptr) noexcept;
 
+void shutdown_workers() noexcept;
 void release_gpu() noexcept;
+void shutdown() noexcept;
 
 }  // namespace dolly::custom_mesh_dx11

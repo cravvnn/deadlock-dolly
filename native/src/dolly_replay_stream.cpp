@@ -234,6 +234,7 @@ void StreamBuffer::arm(RingReader reader, void* original, std::uint32_t demo_tic
     last_demo_tick_ = demo_tick;
     clock_.clear();
     original_.store(original, std::memory_order_release);
+    reader_detached_.store(!reader.valid(), std::memory_order_release);
     closed_.store(false, std::memory_order_release);
 }
 
@@ -245,40 +246,45 @@ void* StreamBuffer::take_original() noexcept {
     return original_.exchange(nullptr, std::memory_order_acq_rel);
 }
 
-void StreamBuffer::next_record() noexcept {
+void StreamBuffer::next_record(bool reader_ok) noexcept {
     current_.clear();
     cursor_ = 0;
     Envelope envelope{};
-    bool claimed = !closed() && reader_.claim(envelope, current_);
-    if (!claimed && !closed() && seeking_wait_us_) {
+    bool claimed = reader_ok && !closed() && reader_.claim(envelope, current_);
+    if (!claimed && reader_ok && !closed() && seeking_wait_us_) {
         const auto deadline =
             std::chrono::steady_clock::now() + std::chrono::microseconds(seeking_wait_us_);
         for (;;) {
-            SharedHeader* header = reader_.header();
+            SharedHeader* header = active_header(reader_ok);
             const std::uint32_t flags =
                 header ? header->state_flags.load(std::memory_order_acquire) : 0;
-            if (!(flags & kSeeking) || (flags & kClosing) || closed() ||
+            if (!header || !(flags & kSeeking) || (flags & kClosing) || closed() ||
                 std::chrono::steady_clock::now() >= deadline)
                 break;
             std::this_thread::sleep_for(std::chrono::microseconds(200));
+            if (closed())
+                break;
             claimed = reader_.claim(envelope, current_);
             if (claimed)
                 break;
         }
     }
-    if (!claimed && !closed() && lockstep_wait_us_) {
+    if (!claimed && reader_ok && !closed() && lockstep_wait_us_) {
         // Lock-step export steps the server one record per rendered tick; a record that is
         // a moment late is waited for rather than replaced by a stall.
         const auto deadline =
             std::chrono::steady_clock::now() + std::chrono::microseconds(lockstep_wait_us_);
         for (;;) {
-            SharedHeader* header = reader_.header();
+            SharedHeader* header = active_header(reader_ok);
             const std::uint32_t flags =
                 header ? header->state_flags.load(std::memory_order_acquire) : 0;
-            if (!(flags & kLockstepExport) || (flags & (kPaused | kClosing | kAtEnd)) || closed() ||
+            if (!header || !(flags & kLockstepExport) ||
+                (flags & (kPaused | kClosing | kAtEnd)) || closed() ||
                 std::chrono::steady_clock::now() >= deadline)
                 break;
             std::this_thread::sleep_for(std::chrono::microseconds(200));
+            if (closed())
+                break;
             claimed = reader_.claim(envelope, current_);
             if (claimed)
                 break;
@@ -305,34 +311,35 @@ void StreamBuffer::next_record() noexcept {
         current_.clear();
     }
     counters_.stalls.fetch_add(1, std::memory_order_relaxed);
-    if (SharedHeader* header = reader_.header()) {
+    if (SharedHeader* header = active_header(reader_ok)) {
         header->stall_count.fetch_add(1, std::memory_order_acq_rel);
         header->handed_demo_tick.store(last_demo_tick_, std::memory_order_release);
     }
 }
 
-void StreamBuffer::count_short_read() noexcept {
+void StreamBuffer::count_short_read(bool reader_ok) noexcept {
     counters_.short_reads.fetch_add(1, std::memory_order_relaxed);
-    if (SharedHeader* header = reader_.header())
+    if (SharedHeader* header = active_header(reader_ok))
         header->short_reads.fetch_add(1, std::memory_order_acq_rel);
 }
 
-void StreamBuffer::count_refused_seek() noexcept {
+void StreamBuffer::count_refused_seek(bool reader_ok) noexcept {
     counters_.refused_seeks.fetch_add(1, std::memory_order_relaxed);
-    if (SharedHeader* header = reader_.header())
+    if (SharedHeader* header = active_header(reader_ok))
         header->refused_seeks.fetch_add(1, std::memory_order_acq_rel);
 }
 
-void StreamBuffer::count_unexpected_call() noexcept {
+void StreamBuffer::count_unexpected_call(bool reader_ok) noexcept {
     counters_.unexpected_calls.fetch_add(1, std::memory_order_relaxed);
-    if (SharedHeader* header = reader_.header())
+    if (SharedHeader* header = active_header(reader_ok))
         header->unexpected_calls.fetch_add(1, std::memory_order_acq_rel);
 }
 
 void* StreamBuffer::slot_destroy(StreamBuffer* self, unsigned flags) noexcept {
+    CallScope scope(self);
     self->counters_.destroyed.fetch_add(1, std::memory_order_relaxed);
     self->closed_.store(true, std::memory_order_release);
-    if (SharedHeader* header = self->reader_.header()) {
+    if (SharedHeader* header = self->active_header(scope.reader_ok)) {
         header->state_flags.fetch_and(~std::uint32_t(kStreamAttached), std::memory_order_acq_rel);
         header->state_flags.fetch_or(kClientDetached, std::memory_order_acq_rel);
         header->client_status.store(static_cast<std::uint32_t>(Gate::Detached),
@@ -344,7 +351,8 @@ void* StreamBuffer::slot_destroy(StreamBuffer* self, unsigned flags) noexcept {
 }
 
 bool StreamBuffer::slot_init(StreamBuffer* self, void*) noexcept {
-    self->count_unexpected_call();
+    CallScope scope(self);
+    self->count_unexpected_call(scope.reader_ok);
     return false;
 }
 
@@ -357,16 +365,18 @@ bool StreamBuffer::slot_is_valid(StreamBuffer* self) noexcept {
 }
 
 void StreamBuffer::slot_seek_put(StreamBuffer* self, bool, int) noexcept {
-    self->count_unexpected_call();
+    CallScope scope(self);
+    self->count_unexpected_call(scope.reader_ok);
 }
 
 void StreamBuffer::slot_seek_get(StreamBuffer* self, bool absolute, int offset) noexcept {
+    CallScope scope(self);
     const std::int64_t target = absolute ? std::int64_t(offset) : self->logical_ + offset;
     const std::int64_t delta = target - self->logical_;
     if (delta == 0)
         return;
     if (delta < 0 || std::uint64_t(delta) > self->remaining()) {
-        self->count_refused_seek();
+        self->count_refused_seek(scope.reader_ok);
         return;
     }
     self->cursor_ += static_cast<std::size_t>(delta);
@@ -374,7 +384,8 @@ void StreamBuffer::slot_seek_get(StreamBuffer* self, bool absolute, int offset) 
 }
 
 int StreamBuffer::slot_tell_put(StreamBuffer* self) noexcept {
-    self->count_unexpected_call();
+    CallScope scope(self);
+    self->count_unexpected_call(scope.reader_ok);
     return INT_MAX;
 }
 
@@ -386,17 +397,20 @@ int StreamBuffer::slot_tell_max_put(StreamBuffer*) noexcept {
     return INT_MAX;
 }
 
-void StreamBuffer::slot_flush(StreamBuffer*) noexcept {}
+void StreamBuffer::slot_flush(StreamBuffer* self) noexcept {
+    CallScope scope(self);
+}
 
 void StreamBuffer::slot_get(StreamBuffer* self, void* out, int size) noexcept {
+    CallScope scope(self);
     if (size <= 0 || !out)
         return;
     auto* dst = static_cast<unsigned char*>(out);
     std::size_t want = static_cast<std::size_t>(size);
     for (int guard = 0; want && guard < 2; ++guard) {
         if (!self->remaining()) {
-            self->count_short_read();
-            self->next_record();
+            self->count_short_read(scope.reader_ok);
+            self->next_record(scope.reader_ok);
         }
         const std::size_t n = std::min(want, self->remaining());
         std::memcpy(dst, self->current_.data() + self->cursor_, n);
@@ -408,21 +422,23 @@ void StreamBuffer::slot_get(StreamBuffer* self, void* out, int size) noexcept {
     if (want) {
         std::memset(dst, 0, want);
         self->logical_ += static_cast<std::int64_t>(want);
-        self->count_short_read();
+        self->count_short_read(scope.reader_ok);
     }
 }
 
 void StreamBuffer::slot_put(StreamBuffer* self, const void*, int) noexcept {
-    self->count_unexpected_call();
+    CallScope scope(self);
+    self->count_unexpected_call(scope.reader_ok);
 }
 
 int StreamBuffer::slot_get_varint32(StreamBuffer* self) noexcept {
+    CallScope scope(self);
     if (!self->remaining())
-        self->next_record();
+        self->next_record(scope.reader_ok);
     std::size_t pos = self->cursor_;
     std::uint32_t value = 0;
     if (!decode_varint32(self->current_.data(), self->current_.size(), pos, value)) {
-        self->count_short_read();
+        self->count_short_read(scope.reader_ok);
         self->logical_ += static_cast<std::int64_t>(self->remaining());
         self->cursor_ = self->current_.size();
         return 0;
@@ -433,12 +449,14 @@ int StreamBuffer::slot_get_varint32(StreamBuffer* self) noexcept {
 }
 
 int StreamBuffer::slot_13(StreamBuffer* self) noexcept {
-    self->count_unexpected_call();
+    CallScope scope(self);
+    self->count_unexpected_call(scope.reader_ok);
     return 0;
 }
 
 void* StreamBuffer::slot_copy_out(StreamBuffer* self, void* out) noexcept {
-    self->count_unexpected_call();
+    CallScope scope(self);
+    self->count_unexpected_call(scope.reader_ok);
     return out;
 }
 
@@ -535,7 +553,7 @@ Gate swap_in(const SwapInputs& in, SharedHeader& ring, std::size_t mapping_size,
     void* original = nullptr;
     std::uint64_t offset = 0;
     Gate gate = check_swap(in, ring, original, offset);
-    if (gate == Gate::Attached && !buffer.closed())
+    if (gate == Gate::Attached && (!buffer.closed() || !buffer.quiesced()))
         gate = Gate::Race;
     if (gate != Gate::Attached) {
         ring.client_status.store(static_cast<std::uint32_t>(gate), std::memory_order_release);

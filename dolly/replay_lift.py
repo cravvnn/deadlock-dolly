@@ -161,6 +161,7 @@ def write_lift_request(
     output_path: str | Path | None = None,
     cache_dir: str | Path | None = None,
     offsets: Mapping[str, int] | None = None,
+    target_pid: int | None = None,
 ) -> tuple[int, Path, Path]:
     root = Path(cache_dir) if cache_dir is not None else default_cache_dir()
     root.mkdir(parents=True, exist_ok=True)
@@ -204,6 +205,8 @@ def write_lift_request(
         )
         if all(k in offsets for k in order):
             lines.append("offsets=" + ",".join(str(int(offsets[k])) for k in order))
+    if target_pid is not None and not isinstance(target_pid, bool) and int(target_pid) > 0:
+        lines.append(f"target_pid={int(target_pid)}")
     req_path = root / "request.txt"
     tmp_path = root / "request.txt.tmp"
     tmp_path.write_text("\n".join(lines) + "\n", encoding="utf-8")

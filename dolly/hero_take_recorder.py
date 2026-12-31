@@ -283,6 +283,8 @@ class HeroTakeBakeSummary:
     dense_frames_written: int = 0
     fx_cues_written: int = 0
     bake_mode: str = "clips"
+    truncated_by_limit: bool = False
+    warning: str = ""
 
 
 def _finite_float(value: Any, default: float = 0.0) -> float:
@@ -1351,6 +1353,12 @@ def bake_native_live_take_to_timeline(
         raise ValueError("actor_uid must name a placed Stage actor")
 
     base_timeline = anim_timeline.validate(timeline or {})
+    truncated_by_limit = bool(native_capture.get("truncated_by_limit", False))
+    capture_warning = str(native_capture.get("error") or "")
+    if truncated_by_limit:
+        if not capture_warning:
+            capture_warning = "Live hero take reached the maximum capture limit and was truncated."
+        LOG.warning("%s", capture_warning)
     raw_frames = list(native_capture.get("frames") or ())
     if not raw_frames:
         return base_timeline, HeroTakeBakeSummary(
@@ -1361,6 +1369,8 @@ def bake_native_live_take_to_timeline(
             t_start_s=float(start_time_s),
             t_end_s=float(start_time_s),
             bake_mode=bake_mode,
+            truncated_by_limit=truncated_by_limit,
+            warning=capture_warning,
         )
 
     fps = max(10.0, min(60.0, _finite_float(native_capture.get("sample_hz", 30.0), 30.0)))
@@ -1448,6 +1458,8 @@ def bake_native_live_take_to_timeline(
             t_start_s=anchor_t,
             t_end_s=anchor_t,
             bake_mode=bake_mode,
+            truncated_by_limit=truncated_by_limit,
+            warning=capture_warning,
         )
 
     t_start = move_samples[0].t
@@ -1583,6 +1595,8 @@ def bake_native_live_take_to_timeline(
         dense_frames_written=dense_frames_written,
         fx_cues_written=fx_cues_written,
         bake_mode=resolved_mode,
+        truncated_by_limit=truncated_by_limit,
+        warning=capture_warning,
     )
     return updated, summary
 

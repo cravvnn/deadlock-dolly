@@ -1660,26 +1660,39 @@ bool build_cpu_mesh_for_row(const custom_mesh_wire::MeshWireRow& row, CpuMesh& c
 }
 
 struct AsyncMeshWorker {
+    std::mutex shutdown_mtx;
     std::mutex mtx;
     std::condition_variable cv;
     std::deque<MeshBuildRequest> pending;
     std::unordered_set<std::string> inflight_keys;
     std::deque<MeshBuildResult> completed;
-    bool started = false;
+    std::thread worker_thread;
+    std::uint64_t generation = 0;
+    bool stop_requested = false;
+    bool shutting_down = false;
+    bool running = false;
+
+    // Immortal heap singleton: never destroyed under the OS Loader Lock at DLL_PROCESS_DETACH.
+    // Shutdown is driven explicitly via shutdown_workers() / shutdown().
 
     void ensure_started_locked() noexcept {
-        if (started)
+        if (running || shutting_down)
             return;
         try {
-            std::thread([this]() { run_loop(); }).detach();
-            started = true;
+            stop_requested = false;
+            const std::uint64_t gen = ++generation;
+            worker_thread = std::thread([this, gen]() { run_loop(gen); });
+            running = true;
         } catch (...) {
+            running = false;
         }
     }
 
     void enqueue(std::uint32_t uid, const std::string& key,
                  const custom_mesh_wire::MeshWireRow& row) noexcept {
         std::lock_guard<std::mutex> lock(mtx);
+        if (shutting_down)
+            return;
         if (inflight_keys.count(key) != 0)
             return;
         // Coalesce stale pending builds for the same uid so rapid scrubs stay instant.
@@ -1710,12 +1723,46 @@ struct AsyncMeshWorker {
         }
     }
 
-    void run_loop() noexcept {
+    void shutdown() noexcept {
+        std::lock_guard<std::mutex> shutdown_lock(shutdown_mtx);
+        std::thread to_join;
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            shutting_down = true;
+            ++generation;
+            stop_requested = true;
+            running = false;
+            pending.clear();
+            inflight_keys.clear();
+            completed.clear();
+            to_join = std::move(worker_thread);
+        }
+        cv.notify_all();
+        if (to_join.joinable()) {
+            if (to_join.get_id() == std::this_thread::get_id())
+                to_join.detach();
+            else
+                to_join.join();
+        }
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            shutting_down = false;
+        }
+    }
+
+    void run_loop(std::uint64_t my_gen) noexcept {
         for (;;) {
             MeshBuildRequest req{};
             {
                 std::unique_lock<std::mutex> lock(mtx);
-                cv.wait(lock, [this]() { return !pending.empty(); });
+                cv.wait(lock, [this, my_gen]() {
+                    return stop_requested || generation != my_gen || !pending.empty();
+                });
+                if (stop_requested || generation != my_gen) {
+                    if (generation == my_gen)
+                        running = false;
+                    return;
+                }
                 req = std::move(pending.front());
                 pending.pop_front();
             }
@@ -1725,6 +1772,11 @@ struct AsyncMeshWorker {
             res.ok = build_cpu_mesh_for_row(req.row, res.cpu);
             {
                 std::lock_guard<std::mutex> lock(mtx);
+                if (stop_requested || generation != my_gen) {
+                    if (generation == my_gen)
+                        running = false;
+                    return;
+                }
                 inflight_keys.erase(req.cache_key);
                 if (completed.size() < 64)
                     completed.push_back(std::move(res));
@@ -1807,10 +1859,18 @@ struct ShaderBlobs {
 
 struct PrecompiledMeshShaders {
     std::mutex mtx;
+    std::mutex thread_mtx;
+    std::mutex shutdown_mtx;
     std::atomic<bool> ready{false};
+    std::atomic<bool> cancel_requested{false};
     ShaderBlobs blobs;
     bool attempted = false;
-    std::once_flag async_once;
+    bool async_launched = false;
+    bool shutting_down = false;
+    std::thread precompile_thread;
+
+    // Immortal heap singleton: never destroyed under the OS Loader Lock at DLL_PROCESS_DETACH.
+    // Shutdown is driven explicitly via shutdown_workers() / shutdown().
 
     bool ensure_compiled(ShaderBlobs& out) noexcept {
         std::lock_guard<std::mutex> lock(mtx);
@@ -1858,15 +1918,47 @@ struct PrecompiledMeshShaders {
     }
 
     void precompile_async() noexcept {
+        if (ready.load(std::memory_order_acquire))
+            return;
+        std::lock_guard<std::mutex> lock(thread_mtx);
+        if (shutting_down || async_launched || ready.load(std::memory_order_acquire))
+            return;
+        cancel_requested.store(false, std::memory_order_release);
         try {
-            std::call_once(async_once, [this]() {
-                std::thread([this]() {
-                    env::GpuViewBuilderDX11::precompile();
-                    ShaderBlobs b{};
-                    (void)ensure_compiled(b);
-                }).detach();
+            precompile_thread = std::thread([this]() {
+                if (cancel_requested.load(std::memory_order_acquire))
+                    return;
+                env::GpuViewBuilderDX11::precompile();
+                if (cancel_requested.load(std::memory_order_acquire))
+                    return;
+                ShaderBlobs b{};
+                (void)ensure_compiled(b);
             });
+            async_launched = true;
         } catch (...) {
+        }
+    }
+
+    void shutdown() noexcept {
+        std::lock_guard<std::mutex> shutdown_lock(shutdown_mtx);
+        std::thread to_join;
+        {
+            std::lock_guard<std::mutex> lock(thread_mtx);
+            shutting_down = true;
+            cancel_requested.store(true, std::memory_order_release);
+            to_join = std::move(precompile_thread);
+        }
+        if (to_join.joinable()) {
+            if (to_join.get_id() == std::this_thread::get_id())
+                to_join.detach();
+            else
+                to_join.join();
+        }
+        {
+            std::lock_guard<std::mutex> lock(thread_mtx);
+            if (!ready.load(std::memory_order_acquire))
+                async_launched = false;
+            shutting_down = false;
         }
     }
 };
@@ -3542,9 +3634,20 @@ ID3D11Texture2D* render(ID3D11Device* device, ID3D11DeviceContext* ctx,
                                   local_light_count, atmo, vp_ptr, /*allow_async=*/true);
 }
 
+void shutdown_workers() noexcept {
+    clear();
+    mesh_worker().shutdown();
+    precompiled_shaders().shutdown();
+}
+
 void release_gpu() noexcept {
     std::lock_guard<std::mutex> lock(gGpuMutex);
     release_gpu_locked();
+}
+
+void shutdown() noexcept {
+    shutdown_workers();
+    release_gpu();
 }
 
 }  // namespace dolly::custom_mesh_dx11

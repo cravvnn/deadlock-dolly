@@ -18,6 +18,7 @@ struct CapturedFrame;
 }
 
 namespace dolly::video {
+inline constexpr std::uint32_t kMaxFrames = 1000000u;
 enum class State : std::uint32_t {
     idle = 0,
     starting = 1,

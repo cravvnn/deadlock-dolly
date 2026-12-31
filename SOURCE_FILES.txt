@@ -1510,6 +1510,7 @@ native/tests/depth_readback_smoke.cpp
 native/tests/depth_scene_smoke.cpp
 native/tests/depth_sequence_tests.cpp
 native/tests/depth_tests.cpp
+native/tests/dx11_resize_export_fault_tests.cpp
 native/tests/effect_tests.cpp
 native/tests/exr_multichannel_tests.cpp
 native/tests/face_pins_tests.cpp
@@ -1559,6 +1560,7 @@ native/tests/render_queue_wire_tests.cpp
 native/tests/replay_clock_tests.cpp
 native/tests/replay_events_tests.cpp
 native/tests/replay_lift_tests.cpp
+native/tests/replay_stream_chaos_tests.cpp
 native/tests/replay_stream_tests.cpp
 native/tests/reviewed_contract_tests.cpp
 native/tests/rig_appearance_tests.cpp
@@ -1573,6 +1575,7 @@ native/tests/rig_pose_tests.cpp
 native/tests/rig_preset_reference.inc
 native/tests/sandbox_catalog_tests.cpp
 native/tests/scene_sandbox_barn_reference.inc
+native/tests/scene_sandbox_stress_tests.cpp
 native/tests/scene_sandbox_tests.cpp
 native/tests/scrub_math_tests.cpp
 native/tests/sequence_writer_start_tests.cpp
@@ -1723,6 +1726,8 @@ tests/test_drop5_replay_lift_v2.py
 tests/test_drop6_bake_blender.py
 tests/test_drop6_custom_mesh.py
 tests/test_e04_undo_and_capture.py
+tests/test_e2e_fast_replay_chaos.py
+tests/test_e2e_lifecycle_simulation.py
 tests/test_edit_order.py
 tests/test_export_hardening.py
 tests/test_export_page_layout.py

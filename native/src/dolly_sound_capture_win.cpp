@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
+#include <iterator>
 #include <string>
 #include <vector>
 #include "dolly_sound_compat_generated.hpp"
@@ -493,6 +495,43 @@ ConVarFloatFn convar_float = nullptr;
 void* host_framerate_cvar = nullptr;
 std::atomic<bool> movie_installed{false};
 std::atomic<std::uintptr_t> movie_reader_base{0};
+SRWLOCK movie_marker_lock = SRWLOCK_INIT;
+wchar_t movie_marker_path[MAX_PATH + 64]{};
+
+void store_movie_marker_path(const wchar_t* path) noexcept {
+    if (!path || !path[0])
+        return;
+    AcquireSRWLockExclusive(&movie_marker_lock);
+    std::size_t index = 0;
+    for (; index + 1 < std::size(movie_marker_path) && path[index]; ++index)
+        movie_marker_path[index] = path[index];
+    movie_marker_path[index] = L'\0';
+    ReleaseSRWLockExclusive(&movie_marker_lock);
+}
+
+void delete_movie_marker(bool try_lock_only) noexcept {
+    wchar_t path[MAX_PATH + 64]{};
+    if (try_lock_only) {
+        if (!TryAcquireSRWLockExclusive(&movie_marker_lock))
+            return;
+    } else {
+        AcquireSRWLockExclusive(&movie_marker_lock);
+    }
+    if (movie_marker_path[0]) {
+        std::memcpy(path, movie_marker_path, sizeof(path));
+        movie_marker_path[0] = L'\0';
+    }
+    ReleaseSRWLockExclusive(&movie_marker_lock);
+    if (path[0])
+        DeleteFileW(path);
+}
+
+struct MovieAudioMarkerGuard {
+    ~MovieAudioMarkerGuard() noexcept {
+        // Loader-lock safe: never blocks on another thread during DLL_PROCESS_DETACH.
+        delete_movie_marker(true);
+    }
+} movie_marker_guard;
 
 bool read_movie_audio(std::uintptr_t base, MovieAudioSample& sample) noexcept {
     __try {
@@ -612,18 +651,25 @@ bool movie_audio_install(void* engine_module, void* sound_module, bool exact_pcm
     }
     wchar_t temp[MAX_PATH]{};
     const DWORD length = GetTempPathW(MAX_PATH, temp);
-    if (length) {
-        const std::wstring marker = std::wstring(temp, length) + L"dolly_movie_audio_" +
-                                    std::to_wstring(GetCurrentProcessId()) + L".ready";
-        HANDLE file = CreateFileW(marker.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-                                  CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (file != INVALID_HANDLE_VALUE) {
-            if (movie_reader_base.load(std::memory_order_acquire)) {
-                constexpr char capability[] = "pcm-sample-map-v1";
-                DWORD written = 0;
-                WriteFile(file, capability, sizeof(capability) - 1, &written, nullptr);
+    if (length > 0 && length < MAX_PATH) {
+        wchar_t marker[MAX_PATH + 64]{};
+        std::wmemcpy(marker, temp, length);
+        const int suffix =
+            std::swprintf(marker + length, std::size(marker) - length,
+                          L"dolly_movie_audio_%lu.ready",
+                          static_cast<unsigned long>(GetCurrentProcessId()));
+        if (suffix > 0 && static_cast<std::size_t>(suffix) < std::size(marker) - length) {
+            HANDLE file = CreateFileW(marker, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                                      CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (file != INVALID_HANDLE_VALUE) {
+                if (movie_reader_base.load(std::memory_order_acquire)) {
+                    constexpr char capability[] = "pcm-sample-map-v1";
+                    DWORD written = 0;
+                    WriteFile(file, capability, sizeof(capability) - 1, &written, nullptr);
+                }
+                CloseHandle(file);
+                store_movie_marker_path(marker);
             }
-            CloseHandle(file);
         }
     }
     return true;
@@ -631,6 +677,10 @@ bool movie_audio_install(void* engine_module, void* sound_module, bool exact_pcm
 
 bool movie_audio_available() noexcept {
     return movie_installed.load(std::memory_order_acquire);
+}
+
+void movie_audio_shutdown() noexcept {
+    delete_movie_marker(false);
 }
 
 bool movie_audio_sample(MovieAudioSample& sample) noexcept {

@@ -5,6 +5,7 @@ package repair
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"os"
@@ -197,7 +198,10 @@ func RepairMissingControllers(inPath, outPath string) (Report, error) {
 		switch rec.Kind {
 		case demofile.Packet:
 			var dp protocol.CDemoPacket
-			if err := dp.UnmarshalVT(payload); err == nil && len(dp.GetData()) > 0 {
+			if err := dp.UnmarshalVT(payload); err != nil {
+				return Report{}, fmt.Errorf("repair: unmarshal CDemoPacket at tick %d: %w", rec.Tick, err)
+			}
+			if len(dp.GetData()) > 0 {
 				newNet, patched, err := patchPacketData(dp.GetData(), scan.schema, st, &dec, &enc, scan.ctrlCls, scan.specs)
 				if err != nil {
 					return Report{}, err
@@ -213,7 +217,10 @@ func RepairMissingControllers(inPath, outPath string) (Report, error) {
 			}
 		case demofile.FullPacket:
 			var fp protocol.CDemoFullPacket
-			if err := fp.UnmarshalVT(payload); err == nil && fp.Packet != nil && len(fp.Packet.GetData()) > 0 {
+			if err := fp.UnmarshalVT(payload); err != nil {
+				return Report{}, fmt.Errorf("repair: unmarshal CDemoFullPacket at tick %d: %w", rec.Tick, err)
+			}
+			if fp.Packet != nil && len(fp.Packet.GetData()) > 0 {
 				newNet, patched, err := patchPacketData(fp.Packet.GetData(), scan.schema, st, &dec, &enc, scan.ctrlCls, scan.specs)
 				if err != nil {
 					return Report{}, err
@@ -369,10 +376,11 @@ func detectMissingControllers(inPath string) (*scanOutcome, error) {
 		switch rec.Kind {
 		case demofile.StringTables:
 			var st protocol.CDemoStringTables
-			if err := st.UnmarshalVT(rec.Payload); err == nil {
-				ts.ApplyDemo(&st)
-				captureUserInfo(ts, userInfos)
+			if err := st.UnmarshalVT(rec.Payload); err != nil {
+				return nil, fmt.Errorf("repair: unmarshal CDemoStringTables at tick %d: %w", rec.Tick, err)
 			}
+			ts.ApplyDemo(&st)
+			captureUserInfo(ts, userInfos)
 		case demofile.Packet, demofile.SignonPacket:
 			data, err := demofile.PacketData(rec.Payload)
 			if err != nil {
@@ -386,7 +394,7 @@ func detectMissingControllers(inPath string) (*scanOutcome, error) {
 		case demofile.FullPacket:
 			var fp protocol.CDemoFullPacket
 			if err := fp.UnmarshalVT(rec.Payload); err != nil {
-				return nil, err
+				return nil, fmt.Errorf("repair: unmarshal CDemoFullPacket at tick %d: %w", rec.Tick, err)
 			}
 			if st := fp.GetStringTable(); st != nil {
 				ts.ApplyDemo(st)
@@ -400,8 +408,8 @@ func detectMissingControllers(inPath string) (*scanOutcome, error) {
 		}
 	}
 
-	// Fall back to delta playback only for short recordings whose pawns spawned after the final snapshot.
-	if len(detected) == 0 && !sawPawnInNonDelta && nonDeltaCount > 0 && nonDeltaCount <= 2 {
+	// Fall back to delta playback when non-delta snapshots contained no pawns yet.
+	if len(detected) == 0 && !sawPawnInNonDelta && nonDeltaCount > 0 {
 		if err := detectMissingFromDeltas(inPath, sg, pawnCls, &pawnFields, detected, userInfos); err != nil {
 			return nil, err
 		}
@@ -417,8 +425,8 @@ func detectMissingControllers(inPath string) (*scanOutcome, error) {
 	}, nil
 }
 
-// detectMissingFromDeltas replays delta packets for short demos that have no
-// later FullPacket containing spawned pawns.
+// detectMissingFromDeltas replays delta packets for demos whose pawns only
+// appear outside non-delta snapshots.
 func detectMissingFromDeltas(
 	inPath string,
 	sg *index.Signon,
@@ -427,7 +435,7 @@ func detectMissingFromDeltas(
 	detected map[int32]*ControllerSpec,
 	userInfos map[int32]userInfo,
 ) error {
-	// Re-open the demo and advance a Player from the end of signon.
+	// Re-open the demo and advance past signon to the first gameplay record.
 	r, err := demofile.Open(inPath)
 	if err != nil {
 		return err
@@ -437,8 +445,13 @@ func detectMissingFromDeltas(
 		return err
 	}
 
+	// Configure the delta Player to track touched entities and every created controller slot.
 	pl := index.NewPlayer(sg)
 	everPresent := map[int32]bool{}
+	var touched []int32
+	pl.Touched = func(idx int32) {
+		touched = append(touched, idx)
+	}
 	pl.OnEntities = func(_ *demofile.Record, e *index.Entities) error {
 		for i := range e.Ops {
 			op := &e.Ops[i]
@@ -449,8 +462,9 @@ func detectMissingFromDeltas(
 		return nil
 	}
 
-	// Replay every record, tracking newly created pawns and userinfo updates.
+	// Replay every record, inspecting touched pawns for dangling controller handles.
 	for {
+		// Read and apply the next demo record into Player state.
 		rec, err := r.Next()
 		if errors.Is(err, io.EOF) {
 			break
@@ -458,11 +472,14 @@ func detectMissingFromDeltas(
 		if err != nil {
 			return err
 		}
+		touched = touched[:0]
 		if err := pl.Apply(&rec); err != nil {
 			return err
 		}
-		captureUserInfo(pl.Tables, userInfos)
-		for _, ent := range pl.State.Ents {
+
+		// Record any active CCitadelPlayerPawn whose controller slot is still absent.
+		for _, idx := range touched {
+			ent := pl.State.Ents[idx]
 			if ent == nil || !ent.Active || ent.Class != pawnCls {
 				continue
 			}
@@ -478,6 +495,9 @@ func detectMissingFromDeltas(
 			})
 		}
 	}
+
+	// Capture userinfo metadata accumulated across the replayed string tables.
+	captureUserInfo(pl.Tables, userInfos)
 
 	// Drop any slot whose controller was actually created during the demo.
 	for idx := range detected {

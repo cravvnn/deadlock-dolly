@@ -32,6 +32,7 @@
 #include "dolly_dx11_device_sentinel.hpp"
 #include "dolly_camera_pip_dx11.hpp"
 #include <dxgi.h>
+#include <wrl/client.h>
 #include <intrin.h>
 #include <algorithm>
 #include <atomic>
@@ -454,6 +455,22 @@ void reset_depth_lifecycle() noexcept {
 }
 void release_cut_thumbnails() noexcept;
 void release_hero_portraits() noexcept;
+void release_gpu_pipeline_resources() noexcept {
+    release_cut_thumbnails();
+    reset_depth_lifecycle();
+    player_capture::hero_matte_reset_resources();
+    hero_relight::release_gpu();
+    custom_mesh_dx11::release_gpu();
+    video::reset_resources();
+    reshade_release_device();
+    weather_runtime::release();
+    lens_rain_runtime::release();
+    post_fx_runtime::release();
+    pip_abort_burst(true);
+    pip_resources.release();
+    pip_drawn = false;
+    panel_ui.set_pip_frame(0, 0, 0, false, 0);
+}
 void release_device() noexcept {
     rail_drawers_open.store(false);
     anim_dock_open.store(false, std::memory_order_release);
@@ -475,30 +492,15 @@ void release_device() noexcept {
     panel_ui.reset_shader_notice_clock();
     release(shader_notice_icon_view);
     release(shader_notice_chalk_view);
-    release_cut_thumbnails();
     release_hero_portraits();
     // Release every thumbnail SRV before the device goes away; a reset must not
     // leave a reference behind.
     sandbox_catalog::textures::release_device_resources();
-    reset_depth_lifecycle();
     hdr_tap::set_probe_armed(false, 0, true);
     hdr_tap::set_live_fx_armed(false);
-    hdr_tap::reset_resources();
-    player_capture::crypto_reset_resources();
-    player_capture::hero_matte_reset_resources();
-    hero_relight::release_gpu();
-    custom_mesh_dx11::release_gpu();
     optical_sampler::clear_config();
-    video::reset_resources();
-    reshade_release_device();
-    weather_runtime::release();
-    lens_rain_runtime::release();
-    post_fx_runtime::release();
-    pip_abort_burst(true);
-    pip_resources.release();
-    pip_drawn = false;
+    release_gpu_pipeline_resources();
     panel_ui.cancel_pip_interaction();
-    panel_ui.set_pip_frame(0, 0, 0, false, 0);
     editor_force_release_boundless_rmb_look();
     if (device || imgui)
         diagnostic_releases.fetch_add(1, std::memory_order_relaxed);
@@ -1272,6 +1274,7 @@ void render_overlay(IDXGISwapChain* chain) {
     }
     const auto plate = video::current_plate();
     depth::SceneFrame custom_mesh_depth_frame{};
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> custom_mesh_depth_hold;
     if (!pip_skip_effects && !suppress_pre_tm_for_ui && hero_relight::wants_render() &&
         scene_sample) {
         DeviceStateScope relight_scope;
@@ -1288,10 +1291,12 @@ void render_overlay(IDXGISwapChain* chain) {
         ID3D11Texture2D* effective_depth = custom_mesh_dx11::render(
             device, immediate, target, scene_sample, players_only, has_atmo ? &atmo_cfg : nullptr);
         if (effective_depth) {
+            custom_mesh_depth_hold = effective_depth;
             custom_mesh_depth_frame = *scene_sample;
-            custom_mesh_depth_frame.depth_override = effective_depth;
+            custom_mesh_depth_frame.depth_override = custom_mesh_depth_hold.Get();
             scene_sample = &custom_mesh_depth_frame;
-            reshade_set_scene_depth(effective_depth, custom_mesh_depth_frame.viewport);
+            reshade_set_scene_depth(custom_mesh_depth_hold.Get(),
+                                    custom_mesh_depth_frame.viewport);
         }
     }
     if (!pip_skip_effects && weather_runtime::wants_scene_depth()) {
@@ -1717,13 +1722,7 @@ HRESULT STDMETHODCALLTYPE resize_hook(IDXGISwapChain* chain, UINT count, UINT wi
             game_resize = true;
             resizing = true;
             hdr_tap::begin_resize();
-            player_capture::crypto_reset_resources();
-            reset_depth_lifecycle();
-            video::reset_resources();
-            reshade_release_device();
-            release_cut_thumbnails();
-            pip_abort_burst(true);
-            panel_ui.set_pip_frame(0, 0, 0, false, 0);
+            release_gpu_pipeline_resources();
             frame_fence.reset();
             release_target();
         }
@@ -1998,6 +1997,7 @@ void shutdown_overlay() noexcept {
     try {
         std::lock_guard<std::recursive_mutex> lock(render_mutex);
         release_device();
+        custom_mesh_dx11::shutdown();
     } catch (...) {
     }
 }

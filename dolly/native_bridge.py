@@ -235,6 +235,7 @@ class NativeBridge(MediaTransport):
         self._viewer_error = ""
         self._viewer_last_packet = None
         self._sandbox_block_cache = {}
+        self._last_camera_cuts = None
         self._scene_anim_packed = None
         self._scene_anim_pack_cache = {}
         self._preview_mapping = None
@@ -411,6 +412,11 @@ class NativeBridge(MediaTransport):
                 return
             self._heartbeat = (self._heartbeat + 1) & 0xFFFFFFFFFFFFFFFF
             self._store(32, self._heartbeat, 64)
+
+    def touch_heartbeat(self):
+        """Advance the native bridge heartbeat slot immediately and check liveness."""
+        self._check_open()
+        self._beat()
 
     def _heartbeat_loop(self):
         last = time.monotonic()
@@ -1660,6 +1666,18 @@ class NativeBridge(MediaTransport):
                     cache["cuts"] = (cuts_key, cuts_box[0], timing_box[0])
                 else:
                     cache.pop("cuts", None)
+
+    def clear_camera_cuts(self):
+        """Reset cached camera cuts and publish neutral DLYCUT01 + DLYTME01 blocks."""
+        from . import camera_cuts, shot_timing
+        with self._lock:
+            self._check_open()
+            self._last_camera_cuts = None
+            self._sandbox_block_cache.pop("cuts", None)
+            self._publish_block(camera_cuts.CUTS_OFFSET, "_editor_camera_cuts_sequence",
+                                lambda odd: camera_cuts.pack(odd, None))
+            self._publish_block(shot_timing.WIRE_OFFSET, "_editor_shot_timing_sequence",
+                                lambda odd: shot_timing.pack(odd, None))
 
     def wait_scene_sandbox_ready(self, timeout=5.0) -> bool:
         deadline = self._clock() + max(0.0, float(timeout))

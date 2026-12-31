@@ -1,5 +1,6 @@
 #include "dolly_live_take.hpp"
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -124,6 +125,87 @@ int main() {
         check(json.find("abrams_muzzle_flash.vpcf") != std::string::npos, "json vfx path");
         check(json.find("\"attached\":true") != std::string::npos, "json vfx attached");
         check(json.find("\"cp1\":[350.000") != std::string::npos, "json vfx cp1");
+    }
+
+    // 4. parse_target_pid coverage for live_take start/stop payloads.
+    {
+        check(parse_target_pid("") == 0u, "live_take empty target_pid is 0");
+        check(parse_target_pid("id=10\ncancel=0\n") == 0u, "live_take absent target_pid is 0");
+        check(parse_target_pid("id=10\ntarget_pid=54321\n") == 54321u,
+              "live_take parses target_pid");
+        check(parse_target_pid("  Target_Pid = 9001 \r\n") == 9001u,
+              "live_take case-insensitive CRLF target_pid");
+        check(parse_target_pid("# target_pid=777\nid=10\n") == 0u,
+              "live_take ignores commented target_pid");
+        check(parse_target_pid("target_pid=99999999999\n") == 0u,
+              "live_take rejects uint32 overflow target_pid");
+        check(parse_target_pid("target_pid=abc\n") == 0u,
+              "live_take rejects non-numeric target_pid");
+    }
+
+    // 5. parse_max_duration_s defaults, clamping, and invalid inputs.
+    {
+        check(std::fabs(parse_max_duration_s("") - kDefaultMaxDurationSeconds) < 1e-6,
+              "empty payload uses default max_duration_s");
+        check(std::fabs(parse_max_duration_s("id=1\n") - kDefaultMaxDurationSeconds) < 1e-6,
+              "absent max_duration_s uses default");
+        check(std::fabs(parse_max_duration_s("max_duration_s=120.5\n") - 120.5) < 1e-6,
+              "valid max_duration_s parsed");
+        check(std::fabs(parse_max_duration_s("  MAX_DURATION_S = 45 \r\n") - 45.0) < 1e-6,
+              "case-insensitive CRLF max_duration_s parsed");
+        check(std::fabs(parse_max_duration_s("max_duration_s=1.0\n") - kMinMaxDurationSeconds) <
+                  1e-6,
+              "low max_duration_s clamped to kMinMaxDurationSeconds");
+        check(std::fabs(parse_max_duration_s("max_duration_s=99999\n") -
+                        kMaxMaxDurationSeconds) < 1e-6,
+              "high max_duration_s clamped to kMaxMaxDurationSeconds");
+        check(std::fabs(parse_max_duration_s("max_duration_s=0\n") - kDefaultMaxDurationSeconds) <
+                  1e-6,
+              "zero max_duration_s falls back to default");
+        check(std::fabs(parse_max_duration_s("max_duration_s=-10\n") -
+                        kDefaultMaxDurationSeconds) < 1e-6,
+              "negative max_duration_s falls back to default");
+        check(std::fabs(parse_max_duration_s("max_duration_s=nan\n") -
+                        kDefaultMaxDurationSeconds) < 1e-6,
+              "nan max_duration_s falls back to default");
+        check(std::fabs(parse_max_duration_s("max_duration_s=abc\n") -
+                        kDefaultMaxDurationSeconds) < 1e-6,
+              "garbage max_duration_s falls back to default");
+        check(std::fabs(parse_max_duration_s("max_duration_s=\n") - kDefaultMaxDurationSeconds) <
+                  1e-6,
+              "empty max_duration_s falls back to default");
+        check(std::fabs(parse_max_duration_s("# max_duration_s=15\n") -
+                        kDefaultMaxDurationSeconds) < 1e-6,
+              "commented max_duration_s ignored");
+        const std::string overlong = "max_duration_s=" + std::string(80, '9') + "\n";
+        check(std::fabs(parse_max_duration_s(overlong) - kDefaultMaxDurationSeconds) < 1e-6,
+              "overlong max_duration_s falls back to default");
+    }
+
+    // 6. inject_truncated_by_limit_json injection, idempotence, and malformed fallback.
+    {
+        const std::string inj_true = inject_truncated_by_limit_json("{\"version\":1}", true);
+        check(inj_true == "{\"version\":1,\"truncated_by_limit\":true}",
+              "inject_truncated_by_limit_json inserts true before closing brace");
+
+        const std::string inj_false = inject_truncated_by_limit_json("{\"version\":1}", false);
+        check(inj_false == "{\"version\":1,\"truncated_by_limit\":false}",
+              "inject_truncated_by_limit_json inserts false before closing brace");
+
+        check(inject_truncated_by_limit_json(inj_true, false) == inj_true,
+              "inject_truncated_by_limit_json is idempotent when field already exists");
+
+        check(inject_truncated_by_limit_json("not-json", true) == "not-json",
+              "inject_truncated_by_limit_json leaves string without closing brace unchanged");
+
+        LiveTakeCapture cap{};
+        cap.request.id = 101;
+        const std::string full =
+            inject_truncated_by_limit_json(serialize_capture_json(cap), true);
+        const std::string suffix = ",\"truncated_by_limit\":true}";
+        check(full.size() >= suffix.size() &&
+                  full.compare(full.size() - suffix.size(), suffix.size(), suffix) == 0,
+              "inject_truncated_by_limit_json appends cleanly onto serialize_capture_json");
     }
 
     if (g_failures) {

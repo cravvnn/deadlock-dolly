@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 from .launch_errors import LaunchError
@@ -52,6 +53,58 @@ GENERATED_DIRS = frozenset({
 GENERATED_TREES = frozenset({"cvar_unlocker/rpt"})
 _STEAM_CACHE = re.compile(r"session-files/cache_[0-9]{1,20}\.soc")
 _ATOMIC_TEMP = re.compile(r"(cvar_unlocker/cfg/)?\.dolly-write-[A-Za-z0-9_]{1,32}\.tmp")
+
+
+def _session_pid(session_dir: Path | None) -> int | None:
+    """Return the recorded game PID from session.json, or None when absent."""
+    if session_dir is None:
+        return None
+    journal = session_dir / "session.json"
+    try:
+        if not _plain_ancestors(session_dir) or not _plain_path(journal) or not journal.is_file():
+            return None
+        data = json.loads(journal.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    pid = data.get("pid") if isinstance(data, dict) else None
+    return pid if type(pid) is int and pid > 0 else None
+
+
+def _movie_audio_marker(pid: int) -> Path:
+    return Path(tempfile.gettempdir()) / f"dolly_movie_audio_{pid}.ready"
+
+
+def _remove_movie_audio_marker(pid: int | None, *, live_game_pids: set[int] | None = None) -> bool:
+    """Remove %TEMP%/dolly_movie_audio_<pid>.ready when its owning game process has exited."""
+    if type(pid) is not int or pid <= 0:
+        return False
+    marker = _movie_audio_marker(pid)
+    try:
+        if not _plain_path(marker) or not marker.is_file():
+            return False
+    except OSError:
+        return False
+    if live_game_pids is None:
+        from .game_processes import running_game_processes
+        live_game_pids = {proc.pid for proc in running_game_processes()}
+    if pid in live_game_pids:
+        return False
+    try:
+        marker.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
+def _process_id(api, handle: int) -> int | None:
+    """Query the Win32 PID for an open process handle before it is closed."""
+    try:
+        api.GetProcessId.argtypes = [ctypes.c_void_p]
+        api.GetProcessId.restype = ctypes.c_uint
+        pid = int(api.GetProcessId(handle))
+        return pid if pid > 0 else None
+    except (AttributeError, OSError, ValueError, TypeError):
+        return None
 
 
 def _holds_user_files(session_files: Path) -> bool:
@@ -142,6 +195,7 @@ def remove_overlay(overlay: Path, paths, session_dir: Path | None = None) -> boo
     if _mount_is_referenced(paths, overlay):
         raise LaunchError(f"The game still references {overlay.name}; its temporary files were left intact. "
                           "Recover the game configuration before starting Deadlock normally.")
+    _remove_movie_audio_marker(_session_pid(session_dir))
     files: list[Path] = []
     directories: list[Path] = []
     generated_files = set(GENERATED_FILES)
@@ -274,6 +328,7 @@ def recover_orphans(paths, game_is_running=None) -> list[str]:
                         or record["original_sha256"] != marker["original_sha256"]):
                     continue
                 _restore_session_configs(session)
+                _remove_movie_audio_marker(record.get("pid"), live_game_pids=set())
             if remove_overlay(overlay, paths, session):
                 recovered.append(str(session))
     return recovered
@@ -306,8 +361,10 @@ def start_waiter(session) -> None:
     owner = ctypes.c_void_p()
     own_process = api.GetCurrentProcess()
     if not api.DuplicateHandle(own_process, int(session.process._handle), own_process,
-                               ctypes.byref(duplicate), 0x00100000, True, 0):
-        raise ctypes.WinError(ctypes.get_last_error())
+                               ctypes.byref(duplicate), 0x00100000 | 0x1000, True, 0):
+        if not api.DuplicateHandle(own_process, int(session.process._handle), own_process,
+                                   ctypes.byref(duplicate), 0x00100000, True, 0):
+            raise ctypes.WinError(ctypes.get_last_error())
     if not api.DuplicateHandle(own_process, own_process, own_process,
                                ctypes.byref(owner), 0x00100000, True, 0):
         error = ctypes.WinError(ctypes.get_last_error())
@@ -345,9 +402,10 @@ def _already_clean(session_dir: Path) -> bool:
 
 def wait_and_cleanup(session_dir: Path, handle: int, owner: int = 0) -> int:
     from .gameinfo_transaction import load_record as _load_record
+    from .gameinfo_transaction import restore_record as _restore_gameinfo_record
     from .session_recovery import restore_session_configs as _restore_session_configs
     from .game_installation import validate_game
-    from .game_processes import running_processes, _game_is_running
+    from .game_processes import running_processes, running_game_processes, _game_is_running
     try:
         if sys.platform != "win32" or handle <= 0:
             raise LaunchError("Invalid detached cleanup process handle.")
@@ -357,8 +415,15 @@ def wait_and_cleanup(session_dir: Path, handle: int, owner: int = 0) -> int:
         api.WaitForSingleObject.restype = ctypes.c_uint
         api.CloseHandle.argtypes = [ctypes.c_void_p]
         api.CloseHandle.restype = ctypes.c_int
+        handle_pid: int | None = None
         try:
             result = api.WaitForSingleObject(handle, 0xFFFFFFFF)
+            if result == 0:
+                # Query PID and remove the movie-audio marker while the exited
+                # process handle is still open, preventing OS PID reuse races.
+                handle_pid = _process_id(api, handle)
+                if handle_pid is not None:
+                    _remove_movie_audio_marker(handle_pid, live_game_pids=set())
             if result == 0 and owner > 0:
                 while (waited := api.WaitForSingleObject(owner, 1000)) == 0x102:
                     if _already_clean(session_dir):
@@ -376,14 +441,39 @@ def wait_and_cleanup(session_dir: Path, handle: int, owner: int = 0) -> int:
             # Re-check inside the lock: another Dolly may have finished this
             # session, or started a new game, while the helper waited.
             if _already_clean(session_dir):
+                _remove_movie_audio_marker(_session_pid(session_dir))
                 return 0
-            if _game_is_running(running_processes()):
-                _append_log(session_dir, "Another Deadlock process is running; temporary-file cleanup deferred until next launch.")
-                return 0
-            _restore_session_configs(session_dir)
             record = _load_record(session_dir)
             paths = validate_game(Path(record["original_gameinfo"]).parent)
             overlay = Path(record["overlay_dir"])
+            session_pids = {
+                pid for pid in (handle_pid, record.get("pid"))
+                if type(pid) is int and pid > 0
+            }
+            if _game_is_running(running_processes()):
+                live_game_pids = {proc.pid for proc in running_game_processes()}
+                for pid in session_pids:
+                    _remove_movie_audio_marker(pid, live_game_pids=live_game_pids)
+                if session_pids & live_game_pids:
+                    _append_log(session_dir, "This session's Deadlock process is still running; temporary-file cleanup deferred.")
+                    return 0
+                # Only restore gameinfo.gi if it STILL mounts this exited
+                # session's overlay; never disturb another active Dolly session.
+                if record.get("config_state") != "restored" and _mount_is_referenced(paths, overlay):
+                    _restore_gameinfo_record(session_dir)
+                    try:
+                        if remove_overlay(overlay, paths, session_dir):
+                            _append_log(session_dir, "Restored gameinfo.gi and removed the temporary plugin directory for this exited session while another Deadlock process is running.")
+                        else:
+                            _append_log(session_dir, "Restored gameinfo.gi for this exited session while another Deadlock process is running.")
+                    except OSError:
+                        _append_log(session_dir, "Restored gameinfo.gi for this exited session while another Deadlock process is running; locked temporary plugin directory deferred until next launch.")
+                    return 0
+                _append_log(session_dir, "Another Deadlock process is running; temporary-file cleanup deferred until next launch.")
+                return 0
+            for pid in session_pids:
+                _remove_movie_audio_marker(pid, live_game_pids=set())
+            _restore_session_configs(session_dir)
             for attempt in range(6):
                 try:
                     if remove_overlay(overlay, paths, session_dir):

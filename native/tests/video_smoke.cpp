@@ -443,7 +443,8 @@ int main(int argc, char** argv) {
                 Sleep(shot_only && !fixed ? 20 : 2);
             }
             const auto result = status();
-            ok = check(result.state == State::completed && result.frames_written == 2,
+            const auto expected_state = variant == 0 ? State::failed : State::completed;
+            ok = check(result.state == expected_state && result.frames_written == 2,
                        "hard admission cap auto-finalizes exactly two frames") &&
                  ok;
             for (unsigned i = 0; i < 20; ++i) {
@@ -453,10 +454,23 @@ int main(int argc, char** argv) {
             ok = check(status().frames_written == 2, "extra Presents cannot overshoot cap") && ok;
             shutdown();
             reset_resources();
-            if (ok)
-                ok = inspect_mp4(capped_path.c_str(), result.frames_written, result.duration_100ns,
-                                 fixed ? 60 : 0, shot_only && !fixed ? 190000 : 0);
-            {
+            if (variant == 0) {
+                ok = check(GetFileAttributesW(capped_path.c_str()) == INVALID_FILE_ATTRIBUTES,
+                           "failed sidecar rolls back and publishes no orphaned MP4") &&
+                     ok;
+                ok = check(GetFileAttributesW(dolly::video::partial_path(capped_path).c_str()) ==
+                               INVALID_FILE_ATTRIBUTES,
+                           "failed sidecar cleans up staging .partial file") &&
+                     ok;
+                ok = check(GetFileAttributesW((capped_path + L".camera-track.json").c_str()) ==
+                               INVALID_FILE_ATTRIBUTES,
+                           "failed shot sidecar writes no orphaned camera track") &&
+                     ok;
+            } else {
+                if (ok)
+                    ok = inspect_mp4(capped_path.c_str(), result.frames_written,
+                                     result.duration_100ns, fixed ? 60 : 0,
+                                     shot_only && !fixed ? 190000 : 0);
                 std::ifstream metadata(capped_path + L".camera-track.json");
                 const std::string camera((std::istreambuf_iterator<char>(metadata)), {});
                 ok = check(camera.find("\"complete\": true") != std::string::npos &&

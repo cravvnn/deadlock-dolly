@@ -304,6 +304,36 @@ bool test_root_rotation_and_pelvis_crouch_offset() {
     return true;
 }
 
+bool test_parse_target_pid() {
+    if (!check(parse_target_pid("") == 0u, "empty payload returns target_pid 0"))
+        return false;
+    if (!check(parse_target_pid("id=1\noutput_path=C:\\a.dlylift\n") == 0u,
+               "absent target_pid returns 0"))
+        return false;
+    if (!check(parse_target_pid("id=1\ntarget_pid=12345\noutput_path=C:\\a.dlylift\n") == 12345u,
+               "valid target_pid parsed"))
+        return false;
+    if (!check(parse_target_pid("  TARGET_PID = 4294967295 \r\n") == 0xFFFFFFFFu,
+               "case-insensitive target_pid with whitespace and max uint32"))
+        return false;
+    if (!check(parse_target_pid("# target_pid=999\nid=2\n") == 0u,
+               "commented target_pid ignored"))
+        return false;
+    if (!check(parse_target_pid("# target_pid=111\ntarget_pid=222\n") == 222u,
+               "commented target_pid skipped in favor of real line"))
+        return false;
+    if (!check(parse_target_pid("target_pid=\n") == 0u, "empty target_pid rejected"))
+        return false;
+    if (!check(parse_target_pid("target_pid=-42\n") == 0u, "negative target_pid rejected"))
+        return false;
+    if (!check(parse_target_pid("target_pid=12abc\n") == 0u, "alphanumeric target_pid rejected"))
+        return false;
+    if (!check(parse_target_pid("target_pid=4294967296\n") == 0u,
+               "overflowing uint32 target_pid rejected"))
+        return false;
+    return true;
+}
+
 }  // namespace
 
 int main() {
@@ -314,6 +344,8 @@ int main() {
     if (!test_scene_entity_classification_and_serialization())
         return 1;
     if (!test_root_rotation_and_pelvis_crouch_offset())
+        return 1;
+    if (!test_parse_target_pid())
         return 1;
     std::printf("replay_lift_tests: OK\n");
     return 0;

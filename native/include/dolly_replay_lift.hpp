@@ -54,6 +54,7 @@ struct ReplayLiftRequest {
     std::string output_path;
     bool has_offsets = false;
     std::array<std::uint32_t, 8> offsets{};
+    std::uint32_t target_pid = 0;
 };
 
 struct RawBoneTransform {
@@ -147,6 +148,63 @@ bool classify_scene_entity(std::string_view designer_name, std::string_view mode
                            std::string& out_kind, int& out_priority) noexcept;
 
 bool parse_request_text(std::string_view text, ReplayLiftRequest& out) noexcept;
+
+// Parse an optional `target_pid=<uint32>` line from file-drop IPC payloads.
+// Returns 0 when absent or invalid (preserving backwards compatibility).
+inline std::uint32_t parse_target_pid(std::string_view text) noexcept {
+    std::size_t pos = 0;
+    while (pos < text.size()) {
+        std::size_t nl = text.find('\n', pos);
+        if (nl == std::string_view::npos)
+            nl = text.size();
+        std::string_view line = text.substr(pos, nl - pos);
+        pos = nl + 1;
+        while (!line.empty() &&
+               (line.front() == ' ' || line.front() == '\t' || line.front() == '\r'))
+            line.remove_prefix(1);
+        while (!line.empty() &&
+               (line.back() == ' ' || line.back() == '\t' || line.back() == '\r'))
+            line.remove_suffix(1);
+        if (line.empty() || line.front() == '#')
+            continue;
+        const std::size_t eq = line.find('=');
+        if (eq == std::string_view::npos)
+            continue;
+        std::string_view key = line.substr(0, eq);
+        while (!key.empty() && (key.back() == ' ' || key.back() == '\t'))
+            key.remove_suffix(1);
+        if (key.size() != 10)
+            continue;
+        constexpr char kTargetPid[] = "target_pid";
+        bool match = true;
+        for (std::size_t i = 0; i < 10; ++i) {
+            char c = key[i];
+            if (c >= 'A' && c <= 'Z')
+                c = static_cast<char>(c - 'A' + 'a');
+            if (c != kTargetPid[i]) {
+                match = false;
+                break;
+            }
+        }
+        if (!match)
+            continue;
+        std::string_view val = line.substr(eq + 1);
+        while (!val.empty() && (val.front() == ' ' || val.front() == '\t'))
+            val.remove_prefix(1);
+        if (val.empty())
+            return 0;
+        std::uint64_t parsed = 0;
+        for (char c : val) {
+            if (c < '0' || c > '9')
+                return 0;
+            parsed = parsed * 10u + static_cast<std::uint64_t>(c - '0');
+            if (parsed > 0xFFFFFFFFull)
+                return 0;
+        }
+        return static_cast<std::uint32_t>(parsed);
+    }
+    return 0;
+}
 
 RawValidationStats validate_hero_raw_bones(const HeroTrack& track) noexcept;
 

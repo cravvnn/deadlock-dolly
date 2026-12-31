@@ -126,6 +126,15 @@ std::mutex gCryptoMutex;
 crypto_dx11::Accumulator gCryptoAccum;
 crypto::IdRegistry gCryptoRegistry;
 ID3D11Texture2D* gCryptoSceneDsvTex = nullptr;
+void set_crypto_scene_dsv_tex(ID3D11Texture2D* tex) noexcept {
+    if (tex == gCryptoSceneDsvTex)
+        return;
+    if (tex)
+        tex->AddRef();
+    if (gCryptoSceneDsvTex)
+        gCryptoSceneDsvTex->Release();
+    gCryptoSceneDsvTex = tex;
+}
 std::uint32_t gCryptoSceneW = 0;
 std::uint32_t gCryptoSceneH = 0;
 bool gCryptoOnSceneTarget = false;
@@ -4085,7 +4094,7 @@ void crypto_set_armed(bool enable, std::uint32_t layer_mask) noexcept {
         {
             std::lock_guard<std::mutex> lock(gCryptoMutex);
             gCryptoRegistry.reset_session();
-            gCryptoSceneDsvTex = nullptr;
+            set_crypto_scene_dsv_tex(nullptr);
             gCryptoSceneW = 0;
             gCryptoSceneH = 0;
             gCryptoOnSceneTarget = false;
@@ -4111,7 +4120,7 @@ void crypto_set_armed(bool enable, std::uint32_t layer_mask) noexcept {
         gCryptoAccum.release();
         gCryptoRegistry.reset_session();
         if (!gHeroMatteArmed.load(std::memory_order_relaxed)) {
-            gCryptoSceneDsvTex = nullptr;
+            set_crypto_scene_dsv_tex(nullptr);
             gCryptoSceneW = 0;
             gCryptoSceneH = 0;
             gCryptoOnSceneTarget = false;
@@ -4208,8 +4217,10 @@ void crypto_observe_om(ID3D11DeviceContext* ctx,
                                 w = td.Width;
                                 h = td.Height;
                                 matched_dsv_tex = dtex;
+                                dtex = nullptr;
                             }
-                            dtex->Release();
+                            if (dtex)
+                                dtex->Release();
                         }
                         dres->Release();
                     }
@@ -4220,12 +4231,20 @@ void crypto_observe_om(ID3D11DeviceContext* ctx,
         }
     }
 
+    struct DsvTexGuard {
+        ID3D11Texture2D* tex = nullptr;
+        ~DsvTexGuard() {
+            if (tex)
+                tex->Release();
+        }
+    } matched_dsv_guard{matched_dsv_tex};
+
     std::unique_lock<std::mutex> lock(gCryptoMutex, std::try_to_lock);
     if (!lock.owns_lock())
         return;
     if (is_scene) {
         if (gCryptoSceneDsvTex == nullptr || (w >= gCryptoSceneW && h >= gCryptoSceneH)) {
-            gCryptoSceneDsvTex = matched_dsv_tex;
+            set_crypto_scene_dsv_tex(matched_dsv_tex);
             gCryptoSceneW = w;
             gCryptoSceneH = h;
         }
@@ -4684,7 +4703,7 @@ bool crypto_deposit_sample(ID3D11Device* device, ID3D11DeviceContext* immediate,
     // Suppress OMSetRenderTargets hook re-entry into crypto_observe_om while we hold
     // gCryptoMutex and unbind/restore render targets inside CsStateGuard.
     CryptoReentrancyGuard reentrancy_guard;
-    gCryptoSceneDsvTex = nullptr;
+    set_crypto_scene_dsv_tex(nullptr);
     gCryptoOnSceneTarget = false;
     if (first_sample) {
         gCryptoSamplesDeposited = 0u;
@@ -4716,7 +4735,7 @@ bool crypto_deposit_sample(ID3D11Device* device, ID3D11DeviceContext* immediate,
 void crypto_end_frame() noexcept {
     std::lock_guard<std::mutex> lock(gCryptoMutex);
     gCryptoSampleBegun = false;
-    gCryptoSceneDsvTex = nullptr;
+    set_crypto_scene_dsv_tex(nullptr);
     gCryptoOnSceneTarget = false;
 }
 
@@ -4773,7 +4792,7 @@ bool crypto_resolve_frame(ID3D11Device* device, ID3D11DeviceContext* immediate,
     gCryptoRegistry.reset_frame();
     gCryptoSamplesDeposited = 0u;
     gCryptoSampleBegun = false;
-    gCryptoSceneDsvTex = nullptr;
+    set_crypto_scene_dsv_tex(nullptr);
     gCryptoOnSceneTarget = false;
     return ok && !out.overflow;
 }
@@ -4781,7 +4800,7 @@ bool crypto_resolve_frame(ID3D11Device* device, ID3D11DeviceContext* immediate,
 void crypto_reset_resources() noexcept {
     std::lock_guard<std::mutex> lock(gCryptoMutex);
     gCryptoAccum.release();
-    gCryptoSceneDsvTex = nullptr;
+    set_crypto_scene_dsv_tex(nullptr);
     gCryptoSceneW = 0;
     gCryptoSceneH = 0;
     gCryptoOnSceneTarget = false;
@@ -4816,7 +4835,7 @@ void hero_matte_set_armed(bool enable) noexcept {
         if (gHeroMatte.tex && ++gHeroMatte.idle_frames >= 120u)
             gHeroMatte.release();
         if (!gCryptoArmed.load(std::memory_order_relaxed)) {
-            gCryptoSceneDsvTex = nullptr;
+            set_crypto_scene_dsv_tex(nullptr);
             gCryptoSceneW = 0;
             gCryptoSceneH = 0;
             gCryptoOnSceneTarget = false;
@@ -4846,7 +4865,7 @@ void hero_matte_end_frame() noexcept {
     std::lock_guard<std::mutex> lock(gCryptoMutex);
     gHeroMatte.cleared_this_frame = false;
     if (!gCryptoArmed.load(std::memory_order_relaxed)) {
-        gCryptoSceneDsvTex = nullptr;
+        set_crypto_scene_dsv_tex(nullptr);
         gCryptoOnSceneTarget = false;
         gCryptoOnHdrTarget = false;
     }
@@ -4855,5 +4874,12 @@ void hero_matte_end_frame() noexcept {
 void hero_matte_reset_resources() noexcept {
     std::lock_guard<std::mutex> lock(gCryptoMutex);
     gHeroMatte.release();
+    if (!gCryptoArmed.load(std::memory_order_relaxed)) {
+        set_crypto_scene_dsv_tex(nullptr);
+        gCryptoSceneW = 0;
+        gCryptoSceneH = 0;
+        gCryptoOnSceneTarget = false;
+        gCryptoOnHdrTarget = false;
+    }
 }
 }

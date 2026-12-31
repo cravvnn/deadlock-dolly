@@ -17,6 +17,7 @@ SharedHeader* gHeader = nullptr;
 HANDLE gServer = nullptr;
 std::uintptr_t gPlayerSlot = 0;
 ULONGLONG gNextOpen = 0;
+bool gPendingClose = false;
 std::atomic<bool> gAttached{false};
 
 bool server_alive() noexcept {
@@ -24,9 +25,12 @@ bool server_alive() noexcept {
 }
 
 bool engine_holds_stream(const PollInputs& in) noexcept {
-    if (gBuffer.closed())
+    // Check the engine's IDemoBuffer* slot directly rather than short-circuiting on
+    // gBuffer.closed(): after disarming on an unpaused server crash, the engine still holds
+    // gBuffer until CDemoFile::Close runs slot_destroy() and clears the slot.
+    if (!gPlayerSlot)
         return false;
-    if (!gPlayerSlot || !in.read)
+    if (!in.read)
         return true;
     std::uintptr_t current = 0;
     if (!in.read(gPlayerSlot, &current, sizeof(current)))
@@ -34,9 +38,38 @@ bool engine_holds_stream(const PollInputs& in) noexcept {
     return current == reinterpret_cast<std::uintptr_t>(gBuffer.object());
 }
 
-void close_mapping() noexcept {
+void detach_without_swap() noexcept {
     gAttached.store(false, std::memory_order_release);
+    gBuffer.disarm();
+    if (gHeader) {
+        gHeader->state_flags.fetch_and(~std::uint32_t(kStreamAttached), std::memory_order_acq_rel);
+        gHeader->state_flags.fetch_or(kClientDetached, std::memory_order_acq_rel);
+        gHeader->client_status.store(static_cast<std::uint32_t>(Gate::Detached),
+                                     std::memory_order_release);
+    }
+}
+
+bool close_mapping() noexcept {
+    gAttached.store(false, std::memory_order_release);
+    // Disarm first so any in-flight next_record() wait aborts promptly, then mark the
+    // reader detached so late clear-before-destroy slot_destroy() entries skip gHeader.
+    gBuffer.disarm();
+    gBuffer.begin_detach();
+    const ULONGLONG deadline = GetTickCount64() + 50;
+    for (int spin = 0; !gBuffer.quiesced(); ++spin) {
+        if (GetTickCount64() >= deadline) {
+            gPendingClose = true;
+            return false;
+        }
+        if (spin < 32)
+            SwitchToThread();
+        else if (spin < 64)
+            Sleep(0);
+        else
+            Sleep(1);
+    }
     AcquireSRWLockExclusive(&gLock);
+    gBuffer.detach_reader();
     if (gView)
         UnmapViewOfFile(gView);
     if (gMapping)
@@ -50,7 +83,9 @@ void close_mapping() noexcept {
     gViewSize = 0;
     gPlayerSlot = 0;
     gNextOpen = 0;
+    gPendingClose = false;
     ReleaseSRWLockExclusive(&gLock);
+    return true;
 }
 
 bool open_mapping() noexcept {
@@ -105,18 +140,38 @@ void poll(const PollInputs& in) noexcept {
         if (!open_mapping())
             return;
     }
+    if (gPendingClose) {
+        close_mapping();
+        return;
+    }
     const bool held = engine_holds_stream(in);
-    if (!held && !gBuffer.closed()) {
-        gAttached.store(false, std::memory_order_release);
-        gBuffer.disarm();
-        gHeader->state_flags.fetch_and(~std::uint32_t(kStreamAttached), std::memory_order_acq_rel);
-        gHeader->state_flags.fetch_or(kClientDetached, std::memory_order_acq_rel);
+    if (!held && gPlayerSlot) {
+        if (!gBuffer.closed())
+            detach_without_swap();
+        else
+            gAttached.store(false, std::memory_order_release);
+        gPlayerSlot = 0;
     }
     const std::uint32_t flags = gHeader->state_flags.load(std::memory_order_acquire);
     const bool server_gone = !server_alive() || (flags & kClosing);
     if (held) {
-        if (server_gone && in.paused && gPlayerSlot && swap_out(gPlayerSlot, gHeader, gBuffer))
-            close_mapping();
+        if (server_gone) {
+            if (in.paused && gPlayerSlot && swap_out(gPlayerSlot, gHeader, gBuffer)) {
+                if (!close_mapping())
+                    gPlayerSlot = 0;
+            } else if (!gBuffer.closed()) {
+                // Safety invariant: CDemoPlayer reads IDemoBuffer on the game thread without
+                // a lock, so swapping CDemoFile::m_pBuffer while !paused can tear a record
+                // read, and unmapping gView while the engine still holds gBuffer risks UAF
+                // in an in-flight next_record() or CDemoFile::Close (slot_destroy writes
+                // gHeader). Disarming sets closed_=true so IsInitialized/IsValid return false
+                // and aborts stall waits; the engine exits playback, calls slot_destroy (which
+                // destroys original), and clears the slot, then the next poll() unmaps gView.
+                detach_without_swap();
+            } else {
+                gAttached.store(false, std::memory_order_release);
+            }
+        }
         return;
     }
     if (server_gone) {
@@ -215,10 +270,20 @@ void publish_executed(std::uint32_t demo_tick, std::uint32_t server_tick) noexce
 }
 
 void release(std::uintptr_t player, bool paused) noexcept {
-    if (!gHeader || gBuffer.closed())
+    if (!gHeader)
         return;
-    if (paused && player && gPlayerSlot && swap_out(gPlayerSlot, gHeader, gBuffer))
-        gAttached.store(false, std::memory_order_release);
+    if (gPendingClose || !gPlayerSlot) {
+        close_mapping();
+        return;
+    }
+    if (paused && player && swap_out(gPlayerSlot, gHeader, gBuffer)) {
+        if (!close_mapping())
+            gPlayerSlot = 0;
+        return;
+    }
+    // Unpaused (or slot already lost): disarm and signal EOF without swapping
+    // CDemoFile::m_pBuffer mid-read or unmapping gView before slot_destroy runs.
+    detach_without_swap();
 }
 
 }

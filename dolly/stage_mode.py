@@ -639,8 +639,16 @@ class StageModeMixin:
             return None
         return Path(local_app) / "DeadlockDolly" / "cache" / "live_take"
 
+    def _resolve_live_take_target_pid(self) -> int:
+        bridge = self._native_bridge() if callable(getattr(self, "_native_bridge", None)) else None
+        pid = int(getattr(bridge, "game_pid", 0) or 0) if bridge is not None else 0
+        if pid <= 0:
+            session = getattr(self, "_session", None)
+            pid = int(getattr(session, "pid", 0) or 0) if session is not None else 0
+        return pid if pid > 0 else 0
+
     def _start_native_live_take(self, *, sample_hz: float, capture_vfx: bool, target_model: str,
-                                bake_mode: str = "dense"):
+                                bake_mode: str = "dense", max_duration_s: float = 600.0):
         cache_dir = self._live_take_cache_dir()
         if cache_dir is None:
             return None
@@ -649,15 +657,22 @@ class StageModeMixin:
             req_id = max(int(time.time() * 1000), int(getattr(self, "_native_live_take_id", 0) or 0) + 1)
             out_path = cache_dir / f"take_{req_id}.json"
             mode_tok = "pose_keys" if str(bake_mode) == "pose_keys" else "dense"
+            hz = int(max(10, min(60, round(float(sample_hz)))))
+            max_dur = max(5.0, min(3600.0, float(max_duration_s)))
+            max_samples = max(1, min(18000, int(math.ceil(max_dur * hz)) + hz))
+            target_pid = self._resolve_live_take_target_pid()
             lines = [
                 f"id={req_id}",
-                f"sample_hz={int(max(10, min(60, round(float(sample_hz)))))}",
-                "max_samples=3600",
+                f"sample_hz={hz}",
+                f"max_samples={max_samples}",
+                f"max_duration_s={max_dur:.1f}",
                 f"capture_vfx={1 if capture_vfx else 0}",
                 f"bake_mode={mode_tok}",
                 f"target_model={target_model or ''}",
                 f"output_path={out_path}",
             ]
+            if target_pid > 0:
+                lines.append(f"target_pid={target_pid}")
             from . import attach_camera
             offsets = getattr(self, "_attach_offsets", None)
             if (not isinstance(offsets, dict)
@@ -682,6 +697,7 @@ class StageModeMixin:
             tmp_path.replace(start_path)
             self._native_live_take_id = req_id
             self._native_live_take_output = out_path
+            self._native_live_take_pid = target_pid
             return req_id
         except OSError:
             LOG.debug("Could not start native live take capture", exc_info=True)
@@ -691,10 +707,14 @@ class StageModeMixin:
         import json
         req_id = int(getattr(self, "_native_live_take_id", 0) or 0)
         out_path = getattr(self, "_native_live_take_output", None)
+        target_pid = int(getattr(self, "_native_live_take_pid", 0) or 0)
         self._native_live_take_id = 0
         self._native_live_take_output = None
+        self._native_live_take_pid = 0
         if req_id <= 0:
             return None
+        if target_pid <= 0:
+            target_pid = self._resolve_live_take_target_pid()
         cache_dir = self._live_take_cache_dir()
         if cache_dir is None:
             return None
@@ -702,7 +722,10 @@ class StageModeMixin:
             cache_dir.mkdir(parents=True, exist_ok=True)
             tmp_path = cache_dir / "stop.txt.tmp"
             stop_path = cache_dir / "stop.txt"
-            tmp_path.write_text(f"id={req_id}\ncancel={1 if cancel else 0}\n", encoding="utf-8")
+            stop_lines = [f"id={req_id}", f"cancel={1 if cancel else 0}"]
+            if target_pid > 0:
+                stop_lines.append(f"target_pid={target_pid}")
+            tmp_path.write_text("\n".join(stop_lines) + "\n", encoding="utf-8")
             tmp_path.replace(stop_path)
         except OSError:
             LOG.debug("Could not write native live take stop request", exc_info=True)
@@ -722,6 +745,9 @@ class StageModeMixin:
                 except OSError:
                     pass
                 return payload
+            if hasattr(self, "_session") and callable(getattr(self, "_alive", None)) and not self._alive():
+                LOG.warning("Deadlock exited while waiting for live take capture %d", req_id)
+                return None
             time.sleep(0.03)
         LOG.warning("Native live hero take capture %d timed out waiting for %s", req_id, out_path)
         return None
@@ -968,7 +994,12 @@ class StageModeMixin:
             self._message("Live hero take recording cancelled.")
             return []
         samples = recorder.stop()
-        self._message(f"Live hero take stopped ({len(samples)} samples captured).")
+        if isinstance(native_capture, dict) and native_capture.get("truncated_by_limit"):
+            note = str(native_capture.get("error") or "Live hero take reached the capture limit and was truncated.")
+            LOG.warning("%s", note)
+            self._message(f"Live hero take stopped ({len(samples)} samples captured). {note}")
+        else:
+            self._message(f"Live hero take stopped ({len(samples)} samples captured).")
         return samples
 
     def _stage_enter_camera_view(self):

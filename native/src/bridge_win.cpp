@@ -67,6 +67,7 @@
 #include "dolly_cvar_unhide_wire.hpp"
 #include "dolly_pov_smooth_runtime.hpp"
 #include "dolly_proj_follow_runtime.hpp"
+#include "dolly_custom_mesh_dx11.hpp"
 
 namespace {
 using namespace dolly;
@@ -1083,6 +1084,21 @@ struct ActiveReplayLift {
 static std::atomic_flag gReplayLiftLock = ATOMIC_FLAG_INIT;
 static std::shared_ptr<ActiveReplayLift> gReplayLift;
 static std::uint64_t gLastReplayLiftId = 0;
+static std::mutex gReplayLiftFlushMutex;
+// Heap-allocated so ExitProcess / DLL_PROCESS_DETACH never invokes ~std::thread() on a joinable thread.
+static std::thread* gReplayLiftFlushThread = nullptr;
+
+static bool is_pid_alive(DWORD pid) noexcept {
+    if (pid == 0)
+        return false;
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h)
+        return GetLastError() == ERROR_ACCESS_DENIED;
+    DWORD code = 0;
+    const BOOL ok = GetExitCodeProcess(h, &code);
+    CloseHandle(h);
+    return ok && code == STILL_ACTIVE;
+}
 
 static std::filesystem::path replay_lift_request_path() {
     wchar_t buf[MAX_PATH]{};
@@ -1384,6 +1400,67 @@ static void flush_replay_lift_capture(std::shared_ptr<ActiveReplayLift> session)
     }
 }
 
+static void join_replay_lift_flush() noexcept {
+    std::thread* prev = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(gReplayLiftFlushMutex);
+        prev = gReplayLiftFlushThread;
+        gReplayLiftFlushThread = nullptr;
+    }
+    if (prev) {
+        if (prev->joinable()) {
+            if (prev->get_id() == std::this_thread::get_id())
+                prev->detach();
+            else
+                prev->join();
+        }
+        delete prev;
+    }
+}
+
+static void launch_replay_lift_flush(std::shared_ptr<ActiveReplayLift> session) noexcept {
+    if (!session)
+        return;
+    join_replay_lift_flush();
+    std::thread* flush_thread = nullptr;
+    try {
+        flush_thread = new std::thread(
+            [s = session]() noexcept { flush_replay_lift_capture(std::move(s)); });
+        std::thread* prev = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(gReplayLiftFlushMutex);
+            prev = gReplayLiftFlushThread;
+            gReplayLiftFlushThread = flush_thread;
+        }
+        if (prev) {
+            if (prev->joinable()) {
+                if (prev->get_id() == std::this_thread::get_id())
+                    prev->detach();
+                else
+                    prev->join();
+            }
+            delete prev;
+        }
+        return;
+    } catch (...) {
+        delete flush_thread;
+    }
+    flush_replay_lift_capture(std::move(session));
+}
+
+static void cancel_replay_lift_session() noexcept {
+    std::shared_ptr<ActiveReplayLift> cancelled;
+    while (gReplayLiftLock.test_and_set(std::memory_order_acquire))
+        Sleep(1);
+    if (gReplayLift) {
+        gReplayLift->complete = true;
+        cancelled = std::move(gReplayLift);
+    }
+    gReplayLiftLock.clear(std::memory_order_release);
+    cancelled.reset();
+    join_replay_lift_flush();
+}
+
 static void poll_replay_lift_worker(HMODULE client, double now) noexcept {
     // 1. Check if an active session finished, timed out, or needs periodic mid-span
     // re-discovery (~250ms) of newly spawned NPCs / ragdolls into preallocated slots.
@@ -1441,7 +1518,7 @@ static void poll_replay_lift_worker(HMODULE client, double now) noexcept {
     }
     gReplayLiftLock.clear(std::memory_order_release);
     if (finished) {
-        flush_replay_lift_capture(std::move(finished));
+        launch_replay_lift_flush(std::move(finished));
         return;
     }
     if (active_for_rediscover) {
@@ -1616,7 +1693,16 @@ static void poll_replay_lift_worker(HMODULE client, double now) noexcept {
                          std::istreambuf_iterator<char>());
         replay_lift::ReplayLiftRequest req;
         const bool parsed = replay_lift::parse_request_text(text, req);
+        req.target_pid = replay_lift::parse_target_pid(text);
         ifs.close();
+        const std::uint32_t cur_pid = static_cast<std::uint32_t>(GetCurrentProcessId());
+        if (req.target_pid != 0 && req.target_pid != cur_pid) {
+            if (!is_pid_alive(static_cast<DWORD>(req.target_pid))) {
+                std::error_code rm_ec;
+                std::filesystem::remove(req_path, rm_ec);
+            }
+            return;
+        }
         if (!parsed || req.id <= gLastReplayLiftId)
             return;
         gLastReplayLiftId = req.id;
@@ -1641,7 +1727,7 @@ static void poll_replay_lift_worker(HMODULE client, double now) noexcept {
         if (!client) {
             session->capture.error = "Client module unavailable for replay lift.";
             session->complete = true;
-            flush_replay_lift_capture(std::move(session));
+            launch_replay_lift_flush(std::move(session));
             return;
         }
         if (editor_attach_config(attach_cfg)) {
@@ -1658,7 +1744,7 @@ static void poll_replay_lift_worker(HMODULE client, double now) noexcept {
         } else {
             session->capture.error = "Attach runtime offsets unavailable for replay lift.";
             session->complete = true;
-            flush_replay_lift_capture(std::move(session));
+            launch_replay_lift_flush(std::move(session));
             return;
         }
         std::uintptr_t entity_system = 0;
@@ -1667,7 +1753,7 @@ static void poll_replay_lift_worker(HMODULE client, double now) noexcept {
             !attach_runtime::walk_players(entity_system, players)) {
             session->capture.error = "No live replay players found for skeletal lift.";
             session->complete = true;
-            flush_replay_lift_capture(std::move(session));
+            launch_replay_lift_flush(std::move(session));
             return;
         }
 
@@ -1716,7 +1802,7 @@ static void poll_replay_lift_worker(HMODULE client, double now) noexcept {
         if (session->caches.empty()) {
             session->capture.error = "No hero skeletons could be resolved for replay lift.";
             session->complete = true;
-            flush_replay_lift_capture(std::move(session));
+            launch_replay_lift_flush(std::move(session));
             return;
         }
 
@@ -2362,12 +2448,22 @@ struct ActiveLiveTake {
     double next_sample_wall = 0.0;
     bool stopping = false;
     bool cancelled = false;
+    bool hit_sample_limit = false;
+    bool hit_duration_limit = false;
+    bool truncated_by_limit = false;
+    std::size_t max_frames = 0;
+    std::size_t bone_cap = live_take::kMaxBones;
     std::atomic<bool> needs_rebind{false};
 };
+static constexpr std::size_t kLiveTakeChunkFrames = 900u;
+static constexpr std::size_t kLiveTakeChunkHeadroom = 300u;
 static std::atomic_flag gLiveTakeLock = ATOMIC_FLAG_INIT;
 static std::shared_ptr<ActiveLiveTake> gLiveTake;
 static std::uint64_t gLastLiveTakeStartId = 0;
 static std::uint64_t gLastLiveTakeStopId = 0;
+static std::mutex gLiveTakeFlushMutex;
+// Heap-allocated so ExitProcess / DLL_PROCESS_DETACH never invokes ~std::thread() on a joinable thread.
+static std::thread* gLiveTakeFlushThread = nullptr;
 
 static std::filesystem::path live_take_dir() {
     wchar_t buf[MAX_PATH]{};
@@ -2392,6 +2488,7 @@ static void sample_live_take_view(bool stage_session) noexcept {
     const double step = 1.0 / double(std::max(1, req.sample_hz));
     if (session->capture.hero.frame_count >= session->capture.hero.frames.size()) {
         session->stopping = true;
+        session->hit_sample_limit = true;
         gLiveTakeLock.clear(std::memory_order_release);
         return;
     }
@@ -2741,20 +2838,13 @@ static void flush_live_take_capture(std::shared_ptr<ActiveLiveTake> session) noe
         return;
     try {
         if (!session->cancelled && session->capture.hero.frame_count > 0) {
-            static std::shared_ptr<vnmclip::ClipLibrary> sCachedVpkLib;
-            static std::filesystem::path sCachedVpkPath;
             const auto exe = std::filesystem::path(module_path(nullptr));
             const auto vpk_path =
                 exe.parent_path().parent_path().parent_path() / "citadel" / "pak01_dir.vpk";
-            std::shared_ptr<vnmclip::ClipLibrary> lib =
-                (sCachedVpkLib && sCachedVpkPath == vpk_path) ? sCachedVpkLib : nullptr;
-            if (!lib && std::filesystem::exists(vpk_path)) {
+            std::shared_ptr<vnmclip::ClipLibrary> lib;
+            if (std::filesystem::exists(vpk_path)) {
                 std::string err;
                 lib = vnmclip::ClipLibrary::open(vpk_path, &err);
-                if (lib) {
-                    sCachedVpkLib = lib;
-                    sCachedVpkPath = vpk_path;
-                }
             }
             if (lib) {
                 auto canonicalize = [](std::string p) {
@@ -2805,7 +2895,25 @@ static void flush_live_take_capture(std::shared_ptr<ActiveLiveTake> session) noe
             }
         }
         session->capture.cancelled = session->cancelled;
-        const std::string json = live_take::serialize_capture_json(session->capture);
+        session->capture.truncated_by_limit = session->truncated_by_limit;
+        if (session->truncated_by_limit && session->capture.error.empty()) {
+            char trunc_msg[192]{};
+            if (session->hit_duration_limit) {
+                std::snprintf(
+                    trunc_msg, sizeof(trunc_msg),
+                    "Live hero take reached the %.0fs maximum duration limit and was truncated.",
+                    session->capture.request.max_duration_s);
+            } else {
+                std::snprintf(
+                    trunc_msg, sizeof(trunc_msg),
+                    "Live hero take reached the %d-sample capture limit and was truncated.",
+                    session->capture.request.max_samples);
+            }
+            session->capture.error = trunc_msg;
+        }
+        const std::string json = live_take::inject_truncated_by_limit_json(
+            live_take::serialize_capture_json(session->capture),
+            session->capture.truncated_by_limit);
         const std::filesystem::path out_path =
             std::filesystem::u8path(session->capture.request.output_path);
         if (!out_path.parent_path().empty())
@@ -2822,6 +2930,99 @@ static void flush_live_take_capture(std::shared_ptr<ActiveLiveTake> session) noe
     }
 }
 
+static void join_live_take_flush() noexcept {
+    std::thread* prev = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(gLiveTakeFlushMutex);
+        prev = gLiveTakeFlushThread;
+        gLiveTakeFlushThread = nullptr;
+    }
+    if (prev) {
+        if (prev->joinable()) {
+            if (prev->get_id() == std::this_thread::get_id())
+                prev->detach();
+            else
+                prev->join();
+        }
+        delete prev;
+    }
+}
+
+static void launch_live_take_flush(std::shared_ptr<ActiveLiveTake> session) noexcept {
+    if (!session)
+        return;
+    join_live_take_flush();
+    std::thread* flush_thread = nullptr;
+    try {
+        flush_thread = new std::thread(
+            [s = session]() noexcept { flush_live_take_capture(std::move(s)); });
+        std::thread* prev = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(gLiveTakeFlushMutex);
+            prev = gLiveTakeFlushThread;
+            gLiveTakeFlushThread = flush_thread;
+        }
+        if (prev) {
+            if (prev->joinable()) {
+                if (prev->get_id() == std::this_thread::get_id())
+                    prev->detach();
+                else
+                    prev->join();
+            }
+            delete prev;
+        }
+        return;
+    } catch (...) {
+        delete flush_thread;
+    }
+    flush_live_take_capture(std::move(session));
+}
+
+static void cancel_live_take_session() noexcept {
+    std::shared_ptr<ActiveLiveTake> cancelled;
+    while (gLiveTakeLock.test_and_set(std::memory_order_acquire))
+        Sleep(1);
+    if (gLiveTake) {
+        gLiveTake->stopping = true;
+        gLiveTake->cancelled = true;
+        cancelled = std::move(gLiveTake);
+    }
+    gLiveTakeLock.clear(std::memory_order_release);
+    cancelled.reset();
+    join_live_take_flush();
+}
+
+static void remove_stale_capture_ipc_file(const std::filesystem::path& path,
+                                          std::uint32_t cur_pid) noexcept {
+    try {
+        if (path.empty() || !std::filesystem::exists(path))
+            return;
+        std::ifstream ifs(path, std::ios::binary);
+        if (!ifs)
+            return;
+        std::string text((std::istreambuf_iterator<char>(ifs)),
+                         std::istreambuf_iterator<char>());
+        ifs.close();
+        const std::uint32_t target_pid = replay_lift::parse_target_pid(text);
+        if (target_pid == 0 || target_pid == cur_pid ||
+            !is_pid_alive(static_cast<DWORD>(target_pid))) {
+            std::error_code ec;
+            std::filesystem::remove(path, ec);
+        }
+    } catch (...) {
+    }
+}
+
+static void clear_stale_capture_ipc_files() noexcept {
+    const std::uint32_t cur_pid = static_cast<std::uint32_t>(GetCurrentProcessId());
+    remove_stale_capture_ipc_file(replay_lift_request_path(), cur_pid);
+    const auto take_dir = live_take_dir();
+    if (!take_dir.empty()) {
+        remove_stale_capture_ipc_file(take_dir / L"start.txt", cur_pid);
+        remove_stale_capture_ipc_file(take_dir / L"stop.txt", cur_pid);
+    }
+}
+
 static void poll_live_take_worker(HMODULE client, double now) noexcept {
     static double last_poll = 0.0;
     if (now - last_poll < 0.05)
@@ -2831,51 +3032,108 @@ static void poll_live_take_worker(HMODULE client, double now) noexcept {
     const auto dir = live_take_dir();
     if (dir.empty())
         return;
+    const std::uint32_t cur_pid = static_cast<std::uint32_t>(GetCurrentProcessId());
 
-    // 1. Check for stop/cancel request or rebind need on an active capture.
+    // 1. Check for stop/cancel request, chunk growth, or rebind need on an active capture.
     std::shared_ptr<ActiveLiveTake> finished;
     std::shared_ptr<ActiveLiveTake> need_rebind;
+    std::shared_ptr<ActiveLiveTake> grow_session;
+    std::size_t grow_add = 0;
+    std::size_t grow_bone_cap = live_take::kMaxBones;
     attach_runtime::Offsets rebind_schema{};
     {
         live_take::LiveTakeStopRequest stop_req{};
         bool has_stop = false;
-        const auto stop_path = dir / L"stop.txt";
-        if (std::filesystem::exists(stop_path)) {
-            std::ifstream ifs(stop_path, std::ios::binary);
-            if (ifs) {
-                std::string text((std::istreambuf_iterator<char>(ifs)),
-                                 std::istreambuf_iterator<char>());
-                ifs.close();
-                if (live_take::parse_stop_request(text, stop_req) &&
-                    stop_req.id > gLastLiveTakeStopId) {
-                    gLastLiveTakeStopId = stop_req.id;
-                    has_stop = true;
+        try {
+            const auto stop_path = dir / L"stop.txt";
+            if (std::filesystem::exists(stop_path)) {
+                std::ifstream ifs(stop_path, std::ios::binary);
+                if (ifs) {
+                    std::string text((std::istreambuf_iterator<char>(ifs)),
+                                     std::istreambuf_iterator<char>());
+                    ifs.close();
+                    const std::uint32_t target_pid = live_take::parse_target_pid(text);
+                    if (target_pid != 0 && target_pid != cur_pid) {
+                        if (!is_pid_alive(static_cast<DWORD>(target_pid))) {
+                            std::error_code rm_ec;
+                            std::filesystem::remove(stop_path, rm_ec);
+                        }
+                    } else {
+                        if (live_take::parse_stop_request(text, stop_req)) {
+                            stop_req.target_pid = target_pid;
+                            if (stop_req.id > gLastLiveTakeStopId) {
+                                gLastLiveTakeStopId = stop_req.id;
+                                has_stop = true;
+                            }
+                        }
+                        std::error_code rm_ec;
+                        std::filesystem::remove(stop_path, rm_ec);
+                    }
                 }
             }
-            std::error_code rm_ec;
-            std::filesystem::remove(stop_path, rm_ec);
+        } catch (...) {
         }
 
         while (gLiveTakeLock.test_and_set(std::memory_order_acquire))
             Sleep(1);
         if (gLiveTake) {
             const bool matched_stop = has_stop && stop_req.id == gLiveTake->capture.request.id;
+            const double max_dur =
+                (gLiveTake->capture.request.max_duration_s >= live_take::kMinMaxDurationSeconds &&
+                 gLiveTake->capture.request.max_duration_s <= live_take::kMaxMaxDurationSeconds)
+                    ? gLiveTake->capture.request.max_duration_s
+                    : live_take::kDefaultMaxDurationSeconds;
             const bool timed_out =
-                (gLiveTake->started_wall > 0.0 && (now - gLiveTake->started_wall) > 150.0);
+                (gLiveTake->started_wall > 0.0 && (now - gLiveTake->started_wall) > max_dur);
             if (matched_stop || gLiveTake->stopping || timed_out) {
                 gLiveTake->stopping = true;
                 gLiveTake->cancelled = matched_stop && stop_req.cancel;
+                if (!gLiveTake->cancelled &&
+                    (gLiveTake->hit_sample_limit || (!matched_stop && timed_out))) {
+                    gLiveTake->truncated_by_limit = true;
+                    gLiveTake->hit_duration_limit = timed_out && !gLiveTake->hit_sample_limit;
+                }
                 finished = std::move(gLiveTake);
-            } else if (gLiveTake->needs_rebind.exchange(false, std::memory_order_acq_rel)) {
-                need_rebind = gLiveTake;
-                rebind_schema = gLiveTake->schema;
+            } else {
+                if (gLiveTake->needs_rebind.exchange(false, std::memory_order_acq_rel)) {
+                    need_rebind = gLiveTake;
+                    rebind_schema = gLiveTake->schema;
+                }
+                const std::size_t cur_size = gLiveTake->capture.hero.frames.size();
+                if (cur_size < gLiveTake->max_frames &&
+                    gLiveTake->capture.hero.frame_count + kLiveTakeChunkHeadroom >= cur_size) {
+                    grow_session = gLiveTake;
+                    grow_add = std::min<std::size_t>(kLiveTakeChunkFrames,
+                                                     gLiveTake->max_frames - cur_size);
+                    grow_bone_cap = gLiveTake->bone_cap;
+                }
             }
         }
         gLiveTakeLock.clear(std::memory_order_release);
     }
 
     if (finished) {
-        flush_live_take_capture(std::move(finished));
+        launch_live_take_flush(std::move(finished));
+    }
+    if (grow_session && grow_add > 0) {
+        try {
+            std::vector<replay_lift::HeroBoneFrame> chunk(grow_add);
+            for (auto& f : chunk)
+                f.transforms.resize(grow_bone_cap);
+            while (gLiveTakeLock.test_and_set(std::memory_order_acquire))
+                Sleep(1);
+            if (gLiveTake == grow_session && !gLiveTake->stopping) {
+                const std::size_t cur_size = gLiveTake->capture.hero.frames.size();
+                const std::size_t room =
+                    cur_size < gLiveTake->max_frames ? (gLiveTake->max_frames - cur_size) : 0u;
+                const std::size_t take = std::min(chunk.size(), room);
+                for (std::size_t i = 0; i < take; ++i)
+                    gLiveTake->capture.hero.frames.push_back(std::move(chunk[i]));
+                gLiveTake->capture.eye_z.resize(gLiveTake->capture.hero.frames.size(), 0.0f);
+            }
+            gLiveTakeLock.clear(std::memory_order_release);
+        } catch (...) {
+        }
     }
     if (need_rebind && client) {
         attach_runtime::Cache fresh_cache;
@@ -2906,9 +3164,9 @@ static void poll_live_take_worker(HMODULE client, double now) noexcept {
 
     // 2. Check for a new start request.
     const auto start_path = dir / L"start.txt";
-    if (!std::filesystem::exists(start_path))
-        return;
     try {
+        if (!std::filesystem::exists(start_path))
+            return;
         std::ifstream ifs(start_path, std::ios::binary);
         if (!ifs)
             return;
@@ -2917,6 +3175,15 @@ static void poll_live_take_worker(HMODULE client, double now) noexcept {
         ifs.close();
         live_take::LiveTakeStartRequest req;
         const bool parsed = live_take::parse_start_request(text, req);
+        req.target_pid = live_take::parse_target_pid(text);
+        req.max_duration_s = live_take::parse_max_duration_s(text);
+        if (req.target_pid != 0 && req.target_pid != cur_pid) {
+            if (!is_pid_alive(static_cast<DWORD>(req.target_pid))) {
+                std::error_code rm_ec;
+                std::filesystem::remove(start_path, rm_ec);
+            }
+            return;
+        }
         {
             std::error_code rm_ec;
             std::filesystem::remove(start_path, rm_ec);
@@ -2943,15 +3210,40 @@ static void poll_live_take_worker(HMODULE client, double now) noexcept {
         } else {
             session->capture.error = "Attach offsets unavailable for live hero take.";
             session->stopping = true;
-            flush_live_take_capture(std::move(session));
+            launch_live_take_flush(std::move(session));
             return;
         }
 
-        const std::size_t max_f = static_cast<std::size_t>(req.max_samples);
-        session->capture.hero.frames.resize(max_f);
-        session->capture.eye_z.assign(max_f, 0.0f);
+        const int cap_from_duration = static_cast<int>(
+            std::ceil(req.max_duration_s * double(std::max(1, req.sample_hz)))) + req.sample_hz;
+        const std::size_t max_f = static_cast<std::size_t>(
+            std::clamp(std::min(req.max_samples, std::max(1, cap_from_duration)),
+                       1, live_take::kMaxSamples));
+        session->capture.request.max_samples = static_cast<int>(max_f);
+        session->max_frames = max_f;
+
+        if (client && resolve_live_take_local_skeleton(client, session->schema, session->cache,
+                                                       session->capture.hero,
+                                                       session->capture.pawn_model_path)) {
+            session->has_skeleton = true;
+            if (session->cache.bone_count > 0) {
+                session->bone_cap = std::min<std::size_t>(
+                    static_cast<std::size_t>(session->cache.bone_count), live_take::kMaxBones);
+            }
+        } else {
+            session->needs_rebind.store(true, std::memory_order_release);
+        }
+
+        // Pre-allocate only the first chunk (<= 900 frames, ~4-7 MB) and reserve the outer
+        // vector up to max_f so subsequent off-lock chunk growth moves pointers with zero
+        // reallocation and the view callback never allocates.
+        const std::size_t init_f = std::min<std::size_t>(max_f, kLiveTakeChunkFrames);
+        session->capture.hero.frames.reserve(max_f);
+        session->capture.hero.frames.resize(init_f);
         for (auto& f : session->capture.hero.frames)
-            f.transforms.resize(live_take::kMaxBones);
+            f.transforms.resize(session->bone_cap);
+        session->capture.eye_z.reserve(max_f);
+        session->capture.eye_z.assign(init_f, 0.0f);
         session->capture.vfx_events.resize(live_take::kMaxVfxEvents);
 
         // Preallocate active scratch and snapshot pre-existing ambient effects off-view-thread.
@@ -2964,14 +3256,6 @@ static void poll_live_take_worker(HMODULE client, double now) noexcept {
                 session->baseline_effects.push_back(session->active_scratch[i].effect);
             std::sort(session->baseline_effects.begin(), session->baseline_effects.end());
             session->capture.vfx_diag.baseline_count = static_cast<std::uint32_t>(bn);
-        }
-
-        if (client && resolve_live_take_local_skeleton(client, session->schema, session->cache,
-                                                       session->capture.hero,
-                                                       session->capture.pawn_model_path)) {
-            session->has_skeleton = true;
-        } else {
-            session->needs_rebind.store(true, std::memory_order_release);
         }
 
         while (gLiveTakeLock.test_and_set(std::memory_order_acquire))
@@ -5628,6 +5912,8 @@ static void dense_anim_worker_tick(const wchar_t* base_mapping, bool connected) 
 }
 
 static void release_worker_session() noexcept {
+    cancel_replay_lift_session();
+    cancel_live_take_session();
     replay_stream_release();
     player_capture::set_stage_hidden_handle(0);
     seek_relief_release();
@@ -5642,7 +5928,9 @@ static void release_worker_session() noexcept {
     // and remove the world-teardown hook before the session ends.
     stage_fx_runtime::disable();
     scene_sandbox_runtime::shutdown();
+    custom_mesh_dx11::shutdown_workers();
     video::shutdown();
+    movie_audio_shutdown();
 }
 static DWORD WINAPI worker(void*) {
     try {
@@ -5662,6 +5950,7 @@ static DWORD WINAPI worker(void*) {
             startup_status(State::Fault, 20, "Could not verify the Dolly editor process.");
             return 0;
         }
+        clear_stale_capture_ipc_files();
         // The engine can create character shaders while this worker waits for
         // client modules and verifies their images. Those COM resources cannot
         // be reconstructed from later input layouts. Collect exact creation

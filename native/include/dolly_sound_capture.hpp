@@ -75,6 +75,9 @@ bool movie_audio_install(void* engine_module, void* sound_module = nullptr,
                          bool build6913 = false, bool build6915 = false,
                          bool build6938 = false) noexcept;
 bool movie_audio_available() noexcept;
+// Deletes the per-PID movie-audio readiness marker created by movie_audio_install.
+// Idempotent and safe during process or DLL teardown.
+void movie_audio_shutdown() noexcept;
 // The movie audio-stream clock is output-frame/fps, independent of replay
 // speed. PCM writes are chunked; these sample windows intentionally are not.
 struct MovieAudioSample {

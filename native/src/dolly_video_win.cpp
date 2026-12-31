@@ -311,6 +311,20 @@ struct CachedStatus {
     std::atomic<bool> shutter_centered{false}, shutter_linear{false};
 } cached;
 std::atomic<std::uint64_t> gAovExrWritten{0}, gAovExrFailed{0};
+// Validation failure reported by start() when options are out of bounds while
+// no recording is active. Points only to immortal string literals.
+std::atomic<const wchar_t*> gStartError{L""};
+bool reject_start_locked(const wchar_t* message) noexcept {
+    if (!current || current->done.load(std::memory_order_acquire)) {
+        gStartError.store(message ? message : L"", std::memory_order_release);
+        cached.error_code.store(std::uint32_t(E_INVALIDARG), std::memory_order_release);
+    }
+    return false;
+}
+bool reject_start(const wchar_t* message) noexcept {
+    std::lock_guard<std::mutex> lock(control_mutex);
+    return reject_start_locked(message);
+}
 // The take whose error text the cached snapshot reports. Holding it keeps a
 // composed error_buffer alive for lock-free readers after start() replaces it.
 std::shared_ptr<const Session> cached_owner;
@@ -405,11 +419,24 @@ void apply_deferred_stop(Session& s) noexcept {
     s.stop_qpc.compare_exchange_strong(unset, timestamp);
     request_stop(s, request == 2);
 }
-// Stop barrier with capture()'s ProducerScope (VideoCompleteness.tla). This is
-// a store/load handshake on both sides (ready, then producer_active; and
-// producer_active, then ready), so all four operations are seq_cst: with
-// release/acquire each side may read the other's stale value and a producer
-// could publish a frame after the encoder's drain and gpu_pending exchange.
+// Stop barrier with capture()'s and reset_resources()'s ProducerScope
+// (VideoCompleteness.tla). This is a store/load handshake on both sides
+// (ready, then producer_active; and producer_active, then ready), so all four
+// operations are seq_cst: with release/acquire each side may read the other's
+// stale value and a producer could publish a frame or late fault after the
+// encoder's drain and gpu_pending exchange.
+struct ProducerScope {
+    Session& session;
+    bool ok = false;
+    explicit ProducerScope(Session& value) noexcept : session(value) {
+        session.producer_active.fetch_add(1, std::memory_order_seq_cst);
+        ok = session.ready.load(std::memory_order_seq_cst);
+    }
+    ~ProducerScope() { session.producer_active.fetch_sub(1, std::memory_order_release); }
+    ProducerScope(const ProducerScope&) = delete;
+    ProducerScope& operator=(const ProducerScope&) = delete;
+    bool admitted() const noexcept { return ok; }
+};
 void quiesce_producers(Session& s) noexcept {
     s.ready.store(false, std::memory_order_seq_cst);
     while (s.producer_active.load(std::memory_order_seq_cst))
@@ -1077,16 +1104,58 @@ void cleanup_partial_crypto_exrs(const Session& s) noexcept {
         std::swprintf(fname, 64, L"frame_%06llu.exr", static_cast<unsigned long long>(i));
         DeleteFileW((s.crypto_dir + L"\\" + fname).c_str());
     }
-    DeleteFileW((s.crypto_dir + L"\\aov_manifest.json").c_str());
 }
 
-void write_aov_manifest(const Session& s) noexcept {
+void cleanup_partial_hdr_exrs(const Session& s) noexcept {
+    if (!s.aov_needs_hdr_tap() || s.aov_dir.empty())
+        return;
+    const std::uint64_t n = s.aov_written.load(std::memory_order_relaxed);
+    for (std::uint64_t i = 1; i <= n; ++i) {
+        wchar_t fname[64]{};
+        std::swprintf(fname, 64, L"frame_%06llu.exr", static_cast<unsigned long long>(i));
+        DeleteFileW((s.aov_dir + L"\\" + fname).c_str());
+    }
+}
+
+bool write_manifest_file(const std::wstring& destination, const char* content) noexcept {
+    std::wstring tmp;
+    bool created = false;
+    try {
+        tmp = destination + L".tmp";
+        std::FILE* file = nullptr;
+        if (_wfopen_s(&file, tmp.c_str(), L"wb") != 0 || !file)
+            return false;
+        created = true;
+        const std::size_t len = std::strlen(content);
+        const bool wrote = len == 0 || std::fwrite(content, 1, len, file) == len;
+        const bool flushed =
+            wrote && std::fflush(file) == 0 && std::ferror(file) == 0 && _commit(_fileno(file)) == 0;
+        const bool closed = std::fclose(file) == 0;
+        const bool moved =
+            flushed && closed &&
+            MoveFileExW(tmp.c_str(), destination.c_str(),
+                        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+        if (!moved)
+            DeleteFileW(tmp.c_str());
+        return moved;
+    } catch (...) {
+        if (created)
+            DeleteFileW(tmp.c_str());
+        return false;
+    }
+}
+
+bool write_aov_manifest(const Session& s, bool* wrote_crypto = nullptr,
+                        bool* wrote_hdr = nullptr) noexcept {
+    if (wrote_crypto)
+        *wrote_crypto = false;
+    if (wrote_hdr)
+        *wrote_hdr = false;
     if (s.aov_needs_crypto() && !s.crypto_dir.empty() && s.crypto_written.load() > 0) {
         try {
             const std::wstring manifest_w = s.crypto_dir + L"\\aov_manifest.json";
-            const std::wstring tmp_w = manifest_w + L".tmp";
             char buf[768]{};
-            std::snprintf(
+            const int n = std::snprintf(
                 buf, sizeof(buf),
                 "{\n"
                 "  \"schema\": 1,\n"
@@ -1104,27 +1173,24 @@ void write_aov_manifest(const Session& s) noexcept {
                 static_cast<unsigned long long>(s.crypto_written.load()), s.crypto_width,
                 s.crypto_height, s.aov_mask & aov::kMaskCryptoAny, s.crypto_max_ids,
                 aov_compression_name(s.aov_compression));
-            std::ofstream out(std::filesystem::path(tmp_w), std::ios::binary | std::ios::trunc);
-            if (out) {
-                out.write(buf, static_cast<std::streamsize>(std::strlen(buf)));
-                out.close();
-                if (out)
-                    MoveFileExW(tmp_w.c_str(), manifest_w.c_str(), MOVEFILE_REPLACE_EXISTING);
-                else
-                    DeleteFileW(tmp_w.c_str());
-            }
+            if (n <= 0 || static_cast<std::size_t>(n) >= sizeof(buf) ||
+                !write_manifest_file(manifest_w, buf))
+                return false;
+            if (wrote_crypto)
+                *wrote_crypto = true;
         } catch (...) {
+            return false;
         }
     }
-    if (!s.aov_needs_hdr_tap() || s.aov_dir.empty() || s.aov_written.load() == 0) return;
+    if (!s.aov_needs_hdr_tap() || s.aov_dir.empty() || s.aov_written.load() == 0)
+        return true;
     try {
         const std::wstring manifest_w = s.aov_dir + L"\\aov_manifest.json";
-        const std::wstring tmp_w = manifest_w + L".tmp";
         const char* tap_str = (s.aov_last_tap == static_cast<std::uint32_t>(hdr_tap::TapPoint::TapB))
                                   ? "tap_b"
                                   : "tap_a";
         char buf[1024]{};
-        std::snprintf(
+        const int n = std::snprintf(
             buf, sizeof(buf),
             "{\n"
             "  \"schema\": 1,\n"
@@ -1144,17 +1210,15 @@ void write_aov_manifest(const Session& s) noexcept {
             s.aov_mask, aov_compression_name(s.aov_compression), tap_str,
             s.aov_proven_hdr ? "true" : "false", double(s.aov_max_lum), double(s.aov_max_frac_gt1),
             double(s.aov_exposure_scale));
-        std::ofstream out(std::filesystem::path(tmp_w), std::ios::binary | std::ios::trunc);
-        if (!out) return;
-        out.write(buf, static_cast<std::streamsize>(std::strlen(buf)));
-        out.close();
-        if (out) {
-            MoveFileExW(tmp_w.c_str(), manifest_w.c_str(), MOVEFILE_REPLACE_EXISTING);
-        } else {
-            DeleteFileW(tmp_w.c_str());
-        }
+        if (n <= 0 || static_cast<std::size_t>(n) >= sizeof(buf) ||
+            !write_manifest_file(manifest_w, buf))
+            return false;
+        if (wrote_hdr)
+            *wrote_hdr = true;
     } catch (...) {
+        return false;
     }
+    return true;
 }
 
 HRESULT consume_frame(MediaApi& api, Session& s, IMFSinkWriter* writer, DWORD stream,
@@ -1629,6 +1693,76 @@ void reject_incomplete_take(Session& s, bool& finalized, bool cancelled) noexcep
     finalized = false;
 }
 
+void finalize_take_outputs(Session& s, bool created, bool& finalized, bool cancelled,
+                           bool keep_unfinished) noexcept {
+    reject_incomplete_take(s, finalized, cancelled);
+    if (s.depth_enabled && finalized && !cancelled && SUCCEEDED(s.error.load()) &&
+        !s.depth_output.finish(s.written.load())) {
+        wchar_t message[256]{};
+        std::swprintf(
+            message, 256,
+            L"Depth sequence could not be finalized with the encoded color frame count (color frames %llu, depth skips %llu).",
+            static_cast<unsigned long long>(s.written.load()),
+            static_cast<unsigned long long>(s.depth_skips.load()));
+        fail(s, s.depth_output.error(), message);
+        finalized = false;
+    }
+    bool wrote_shot = false, wrote_camera = false;
+    bool wrote_aov_crypto = false, wrote_aov_hdr = false;
+    const auto rollback_sidecars = [&]() noexcept {
+        try {
+            if (wrote_shot)
+                DeleteFileW((s.path + L".shot.json").c_str());
+            if (wrote_camera)
+                DeleteFileW((s.path + L".camera-track.json").c_str());
+            if (wrote_aov_hdr)
+                DeleteFileW((s.aov_dir + L"\\aov_manifest.json").c_str());
+            if (wrote_aov_crypto)
+                DeleteFileW((s.crypto_dir + L"\\aov_manifest.json").c_str());
+        } catch (...) {
+        }
+    };
+    if (created && finalized && !cancelled && SUCCEEDED(s.error.load())) {
+        if (s.shot.open()) {
+            if (write_shot_sidecar(s))
+                wrote_shot = true;
+            else
+                fail(s, E_FAIL, L"Shot metadata sidecar (.shot.json) could not be written.");
+        }
+        if (SUCCEEDED(s.error.load()) && s.camera_enabled) {
+            if (write_camera_sidecar(s))
+                wrote_camera = true;
+            else
+                fail(s, E_FAIL, L"Camera track sidecar (.camera-track.json) could not be written.");
+        }
+        if (SUCCEEDED(s.error.load()) && s.aov_needs_any_exr()) {
+            if (!write_aov_manifest(s, &wrote_aov_crypto, &wrote_aov_hdr))
+                fail(s, E_FAIL, L"AOV manifest (aov_manifest.json) could not be written.");
+        }
+        if (FAILED(s.error.load()))
+            finalized = false;
+    }
+    if (!finalized || cancelled || FAILED(s.error.load())) {
+        rollback_sidecars();
+        if (s.depth_enabled && !keep_unfinished)
+            s.depth_output.discard();
+        if (created && !keep_unfinished)
+            DeleteFileW(s.staging.c_str());
+        if (!keep_unfinished) {
+            cleanup_partial_hdr_exrs(s);
+            cleanup_partial_crypto_exrs(s);
+        }
+        return;
+    }
+    if (created) {
+        publish_take(s);
+        if (SUCCEEDED(s.error.load()))
+            remember_capture_rate(s);
+        else
+            rollback_sidecars();
+    }
+}
+
 void encode_ffmpeg(std::shared_ptr<Session> s) noexcept {
     bool created = false, finalized = false, wrote_any = false, keep_unfinished = false;
     std::uint64_t frames = 0;
@@ -1852,44 +1986,7 @@ void encode_ffmpeg(std::shared_ptr<Session> s) noexcept {
         DeleteFileW(child.log.c_str());
     if (!depth_child.log.empty())
         DeleteFileW(depth_child.log.c_str());
-    reject_incomplete_take(*s, finalized, cancelled);
-    if (s->depth_enabled) {
-        if (finalized && !cancelled && !s->depth_output.finish(s->written.load())) {
-            wchar_t message[256]{};
-            std::swprintf(
-                message, 256,
-                L"Depth sequence could not be finalized with the encoded color frame count (color frames %llu, depth skips %llu).",
-                static_cast<unsigned long long>(s->written.load()),
-                static_cast<unsigned long long>(s->depth_skips.load()));
-            fail(*s, s->depth_output.error(), message);
-            finalized = false;
-        }
-        if ((!finalized || cancelled) && !keep_unfinished)
-            s->depth_output.discard();
-    }
-    if (created && (!finalized || cancelled) && !keep_unfinished)
-        DeleteFileW(s->staging.c_str());
-    if (s->aov_needs_hdr_tap() && (!finalized || cancelled) && !keep_unfinished && !s->aov_dir.empty()) {
-        const std::uint64_t n = s->aov_written.load(std::memory_order_relaxed);
-        for (std::uint64_t i = 1; i <= n; ++i) {
-            wchar_t fname[64]{};
-            std::swprintf(fname, 64, L"frame_%06llu.exr", static_cast<unsigned long long>(i));
-            DeleteFileW((s->aov_dir + L"\\" + fname).c_str());
-        }
-        DeleteFileW((s->aov_dir + L"\\aov_manifest.json").c_str());
-    }
-    if ((!finalized || cancelled) && !keep_unfinished)
-        cleanup_partial_crypto_exrs(*s);
-    if (created && finalized && !cancelled && SUCCEEDED(s->error.load()))
-        publish_take(*s);
-    if (finalized && !cancelled && SUCCEEDED(s->error.load())) {
-        if (s->shot.open())
-            write_shot_sidecar(*s);
-        write_camera_sidecar(*s);
-        write_aov_manifest(*s);
-    }
-    if (created && finalized && !cancelled && SUCCEEDED(s->error.load()))
-        remember_capture_rate(*s);
+    finalize_take_outputs(*s, created, finalized, cancelled, keep_unfinished);
     set_state(*s, FAILED(s->error.load())    ? State::failed
                   : (cancelled || !created) ? State::cancelled
                                             : State::completed);
@@ -2072,44 +2169,7 @@ void encode(std::shared_ptr<Session> s) noexcept {
     if (com_started)
         CoUninitialize();
     api.unload();
-    reject_incomplete_take(*s, finalized, cancelled);
-    if (s->depth_enabled) {
-        if (finalized && !cancelled && !s->depth_output.finish(s->written.load())) {
-            wchar_t message[256]{};
-            std::swprintf(
-                message, 256,
-                L"Depth sequence could not be finalized with the encoded color frame count (color frames %llu, depth skips %llu).",
-                static_cast<unsigned long long>(s->written.load()),
-                static_cast<unsigned long long>(s->depth_skips.load()));
-            fail(*s, s->depth_output.error(), message);
-            finalized = false;
-        }
-        if (!finalized || cancelled)
-            s->depth_output.discard();
-    }
-    if (created && (!finalized || cancelled))
-        DeleteFileW(s->staging.c_str());
-    if (s->aov_needs_hdr_tap() && (!finalized || cancelled) && !s->aov_dir.empty()) {
-        const std::uint64_t n = s->aov_written.load(std::memory_order_relaxed);
-        for (std::uint64_t i = 1; i <= n; ++i) {
-            wchar_t fname[64]{};
-            std::swprintf(fname, 64, L"frame_%06llu.exr", static_cast<unsigned long long>(i));
-            DeleteFileW((s->aov_dir + L"\\" + fname).c_str());
-        }
-        DeleteFileW((s->aov_dir + L"\\aov_manifest.json").c_str());
-    }
-    if (!finalized || cancelled)
-        cleanup_partial_crypto_exrs(*s);
-    if (created && finalized && !cancelled && SUCCEEDED(s->error.load()))
-        publish_take(*s);
-    if (finalized && !cancelled && SUCCEEDED(s->error.load())) {
-        if (s->shot.open())
-            write_shot_sidecar(*s);
-        write_camera_sidecar(*s);
-        write_aov_manifest(*s);
-    }
-    if (created && finalized && !cancelled && SUCCEEDED(s->error.load()))
-        remember_capture_rate(*s);
+    finalize_take_outputs(*s, created, finalized, cancelled, false);
     set_state(*s, FAILED(s->error.load())    ? State::failed
                   : (cancelled || !created) ? State::cancelled
                                             : State::completed);
@@ -2226,16 +2286,21 @@ bool absolute_path(const wchar_t* path, std::size_t length) noexcept {
 bool start(const Options& options) noexcept {
     try {
         const wchar_t* path = options.path;
-        if (!path || !*path || std::wcslen(path) > 1023 ||
-            (options.fps != 30 && options.fps != 60 && options.fps != 120 && options.fps != 300 &&
-             options.fps != 600) ||
-            options.bitrate < 1000000 || options.bitrate > 100000000 || options.max_frames > 65535)
-            return false;
+        if (!path || !*path || std::wcslen(path) > 1023)
+            return reject_start(L"Recording output path is empty or too long.");
+        if (options.fps != 30 && options.fps != 60 && options.fps != 120 && options.fps != 300 &&
+            options.fps != 600)
+            return reject_start(L"Recording FPS must be 30, 60, 120, 300, or 600.");
+        if (options.bitrate < 1000000 || options.bitrate > 100000000)
+            return reject_start(L"Recording bitrate must be between 1 Mbps and 100 Mbps.");
+        if (options.max_frames > kMaxFrames)
+            return reject_start(
+                L"Video frame limit exceeds the maximum supported bound (1,000,000 frames).");
         const auto angle = static_cast<std::uint32_t>(options.shutter_angle_deg);
         if (!shutter::valid_samples(options.shutter_samples) ||
             !(float(angle) == options.shutter_angle_deg) || !shutter::valid_angle(angle) ||
             (options.shutter_samples > 1 && (!options.fixed_step || options.camera_only)))
-            return false;
+            return reject_start(L"Motion-blur shutter settings are invalid.");
         const auto length = std::wcslen(path);
         const bool mp4 = length >= 4 && _wcsicmp(path + length - 4, L".mp4") == 0;
         const bool mkv = length >= 4 && _wcsicmp(path + length - 4, L".mkv") == 0;
@@ -2245,23 +2310,23 @@ bool start(const Options& options) noexcept {
             (!json || !options.fixed_step || !options.shot_only || !options.camera_track ||
              !options.max_frames || options.depth || options.depth_exr || options.white_clear ||
              options.encoder != Encoder::media_foundation || options.codec != Codec::auto_select))
-            return false;
+            return reject_start(L"Camera-only capture requires fixed-step shot-only JSON settings with a frame limit.");
         if (!absolute_path(path, length) || length < 4 ||
             (options.camera_only ? !json : (!mp4 && !mkv && !mov)))
-            return false;
+            return reject_start(L"Recording output path must be an absolute path with a supported extension.");
         if (options.camera_only && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES)
-            return false;
+            return reject_start(L"Camera-only output file already exists.");
         if (mov && options.encoder != Encoder::ffmpeg)
-            return false;
+            return reject_start(L"MOV output requires the FFmpeg encoder.");
         if (options.encoder == Encoder::ffmpeg) {
             const wchar_t* ffmpeg = options.ffmpeg;
             if (!ffmpeg || !*ffmpeg)
-                return false;
+                return reject_start(L"FFmpeg encoder path is missing.");
             const auto ffmpeg_length = std::wcslen(ffmpeg);
             if (ffmpeg_length > 32767 || !absolute_path(ffmpeg, ffmpeg_length) || ffmpeg_length < 4)
-                return false;
+                return reject_start(L"FFmpeg encoder path must be a valid absolute path.");
             if (options.codec == Codec::lossless && !mkv)
-                return false;
+                return reject_start(L"Lossless codec requires an MKV output path.");
         }
         std::lock_guard<std::mutex> lock(control_mutex);
         if (current && !current->done.load(std::memory_order_acquire))
@@ -2305,14 +2370,14 @@ bool start(const Options& options) noexcept {
         if (options.aov_dir && *options.aov_dir) {
             const auto aov_len = std::wcslen(options.aov_dir);
             if (!absolute_path(options.aov_dir, aov_len))
-                return false;
+                return reject_start_locked(L"AOV output directory must be an absolute path.");
             next->aov_dir = options.aov_dir;
         }
         if (next->aov_needs_any_exr() && next->aov_dir.empty())
-            return false;
+            return reject_start_locked(L"AOV EXR output requires an AOV output directory.");
         if (next->aov_needs_any_exr() &&
             (next->aov_tile_size != 0 || (next->aov_flags & aov::kFlagTiledExr) != 0))
-            return false;
+            return reject_start_locked(L"Tiled AOV EXR output is not supported.");
         if (next->aov_needs_crypto()) {
             if (next->aov_needs_hdr_tap()) {
                 next->crypto_dir =
@@ -2328,7 +2393,7 @@ bool start(const Options& options) noexcept {
         next->max_frames = options.max_frames;
         if (!shutter::valid_profile(options.shutter_profile) ||
             options.odt_mode > odt_hlsl::kOdtMax || options.lut_shaper > odt_hlsl::kShaperMax)
-            return false;
+            return reject_start_locked(L"Shutter profile, ODT mode, or LUT shaper is invalid.");
         next->shutter = shutter::plan(options.shutter_samples, angle,
                                       static_cast<shutter::Profile>(options.shutter_profile),
                                       options.shutter_centered);
@@ -2337,21 +2402,22 @@ bool start(const Options& options) noexcept {
         next->odt_mode = options.odt_mode;
         next->lut_shaper = options.lut_shaper;
         if (options.camera_only)
-            next->camera_trace.reserve(options.max_frames);
+            next->camera_trace.reserve(std::min<std::size_t>(options.max_frames, kCameraFrameLimit));
         if (options.ffmpeg)
             next->ffmpeg = options.ffmpeg;
         if (next->depth_enabled) {
             if (next->encoder != Encoder::ffmpeg)
-                return false;
+                return reject_start_locked(L"Depth layer export requires the FFmpeg encoder.");
             const auto slash = next->path.find_last_of(L"\\/");
             if (slash == std::wstring::npos || slash + 1 >= next->path.size())
-                return false;
+                return reject_start_locked(L"Recording output path must contain a filename.");
             next->depth_directory = next->path.substr(0, slash + 1) + L"depth";
             next->depth_video_path = next->depth_directory + L"\\depth.mov";
         }
         LARGE_INTEGER frequency{};
         if (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0)
-            return false;
+            return reject_start_locked(L"High-resolution performance counter is unavailable.");
+        gStartError.store(L"", std::memory_order_release);
         next->frequency = std::uint64_t(frequency.QuadPart);
         *encoder_thread = std::thread(encode, next);
         cached.depth.store(options.depth, std::memory_order_release);
@@ -2434,12 +2500,25 @@ Status status() noexcept {
         result.duration_100ns = cached.duration.load();
         result.first_qpc = cached.first_qpc.load();
         result.qpc_frequency = cached.frequency.load();
-        if (const auto owner = std::atomic_load(&cached_owner))
+        const auto owner = std::atomic_load(&cached_owner);
+        const auto* start_err = gStartError.load(std::memory_order_acquire);
+        if (start_err && *start_err && (!owner || owner->done.load(std::memory_order_acquire))) {
+            std::wcsncpy(result.error, start_err, 255);
+            if (result.error_code == 0)
+                result.error_code = std::uint32_t(E_INVALIDARG);
+        } else if (owner) {
             std::wcsncpy(result.error, owner->error_text.load(std::memory_order_acquire), 255);
+        }
         return result;
     }
-    if (!current)
+    if (!current) {
+        const auto* start_err = gStartError.load(std::memory_order_acquire);
+        if (start_err && *start_err) {
+            result.error_code = std::uint32_t(E_INVALIDARG);
+            std::wcsncpy(result.error, start_err, 255);
+        }
         return result;
+    }
     const auto& s = *current;
     result.state = s.state.load(std::memory_order_acquire);
     if (s.configured.load(std::memory_order_acquire)) {
@@ -2447,14 +2526,20 @@ Status status() noexcept {
         result.height = s.height;
     }
     result.fps = s.fps;
-    result.error_code = std::uint32_t(s.error.load());
+    const auto* start_err = gStartError.load(std::memory_order_acquire);
+    if (start_err && *start_err && s.done.load(std::memory_order_acquire)) {
+        result.error_code = std::uint32_t(E_INVALIDARG);
+        std::wcsncpy(result.error, start_err, 255);
+    } else {
+        result.error_code = std::uint32_t(s.error.load());
+        const auto* message = s.error_text.load(std::memory_order_acquire);
+        std::wcsncpy(result.error, message, 255);
+    }
     result.frames_written = s.written.load();
     result.frames_dropped = s.dropped.load();
     result.duration_100ns = s.duration.load();
     result.first_qpc = s.first_qpc.load();
     result.qpc_frequency = s.frequency;
-    const auto* message = s.error_text.load(std::memory_order_acquire);
-    std::wcsncpy(result.error, message, 255);
     cached.width.store(result.width);
     cached.height.store(result.height);
     cached.fps.store(result.fps);
@@ -2988,14 +3073,8 @@ void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContex
         initialize_resources(s, swapchain, device, backbuffer.p, desc);
         return;
     }
-    struct ProducerScope {
-        Session& session;
-        explicit ProducerScope(Session& value) : session(value) {
-            session.producer_active.fetch_add(1, std::memory_order_seq_cst);
-        }
-        ~ProducerScope() { session.producer_active.fetch_sub(1, std::memory_order_release); }
-    } producer(s);
-    if (!s.ready.load(std::memory_order_seq_cst)) {
+    ProducerScope producer(s);
+    if (!producer.admitted()) {
         if (!s.camera_only)
             s.capture_not_ready.fetch_add(1, std::memory_order_relaxed);
         return;
@@ -3366,10 +3445,16 @@ void capture(IDXGISwapChain* swapchain, ID3D11Device* device, ID3D11DeviceContex
     submit_frame(s, slot, pts);
 }
 void reset_resources() noexcept {
-    if (gpu.owner && !gpu.owner->done.load(std::memory_order_acquire) &&
-        active(gpu.owner->state.load())) {
-        request_stop(*gpu.owner, false);
-        gpu.owner->dropped.fetch_add(gpu.owner->gpu_pending.exchange(0));
+    if (gpu.owner) {
+        ProducerScope producer(*gpu.owner);
+        if (producer.admitted() &&
+            (!gpu.owner->stopping.load(std::memory_order_acquire) ||
+             gpu.submitted != gpu.drained)) {
+            fail(*gpu.owner, DXGI_ERROR_MODE_CHANGE_IN_PROGRESS,
+                 L"Recording stopped because the Deadlock window resized or reset mid-take.");
+            request_stop(*gpu.owner, false);
+            gpu.owner->dropped.fetch_add(gpu.owner->gpu_pending.exchange(0));
+        }
     }
     gpu.clear();
 }
@@ -3377,6 +3462,7 @@ void shutdown() noexcept {
     std::thread worker;
     {
         std::lock_guard<std::mutex> lock(control_mutex);
+        gStartError.store(L"", std::memory_order_release);
         if (current && !current->done.load()) {
             current->closing_at.store(GetTickCount64(), std::memory_order_release);
             request_stop(*current, false);

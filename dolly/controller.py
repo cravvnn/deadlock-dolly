@@ -7096,166 +7096,348 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         include_fx=True,
         max_scene_entities=None,
         scene_radius=None,
+        cancel_event=None,
     ):
+        import contextlib
         from . import replay_lift, replay_to_stage
+        from .native_bridge import NativeBridgeError, NativeStatusBusy
 
-        bridge = self._native_bridge()
-        if bridge is None:
-            raise RuntimeError(
-                "Lift Replay Span to Stage requires an active Native replay session."
-            )
-        if getattr(self, "_stage_map", None) is not None:
-            raise RuntimeError(
-                "Lift Replay Span to Stage is available only in Replay sessions."
-            )
+        def _session_alive() -> bool:
+            if (hasattr(self, "_session")
+                    or type(self)._alive is not Controller._alive
+                    or "_alive" in getattr(self, "__dict__", {})):
+                return bool(self._alive())
+            return True
 
-        status = bridge.status() or {}
-        used_fast = callable(getattr(self, "_fast_active", None)) and self._fast_active()
-        cur_tick = int(status.get("tick", 0) or 0)
-        if used_fast:
-            try:
-                fast_cur = self._fast.current()
-                if isinstance(fast_cur, dict) and fast_cur.get("tick") is not None:
-                    cur_tick = int(fast_cur["tick"])
-            except Exception:
-                LOG.debug("replay lift: failed to read fast replay current tick", exc_info=True)
-        tick_rate = float(status.get("tick_rate", 64.0) or 64.0)
-        if tick_rate <= 1.0:
-            tick_rate = 64.0
+        def _check_live_or_cancelled() -> None:
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeError("Replay span lift cancelled.")
+            if not _session_alive():
+                raise RuntimeError("Deadlock closed while lifting replay span.")
 
-        loop_in = loop_out = None
-        ws = getattr(self, "_demo_workspace", None)
-        if ws is not None:
-            loop_in = getattr(ws, "loop_in", None)
-            loop_out = getattr(ws, "loop_out", None)
+        with (self._op_lock if hasattr(self, "_op_lock") else contextlib.nullcontext()):
+            _check_live_or_cancelled()
+            bridge = self._native_bridge()
+            if bridge is None:
+                raise RuntimeError(
+                    "Lift Replay Span to Stage requires an active Native replay session."
+                )
+            if getattr(self, "_stage_map", None) is not None:
+                raise RuntimeError(
+                    "Lift Replay Span to Stage is available only in Replay sessions."
+                )
 
-        if start_tick and end_tick and int(end_tick) > int(start_tick):
-            s_tick, e_tick = int(start_tick), int(end_tick)
-        else:
-            s_tick, e_tick, _ = replay_lift.resolve_lift_span(
-                cur_tick,
-                tick_rate,
-                loop_in=loop_in,
-                loop_out=loop_out,
-            )
-        span_ticks = max(1, e_tick - s_tick)
-        span_s = span_ticks / max(1.0, tick_rate)
-        effective_timeout_s = max(float(timeout_s), span_s * 3.0 + 14.0)
-
-        fields = None
-        try:
-            from . import attach_camera
-            fields = attach_camera.query_field_offsets(self)
-            if fields and hasattr(bridge, "configure_editor_attach"):
-                bridge.configure_editor_attach(dict(fields), None)
-        except Exception:  # noqa: BLE001 - may already be configured by the desktop editor
-            pass
-
-        seek_target = max(0, s_tick - 8)
-        native_start_tick = s_tick
-        native_end_tick = e_tick
-        if used_fast:
-            try:
-                self._fast.settle_scrub(paused=True)
-                self._fast.seek(seek_target, wait=True)
-            except Exception:
-                LOG.warning("replay lift: fast seek to %s failed", seek_target, exc_info=True)
-            post_status = bridge.status() or {}
-            engine_tick = int(post_status.get("tick", 0) or 0)
-            native_start_tick = max(0, engine_tick)
-            native_end_tick = native_start_tick + span_ticks + 8
-        else:
-            if abs(cur_tick - s_tick) > 32 or cur_tick > s_tick:
+            status = bridge.status() or {}
+            used_fast = callable(getattr(self, "_fast_active", None)) and self._fast_active()
+            cur_tick = int(status.get("tick", 0) or 0)
+            if used_fast:
                 try:
-                    self._request(f"demo_gototick {seek_target}", timeout=5.0, allow_error=True)
+                    fast_cur = self._fast.current()
+                    if isinstance(fast_cur, dict) and fast_cur.get("tick") is not None:
+                        cur_tick = int(fast_cur["tick"])
                 except Exception:
-                    LOG.warning("replay lift: demo_gototick %s failed", seek_target, exc_info=True)
+                    LOG.debug("replay lift: failed to read fast replay current tick", exc_info=True)
+            tick_rate = float(status.get("tick_rate", 64.0) or 64.0)
+            if tick_rate <= 1.0:
+                tick_rate = 64.0
 
-        # Query 1:1 stock .vpcf particles (145) + bullet tracers (450) from Fast Replay
-        # using logical demo ticks (not synthetic stream ticks).
-        fx_span = None
-        if used_fast and include_fx and callable(getattr(self._fast, "lift_fx_span", None)):
+            loop_in = loop_out = None
+            ws = getattr(self, "_demo_workspace", None)
+            if ws is not None:
+                loop_in = getattr(ws, "loop_in", None)
+                loop_out = getattr(ws, "loop_out", None)
+
+            if start_tick and end_tick and int(end_tick) > int(start_tick):
+                s_tick, e_tick = int(start_tick), int(end_tick)
+            else:
+                s_tick, e_tick, _ = replay_lift.resolve_lift_span(
+                    cur_tick,
+                    tick_rate,
+                    loop_in=loop_in,
+                    loop_out=loop_out,
+                )
+            span_ticks = max(1, e_tick - s_tick)
+            span_s = span_ticks / max(1.0, tick_rate)
+            effective_timeout_s = max(float(timeout_s), span_s * 3.0 + 14.0)
+
+            fields = None
             try:
-                fx_span = self._fast.lift_fx_span(s_tick, e_tick)
-            except Exception:  # noqa: BLE001 - non-fatal; bones/NPCs still lift
-                LOG.warning("replay lift: lift_fx_span(%s, %s) failed", s_tick, e_tick, exc_info=True)
-                fx_span = None
-
-        req_id, req_path, out_file = replay_lift.write_lift_request(
-            start_tick=native_start_tick,
-            end_tick=native_end_tick,
-            sample_hz=sample_hz,
-            filter_mode=filter_mode,
-            selected_handle=selected_handle,
-            offsets=fields,
-            include_scene_entities=bool(include_scene_entities),
-            include_ragdolls=bool(include_ragdolls),
-            max_scene_entities=max_scene_entities,
-            scene_radius=scene_radius,
-        )
-
-        if used_fast:
-            self._fast.play(rate=1.0)
-        else:
-            self._request("demo_resume", timeout=2.0, allow_error=True)
-
-        deadline = time.monotonic() + max(5.0, effective_timeout_s)
-        try:
-            while time.monotonic() < deadline:
-                if hasattr(bridge, "heartbeat"):
-                    try:
-                        bridge.heartbeat()
-                    except Exception:
-                        pass
-                if out_file.exists() and out_file.stat().st_size > 20:
-                    break
-                time.sleep(0.15)
-        finally:
-            try:
-                if req_path.exists():
-                    req_path.unlink()
-            except OSError:
+                from . import attach_camera
+                fields = attach_camera.query_field_offsets(self)
+                if fields and hasattr(bridge, "configure_editor_attach"):
+                    bridge.configure_editor_attach(dict(fields), None)
+            except Exception:  # noqa: BLE001 - may already be configured by the desktop editor
                 pass
-            if used_fast and self._fast_active():
-                try:
-                    self._fast.pause()
-                except Exception:  # noqa: BLE001
-                    pass
-            elif not used_fast:
-                try:
-                    self._request("demo_pause", timeout=2.0, allow_error=True)
-                except Exception:  # noqa: BLE001
-                    pass
 
-        if not out_file.exists():
-            raise RuntimeError(
-                f"Replay span lift timed out waiting for native capture (id={req_id})."
+            _check_live_or_cancelled()
+            seek_target = max(0, s_tick - 8)
+            native_start_tick = s_tick
+            native_end_tick = e_tick
+            if used_fast:
+                try:
+                    self._fast.settle_scrub(paused=True)
+                    self._fast.seek(seek_target, wait=True)
+                except Exception:
+                    LOG.warning("replay lift: fast seek to %s failed", seek_target, exc_info=True)
+                post_status = bridge.status() or {}
+                engine_tick = int(post_status.get("tick", 0) or 0)
+                native_start_tick = max(0, engine_tick)
+                native_end_tick = native_start_tick + span_ticks + 8
+            else:
+                if abs(cur_tick - s_tick) > 32 or cur_tick > s_tick:
+                    try:
+                        self._request(f"demo_gototick {seek_target}", timeout=5.0, allow_error=True)
+                    except Exception:
+                        LOG.warning("replay lift: demo_gototick %s failed", seek_target, exc_info=True)
+
+            # Query 1:1 stock .vpcf particles (145) + bullet tracers (450) from Fast Replay
+            # using logical demo ticks (not synthetic stream ticks).
+            fx_span = None
+            if used_fast and include_fx and callable(getattr(self._fast, "lift_fx_span", None)):
+                try:
+                    fx_span = self._fast.lift_fx_span(s_tick, e_tick)
+                except Exception:  # noqa: BLE001 - non-fatal; bones/NPCs still lift
+                    LOG.warning("replay lift: lift_fx_span(%s, %s) failed", s_tick, e_tick, exc_info=True)
+                    fx_span = None
+
+            _check_live_or_cancelled()
+            target_pid = int(getattr(bridge, "game_pid", 0) or status.get("game_pid", 0) or 0)
+            if not target_pid and hasattr(self, "_session") and callable(getattr(self, "game_pid", None)):
+                try:
+                    target_pid = int(self.game_pid() or 0)
+                except Exception:
+                    target_pid = 0
+
+            req_id, req_path, out_file = replay_lift.write_lift_request(
+                start_tick=native_start_tick,
+                end_tick=native_end_tick,
+                sample_hz=sample_hz,
+                filter_mode=filter_mode,
+                selected_handle=selected_handle,
+                offsets=fields,
+                include_scene_entities=bool(include_scene_entities),
+                include_ragdolls=bool(include_ragdolls),
+                max_scene_entities=max_scene_entities,
+                scene_radius=scene_radius,
+                target_pid=target_pid or None,
             )
 
-        payload = replay_lift.load_lift_file(out_file)
-        if payload.get("error"):
-            raise RuntimeError(str(payload["error"]))
+            if used_fast:
+                self._fast.play(rate=1.0)
+            else:
+                self._request("demo_resume", timeout=2.0, allow_error=True)
 
-        staged_custom = getattr(getattr(self, "_session", None), "custom_map", None) or {}
-        staged_map_name = staged_custom.get("map_name") if isinstance(staged_custom, dict) else None
-        allow_custom = bool(staged_map_name and stage_map == staged_map_name)
-        project = replay_lift.build_stage_project_from_lift(
-            payload,
-            name=project_name or "",
-            filter_mode=filter_mode,
-            selected_handle=selected_handle,
-            stage_map=stage_map,
-            camera_source=camera_source,
-            replay_keyframes=replay_keyframes,
-            include_scene_entities=bool(include_scene_entities),
-            include_ragdolls=bool(include_ragdolls),
-            include_fx=bool(include_fx),
-            fx_span=fx_span,
-            allow_custom=allow_custom,
-            max_scene_entities=max_scene_entities,
-            scene_radius=scene_radius,
+            deadline = time.monotonic() + max(5.0, effective_timeout_s)
+            try:
+                while time.monotonic() < deadline:
+                    _check_live_or_cancelled()
+                    touch_hb = getattr(bridge, "touch_heartbeat", None)
+                    if callable(touch_hb):
+                        try:
+                            touch_hb()
+                        except NativeBridgeError as exc:
+                            raise RuntimeError(
+                                f"Native bridge disconnected while lifting replay span: {exc}"
+                            ) from exc
+                        except Exception:
+                            pass
+                    status_fn = getattr(bridge, "status", None)
+                    if callable(status_fn):
+                        try:
+                            live_status = status_fn() or {}
+                        except NativeStatusBusy:
+                            live_status = None
+                        except NativeBridgeError as exc:
+                            raise RuntimeError(
+                                f"Native bridge became unavailable while lifting replay span: {exc}"
+                            ) from exc
+                        except Exception:
+                            live_status = None
+                        if isinstance(live_status, dict) and live_status.get("state") in ("fault", "unsupported"):
+                            raise RuntimeError(
+                                "Native bridge faulted while lifting replay span: "
+                                + str(live_status.get("message") or live_status.get("state"))
+                            )
+                    if out_file.exists() and out_file.stat().st_size > 20:
+                        break
+                    if cancel_event is not None:
+                        if cancel_event.wait(0.15):
+                            raise RuntimeError("Replay span lift cancelled.")
+                    else:
+                        time.sleep(0.15)
+            finally:
+                try:
+                    if req_path.exists():
+                        req_path.unlink()
+                except OSError:
+                    pass
+                if _session_alive():
+                    if used_fast and self._fast_active():
+                        try:
+                            self._fast.pause()
+                        except Exception:  # noqa: BLE001
+                            pass
+                    elif not used_fast:
+                        try:
+                            self._request("demo_pause", timeout=2.0, allow_error=True)
+                        except Exception:  # noqa: BLE001
+                            pass
+
+            if not out_file.exists():
+                raise RuntimeError(
+                    f"Replay span lift timed out waiting for native capture (id={req_id})."
+                )
+
+            payload = replay_lift.load_lift_file(out_file)
+            if payload.get("error"):
+                raise RuntimeError(str(payload["error"]))
+
+            staged_custom = getattr(getattr(self, "_session", None), "custom_map", None) or {}
+            staged_map_name = staged_custom.get("map_name") if isinstance(staged_custom, dict) else None
+            allow_custom = bool(staged_map_name and stage_map == staged_map_name)
+            project = replay_lift.build_stage_project_from_lift(
+                payload,
+                name=project_name or "",
+                filter_mode=filter_mode,
+                selected_handle=selected_handle,
+                stage_map=stage_map,
+                camera_source=camera_source,
+                replay_keyframes=replay_keyframes,
+                include_scene_entities=bool(include_scene_entities),
+                include_ragdolls=bool(include_ragdolls),
+                include_fx=bool(include_fx),
+                fx_span=fx_span,
+                allow_custom=allow_custom,
+                max_scene_entities=max_scene_entities,
+                scene_radius=scene_radius,
+            )
+            return project, _save_stage_project(project, destination, save, base_root)
+
+    def _reset_world_wire_overlays(self, bridge):
+        """Unconditionally reset every overlay/environment/Wave-D1/cut SHM wire block."""
+        from . import (
+            cinema,
+            editor_dof,
+            follow_camera,
+            fx_filter,
+            killfeed_wire,
+            map_edits,
+            native_bridge as nb,
+            optical_dof,
+            phys_shake_wire,
+            post_fx,
+            pov_smooth_wire,
+            proj_follow_wire,
+            replay_events,
+            weather,
         )
-        return project, _save_stage_project(project, destination, save, base_root)
+
+        # Clear cached camera cuts BEFORE configure_scene_sandbox so stale cuts from the
+        # previous shot never re-publish into the next world.
+        if hasattr(bridge, "_last_camera_cuts"):
+            bridge._last_camera_cuts = None
+        clear_cuts_fn = getattr(bridge, "clear_camera_cuts", None)
+        if callable(clear_cuts_fn):
+            _best_effort(clear_cuts_fn)
+
+        sandbox_fn = getattr(bridge, "configure_scene_sandbox", None)
+        if callable(sandbox_fn):
+            _best_effort(lambda: sandbox_fn([], active=False))
+
+        for fn_name, args in (
+            ("configure_stage_fx", ((),)),
+            ("configure_stage_constraints", ((),)),
+            ("configure_anim_layers", ((),)),
+            ("configure_dense_anim", ((),)),
+            ("configure_map_edits", (map_edits.MAP_EDITS_DEFAULT,)),
+            ("configure_post_fx", (post_fx.POST_FX_DEFAULT,)),
+            ("set_post_fx", (post_fx.POST_FX_DEFAULT,)),
+            ("configure_optical_dof", (optical_dof.OPTICAL_DOF_DEFAULT,)),
+            ("configure_wave2_post_fx", ({},)),
+            ("configure_wave2_camera", ({},)),
+            ("configure_wave2_shader_curves", ((),)),
+            ("configure_wave2_cut_attach", ({},)),
+            ("configure_killfeed", (killfeed_wire.KILLFEED_DEFAULT,)),
+            ("configure_kill_feed", (killfeed_wire.KILLFEED_DEFAULT,)),
+            ("configure_phys_shake", (phys_shake_wire.PHYSICAL_SHAKE_DEFAULT,)),
+            ("configure_physical_shake", (phys_shake_wire.PHYSICAL_SHAKE_DEFAULT,)),
+            ("configure_pov_smooth", (pov_smooth_wire.POV_SMOOTH_DEFAULT,)),
+            ("configure_proj_follow_v2", (proj_follow_wire.PROJ_FOLLOW_V2_DEFAULT,)),
+            ("configure_projectile_follow_v2", (proj_follow_wire.PROJ_FOLLOW_V2_DEFAULT,)),
+            ("configure_custom_mesh", ((),)),
+            ("configure_camera_cuts", (None,)),
+            ("configure_cinema", (cinema.CINEMA_DEFAULT,)),
+            ("configure_anim_audio", ({},)),
+            ("set_hero_trails", ("", 0.0, 0.0, "")),
+        ):
+            fn = getattr(bridge, fn_name, None)
+            if callable(fn):
+                _best_effort(lambda f=fn, a=args: f(*a))
+
+        obj_picker_fn = getattr(bridge, "configure_object_picker", None)
+        if callable(obj_picker_fn):
+            _best_effort(lambda: obj_picker_fn([], active=False, preview=False, selected=-1))
+
+        weather_fn = getattr(bridge, "set_weather", None)
+        if callable(weather_fn):
+            _best_effort(lambda: weather_fn(weather.WEATHER_OFF, start_tick=0))
+        weather_map_fn = getattr(bridge, "set_weather_map", None)
+        if callable(weather_map_fn):
+            _best_effort(lambda: weather_map_fn(""))
+
+        particles_fn = getattr(bridge, "set_particles", None)
+        confetti_fn = getattr(bridge, "set_confetti", None)
+        if callable(particles_fn):
+            _best_effort(lambda: particles_fn(
+                False,
+                nb.CONFETTI_SPAWN_HEIGHT_DEFAULT,
+                False,
+                nb.PARTICLE_DEFAULT,
+                nb.PARTICLE_INTENSITY_DEFAULT,
+            ))
+        elif callable(confetti_fn):
+            _best_effort(lambda: confetti_fn(False))
+
+        fx_filter_fn = getattr(bridge, "configure_fx_filter", None)
+        if callable(fx_filter_fn):
+            _best_effort(lambda: fx_filter_fn(
+                (), fx_filter.FX_FILTER_DEFAULT, available=False, stage=False
+            ))
+
+        demo_ws_fn = getattr(bridge, "configure_demo_workspace", None)
+        if callable(demo_ws_fn):
+            _best_effort(demo_ws_fn)
+
+        debug_view_fn = getattr(bridge, "configure_editor_debug_view", None)
+        if callable(debug_view_fn):
+            _best_effort(lambda: debug_view_fn(0, available=False, exposure_pin=0.0))
+
+        replay_events_fn = getattr(bridge, "configure_replay_events", None)
+        if callable(replay_events_fn):
+            _best_effort(lambda: replay_events_fn(replay_events.KillIndex()))
+
+        editor_follow_fn = getattr(bridge, "configure_editor_follow", None)
+        if callable(editor_follow_fn):
+            _best_effort(lambda: editor_follow_fn(
+                follow_camera.FollowSettings(),
+                available=False,
+                active=False,
+                pending=False,
+                show_hud=False,
+            ))
+
+        editor_dof_fn = getattr(bridge, "configure_editor_dof", None)
+        if callable(editor_dof_fn):
+            _best_effort(lambda: editor_dof_fn((0.0,) * 11, enabled=False))
+
+        citadel_dof_fn = getattr(bridge, "configure_editor_citadel_dof", None)
+        if callable(citadel_dof_fn):
+            _best_effort(lambda: citadel_dof_fn(
+                editor_dof.CITADEL_SENSOR_DEFAULT,
+                editor_dof.CITADEL_FOCUS_DEFAULT,
+                available=False,
+                enabled=False,
+            ))
 
     def _stop_active_world_for_switch(self, bridge, *, target_is_stage, cancel_event=None):
         """Release camera, tear down active Replay/Stage state, flush journals, and stop world.
@@ -7268,7 +7450,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             _best_effort(release_fn)
         self._native_active = self._native_manual = False
 
-        # TeardownActive: close Fast Replay stream OR clear Stage sandbox/FX wire blocks.
+        # TeardownActive: close Fast Replay stream, release replay camera, and unconditionally
+        # reset all overlay/environment/Wave-D1/camera-cut wire blocks across all 4 transitions.
         if callable(getattr(self, "_fast_active", None)) and self._fast_active():
             fast = getattr(self, "_fast", None)
             if fast is not None and callable(getattr(fast, "pause", None)):
@@ -7278,18 +7461,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             rel_cam = getattr(self, "_release_replay_camera", None)
             if callable(rel_cam):
                 _best_effort(rel_cam)
-        else:
-            # Clear Stage-owned native wire overlays so zero stale props/FX/lights bleed.
-            sandbox_fn = getattr(bridge, "configure_scene_sandbox", None)
-            if callable(sandbox_fn):
-                _best_effort(lambda: sandbox_fn([], active=False))
-            for fn_name, arg in (
-                ("configure_stage_fx", ()),
-                ("configure_stage_constraints", ()),
-            ):
-                fn = getattr(bridge, fn_name, None)
-                if callable(fn):
-                    _best_effort(lambda f=fn, a=arg: f(a))
+        self._reset_world_wire_overlays(bridge)
 
         # CleanJournals BEFORE switching _stage_map / _demo.
         if was_stage:
@@ -7326,6 +7498,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             stop_started = time.monotonic()
             stop_deadline = stop_started + 15.0
             retried_stop = False
+            stopped_cleanly = False
             while time.monotonic() < stop_deadline:
                 if cancel_event is not None and cancel_event.is_set():
                     raise RuntimeError("Session switch cancelled.")
@@ -7337,12 +7510,14 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     time.sleep(0.25)
                     continue
                 if not isinstance(info_out, str):
+                    stopped_cleanly = True
                     break
                 try:
                     parsed_info = parse_demo_info(info_out)
                 except ValueError:
                     parsed_info = {"playing": None}
                 if parsed_info.get("playing") is not True:
+                    stopped_cleanly = True
                     break
                 if not retried_stop and time.monotonic() - stop_started >= 1.5:
                     retried_stop = True
@@ -7351,6 +7526,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     except Exception:  # noqa: BLE001 - best-effort retry
                         pass
                 time.sleep(0.25)
+            if not stopped_cleanly:
+                raise RuntimeError("Timed out waiting for Deadlock to stop the active replay.")
         else:
             # Brief settle for Stage map disconnect before loading next map or demo.
             deadline = time.monotonic() + 0.35
@@ -7395,6 +7572,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 except Exception:  # noqa: BLE001 - Hideout console can still be reloading
                     pass
             time.sleep(0.15)
+        raise RuntimeError("Timed out waiting for Hideout to settle after switching sessions.")
 
     def transition_replay_to_stage_in_place(self, stage_map="dl_midtown", cancel_event=None):
         """Switch the already-running Deadlock Replay session into Stage mode in-place.
@@ -7486,6 +7664,11 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 raise RuntimeError("Switch Replay requires an active Deadlock session.")
             cur_demo = launcher._validate_demo(self._demo) if self._demo is not None else None
             if self._stage_map is None and cur_demo is not None and Path(cur_demo).resolve() == target.resolve():
+                if hasattr(bridge, "_last_camera_cuts"):
+                    bridge._last_camera_cuts = None
+                clear_cuts_fn = getattr(bridge, "clear_camera_cuts", None)
+                if callable(clear_cuts_fn):
+                    _best_effort(clear_cuts_fn)
                 release_fn = getattr(bridge, "release", None)
                 if callable(release_fn):
                     _best_effort(release_fn)
@@ -7525,6 +7708,11 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 raise RuntimeError("Switch Stage requires an active Deadlock session.")
             resolved_map = self._resolve_target_stage_map(stage_map)
             if self._stage_map == resolved_map:
+                if hasattr(bridge, "_last_camera_cuts"):
+                    bridge._last_camera_cuts = None
+                clear_cuts_fn = getattr(bridge, "clear_camera_cuts", None)
+                if callable(clear_cuts_fn):
+                    _best_effort(clear_cuts_fn)
                 release_fn = getattr(bridge, "release", None)
                 if callable(release_fn):
                     _best_effort(release_fn)

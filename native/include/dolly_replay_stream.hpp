@@ -312,6 +312,15 @@ public:
     void arm(RingReader reader, void* original, std::uint32_t demo_tick,
              std::uint64_t logical_offset = 0) noexcept;
     void disarm() noexcept;
+    // Prevents any future slot entry from reading reader_ before close_mapping() unmaps gView.
+    void begin_detach() noexcept { reader_detached_.store(true, std::memory_order_seq_cst); }
+    bool quiesced() const noexcept {
+        return active_calls_.load(std::memory_order_seq_cst) == 0;
+    }
+    void detach_reader() noexcept {
+        reader_detached_.store(true, std::memory_order_seq_cst);
+        reader_ = RingReader{};
+    }
     void* take_original() noexcept;
     bool closed() const noexcept { return closed_.load(std::memory_order_acquire); }
     void set_lockstep_wait(std::uint32_t microseconds) noexcept {
@@ -344,10 +353,28 @@ public:
     static void* slot_copy_out(StreamBuffer* self, void* out) noexcept;
 
 private:
-    void next_record() noexcept;
-    void count_short_read() noexcept;
-    void count_refused_seek() noexcept;
-    void count_unexpected_call() noexcept;
+    // Tracks in-flight vtable slot entries so close_mapping() never unmaps gView mid-call.
+    // Dekker ordering with begin_detach() guarantees a slot either finishes before quiesced()
+    // returns true or observes reader_ok == false and skips reader_.
+    struct CallScope {
+        StreamBuffer* self;
+        bool reader_ok;
+        explicit CallScope(StreamBuffer* s) noexcept : self(s) {
+            self->active_calls_.fetch_add(1, std::memory_order_seq_cst);
+            reader_ok = !self->reader_detached_.load(std::memory_order_seq_cst);
+        }
+        ~CallScope() noexcept { self->active_calls_.fetch_sub(1, std::memory_order_acq_rel); }
+        CallScope(const CallScope&) = delete;
+        CallScope& operator=(const CallScope&) = delete;
+    };
+
+    SharedHeader* active_header(bool reader_ok) const noexcept {
+        return reader_ok ? reader_.header() : nullptr;
+    }
+    void next_record(bool reader_ok) noexcept;
+    void count_short_read(bool reader_ok) noexcept;
+    void count_refused_seek(bool reader_ok) noexcept;
+    void count_unexpected_call(bool reader_ok) noexcept;
     std::size_t remaining() const noexcept { return current_.size() - cursor_; }
 
     const void* const* vtable_;
@@ -358,6 +385,8 @@ private:
     std::uint32_t last_demo_tick_ = 0;
     std::atomic<void*> original_{nullptr};
     std::atomic<bool> closed_{true};
+    std::atomic<bool> reader_detached_{true};
+    std::atomic<std::uint32_t> active_calls_{0};
     std::uint32_t lockstep_wait_us_ = kLockstepWaitMicroseconds;
     std::uint32_t seeking_wait_us_ = kSeekingWaitMicroseconds;
     ClockHistory clock_;
