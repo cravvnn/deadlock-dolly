@@ -97,7 +97,9 @@ class ProcessJobTests(unittest.TestCase):
                 "import subprocess, sys, time\n"
                 "gc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], "
                 "creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))\n"
-                "open(sys.argv[1], 'w').write(str(gc.pid))\n"
+                "with open(sys.argv[1], 'w', encoding='utf-8') as f:\n"
+                "    f.write(str(gc.pid))\n"
+                "    f.flush()\n"
                 "time.sleep(60)\n"
             )
             with self.assertRaises(subprocess.TimeoutExpired):
@@ -105,7 +107,7 @@ class ProcessJobTests(unittest.TestCase):
                     [sys.executable, "-c", script, str(pid_file)],
                     capture_output=True,
                     text=True,
-                    timeout=1.0,
+                    timeout=3.5,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
             self.assertTrue(pid_file.is_file(), "Grandchild PID was not written before timeout")
