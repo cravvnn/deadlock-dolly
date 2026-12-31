@@ -38,6 +38,97 @@ bool OverlayPanel::shader_notice_visible(const EditorSnapshot&) const noexcept {
     return editor_lite_replay_info(info) && (info.flags & kLiteFlagShaderLoading);
 }
 
+bool OverlayPanel::capture_replace_prompt_visible(const EditorSnapshot& state) const noexcept {
+    if (state.stage || state.playing || state.busy || !state.enabled)
+        return false;
+    CaptureReplacePrompt prompt{};
+    if (!editor_capture_replace_prompt(prompt) || !prompt.active)
+        return false;
+    EditorLiteReplayInfo info{};
+    if (editor_lite_replay_info(info) && prompt.revision && info.revision &&
+        info.revision != prompt.revision) {
+        editor_clear_capture_replace_prompt();
+        return false;
+    }
+    return true;
+}
+
+void OverlayPanel::draw_capture_replace_prompt(const EditorSnapshot& state) {
+    capture_prompt_rect_ = ImVec4();
+    if (!rail_font_)
+        return;
+    CaptureReplacePrompt prompt{};
+    if (!editor_capture_replace_prompt(prompt) || !prompt.active)
+        return;
+    if (state.stage || state.playing || state.busy || !state.enabled) {
+        editor_clear_capture_replace_prompt();
+        return;
+    }
+    namespace k = rail_kit;
+    namespace t = rail_theme;
+    if (!rail_design_)
+        rail_design_ = std::make_shared<RailDesignState>();
+    k::Scope scope(rail_design_->kit);
+    k::SetFonts(rail_font_, rail_medium_, rail_small_, rail_chip_, rail_heading_, rail_font_dpi_,
+                rail_label_, rail_font_px_);
+    const auto display = ImGui::GetIO().DisplaySize;
+    const float scale = std::min(display.x / 1920.f, display.y / 1080.f);
+    k::SetScale(scale);
+
+    constexpr float kCardW = 420.0f;
+    constexpr float kCardH = 122.0f;
+    const float y_pos = (state.owner == EditorOwner::Panel)
+                            ? std::max(24.0f * scale, display.y - (324.0f + kCardH) * scale)
+                            : std::floor(display.y * 0.72f);
+    const ImVec2 a(std::floor((display.x - kCardW * scale) * 0.5f), std::floor(y_pos));
+    const ImVec2 b(a.x + std::floor(kCardW * scale + 0.5f),
+                   a.y + std::floor(kCardH * scale + 0.5f));
+    capture_prompt_rect_ = ImVec4(a.x, a.y, b.x, b.y);
+
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1, 1));
+    ImGui::SetNextWindowPos(a);
+    ImGui::SetNextWindowSize(ImVec2(b.x - a.x, b.y - a.y));
+    ImGui::Begin("##capture-replace-prompt", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings |
+                     ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoFocusOnAppearing);
+    auto* dl = ImGui::GetWindowDrawList();
+    k::DropShadow(dl, ImRect(a, b), 8, ImVec4(0, 0, 0, .52f), 28, 10);
+    dl->AddRectFilled(a, b, t::U32(t::bg_surface), 8.0f * scale);
+    dl->AddRect(a, b, t::U32(t::border_default), 8.0f * scale, 0, std::max(1.0f, scale));
+
+    char title[96];
+    std::snprintf(title, sizeof(title), "Camera %02d already sits at tick %lld",
+                  prompt.camera_index + 1, static_cast<long long>(prompt.tick));
+    char subtitle[128];
+    std::snprintf(subtitle, sizeof(subtitle),
+                  "Replace Camera %02d with this view? (Enter / K confirms, Esc cancels)",
+                  prompt.camera_index + 1);
+    char btn_ok[48];
+    std::snprintf(btn_ok, sizeof(btn_ok), "Replace Camera %02d", prompt.camera_index + 1);
+
+    k::BeginRegion(a, kCardW);
+    k::At(18, 16);
+    k::Text(title, t::text_primary, k::Role::BodyMedium, 15);
+    k::At(18, 39);
+    k::Text(subtitle, t::text_muted, k::Role::Small, 12);
+
+    const float btn_w = (kCardW - 36.0f - 10.0f) * 0.5f;
+    k::At(18, 72);
+    const bool ok_clicked = k::Button(btn_ok, btn_w, k::Btn::Primary, false, k::Align::Center);
+    k::At(18.0f + btn_w + 10.0f, 72);
+    const bool cancel_clicked = k::Button("Cancel", btn_w, k::Btn::Secondary, false, k::Align::Center);
+
+    ImGui::End();
+    ImGui::PopStyleVar();
+
+    if (ok_clicked || ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
+        ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)) {
+        editor_confirm_capture_replace_prompt();
+    } else if (cancel_clicked || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        editor_clear_capture_replace_prompt();
+    }
+}
+
 void OverlayPanel::draw_shader_notice(bool stage) {
     if (!rail_font_)
         return;

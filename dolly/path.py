@@ -72,7 +72,8 @@ TIER1_CRAFT_FORMAT_VERSION = 31
 CUSTOM_MESH_FORMAT_VERSION = 32
 ANIM_LAYERS_FORMAT_VERSION = 33
 WAVE_D1_FORMAT_VERSION = 34
-LATEST_FORMAT_VERSION = WAVE_D1_FORMAT_VERSION
+SCENE_CONTEXT_FORMAT_VERSION = 35
+LATEST_FORMAT_VERSION = SCENE_CONTEXT_FORMAT_VERSION
 WARMUP_SECONDS_DEFAULT = 2.0
 WARMUP_SECONDS_MIN = 0.0
 WARMUP_SECONDS_MAX = 600.0
@@ -1024,6 +1025,11 @@ class Project:
     physical_shake: PhysicalShakeConfig = PHYSICAL_SHAKE_DEFAULT
     proj_follow_v2: ProjFollowV2Settings = PROJ_FOLLOW_V2_DEFAULT
     map_edits: MapEditsState = MAP_EDITS_DEFAULT
+    stage_map: str = ""
+    session_mode: str = ""
+    exposure_pin: float = 0.0
+    stage_map_events_paused: bool = False
+    replay_hud_visible: bool = False
 
     def validate(self) -> None:
         if not isinstance(self.name, str) or len(self.name) > PROJECT_NAME_LIMIT:
@@ -1137,6 +1143,18 @@ class Project:
         if not isinstance(self.map_edits, MapEditsState):
             raise ValueError("Map edit settings are invalid")
         self.map_edits.normalized()
+        if not isinstance(self.stage_map, str) or len(self.stage_map) > 128 or any(
+                ord(ch) < 32 or ord(ch) == 127 or "\ud800" <= ch <= "\udfff" for ch in self.stage_map):
+            raise ValueError("Stage map name is invalid")
+        if self.session_mode not in ("", "replay", "stage"):
+            raise ValueError("Session mode must be empty, replay, or stage")
+        pin = _finite(self.exposure_pin, "Exposure pin")
+        if pin != 0.0 and not 0.1 <= pin <= 4.0:
+            raise ValueError("Exposure pin must be 0 (auto) or between 0.1 and 4")
+        if type(self.stage_map_events_paused) is not bool:
+            raise ValueError("Stage map events pause must be true or false")
+        if type(self.replay_hud_visible) is not bool:
+            raise ValueError("Replay HUD visibility must be true or false")
 
     def _validate_camera_rigs(self) -> None:
         if not isinstance(self.camera_rigs, list) or len(self.camera_rigs) > camera_rigs.MAX_CAMERA_RIGS:
@@ -1846,6 +1864,13 @@ class Project:
             or proj_follow_v2_used
             or map_edits_used
         )
+        scene_context_used = (
+            bool(self.stage_map.strip())
+            or bool(self.session_mode)
+            or abs(float(self.exposure_pin)) > 1e-9
+            or bool(self.stage_map_events_paused)
+            or bool(self.replay_hud_visible)
+        )
         tier1_craft_used = (
             kill_feed_used
             or any(getattr(obj, "has_light_mount_ext", False) for obj in self.objects)
@@ -1892,6 +1917,7 @@ class Project:
             (custom_mesh_used, CUSTOM_MESH_FORMAT_VERSION),
             (bool(anim.get("layers")) or bool(anim.get("dense_streams")), ANIM_LAYERS_FORMAT_VERSION),
             (wave_d1_used, WAVE_D1_FORMAT_VERSION),
+            (scene_context_used, SCENE_CONTEXT_FORMAT_VERSION),
         ):
             if used:
                 version = fmt_ver
@@ -1930,6 +1956,11 @@ class Project:
             **({"physical_shake": self.physical_shake.to_dict()} if physical_shake_used else {}),
             **({"proj_follow_v2": self.proj_follow_v2.to_dict()} if proj_follow_v2_used else {}),
             **({"map_edits": self.map_edits.to_dict()} if map_edits_used else {}),
+            **({"stage_map": self.stage_map.strip()} if self.stage_map.strip() else {}),
+            **({"session_mode": self.session_mode} if self.session_mode else {}),
+            **({"exposure_pin": round(float(self.exposure_pin), 4)} if abs(float(self.exposure_pin)) > 1e-9 else {}),
+            **({"stage_map_events_paused": True} if self.stage_map_events_paused else {}),
+            **({"replay_hud_visible": True} if self.replay_hud_visible else {}),
             **(self._multicam_dict() if multicam else {}),
             "start_tick": self.start_tick,
             "tick_rate": self.tick_rate,
@@ -1989,6 +2020,10 @@ class Project:
             (CINEMA_CRAFT_FORMAT_VERSION, ("hud_presets", "optical_dof"), False),
             (TIER1_CRAFT_FORMAT_VERSION, ("kill_feed",), False),
             (WAVE_D1_FORMAT_VERSION, ("pov_smoothing", "physical_shake", "proj_follow_v2", "map_edits"), False),
+            (SCENE_CONTEXT_FORMAT_VERSION, (
+                "stage_map", "session_mode", "exposure_pin",
+                "stage_map_events_paused", "replay_hud_visible",
+            ), False),
         ):
             if version >= min_ver:
                 allowed.extend(fields)
@@ -2078,6 +2113,24 @@ class Project:
             project.proj_follow_v2 = ProjFollowV2Settings.from_dict(obj["proj_follow_v2"])
         if "map_edits" in obj and obj["map_edits"] is not None:
             project.map_edits = MapEditsState.from_dict(obj["map_edits"])
+        if "stage_map" in obj and obj["stage_map"] is not None:
+            if not isinstance(obj["stage_map"], str):
+                raise ValueError("Stage map name must be text")
+            project.stage_map = obj["stage_map"].strip()
+        if "session_mode" in obj and obj["session_mode"] is not None:
+            if not isinstance(obj["session_mode"], str):
+                raise ValueError("Session mode must be text")
+            project.session_mode = obj["session_mode"].strip()
+        if "exposure_pin" in obj and obj["exposure_pin"] is not None:
+            project.exposure_pin = _finite(obj["exposure_pin"], "Exposure pin")
+        if "stage_map_events_paused" in obj and obj["stage_map_events_paused"] is not None:
+            if type(obj["stage_map_events_paused"]) is not bool:
+                raise ValueError("Stage map events pause must be true or false")
+            project.stage_map_events_paused = obj["stage_map_events_paused"]
+        if "replay_hud_visible" in obj and obj["replay_hud_visible"] is not None:
+            if type(obj["replay_hud_visible"]) is not bool:
+                raise ValueError("Replay HUD visibility must be true or false")
+            project.replay_hud_visible = obj["replay_hud_visible"]
         if project.proj_follow_v2.invert_map != project.map_edits.invert_map:
             inv = bool(project.proj_follow_v2.invert_map or project.map_edits.invert_map)
             project.proj_follow_v2 = project.proj_follow_v2.updated(invert_map=inv)
@@ -2114,9 +2167,13 @@ class Project:
         import tempfile
 
         destination = Path(path)
-        encoded = (json.dumps(self.to_dict(), indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
+        to_save = (replace(self, fx_filter=self.fx_filter.saved)
+                   if isinstance(self.fx_filter, FxFilter) and self.fx_filter.solo
+                   else self)
+        encoded = (json.dumps(to_save.to_dict(), indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
         if len(encoded) > MAX_PROJECT_BYTES:
             raise ValueError("Project exceeds the 8 MiB file limit")
+        destination.parent.mkdir(parents=True, exist_ok=True)
         temporary: str | None = None
         try:
             with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=f".{destination.name}.",

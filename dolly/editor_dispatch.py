@@ -6801,7 +6801,7 @@ def _edit_camera_value(app, action, index, value, *, snap_to_tick=False):
     keys = copy.deepcopy(app.project.keyframes)
     key = keys[index]
     if action == "set_camera_time":
-        if value < 0:
+        if not snap_to_tick and value < 0:
             raise ValueError("Camera arrival times cannot be negative.")
         edit = float(value)
         if snap_to_tick:
@@ -6814,8 +6814,26 @@ def _edit_camera_value(app, action, index, value, *, snap_to_tick=False):
             maximum = total - 1 if isinstance(total, int) and not isinstance(total, bool) else 2147483647
             if maximum < start:
                 raise ValueError("The shot starts beyond the end of this replay.")
-            edit = min(edit, (maximum - start) / rate)
-            tick = min(maximum, max(start, round(start + edit * rate)))
+            raw_tick = round(start + edit * rate)
+            tick = min(maximum, max(0, raw_tick))
+            if tick < start:
+                from .ui import shot_commands as _sc
+                candidate = copy.deepcopy(app.project)
+                delta = (start - tick) / rate
+                occupied_ticks = {round(start + other.time * rate) for i, other in enumerate(candidate.keyframes) if i != index}
+                while tick in occupied_ticks and tick > 0:
+                    tick -= 1
+                    delta = (start - tick) / rate
+                if tick in occupied_ticks:
+                    raise ValueError("There is no free replay tick for this camera.")
+                candidate.start_tick = tick
+                _sc._shift_shot_forward(candidate, delta, skip_key_index=index)
+                candidate.keyframes[index].time = 0.0
+                candidate.keyframes.sort(key=lambda item: item.time)
+                candidate.validate()
+                app._commit_project(candidate, 0.0)
+                app.status_text.set(f"Camera {index + 1:02d} moved to tick {tick} (0.000 s).")
+                return
             occupied = {round(start + other.time * rate) for i, other in enumerate(keys) if i != index}
             if tick in occupied:
                 forward = tick

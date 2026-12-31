@@ -1091,7 +1091,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             return None
         return info
 
-    def launch(self, game_path, demo_path, protocol="netcon", *, native=False, launch_options="", graphics_profile="", allow_mod_overrides=False, nvidia_dlss=False, stage=None, skip_game_mods=False, classic_map_no_snow=False):
+    def launch(self, game_path, demo_path, protocol="netcon", *, native=False, launch_options="", graphics_profile="", allow_mod_overrides=False, nvidia_dlss=False, stage=None, skip_game_mods=False, classic_map_no_snow=False, custom_map=None):
         with self._op_lock:
             self._refuse_second_launch()
             self._launch_attempt = {
@@ -1116,6 +1116,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._launch_attempt["nvidia_dlss"] = True
             if stage is not None:
                 self._launch_attempt["stage_map"] = str(stage)
+            if custom_map is not None:
+                self._launch_attempt["custom_map"] = str(getattr(custom_map, "map_name", custom_map))
             LOG.info("Launch requested: %s", self._launch_attempt)
             try:
                 extra_options = {}
@@ -1123,6 +1125,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     extra_options["skip_game_mods"] = True
                 if classic_map_no_snow:
                     extra_options["classic_map_no_snow"] = True
+                if custom_map is not None:
+                    extra_options["custom_map"] = custom_map
                 result = self._launch(game_path, demo_path, protocol, native=native, launch_options=launch_options,
                                       graphics_profile=graphics_profile,
                                       allow_mod_overrides=allow_mod_overrides, nvidia_dlss=nvidia_dlss,
@@ -4497,6 +4501,39 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             elif self._seasonal_snow_restore:
                 self._restore_look_journal("_seasonal_snow_restore")
             return True
+
+    def apply_project_environment(self, project) -> None:
+        """Apply saved project setup CVars and session look/HUD toggles to an active session."""
+        if not self._alive() or self._console is None:
+            return
+        setup = getattr(project, "setup_values", None)
+        if isinstance(setup, dict) and setup:
+            try:
+                with self._op_lock:
+                    if self._alive() and self._console is not None:
+                        self._write_look_values(dict(setup))
+            except Exception:
+                LOG.debug("Applying project setup_values on load failed", exc_info=True)
+        pin = float(getattr(project, "exposure_pin", 0.0) or 0.0)
+        if pin != float(getattr(self, "_exposure_pin_value", 0.0) or 0.0):
+            try:
+                self.set_exposure_pin(pin)
+            except Exception:
+                LOG.debug("Applying saved exposure_pin failed", exc_info=True)
+        if getattr(self, "_stage_map", None):
+            paused = bool(getattr(project, "stage_map_events_paused", False))
+            if paused != bool(getattr(self, "_stage_events_paused", False)):
+                try:
+                    self.set_stage_map_events(paused)
+                except Exception:
+                    LOG.debug("Applying saved stage_map_events_paused failed", exc_info=True)
+        else:
+            want_hud = bool(getattr(project, "replay_hud_visible", False))
+            if want_hud != bool(getattr(self, "_show_replay_hud", False)):
+                try:
+                    self.set_replay_hud(want_hud)
+                except Exception:
+                    LOG.debug("Applying saved replay_hud_visible failed", exc_info=True)
 
     def set_exposure_pin(self, value):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):

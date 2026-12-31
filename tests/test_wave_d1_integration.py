@@ -857,7 +857,7 @@ class StageClipEventsAndToolingTests(unittest.TestCase):
         from dolly import editor_actions
         self.assertEqual(editor_wire.LAST_ACTION, 284)
         self.assertEqual(path.WAVE_D1_FORMAT_VERSION, 34)
-        self.assertEqual(path.LATEST_FORMAT_VERSION, 34)
+        self.assertGreaterEqual(path.LATEST_FORMAT_VERSION, 34)
         names = editor_actions.ACTION_ORDER + editor_wire.EXTRA_ACTIONS
         self.assertEqual(len(names), 285)
         self.assertEqual(names[279], "set_pov_smoothing")

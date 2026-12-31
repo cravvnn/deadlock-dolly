@@ -8,7 +8,8 @@ constexpr std::uint32_t kLiteFlagStartTick = 1u << 0;
 constexpr std::uint32_t kLiteFlagTotalTicks = 1u << 1;
 constexpr std::uint32_t kLiteFlagShaderLoading = 1u << 2;
 constexpr std::uint32_t kLiteFlagShaderStage = 1u << 3;
-constexpr std::uint32_t kLiteFlagMask = 0x0Fu;
+constexpr std::uint32_t kLiteFlagTimedShot = 1u << 4;
+constexpr std::uint32_t kLiteFlagMask = 0x1Fu;
 struct EditorLiteReplayInfo {
     char magic[8];
     std::uint32_t sequence, abi, revision, first, count, flags;
@@ -63,6 +64,19 @@ inline double stepped_camera_speed(double current, bool faster) noexcept {
         current = 320;
     return std::clamp(faster ? current * 1.25 : current / 1.25, 1., 10000.);
 }
+struct CaptureReplacePrompt {
+    bool active = false;
+    int camera_index = -1;
+    double camera_time = 0.0;
+    std::int64_t tick = 0;
+    std::uint32_t revision = 0;
+    double horizontal_fov = 0.0;
+    std::array<double, 7> pose{};
+};
+bool editor_capture_replace_prompt(CaptureReplacePrompt& out) noexcept;
+void editor_clear_capture_replace_prompt() noexcept;
+bool editor_confirm_capture_replace_prompt() noexcept;
+void editor_set_capture_replace_prompt_for_test(const CaptureReplacePrompt& prompt) noexcept;
 bool editor_lite_replay_info(EditorLiteReplayInfo& out) noexcept;
 bool editor_request_framing_factor(double factor) noexcept;
 double editor_follow_fov_override() noexcept;

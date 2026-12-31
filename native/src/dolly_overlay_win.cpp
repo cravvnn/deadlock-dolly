@@ -1455,13 +1455,14 @@ void render_overlay(IDXGISwapChain* chain) {
     }
     const bool draw_loading = panel_ui.shader_notice_visible(state);
     const bool draw_hero_take = panel_ui.hero_take_notice_visible(state);
+    const bool draw_capture_prompt = panel_ui.capture_replace_prompt_visible(state);
     {
         static const auto collab_clock_start = std::chrono::steady_clock::now();
         const double collab_now = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - collab_clock_start).count();
         panel_ui.tick_collab_timeline(state, collab_now);
     }
-    if (!state.enabled && !draw_loading && !draw_hero_take) {
+    if (!state.enabled && !draw_loading && !draw_hero_take && !draw_capture_prompt) {
         panel_ui.cancel_position_graph();
         clear_pending_input();
         editor_text_input_active(false);
@@ -1492,7 +1493,7 @@ void render_overlay(IDXGISwapChain* chain) {
         (panel && !panel_ui.lite_mode() ? ImGuiConfigFlags_NavEnableKeyboard : 0);
     io.ConfigNavMoveSetMousePos = false;
     io.WantSetMousePos = false;
-    io.MouseDrawCursor = panel;
+    io.MouseDrawCursor = panel || draw_capture_prompt;
     if (!panel) {
         anim_dock_open.store(false, std::memory_order_release);
         curve_ease_key_live.store(false, std::memory_order_release);
@@ -1505,7 +1506,8 @@ void render_overlay(IDXGISwapChain* chain) {
         clear_pending_input();
         io.ClearEventsQueue();
         editor_text_input_active(false);
-        if (!draw_guides && !draw_grid && !draw_loading && !draw_killfeed && !draw_hero_take)
+        if (!draw_guides && !draw_grid && !draw_loading && !draw_killfeed && !draw_hero_take &&
+            !draw_capture_prompt)
             return;
     } else {
         const bool loss_pending = pending_focus_state() == 0;
@@ -1600,6 +1602,8 @@ void render_overlay(IDXGISwapChain* chain) {
         panel_ui.draw_hero_take_notice(state);
     else
         panel_ui.reset_hero_take_notice_clock();
+    if (draw_capture_prompt)
+        panel_ui.draw_capture_replace_prompt(state);
     if (draw_loading) {
         if (!shader_notice_art_attempted && device) {
             shader_notice_art_attempted = true;
@@ -1613,7 +1617,8 @@ void render_overlay(IDXGISwapChain* chain) {
     }
     editor_text_input_active(panel && (ImGui::GetIO().WantTextInput ||
         ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)));
-    if (!overlay_draws_cursor(panel, sandbox_drawn,
+    if (!draw_capture_prompt &&
+        !overlay_draws_cursor(panel, sandbox_drawn,
                               panel_ui.viewport_fly_hides_cursor() || panel_ui.pip_aim_active())) {
         io.MouseDrawCursor = false;
         ImGui::SetMouseCursor(ImGuiMouseCursor_None);

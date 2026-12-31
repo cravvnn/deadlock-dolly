@@ -80,6 +80,9 @@ public:
     void draw_shader_notice(bool stage = false);
     bool hero_take_notice_visible(const EditorSnapshot& state) const noexcept;
     void draw_hero_take_notice(const EditorSnapshot& state);
+    bool capture_replace_prompt_visible(const EditorSnapshot& state) const noexcept;
+    void draw_capture_replace_prompt(const EditorSnapshot& state);
+    ImVec4 capture_prompt_rect() const noexcept { return capture_prompt_rect_; }
     void set_shader_notice_art(ImTextureID icon, ImTextureID chalk) noexcept {
         shader_notice_icon_ = icon;
         shader_notice_chalk_ = chalk;
@@ -1394,6 +1397,18 @@ private:
     // forgets it. ImGui-free, so cancel_sandbox_interaction() can call it on
     // frames the viewport never draws.
     void release_collab_drag_lock() noexcept;
+    struct ReplayCamDrag {
+        bool armed = false, dragging = false;
+        int index = -1;
+        float origin_x = 0.f;
+        double origin_tick = 0.0, draft_tick = 0.0, origin_time = 0.0;
+        std::uint32_t revision = 0;
+    } replay_cam_drag_{};
+    int replay_cam_menu_index_ = -1;
+    double replay_cam_menu_time_ = 0.0;
+    double replay_cam_menu_tick_ = 0.0;
+    std::uint32_t replay_cam_menu_rev_ = 0;
+    ImVec4 capture_prompt_rect_{};
 };
 
 bool scene_chord_pressed(SceneKey key, bool loose);

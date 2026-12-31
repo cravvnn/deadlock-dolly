@@ -26,7 +26,7 @@ _TOTAL_LIMIT = 64 * 1024 * 1024
 # Retain reviewed patch identities without rejecting a run of frequent updates.
 # The provenance asset still has its independent 64 KiB read bound, and every
 # mapping retains the existing 16-depot/type/identity validation below.
-_MAX_REVIEWED_DEPOTS = 64
+_MAX_REVIEWED_DEPOTS = 256
 _STOCK_PATH = re.compile(r'game/(?:citadel|core)/cfg/.+|game/citadel/gameinfo\.gi')
 VIDEO_RESOURCES = frozenset({f'cfg/video_defaults_{index}.txt' for index in range(4)} | {'cfg/video_version.txt'})
 

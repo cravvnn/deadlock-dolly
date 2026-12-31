@@ -1050,13 +1050,14 @@ class NativeBridge(MediaTransport):
                 return REPLAY_INFO.pack(*values)
             self._publish_block(REPLAY_INFO_OFFSET, "_lite_replay_sequence", build)
 
-    def configure_lite_replay(self, project, revision, first=0, total_ticks=None):
+    def configure_lite_replay(self, project, revision, first=0, total_ticks=None, *, timed_shot=False):
         from .lite_mode import pack_replay_info, REPLAY_INFO_OFFSET
         with self._lock:
             self._check_open()
 
             def build(odd):
-                data = pack_replay_info(odd, project, revision, first, total_ticks)
+                data = pack_replay_info(odd, project, revision, first, total_ticks,
+                                        timed_shot=bool(timed_shot))
                 if self._shader_loading:
                     from .lite_mode import (
                         LITE_FLAG_SHADER_LOADING,

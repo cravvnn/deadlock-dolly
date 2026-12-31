@@ -152,6 +152,8 @@ std::shared_ptr<const shot_timing::Config> gShotTimingConfig;
 std::uint32_t gShotTimingSequence = 0;
 bool gSceneSandboxCleared = true;
 std::shared_ptr<const EditorLiteReplayInfo> gLiteReplay;
+std::mutex gCapturePromptMutex;
+CaptureReplacePrompt gCapturePrompt{};
 std::shared_ptr<const EditorReplayEvents> gReplayEvents;
 std::shared_ptr<const EditorCinematicStatus> gCinematicStatus;
 std::shared_ptr<const EditorDebugViewConfig> gDebugViewConfig;
@@ -801,6 +803,21 @@ void key_event(unsigned vk, bool down) noexcept {
     if (vk >= 256)
         return;
     bool was_down = gKeys[vk].exchange(down);
+    if (vk == VK_ESCAPE && down && !was_down && !gBlocked[vk].load()) {
+        CaptureReplacePrompt active_prompt{};
+        if (editor_capture_replace_prompt(active_prompt) && active_prompt.active) {
+            editor_clear_capture_replace_prompt();
+            gEscapePass = false;
+            return;
+        }
+    }
+    if (vk == VK_RETURN && down && !was_down && !gBlocked[vk].load()) {
+        CaptureReplacePrompt active_prompt{};
+        if (editor_capture_replace_prompt(active_prompt) && active_prompt.active) {
+            editor_confirm_capture_replace_prompt();
+            return;
+        }
+    }
     if (vk == VK_ESCAPE && down && !was_down && !gBlocked[vk].load() &&
         gOwner.load() == EditorOwner::Console) {
         editor_enqueue(EditorAction::Console, 0);
@@ -1864,6 +1881,81 @@ bool editor_lite_replay_info(EditorLiteReplayInfo& out) noexcept {
     if(!info||!gConnected.load())return false;
     out=*info;return true;
 }
+bool editor_capture_replace_prompt(CaptureReplacePrompt& out) noexcept {
+    std::lock_guard<std::mutex> lock(gCapturePromptMutex);
+    if (!gCapturePrompt.active) {
+        out = {};
+        return false;
+    }
+    out = gCapturePrompt;
+    return true;
+}
+void editor_clear_capture_replace_prompt() noexcept {
+    std::lock_guard<std::mutex> lock(gCapturePromptMutex);
+    gCapturePrompt = {};
+}
+void editor_set_capture_replace_prompt_for_test(const CaptureReplacePrompt& prompt) noexcept {
+    std::lock_guard<std::mutex> lock(gCapturePromptMutex);
+    gCapturePrompt = prompt;
+}
+bool editor_confirm_capture_replace_prompt() noexcept {
+    CaptureReplacePrompt prompt{};
+    {
+        std::lock_guard<std::mutex> lock(gCapturePromptMutex);
+        if (!gCapturePrompt.active)
+            return false;
+        prompt = gCapturePrompt;
+        gCapturePrompt = {};
+    }
+    const auto state = editor_snapshot();
+    if (!state.ready || state.busy || state.playing || state.stage ||
+        prompt.camera_index < 0 || prompt.revision == 0)
+        return false;
+    const auto lock_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(10);
+    while (gEventLock.test_and_set(std::memory_order_acquire)) {
+        if (std::chrono::steady_clock::now() >= lock_deadline) {
+            ++gDropped;
+            return false;
+        }
+        std::this_thread::yield();
+    }
+    if (gLastEvent - gAcknowledged + 2 > kEditorEventCount) {
+        gEventLock.clear(std::memory_order_release);
+        ++gDropped;
+        return false;
+    }
+    // Emit paired full-shot SelectCamera + Replace using the exact view framed
+    // when Capture was pressed.
+    {
+        const auto seq = ++gLastEvent;
+        EditorEvent& sel = gEvents[(seq - 1) % kEditorEventCount];
+        sel = {};
+        sel.sequence = seq;
+        sel.action = std::uint32_t(EditorAction::SelectCamera);
+        sel.value = double(prompt.camera_index);
+        sel.pose[0] = double(prompt.revision);
+        sel.pose[1] = 0.0;
+        sel.pose[2] = 1.0; // paired_replace = 1
+        sel.pose[3] = prompt.camera_time;
+        sel.pose[4] = kEditorFullShotCameraTarget;
+        sel.tick = state.tick;
+        sel.paused = state.paused;
+    }
+    {
+        const auto seq = ++gLastEvent;
+        EditorEvent& rep = gEvents[(seq - 1) % kEditorEventCount];
+        rep = {};
+        rep.sequence = seq;
+        rep.action = std::uint32_t(EditorAction::Replace);
+        rep.value = prompt.horizontal_fov;
+        for (unsigned i = 0; i < 7; ++i)
+            rep.pose[i] = prompt.pose[i];
+        rep.tick = state.tick;
+        rep.paused = state.paused;
+    }
+    gEventLock.clear(std::memory_order_release);
+    return true;
+}
 bool editor_replay_events(EditorReplayEvents& out) noexcept {
     auto events = std::atomic_load(&gReplayEvents);
     if (!events || !gConnected.load()) return false;
@@ -2240,7 +2332,8 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         for (double component : *pose_override)
             if (!std::isfinite(component))
                 return false;
-        if (action == EditorAction::SetCameraTime && (*pose_override)[1] < 0)
+        if (action == EditorAction::SetCameraTime && (*pose_override)[1] < 0 &&
+            (*pose_override)[2] != 1)
             return false;
     }
     if (state.bone_picker && !clear_preview && action != EditorAction::CancelBonePicker &&
@@ -3128,6 +3221,57 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     if ((action == EditorAction::Capture || action == EditorAction::Replace ||
          action == EditorAction::ReplaceTime) && !state.ready)
         return false;
+    // Replay timing: pressing Capture (K) at the exact tick of an existing
+    // camera opens an in-game Kara confirmation prompt instead of throwing a
+    // duplicate-tick error. Pressing Capture (K) again while open confirms.
+    if (action == EditorAction::Capture && !state.stage && !state.busy && !state.playing &&
+        !pose_override && state.camera_count > 0) {
+        CaptureReplacePrompt existing_prompt{};
+        if (editor_capture_replace_prompt(existing_prompt) && existing_prompt.active)
+            return editor_confirm_capture_replace_prompt();
+        EditorLiteReplayInfo lite{};
+        if (editor_lite_replay_info(lite) && (lite.flags & kLiteFlagStartTick) &&
+            !(lite.flags & kLiteFlagTimedShot) && lite.tick_rate > 0.0 && lite.revision != 0) {
+            int hit_idx = -1;
+            double hit_time = 0.0;
+            const auto path = visualization_snapshot();
+            if (path && path->project_revision() == lite.revision &&
+                !path->graph_keys().empty()) {
+                const auto& keys = path->graph_keys();
+                for (std::size_t i = 0; i < keys.size(); ++i) {
+                    const double cam_tick = double(lite.start_tick) + keys[i].time * lite.tick_rate;
+                    if (std::abs(double(state.tick) - cam_tick) <= 0.5) {
+                        hit_idx = int(i);
+                        hit_time = keys[i].time;
+                        break;
+                    }
+                }
+            } else {
+                for (unsigned i = 0; i < lite.count; ++i) {
+                    if (lite.ticks[i] >= 0 &&
+                        std::abs(double(state.tick) - double(lite.ticks[i])) <= 0.5) {
+                        hit_idx = int(lite.first + i);
+                        hit_time = double(lite.ticks[i] - lite.start_tick) / lite.tick_rate;
+                        break;
+                    }
+                }
+            }
+            if (hit_idx >= 0) {
+                CaptureReplacePrompt next{};
+                next.active = true;
+                next.camera_index = hit_idx;
+                next.camera_time = hit_time;
+                next.tick = state.tick;
+                next.revision = lite.revision;
+                next.horizontal_fov = state.horizontal_fov;
+                for (unsigned i = 0; i < 7; ++i)
+                    next.pose[i] = state.pose[i];
+                std::lock_guard<std::mutex> lock(gCapturePromptMutex);
+                gCapturePrompt = next;
+                return true;
+            }
+        }
+    }
     // Stage + Anim: a capture or replace-time lands at the Anim playhead, so commit the clock
     // (Space play or a replay moved it) as the editor's playhead first. The
     // ring keeps the order, so Python reads the synced playhead.
@@ -4654,6 +4798,12 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
     // A busy input producer must not lose an ack merely because the config
     // sequence was already accepted; retry the cached ack every worker pass.
     auto latest = std::atomic_load(&gConfig);
+    if (connected) {
+        // Any connected session (Replay or Stage) may publish wire blocks that
+        // live inside the disconnect teardown block below; mark dirty so a
+        // subsequent disconnect always resets every native global cleanly.
+        gSceneSandboxCleared = false;
+    }
     if (connected && latest && !gEventLock.test_and_set(std::memory_order_acquire)) {
         if (latest->ack_event >= gAcknowledged && latest->ack_event <= gLastEvent)
             gAcknowledged = latest->ack_event;
@@ -4693,6 +4843,7 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
         }
         // A lost editor connection must never leave the cursor clipped.
         editor_force_release_boundless_rmb_look();
+        editor_clear_capture_replace_prompt();
         std::atomic_store(&gObjectConfig, std::shared_ptr<const EditorObjectConfig>{});
         std::atomic_store(&gCameraList, std::shared_ptr<const EditorCameraList>{});
         if (!gSceneSandboxCleared) {

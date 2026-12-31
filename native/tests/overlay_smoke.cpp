@@ -1009,6 +1009,32 @@ bool editor_lite_replay_info(EditorLiteReplayInfo& out) noexcept {
     for(unsigned i=0;i<out.count;i++)out.ticks[i]=3389+192*(out.first+i);
     return true;
 }
+CaptureReplacePrompt capture_prompt_stub{};
+bool editor_capture_replace_prompt(CaptureReplacePrompt& out) noexcept {
+    if (!capture_prompt_stub.active) {
+        out = {};
+        return false;
+    }
+    out = capture_prompt_stub;
+    return true;
+}
+void editor_clear_capture_replace_prompt() noexcept {
+    capture_prompt_stub = {};
+}
+void editor_set_capture_replace_prompt_for_test(const CaptureReplacePrompt& prompt) noexcept {
+    capture_prompt_stub = prompt;
+}
+bool editor_confirm_capture_replace_prompt() noexcept {
+    if (!capture_prompt_stub.active)
+        return false;
+    const auto p = capture_prompt_stub;
+    capture_prompt_stub = {};
+    const CameraPose sel_pose{double(p.revision), 0.0, 1.0, p.camera_time,
+                              kEditorFullShotCameraTarget, 0.0, 0.0};
+    editor_enqueue(EditorAction::SelectCamera, double(p.camera_index), &sel_pose);
+    editor_enqueue(EditorAction::Replace, p.horizontal_fov, nullptr);
+    return true;
+}
 bool editor_camera_list(EditorCameraList& out) noexcept {
     out = {};
     std::memcpy(out.magic, "DLYCAMS1", 8);
@@ -2029,6 +2055,147 @@ static void shader_notice_warp_preview(const char* ppm_out, const char* vpk_arg)
     std::printf("Shader notice WARP preview written to %s (icon=%d chalk=%d).\n", ppm_out,
                 icon_srv ? 1 : 0, chalk_srv ? 1 : 0);
 }
+static void capture_replace_prompt_regression(const char* ppm_out) {
+    auto* previous = ImGui::GetCurrentContext();
+    const auto original = snapshot;
+    const auto old_actions = observed_actions;
+    auto* ctx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(ctx);
+    auto& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(1920, 1080);
+    io.DeltaTime = 1.f / 60.f;
+    io.IniFilename = nullptr;
+    dolly::OverlayPanel panel;
+    panel.style_panel();
+    panel.load_panel_fonts(1.0f);
+    io.Fonts->Build();
+
+    snapshot = {};
+    snapshot.enabled = true;
+    snapshot.ready = true;
+    snapshot.focused = true;
+    snapshot.paused = true;
+    snapshot.stage = false;
+    snapshot.owner = dolly::EditorOwner::Panel;
+    snapshot.camera_count = 3;
+    snapshot.selected_camera = 1;
+    snapshot.tick = 12480;
+
+    dolly::CaptureReplacePrompt p{};
+    p.active = true;
+    p.camera_index = 1;
+    p.camera_time = 3.0;
+    p.tick = 12480;
+    p.revision = camera_revision_stub;
+    p.horizontal_fov = 90.0;
+    p.pose = {120.0, -450.0, 220.0, 5.0, 88.0, 0.0, 16.0 / 9.0};
+    dolly::editor_set_capture_replace_prompt_for_test(p);
+
+    require(panel.capture_replace_prompt_visible(snapshot),
+            "Capture replace prompt must be visible in Replay mode");
+    snapshot.stage = true;
+    require(!panel.capture_replace_prompt_visible(snapshot),
+            "Capture replace prompt must hide in Stage mode");
+    snapshot.stage = false;
+    snapshot.playing = true;
+    require(!panel.capture_replace_prompt_visible(snapshot),
+            "Capture replace prompt must hide while playing");
+    snapshot.playing = false;
+
+    if (ppm_out && *ppm_out) {
+        ID3D11Device* device = nullptr;
+        ID3D11DeviceContext* context = nullptr;
+        D3D_FEATURE_LEVEL level{};
+        require(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+                                            D3D11_SDK_VERSION, &device, &level, &context)),
+                "Capture prompt WARP: D3D11CreateDevice failed");
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = 1920;
+        desc.Height = 1080;
+        desc.MipLevels = desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+        ID3D11Texture2D* target = nullptr;
+        ID3D11RenderTargetView* view = nullptr;
+        require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &target)) &&
+                    SUCCEEDED(device->CreateRenderTargetView(target, nullptr, &view)),
+                "Capture prompt WARP: RT failed");
+        D3D11_VIEWPORT vp{0.f, 0.f, 1920.f, 1080.f, 0.f, 1.f};
+        context->RSSetViewports(1, &vp);
+        require(ImGui_ImplDX11_Init(device, context), "Capture prompt WARP: ImGui DX11 init failed");
+        for (int i = 0; i < 3; ++i) {
+            ImGui_ImplDX11_NewFrame();
+            ImGui::NewFrame();
+            auto* bg = ImGui::GetBackgroundDrawList();
+            bg->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(1920, 1080),
+                                        IM_COL32(28, 34, 46, 255), IM_COL32(22, 26, 36, 255),
+                                        IM_COL32(14, 16, 22, 255), IM_COL32(18, 22, 28, 255));
+            panel.draw_rail(snapshot, 0);
+            panel.draw_capture_replace_prompt(snapshot);
+            ImGui::Render();
+        }
+        const float clear[] = {0.07f, 0.08f, 0.10f, 1.f};
+        context->ClearRenderTargetView(view, clear);
+        context->OMSetRenderTargets(1, &view, nullptr);
+        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        desc.BindFlags = 0;
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ID3D11Texture2D* readback = nullptr;
+        require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &readback)),
+                "Capture prompt WARP: staging failed");
+        context->CopyResource(readback, target);
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        require(SUCCEEDED(context->Map(readback, 0, D3D11_MAP_READ, 0, &mapped)),
+                "Capture prompt WARP: map failed");
+        std::ofstream out(ppm_out, std::ios::binary);
+        out << "P6\n1920 1080\n255\n";
+        for (unsigned y = 0; y < 1080; ++y) {
+            const auto* row = static_cast<const unsigned char*>(mapped.pData) + y * mapped.RowPitch;
+            for (unsigned x = 0; x < 1920; ++x)
+                out.write(reinterpret_cast<const char*>(row + x * 4), 3);
+        }
+        out.close();
+        context->Unmap(readback, 0);
+        readback->Release();
+        ImGui_ImplDX11_Shutdown();
+        view->Release();
+        target->Release();
+        context->Release();
+        device->Release();
+    } else {
+        ImGui::NewFrame();
+        panel.draw_capture_replace_prompt(snapshot);
+        ImGui::Render();
+    }
+    const ImVec4 rc = panel.capture_prompt_rect();
+    require(rc.z - rc.x >= 418.f && rc.z - rc.x <= 422.f &&
+                rc.w - rc.y >= 120.f && rc.w - rc.y <= 124.f &&
+                rc.x >= 0.f && rc.z <= 1920.f && rc.y >= 0.f && rc.w <= 1080.f,
+            "Capture replace prompt rect must fit 420x122 cleanly inside 1920x1080");
+
+    observed_actions.clear();
+    require(dolly::editor_confirm_capture_replace_prompt(),
+            "Confirming capture replace prompt must emit paired SelectCamera + Replace");
+    require(observed_actions.size() == 2 &&
+                observed_actions[0].action == dolly::EditorAction::SelectCamera &&
+                observed_actions[0].value == 1.0 &&
+                observed_actions[0].pose[4] == dolly::kEditorFullShotCameraTarget &&
+                observed_actions[1].action == dolly::EditorAction::Replace &&
+                observed_actions[1].value == 90.0,
+            "Capture replace confirmation did not emit paired full-shot SelectCamera + Replace");
+    require(!panel.capture_replace_prompt_visible(snapshot),
+            "Capture replace prompt must clear after confirmation");
+
+    dolly::editor_clear_capture_replace_prompt();
+    ImGui::DestroyContext(ctx);
+    ImGui::SetCurrentContext(previous);
+    snapshot = original;
+    observed_actions = old_actions;
+    std::printf("Capture replace prompt regression passed (420x122 Kara card, paired Replace).\n");
+}
 // The drag-start surface snapshot (no GPU): every depth format decodes row by
 // row with its real pitch and texel stride, sky and invalid texels read as
 // empty, a Ready snapshot answers O(1) lookups, a session without scene depth
@@ -2240,7 +2407,12 @@ int main(int argc, char** argv) {
             kara_modal_regressions(ImVec2(3840, 2160), 1.5f, "2160p");
             replay_fx_rail_regressions();
             replay_loop_rail_regressions();
+            capture_replace_prompt_regression(nullptr);
             kara_overlay_spec_regressions(nullptr);
+            return 0;
+        }
+        if (argc == 3 && std::strcmp(argv[1], "--capture-prompt-preview") == 0) {
+            capture_replace_prompt_regression(argv[2]);
             return 0;
         }
         if (argc == 2 && std::strcmp(argv[1], "--kara-check") == 0) {

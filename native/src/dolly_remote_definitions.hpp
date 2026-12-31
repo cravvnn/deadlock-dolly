@@ -313,7 +313,7 @@ inline bool parse_engine_layout(char** tokens, std::size_t count, EngineLayout& 
 // setter RVA; the parser cannot call the bridge's layout helper here because
 // this header is also included from inside the bridge's anonymous namespace.
 inline bool season2_setter(std::uintptr_t setter) {
-    return setter == 0x20ffa0 || setter == 0x20fe50 || setter == 0x20fd10;
+    return setter == 0x210020 || setter == 0x20ffa0 || setter == 0x20fe50 || setter == 0x20fd10;
 }
 
 inline bool parse_cvar_layout(char** tokens, std::size_t count, CvarLayout& layout) {

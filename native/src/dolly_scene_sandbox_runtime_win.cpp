@@ -1137,13 +1137,28 @@ void destroy_drag_preview(bool objects_invalid) noexcept {
 
 // CSceneWorld vtable slot 1 (0x14CC00) detour: drop every Dolly handle that
 // belongs to the dying world before the engine frees it.
+thread_local bool gOwnsSandboxLock = false;
+
 void __fastcall destroy_hook(void* world) {
     if (world)
         dolly::map_edit_runtime::on_world_destroyed(world);
     if (gReady.load(std::memory_order_acquire) && world &&
         world == gWorld.load(std::memory_order_acquire)) {
-        bool locked = !gLock.test_and_set(std::memory_order_acquire);
+        bool locked = false;
+        if (!gOwnsSandboxLock) {
+            for (int spin = 0; spin < 200; ++spin) {
+                if (!gLock.test_and_set(std::memory_order_acquire)) {
+                    locked = true;
+                    break;
+                }
+                if (spin < 16)
+                    SwitchToThread();
+                else
+                    Sleep(1);
+            }
+        }
         if (locked) {
+            gOwnsSandboxLock = true;
             const auto generation = gWorldGeneration.load(std::memory_order_relaxed);
             destroy_drag_preview(gDragPreview.world != world);
             for (std::size_t index = 0; index < gLiveCount; ++index) {
@@ -1175,6 +1190,7 @@ void __fastcall destroy_hook(void* world) {
             gWorldReady.store(0, std::memory_order_relaxed);
             gWorldGeneration.store(generation + 1, std::memory_order_release);
             gHandlesGeneration = generation + 1;
+            gOwnsSandboxLock = false;
             gLock.clear(std::memory_order_release);
         } else {
             gKilledWorld.store(world, std::memory_order_release);
@@ -1230,48 +1246,65 @@ void probe_world_diag(void* observed, std::uint32_t& reg_count, std::uintptr_t& 
 }
 
 void write_owner(void* object, const Item& item) noexcept {
+    if (!object)
+        return;
     const auto handle = scene_sandbox::owner_handle(
         item, gPlayerHandle.load(std::memory_order_relaxed));
-    auto* slot = reinterpret_cast<std::uint32_t*>(static_cast<unsigned char*>(object) +
-                                                  kObjectOwner);
-    *slot = handle;
-    gLastOwnerHandle.store(*slot, std::memory_order_relaxed);
+    __try {
+        auto* slot = reinterpret_cast<std::uint32_t*>(static_cast<unsigned char*>(object) +
+                                                      kObjectOwner);
+        *slot = handle;
+        gLastOwnerHandle.store(*slot, std::memory_order_relaxed);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
 }
 
 void apply_visibility(void* object, const Item& item) noexcept {
-    auto* bytes = static_cast<unsigned char*>(object);
-    const bool visible = item.visible();
-    if (visible)
-        bytes[kObjectRenderByte] &= std::uint8_t(0xFFu ^ kObjectRenderHiddenBit);
-    else
-        bytes[kObjectRenderByte] |= std::uint8_t(kObjectRenderHiddenBit);
-    if (item.is_light) {
-        // +0x74 stays the dynamic shadow channel (0xFF): any other value is a
-        // baked channel that still allocates a shadow map. Hidden lights stop
-        // contributing through +0x78..+0x7A and release their shadow (+0x3D).
-        const bool shadows = visible && item.cast_shadows();
-        bytes[kObjectLightDesc + scene_sandbox::kLightDescShadowChannel] =
-            scene_sandbox::kLightShadowChannelDynamic;
-        bytes[kObjectLightDesc + kLightDescCastShadows] = shadows ? 1 : 0;
-        bytes[kObjectLightCastShadows] = shadows ? 1 : 0;
-        bytes[kObjectLightDesc + 0x78] = visible ? 1 : 0;
-        bytes[kObjectLightDesc + 0x79] = visible ? 1 : 0;
-        bytes[kObjectLightDesc + 0x7A] = visible ? 1 : 0;
+    if (!object)
         return;
+    const bool visible = item.visible();
+    const bool is_light = item.is_light;
+    const bool cast_shadows = item.cast_shadows();
+    __try {
+        auto* bytes = static_cast<unsigned char*>(object);
+        if (visible)
+            bytes[kObjectRenderByte] &= std::uint8_t(0xFFu ^ kObjectRenderHiddenBit);
+        else
+            bytes[kObjectRenderByte] |= std::uint8_t(kObjectRenderHiddenBit);
+        if (is_light) {
+            // +0x74 stays the dynamic shadow channel (0xFF): any other value is a
+            // baked channel that still allocates a shadow map. Hidden lights stop
+            // contributing through +0x78..+0x7A and release their shadow (+0x3D).
+            const bool shadows = visible && cast_shadows;
+            bytes[kObjectLightDesc + scene_sandbox::kLightDescShadowChannel] =
+                scene_sandbox::kLightShadowChannelDynamic;
+            bytes[kObjectLightDesc + kLightDescCastShadows] = shadows ? 1 : 0;
+            bytes[kObjectLightCastShadows] = shadows ? 1 : 0;
+            bytes[kObjectLightDesc + 0x78] = visible ? 1 : 0;
+            bytes[kObjectLightDesc + 0x79] = visible ? 1 : 0;
+            bytes[kObjectLightDesc + 0x7A] = visible ? 1 : 0;
+            return;
+        }
+        auto* object_flags = reinterpret_cast<std::uint64_t*>(bytes + kObjectFlags);
+        *object_flags = scene_sandbox::apply_object_visible_flag(*object_flags, visible);
+        // Bit 38 of the type flags is the shadow-caster bit the client's
+        // EF_NOSHADOW sync toggles; SyncSceneObjectFlags (slot 141) publishes it.
+        auto* type_flags = reinterpret_cast<std::uint64_t*>(bytes + kObjectTypeFlags);
+        *type_flags = scene_sandbox::apply_prop_shadow_flag(*type_flags, cast_shadows);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
-    auto* object_flags = reinterpret_cast<std::uint64_t*>(bytes + kObjectFlags);
-    *object_flags = scene_sandbox::apply_object_visible_flag(*object_flags, visible);
-    // Bit 38 of the type flags is the shadow-caster bit the client's
-    // EF_NOSHADOW sync toggles; SyncSceneObjectFlags (slot 141) publishes it.
-    auto* type_flags = reinterpret_cast<std::uint64_t*>(bytes + kObjectTypeFlags);
-    *type_flags = scene_sandbox::apply_prop_shadow_flag(*type_flags, item.cast_shadows());
 }
 
 void sync_flags(void* object, const Item& item) noexcept {
+    if (!object)
+        return;
     write_owner(object, item);
     apply_visibility(object, item);
-    if (gSyncFlags)
-        gSyncFlags(gScene, object);
+    __try {
+        if (gSyncFlags)
+            gSyncFlags(gScene, object);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
 }
 
 void normalize_desc(unsigned char* desc) noexcept {
@@ -1420,7 +1453,7 @@ bool slot_in_use(const LoadSlot& slot) noexcept {
     }
     if (gDragPreview.object && std::strcmp(gDragPreview.model, slot.path) == 0)
         return true;
-    if (const auto desired = gDesired) {
+    if (const auto desired = std::atomic_load(&gDesired)) {
         const std::size_t count =
             std::min<std::size_t>(desired->count, scene_sandbox::kMaxItems);
         for (std::size_t index = 0; index < count; ++index) {
@@ -1772,7 +1805,7 @@ bool verify_modules(std::uintptr_t client_base) noexcept {
         return false;
     }
     gSceneBase = reinterpret_cast<std::uintptr_t>(scene);
-    dolly::map_edit_runtime::set_scene_module_base(gSceneBase);
+    dolly::map_edit_runtime::set_scene_module_base(0);
     gResourceBase = reinterpret_cast<std::uintptr_t>(resource);
     gMeshBase = reinterpret_cast<std::uintptr_t>(mesh);
     gClientBase = reinterpret_cast<std::uintptr_t>(client);
@@ -1814,6 +1847,7 @@ bool verify_modules(std::uintptr_t client_base) noexcept {
         return false;
     }
     gSceneLayout = matched_layout;
+    dolly::map_edit_runtime::set_scene_module_base(gSceneBase);
     if (*reinterpret_cast<void**>(gResourceBase + kResourceSingleton) !=
         reinterpret_cast<void*>(gResourceBase + kResourceVtable)) {
         gFatal.store(true, std::memory_order_release);
@@ -4920,10 +4954,10 @@ void update_transform(void* object, const Item& item) noexcept {
     scene_sandbox::Transform transform{};
     if (!scene_sandbox::build_transform(item, transform))
         return;
-    unsigned char* bytes = static_cast<unsigned char*>(object);
-    if (!scene_sandbox::write_matrix3x4(transform, bytes + kObjectPropMatrix))
-        return;
     __try {
+        unsigned char* bytes = static_cast<unsigned char*>(object);
+        if (!scene_sandbox::write_matrix3x4(transform, bytes + kObjectPropMatrix))
+            return;
         if (gMeshBounds)
             gMeshBounds(object);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -4935,11 +4969,16 @@ void update_light_object(void* object, const Item& item) noexcept {
     if (!object || !scene_sandbox::build_light_desc(item, desc))
         return;
     normalize_desc(desc);
-    auto* bytes = static_cast<unsigned char*>(object);
-    std::memcpy(bytes + kObjectLightDesc, desc, sizeof(desc));
+    __try {
+        auto* bytes = static_cast<unsigned char*>(object);
+        std::memcpy(bytes + kObjectLightDesc, desc, sizeof(desc));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return;
+    }
     write_owner(object, item);
     apply_visibility(object, item);
     __try {
+        auto* bytes = static_cast<unsigned char*>(object);
         if (gLightBounds)
             gLightBounds(object, bytes + kObjectLightPositionA,
                          bytes + kObjectLightPositionB);
@@ -6077,9 +6116,13 @@ void tick_on_game_thread() noexcept {
         return;
     if (gLock.test_and_set(std::memory_order_acquire))
         return;
+    gOwnsSandboxLock = true;
     struct Unlock {
         std::atomic_flag& lock;
-        ~Unlock() { lock.clear(std::memory_order_release); }
+        ~Unlock() {
+            gOwnsSandboxLock = false;
+            lock.clear(std::memory_order_release);
+        }
     } unlock{gLock};
     auto clear_session_overrides = []() noexcept {
         clear_drag_override();
@@ -6540,16 +6583,25 @@ void shutdown() noexcept {
         Sleep(1);
     }
     if (acquired) {
+        gOwnsSandboxLock = true;
+        const bool game_thread_drained =
+            !gWorld.load(std::memory_order_acquire) ||
+            gShutdownDone.load(std::memory_order_acquire) != 0;
         dolly::map_edit_runtime::reset_on_disconnect(false, gScene, gSyncFlags, gSetBounds,
                                                      gMeshBounds, gObjectBounds);
         destroy_drag_preview(true);
         drop_all(true);
-        release_models();
+        // Only destroy ResourceSystem manifests here when the game thread has
+        // already drained; never call gDestroyManifest concurrently with a
+        // stalled engine frame.
+        if (game_thread_drained)
+            release_models();
         gWorld.store(nullptr, std::memory_order_release);
         gWorldGeneration.fetch_add(1, std::memory_order_acq_rel);
         gHandlesGeneration = gWorldGeneration.load(std::memory_order_relaxed);
         gPlumeCount = ~0u;
         set_look_config({}, nullptr);
+        gOwnsSandboxLock = false;
         gLock.clear(std::memory_order_release);
     } else {
         // The game thread still owns gLock: never clear a lock we do not hold.

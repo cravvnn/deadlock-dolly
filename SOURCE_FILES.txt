@@ -733,6 +733,7 @@ dolly/aov_profile.py
 dolly/assert_watcher.py
 dolly/attach_camera.py
 dolly/audio_lipsync.py
+dolly/autosave.py
 dolly/bindings.py
 dolly/blender_export.py
 dolly/blender_hero_rig.py
@@ -1780,6 +1781,7 @@ tests/test_reviewed_owners.py
 tests/test_reviewed_runtime.py
 tests/test_rig_appearance.py
 tests/test_rig_pose.py
+tests/test_save_timeline_p0.py
 tests/test_scene_anim_integration.py
 tests/test_scene_appearance.py
 tests/test_scene_builder_keys.py

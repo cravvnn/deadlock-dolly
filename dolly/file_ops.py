@@ -285,11 +285,63 @@ def resolve_output_template(
     raise ValueError("Could not find an unused take number inside the export folder.")
 
 
+def _windows_known_folder_documents() -> Path | None:
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _GUID(ctypes.Structure):
+            _fields_ = [
+                ("Data1", wintypes.DWORD),
+                ("Data2", wintypes.WORD),
+                ("Data3", wintypes.WORD),
+                ("Data4", ctypes.c_ubyte * 8),
+            ]
+
+        # FOLDERID_Documents {FDD39AD0-238F-46AF-ADB4-6C85480369C7}
+        folder_id = _GUID(
+            0xFDD39AD0, 0x238F, 0x46AF,
+            (ctypes.c_ubyte * 8)(0xAD, 0xB4, 0x6C, 0x85, 0x48, 0x03, 0x69, 0xC7),
+        )
+        shell32 = ctypes.WinDLL("shell32")
+        ole32 = ctypes.WinDLL("ole32")
+        shell32.SHGetKnownFolderPath.argtypes = [
+            ctypes.POINTER(_GUID), wintypes.DWORD, wintypes.HANDLE,
+            ctypes.POINTER(ctypes.c_wchar_p),
+        ]
+        shell32.SHGetKnownFolderPath.restype = ctypes.c_long
+        ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+        ole32.CoTaskMemFree.restype = None
+        ptr = ctypes.c_wchar_p()
+        hr = shell32.SHGetKnownFolderPath(ctypes.byref(folder_id), 0, None, ctypes.byref(ptr))
+        if hr != 0 or not ptr.value:
+            return None
+        try:
+            resolved = Path(ptr.value)
+        finally:
+            ole32.CoTaskMemFree(ptr)
+        return resolved if resolved.is_dir() else None
+    except Exception:
+        return None
+
+
+def _fallback_local_save_root() -> Path:
+    base = os.environ.get("LOCALAPPDATA")
+    if base:
+        return Path(base) / "DeadlockDolly"
+    return Path.home() / "DeadlockDolly"
+
+
 def categorized_save_root(base_root: str | Path | None = None) -> Path:
     if base_root is not None:
         return Path(base_root).expanduser()
-    docs = Path.home() / "Documents"
-    anchor = docs if docs.is_dir() else Path.home()
+    docs = _windows_known_folder_documents()
+    if docs is None:
+        candidate = Path.home() / "Documents"
+        docs = candidate if candidate.is_dir() else None
+    anchor = docs if docs is not None else Path.home()
     return anchor / "DeadlockDolly"
 
 
@@ -300,7 +352,15 @@ def categorized_save_dir(category: str, *, base_root: str | Path | None = None,
         raise ValueError(f"Unknown save category {category!r}; expected {', '.join(sorted(SAVE_CATEGORY_SUBDIRS))}.")
     folder = categorized_save_root(base_root).joinpath(*SAVE_CATEGORY_SUBDIRS[key])
     if create:
-        folder.mkdir(parents=True, exist_ok=True)
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            if base_root is not None:
+                raise
+            # Controlled Folder Access or read-only redirected Documents: fall
+            # back to %LOCALAPPDATA%\DeadlockDolly so saving never fails.
+            folder = _fallback_local_save_root().joinpath(*SAVE_CATEGORY_SUBDIRS[key])
+            folder.mkdir(parents=True, exist_ok=True)
     return folder
 
 

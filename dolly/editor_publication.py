@@ -1082,9 +1082,17 @@ def configure(app):
             from .replay_tracks import READER
             READER.request(sig[3])
     if history is not None and callable(fn := getattr(bridge, "configure_lite_replay", None)):
-        sig = (history.revision, app._native_camera_page, app.project.start_tick, app.project.tick_rate, status.get("total_ticks"))
-        _publish_cached(app, bridge, "_lite_replay", sig, fn,
-                        app.project, history.revision, app._native_camera_page, status.get("total_ticks"))
+        timed_shot = str(_value(app, "capture_mode", "Replay timing")) == "Timed shot"
+        sig = (history.revision, app._native_camera_page, app.project.start_tick,
+               app.project.tick_rate, status.get("total_ticks"), timed_shot)
+        def _send_lite_replay():
+            try:
+                fn(app.project, history.revision, app._native_camera_page,
+                   status.get("total_ticks"), timed_shot=timed_shot)
+            except TypeError:
+                fn(app.project, history.revision, app._native_camera_page,
+                   status.get("total_ticks"))
+        _publish_cached(app, bridge, "_lite_replay", sig, _send_lite_replay)
     if active and callable(fn := getattr(bridge, "configure_replay_events", None)):
         from .replay_events import ReplayEventReader
         reader = getattr(app, "_replay_event_reader", None) or setattr(app, "_replay_event_reader", ReplayEventReader()) or app._replay_event_reader

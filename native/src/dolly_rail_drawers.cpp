@@ -16726,10 +16726,10 @@ void OverlayPanel::draw_campaths_tab(const EditorSnapshot& s, bool measuring) {
                 }
             }
             k::VGap(20);
-            button("Save path", EditorAction::SaveShot, 0, 0, !can || !list.total, k::Btn::Primary);
-            k::ItemTooltip("Saves the camera path together with the full scene (placed props, "
-                           "characters, lights, rig poses, Anim timeline, weather and DOF) to "
-                           "the shot's .json file (Ctrl+S).");
+            button("Save path", EditorAction::SaveShot, 0, 0, !can, k::Btn::Primary);
+            k::ItemTooltip("Saves your camera path together with the full scene and environment "
+                           "(placed props, characters, lights, rig poses, Anim timeline, weather, "
+                           "map edits, and looks) to a .dolly.json file (Ctrl+S).");
         }
     }
 }

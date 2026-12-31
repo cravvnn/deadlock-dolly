@@ -689,8 +689,10 @@ class DollyApp:
         self.root.bind("<Control-y>", lambda event: self._history_shortcut(event, True))
         self.root.bind("<Control-Shift-Z>", lambda event: self._history_shortcut(event, True))
         self._init_collab()
+        self._autosave_job = None
         self.root.after(80, self._poll)
         self.root.after(1500, self._tick_tracks_status)
+        self.root.after(900, self._check_autosave_recovery)
         self._submit("Looking for Deadlock", _startup_scan, self._startup_scanned)
 
     def _px(self, value):
@@ -813,6 +815,7 @@ class DollyApp:
         file_menu.add_command(label="Open shot / scene…", accelerator="Ctrl+O", command=defer(self.open))
         file_menu.add_command(label="Save", accelerator="Ctrl+S", command=defer(self.save))
         file_menu.add_command(label="Save as…", command=defer(lambda: self.save(save_as=True)))
+        file_menu.add_command(label="Recover last autosave…", command=defer(self.recover_autosave))
         file_menu.add_command(label="Rename…", command=defer(self.rename))
         file_menu.add_separator()
         file_menu.add_command(label="Import shot pack (.dlypack)…",
@@ -7808,7 +7811,22 @@ class DollyApp:
                         key.time = candidate.keyframes[selected].time
                         shot_commands.finish_capture(candidate, "replace", key, tick, selected)
                 else:
-                    shot_commands.finish_capture(candidate, operation_action, key, tick, selected)
+                    if (replay_timing and action not in ("replace", "replace_time")
+                            and operation_action == "append"
+                            and any(abs(existing.time - key.time) <= 1e-6 for existing in candidate.keyframes)):
+                        hit_idx = next(
+                            i for i, existing in enumerate(candidate.keyframes)
+                            if abs(existing.time - key.time) <= 1e-6
+                        )
+                        if not self._background_dialog(
+                                messagebox.askyesno, "Replace existing camera?",
+                                f"Camera {hit_idx + 1:02d} already sits at this replay moment.\n\n"
+                                f"Replace Camera {hit_idx + 1:02d} with this view?",
+                                retry=False):
+                            return
+                        shot_commands.finish_capture(candidate, "replace", key, tick, hit_idx)
+                    else:
+                        shot_commands.finish_capture(candidate, operation_action, key, tick, selected)
                 self.project = candidate
                 self.start_tick.set(_number(candidate.start_tick))
                 self.tick_rate.set(_number(candidate.tick_rate))
@@ -8270,11 +8288,133 @@ class DollyApp:
                            merge_key=getattr(self, "_history_edit_group", None))
         self.dirty = True
         self._title()
+        DollyApp._schedule_autosave(self)
         session = getattr(self, "collab_session", None)
         if session is not None and session.connected:
             session.sync_local_project(self.project)
         if hasattr(self, "native_editor_active"):
             editor_session.configure(self)
+
+    def _snapshot_project_scene_context(self, project):
+        ctrl = getattr(self, "controller", None)
+        status = ctrl.status() if (ctrl is not None and callable(getattr(ctrl, "status", None))) else {}
+        live_stage = str(getattr(ctrl, "_stage_map", "") or status.get("stage_map") or "").strip()
+        ui_mode = ""
+        if hasattr(self, "session_mode"):
+            try:
+                ui_mode = str(self.session_mode.get() or "").strip().lower()
+            except Exception:
+                ui_mode = ""
+        if live_stage:
+            project.stage_map = live_stage
+            project.session_mode = "stage"
+        elif ui_mode == "stage" and hasattr(self, "stage_map"):
+            try:
+                chosen_map = str(self.stage_map.get() or "").strip()
+            except Exception:
+                chosen_map = ""
+            if chosen_map and not project.stage_map:
+                project.stage_map = chosen_map
+            if not project.session_mode:
+                project.session_mode = "stage"
+        elif status.get("connected") or getattr(ctrl, "_demo", None):
+            if not project.session_mode:
+                project.session_mode = "replay"
+        if ctrl is not None:
+            pin = float(getattr(ctrl, "_exposure_pin_value", 0.0) or 0.0)
+            if pin == 0.0 or 0.1 <= pin <= 4.0:
+                project.exposure_pin = pin
+            if live_stage:
+                project.stage_map_events_paused = bool(getattr(ctrl, "_stage_events_paused", False))
+            elif status.get("connected"):
+                project.replay_hud_visible = bool(getattr(ctrl, "_show_replay_hud", False))
+        if getattr(project, "fx_filter", None) is not None and getattr(project.fx_filter, "solo", ""):
+            project.fx_filter = project.fx_filter.saved
+        return project
+
+    def _schedule_autosave(self):
+        root = getattr(self, "root", None)
+        if root is None or getattr(self, "closed", False):
+            return
+        pending = getattr(self, "_autosave_job", None)
+        if pending is not None:
+            try:
+                root.after_cancel(pending)
+            except tk.TclError:
+                pass
+        try:
+            self._autosave_job = root.after(20000, self._run_autosave)
+        except tk.TclError:
+            self._autosave_job = None
+
+    def _run_autosave(self):
+        self._autosave_job = None
+        if getattr(self, "closed", False) or not getattr(self, "dirty", False):
+            return
+        try:
+            from . import autosave
+            project = copy.deepcopy(self.project)
+            self._snapshot_project_scene_context(project)
+            autosave.write_autosave(
+                project,
+                file_path=getattr(self, "file_path", None),
+                session_mode=project.session_mode,
+                stage_map=project.stage_map,
+            )
+        except Exception:
+            LOG.debug("Rolling autosave failed", exc_info=True)
+
+    def _clear_autosave(self):
+        pending = getattr(self, "_autosave_job", None)
+        if pending is not None and getattr(self, "root", None) is not None:
+            try:
+                self.root.after_cancel(pending)
+            except tk.TclError:
+                pass
+            self._autosave_job = None
+        try:
+            from . import autosave
+            autosave.clear_autosave()
+        except Exception:
+            LOG.debug("Clearing autosave failed", exc_info=True)
+
+    def _check_autosave_recovery(self):
+        if getattr(self, "closed", False) or getattr(self, "dirty", False) or getattr(self, "file_path", None):
+            return
+        try:
+            from . import autosave
+            meta = autosave.read_autosave_meta()
+        except Exception:
+            return
+        if not meta:
+            return
+        name = meta.get("project_name") or "Untitled shot"
+        saved_utc = meta.get("saved_utc") or ""
+        when = f" (saved {saved_utc})" if saved_utc else ""
+        if messagebox.askyesno(
+            "Recover unsaved session?",
+            f"Dolly found an unsaved autosave for \"{name}\"{when}.\n\n"
+            "Would you like to recover it now?",
+            parent=self.root,
+        ):
+            self.recover_autosave(confirm_discard=False)
+        else:
+            self._clear_autosave()
+
+    def recover_autosave(self, *, confirm_discard=True):
+        if confirm_discard and not self._allow_discard():
+            return
+        def operation():
+            from . import autosave
+            project, meta = autosave.load_autosave()
+            project.validate()
+            orig_raw = meta.get("file_path") or ""
+            orig_path = Path(orig_raw) if orig_raw else None
+            DollyApp._adopt_loaded_project(self, project, orig_path)
+            self.dirty = True
+            self._title()
+            self.status_text.set(f"Recovered unsaved session: {project.name}. Use File > Save to keep it.")
+        self._guard("Recover autosave", operation)
 
     def _shot_edit_ready(self):
         video = getattr(self, "video_export", None)
@@ -8392,6 +8532,29 @@ class DollyApp:
             self._fx_adopted_key = None
         self._refresh_project()
         self._set_time(0)
+        ctrl = getattr(self, "controller", None)
+        ctrl_status = ctrl.status() if (ctrl is not None and callable(getattr(ctrl, "status", None))) else {}
+        running = bool(ctrl_status.get("game_running"))
+        if not running:
+            saved_mode = str(getattr(project, "session_mode", "") or "").strip().lower()
+            saved_map = str(getattr(project, "stage_map", "") or "").strip()
+            if (saved_mode == "stage" or saved_map) and hasattr(self, "session_mode"):
+                try:
+                    self.session_mode.set("stage")
+                except Exception:
+                    pass
+                if saved_map and hasattr(self, "stage_map"):
+                    from .stage_mode import STAGE_MAPS
+                    if saved_map in STAGE_MAPS:
+                        try:
+                            self.stage_map.set(saved_map)
+                        except Exception:
+                            pass
+        elif ctrl is not None and callable(getattr(ctrl, "apply_project_environment", None)):
+            try:
+                ctrl.apply_project_environment(project)
+            except Exception:
+                LOG.debug("Live environment restore on project open failed", exc_info=True)
 
     def _pack_shot_to(self, project, path):
         from . import shot_bundle
@@ -8467,10 +8630,25 @@ class DollyApp:
         try:
             self._sync_options()
             project = copy.deepcopy(self.project)
+            DollyApp._snapshot_project_scene_context(self, project)
             path = self.file_path
+            if not save_as and path is not None:
+                try:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                except OSError:
+                    path = None
             if save_as or path is None:
                 initial_name = file_ops.suggest_shot_filename(project.name, pack=False)
-                initial_dir = str(path.parent) if (path and path.parent.is_dir()) else str(DollyApp._default_shot_save_dir(self))
+                if path and path.parent.is_dir():
+                    initial_dir = str(path.parent)
+                else:
+                    try:
+                        initial_dir = str(DollyApp._default_shot_save_dir(self))
+                    except OSError:
+                        initial_dir = str(Path.home())
+                if getattr(self, "native_editor_active", False):
+                    self.status_text.set("Choose save location in the Dolly window…")
+                    editor_session.configure(self)
                 LOG.info("Opening Save camera shot dialog.")
                 chosen = _run_file_dialog(
                     self, filedialog.asksaveasfilename, parent=self.root, title="Save camera shot",
@@ -8487,11 +8665,16 @@ class DollyApp:
                 DollyApp._pack_shot_to(self, project, path)
             else:
                 project.save(path)
+            self.project = project
             self.shot_history.mark_saved(project)
             self.file_path = path
             self.dirty = self.shot_history.is_dirty(self.project)
+            if not self.dirty:
+                DollyApp._clear_autosave(self)
             self._title()
             self.status_text.set(f"Saved {path.name}." + (" Newer edits are still unsaved." if self.dirty else ""))
+            if hasattr(self, "native_editor_active"):
+                editor_session.configure(self)
             LOG.info("Saved camera shot: %s; newer_edits=%s", path, self.dirty)
             self._link_saved_shot_to_demo(path)
             return True
@@ -9693,6 +9876,7 @@ class DollyApp:
             self._closing = False
             return
         self._discard_asked = True
+        DollyApp._clear_autosave(self)
         editor_session.close(self)
         if self._submit(CLOSE_STEPS[1], self.controller.close, lambda _result: self._destroy()):
             self._close_submitted = True
@@ -9850,9 +10034,22 @@ def _run_file_dialog(app, opener, *args, **kwargs):
             except Exception:
                 hwnd = None
                 user32 = None
+    raised_topmost = False
+    if root is not None and getattr(app, "native_editor_active", False):
+        try:
+            if not bool(root.attributes("-topmost")):
+                root.attributes("-topmost", True)
+                raised_topmost = True
+        except (tk.TclError, AttributeError):
+            raised_topmost = False
     try:
         return opener(*args, **kwargs)
     finally:
+        if raised_topmost and root is not None:
+            try:
+                root.attributes("-topmost", False)
+            except (tk.TclError, AttributeError):
+                pass
         if root is not None:
             try:
                 grab = root.grab_current()

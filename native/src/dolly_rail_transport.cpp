@@ -2153,18 +2153,152 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                         }
                     }
                     dl->PopClipRect();
-                    if (hovered_cam >= 0) {
-                        char ctip[96];
-                        std::snprintf(ctip, sizeof(ctip),
-                                      "Camera %d \xC2\xB7 %.2f s\nClick to jump to this camera.",
-                                      hovered_cam + 1, cams[std::size_t(hovered_cam)].time);
-                        k::ShowTooltip(ctip);
-                        if (!state.playing && !state.attach_preview && ImGui::IsMouseClicked(0)) {
-                            const double target_tick = cam_tick_of(hovered_cam);
-                            d.send(EditorAction::SelectCamera, double(hovered_cam));
-                            if (!shot && valid_lite_seek_tick(target_tick, info.total_ticks))
-                                d.send(EditorAction::SeekReplayTick, target_tick);
+                    if (replay_cam_drag_.armed || replay_cam_drag_.dragging) {
+                        const bool drag_valid =
+                            !state.playing && !state.attach_preview && !state.busy &&
+                            replay_cam_drag_.index >= 0 && replay_cam_drag_.index < n_cams &&
+                            (!have_info || replay_cam_drag_.revision == info.revision);
+                        if (!drag_valid || ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
+                            ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+                            replay_cam_drag_ = ReplayCamDrag{};
+                        } else if (ImGui::IsMouseDown(0)) {
+                            if (!replay_cam_drag_.dragging &&
+                                std::abs(io.MousePos.x - replay_cam_drag_.origin_x) > 4.f * s) {
+                                replay_cam_drag_.dragging = true;
+                            }
+                            if (replay_cam_drag_.dragging) {
+                                const float mx_d =
+                                    std::clamp((io.MousePos.x - o.x) / s, kTrackX, track_end);
+                                double target_tk = std::round(tick_of_x(mx_d));
+                                const double hi_tk =
+                                    (have_info && (info.flags & kLiteFlagTotalTicks) &&
+                                     info.total_ticks > 0)
+                                        ? double(info.total_ticks - 1)
+                                        : (shot ? std::max(double(timeline_view_end_), 1.0) * rate
+                                                : 2147483647.0);
+                                target_tk = std::clamp(target_tk, 0.0, hi_tk);
+                                replay_cam_drag_.draft_tick = target_tk;
+                                const float gx =
+                                    std::clamp(x_of(view_of_tick(target_tk)), kTrackX, track_end);
+                                dl->AddLine(screen(gx, kRulerY), screen(gx, kCamsY + kCamsH),
+                                            t::U32(t::accent_default), std::max(1.5f, 1.5f * s));
+                                const float gw = 26.f;
+                                const float gh = std::min(kCamsH - 4.f, 20.f + up_extra * 0.36f);
+                                const float gy0 = kCamsY + (kCamsH - gh) * 0.5f;
+                                dl->AddRectFilled(screen(gx - gw * 0.5f, gy0),
+                                                  screen(gx + gw * 0.5f, gy0 + gh),
+                                                  t::U32(t::accent_default), 4.f * s);
+                                char dnum[12];
+                                std::snprintf(dnum, sizeof(dnum), "%d",
+                                              replay_cam_drag_.index + 1);
+                                const float dtw = k::TextWidth(dnum, k::Role::Small);
+                                k::PaintText(dl, k::Role::Small, dnum,
+                                             screen(gx - dtw * 0.5f, gy0 + (gh - 13.f) * 0.5f),
+                                             13.f, t::U32(t::text_primary));
+                                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                                const double draft_t =
+                                    (have_info && (info.flags & kLiteFlagStartTick))
+                                        ? (target_tk - double(info.start_tick)) / rate
+                                        : target_tk / rate;
+                                char dtip[112];
+                                std::snprintf(dtip, sizeof(dtip),
+                                              "Camera %d \xC2\xB7 Move to tick %.0f (%.2f s)",
+                                              replay_cam_drag_.index + 1, target_tk, draft_t);
+                                k::ShowTooltip(dtip);
+                            }
+                        } else {
+                            const int idx = replay_cam_drag_.index;
+                            const bool was_drag = replay_cam_drag_.dragging;
+                            const double dst_tk = replay_cam_drag_.draft_tick;
+                            const double orig_tk = replay_cam_drag_.origin_tick;
+                            const double orig_t = replay_cam_drag_.origin_time;
+                            const std::uint32_t rev = replay_cam_drag_.revision;
+                            replay_cam_drag_ = ReplayCamDrag{};
+                            if (was_drag && std::abs(dst_tk - orig_tk) >= 1.0 && rev != 0) {
+                                const double new_t =
+                                    (have_info && (info.flags & kLiteFlagStartTick))
+                                        ? (dst_tk - double(info.start_tick)) / rate
+                                        : std::max(0.0, dst_tk / rate);
+                                d.send_pose(EditorAction::SetCameraTime, double(idx),
+                                            {double(rev), new_t, (!shot ? 1.0 : 0.0), orig_t,
+                                             kEditorFullShotCameraTarget, 0.0, 0.0});
+                            } else if (!was_drag) {
+                                const double target_tick = cam_tick_of(idx);
+                                d.send(EditorAction::SelectCamera, double(idx));
+                                if (!shot && valid_lite_seek_tick(target_tick, info.total_ticks))
+                                    d.send(EditorAction::SeekReplayTick, target_tick);
+                            }
                         }
+                    } else if (hovered_cam >= 0) {
+                        char ctip[128];
+                        std::snprintf(
+                            ctip, sizeof(ctip),
+                            "Camera %d \xC2\xB7 %.2f s\nClick to jump \xC2\xB7 Drag to move \xC2\xB7 Right-click for options",
+                            hovered_cam + 1, cams[std::size_t(hovered_cam)].time);
+                        k::ShowTooltip(ctip);
+                        if (!state.playing && !state.attach_preview && !state.busy &&
+                            ImGui::IsMouseClicked(0)) {
+                            replay_cam_drag_ = ReplayCamDrag{};
+                            replay_cam_drag_.armed = true;
+                            replay_cam_drag_.index = hovered_cam;
+                            replay_cam_drag_.origin_x = io.MousePos.x;
+                            replay_cam_drag_.origin_tick = cam_tick_of(hovered_cam);
+                            replay_cam_drag_.draft_tick = replay_cam_drag_.origin_tick;
+                            replay_cam_drag_.origin_time = cams[std::size_t(hovered_cam)].time;
+                            replay_cam_drag_.revision = have_info ? info.revision : 0u;
+                        }
+                        if (!state.playing && !state.attach_preview && !state.busy &&
+                            ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+                            replay_cam_menu_index_ = hovered_cam;
+                            replay_cam_menu_time_ = cams[std::size_t(hovered_cam)].time;
+                            replay_cam_menu_tick_ = cam_tick_of(hovered_cam);
+                            replay_cam_menu_rev_ = have_info ? info.revision : 0u;
+                            ImGui::OpenPopup("##replay-cam-chip-menu");
+                        }
+                    }
+                    if (k::BeginPopupMenu("##replay-cam-chip-menu")) {
+                        const int idx = replay_cam_menu_index_;
+                        const bool valid_idx =
+                            idx >= 0 && idx < n_cams && replay_cam_menu_rev_ != 0 &&
+                            (!have_info || replay_cam_menu_rev_ == info.revision);
+                        char hdr[64];
+                        std::snprintf(hdr, sizeof(hdr), "Camera %02d \xC2\xB7 %.2f s", idx + 1,
+                                      replay_cam_menu_time_);
+                        ImGui::PushStyleColor(ImGuiCol_Text, t::text_muted);
+                        ImGui::TextUnformatted(hdr);
+                        ImGui::PopStyleColor();
+                        ImGui::Separator();
+                        if (ImGui::MenuItem("View camera", nullptr, false, valid_idx)) {
+                            d.send(EditorAction::SelectView, double(idx));
+                            if (!shot &&
+                                valid_lite_seek_tick(replay_cam_menu_tick_, info.total_ticks))
+                                d.send(EditorAction::SeekReplayTick, replay_cam_menu_tick_);
+                        }
+                        if (ImGui::MenuItem("Replace with current view", nullptr, false,
+                                            valid_idx)) {
+                            d.send_pose(EditorAction::SelectCamera, double(idx),
+                                        {double(replay_cam_menu_rev_), 0.0, 1.0,
+                                         replay_cam_menu_time_, kEditorFullShotCameraTarget, 0.0,
+                                         0.0});
+                            d.send(EditorAction::Replace);
+                        }
+                        if (ImGui::MenuItem("Replace & move here", nullptr, false, valid_idx)) {
+                            d.send_pose(EditorAction::SelectCamera, double(idx),
+                                        {double(replay_cam_menu_rev_), 0.0, 1.0,
+                                         replay_cam_menu_time_, kEditorFullShotCameraTarget, 0.0,
+                                         0.0});
+                            d.send(EditorAction::ReplaceTime);
+                        }
+                        ImGui::Separator();
+                        ImGui::PushStyleColor(ImGuiCol_Text, t::danger);
+                        if (ImGui::MenuItem("Delete camera", nullptr, false, valid_idx)) {
+                            d.send_pose(EditorAction::DeleteCamera, double(idx),
+                                        {double(replay_cam_menu_rev_), 0.0, 0.0,
+                                         replay_cam_menu_time_, kEditorFullShotCameraTarget, 0.0,
+                                         0.0});
+                        }
+                        ImGui::PopStyleColor();
+                        k::EndPopupMenu();
                     }
                 }
             }

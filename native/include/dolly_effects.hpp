@@ -16,8 +16,8 @@ inline constexpr unsigned effect_cvar_type(unsigned legacy_type, bool season2) n
     return season2 && legacy_type != 0 ? legacy_type + 2 : legacy_type;
 }
 inline constexpr bool season2_cvar_types(std::uintptr_t base, std::uintptr_t setter) noexcept {
-    return base != 0 && (setter == base + 0x20ffa0 || setter == base + 0x20fe50 ||
-                         setter == base + 0x20fd10);
+    return base != 0 && (setter == base + 0x210020 || setter == base + 0x20ffa0 ||
+                         setter == base + 0x20fe50 || setter == base + 0x20fd10);
 }
 inline constexpr unsigned relief_cvar_type(unsigned runtime_type, bool season2) noexcept {
     if (season2)
