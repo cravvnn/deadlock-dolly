@@ -2390,107 +2390,168 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 }
             }
 
-            // 3) Piece Pick Mode raycast + hover wireframe + click select.
+            // 3) Piece Pick Mode: visible 3D bounds for nearby selectable map objects +
+            //    center-dot / raycast hover highlight + 1-click select.
             mg.hover_valid = false;
-            if (map_piece_pick && !mg.active && !map_gizmo_consumed && in_scene &&
-                display_w > 1.0f && display_h > 1.0f) {
-                std::array<double, 3> ray_dir{};
-                if (object_screen_ray(mview, double(io.MousePos.x), double(io.MousePos.y),
-                                      ray_dir)) {
-                    weather_runtime::request_surface_probe(io.MousePos.x, io.MousePos.y, display_w,
-                                                           display_h);
-                    const auto sp = weather_runtime::surface_probe_result();
-                    const float ray_o[3]{float(state.pose[0]), float(state.pose[1]),
-                                         float(state.pose[2])};
-                    const float ray_d[3]{float(ray_dir[0]), float(ray_dir[1]), float(ray_dir[2])};
-                    const float depth_w[3]{sp.world_pos[0], sp.world_pos[1], sp.world_pos[2]};
-                    map_edit_runtime::PickedCandidate cand{};
-                    bool picked_hit = false;
+            if (map_piece_pick && !mg.active && display_w > 1.0f && display_h > 1.0f) {
+                map_edit_runtime::VisiblePiece vis_pieces[64]{};
+                std::size_t vis_n = 0;
 #ifdef _WIN32
-                    picked_hit = map_edit_runtime::pick_piece_ray(ray_o, ray_d, sp.valid, depth_w,
-                                                                  cand);
-#else
-                    (void)ray_o;
-                    (void)ray_d;
-                    (void)depth_w;
+                const float cam_p[3]{float(state.pose[0]), float(state.pose[1]),
+                                     float(state.pose[2])};
+                const float cam_a[3]{float(state.pose[3]), float(state.pose[4]),
+                                     float(state.pose[5])};
+                vis_n = map_edit_runtime::snapshot_visible_pieces(
+                    cam_p, cam_a, float(state.horizontal_fov), display_w, display_h, 2400.0f,
+                    vis_pieces, std::size(vis_pieces));
 #endif
-                    if (picked_hit && cand.piece_key != 0u) {
-                        mg.hover_valid = true;
-                        mg.hover_key = cand.piece_key;
+                map_edit_runtime::PickedCandidate cand{};
+                bool picked_hit = false;
+                if (!map_gizmo_consumed && in_scene) {
+                    int dot_hit = -1;
+                    float best_dot_px = 14.0f * scale;
+                    for (std::size_t vi = 0; vi < vis_n; ++vi) {
+                        const auto& vp = vis_pieces[vi];
+                        const float d_px = std::hypot(io.MousePos.x - vp.screen_x,
+                                                      io.MousePos.y - vp.screen_y);
+                        if (d_px <= best_dot_px) {
+                            best_dot_px = d_px;
+                            dot_hit = int(vi);
+                        }
+                    }
+                    if (dot_hit >= 0) {
+                        const auto& vp = vis_pieces[std::size_t(dot_hit)];
+                        cand.piece_key = vp.piece_key;
+                        cand.kind = map_edit_wire::kKindPiece;
+                        cand.piece_class = vp.piece_class;
+                        cand.part_count = 1;
+                        cand.movable = vp.movable;
+                        cand.is_light = false;
+                        cand.scene_object = vp.scene_object;
                         for (int c = 0; c < 3; ++c) {
-                            mg.hover_mins[c] = cand.mins[c];
-                            mg.hover_maxs[c] = cand.maxs[c];
-                            mg.hover_orig_pos[c] = cand.orig_pos[c];
-                            mg.hover_orig_size[c] = cand.orig_size[c];
+                            cand.orig_pos[c] = vp.orig_pos[c];
+                            cand.orig_size[c] = vp.orig_size[c];
+                            cand.mins[c] = vp.mins[c];
+                            cand.maxs[c] = vp.maxs[c];
                         }
-                        ImVec4 hov_base = cand.movable ? t::accent_default : t::key_gold;
-                        ImVec4 hov_fill = hov_base;
-                        hov_fill.w = 0.08f;
-                        draw_wire_aabb(cand.mins, cand.maxs, t::U32(hov_base),
-                                       2.1f * scale, t::U32(hov_fill));
-                        const Vec3 ctr{0.5 * (double(cand.mins[0]) + double(cand.maxs[0])),
-                                       0.5 * (double(cand.mins[1]) + double(cand.maxs[1])),
-                                       0.5 * (double(cand.mins[2]) + double(cand.maxs[2]))};
-                        ImVec2 ctr_s{};
-                        if (project_world(mview, ctr, ctr_s)) {
-                            mdl->AddCircleFilled(ctr_s, 3.5f * scale, t::U32(hov_base), 12);
-                            mdl->AddCircle(ctr_s, 5.5f * scale, t::U32(t::text_primary), 12,
-                                           1.2f * scale);
+                        cand.hit_distance = vp.distance;
+                        picked_hit = (cand.piece_key != 0u);
+                    }
+                    if (!picked_hit) {
+                        std::array<double, 3> ray_dir{};
+                        if (object_screen_ray(mview, double(io.MousePos.x), double(io.MousePos.y),
+                                              ray_dir)) {
+                            weather_runtime::request_surface_probe(io.MousePos.x, io.MousePos.y,
+                                                                   display_w, display_h);
+                            const auto sp = weather_runtime::surface_probe_result();
+                            const float ray_o[3]{float(state.pose[0]), float(state.pose[1]),
+                                                 float(state.pose[2])};
+                            const float ray_d[3]{float(ray_dir[0]), float(ray_dir[1]),
+                                                 float(ray_dir[2])};
+                            const float depth_w[3]{sp.world_pos[0], sp.world_pos[1],
+                                                   sp.world_pos[2]};
+#ifdef _WIN32
+                            picked_hit = map_edit_runtime::pick_piece_ray(
+                                ray_o, ray_d, sp.valid, depth_w, cand);
+#else
+                            (void)ray_o;
+                            (void)ray_d;
+                            (void)depth_w;
+#endif
                         }
-                        const char* cls_name =
-                            cand.piece_class == map_edit_runtime::kPieceDynamicProp
-                                ? "Dynamic prop"
-                            : cand.piece_class == map_edit_runtime::kPieceInstancedProp
-                                ? "Instanced prop"
-                            : cand.piece_class == map_edit_runtime::kPieceClutter
-                                ? "Map clutter"
-                            : cand.piece_class == map_edit_runtime::kPieceArchitecture
-                                ? "Baked map chunk"
-                                : "Map prop";
-                        constexpr float kHuToMeters = 0.0254f;
-                        char badge_txt[112];
-                        if (!cand.movable) {
-                            std::snprintf(
-                                badge_txt, sizeof(badge_txt),
-                                "%s \xC2\xB7 %.1f\xC3\x97%.1f\xC3\x97%.1fm \xC2\xB7 Hide only",
-                                cls_name, double(cand.orig_size[0] * kHuToMeters),
-                                double(cand.orig_size[1] * kHuToMeters),
-                                double(cand.orig_size[2] * kHuToMeters));
-                        } else if (cand.part_count > 1) {
-                            std::snprintf(
-                                badge_txt, sizeof(badge_txt),
-                                "%s (%u parts) \xC2\xB7 %.1f\xC3\x97%.1f\xC3\x97%.1fm \xC2\xB7 Click to edit",
-                                cls_name, unsigned(cand.part_count),
-                                double(cand.orig_size[0] * kHuToMeters),
-                                double(cand.orig_size[1] * kHuToMeters),
-                                double(cand.orig_size[2] * kHuToMeters));
-                        } else {
-                            std::snprintf(
-                                badge_txt, sizeof(badge_txt),
-                                "%s \xC2\xB7 %.1f\xC3\x97%.1f\xC3\x97%.1fm \xC2\xB7 Click to edit",
-                                cls_name, double(cand.orig_size[0] * kHuToMeters),
-                                double(cand.orig_size[1] * kHuToMeters),
-                                double(cand.orig_size[2] * kHuToMeters));
-                        }
-                        k::ViewportBadge(
-                            ImGui::GetForegroundDrawList(),
-                            ImVec2(io.MousePos.x + 16.0f * scale, io.MousePos.y - 12.0f * scale),
-                            badge_txt);
-                        if (!io.WantCaptureMouse && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-                            // Default to Move on select just like Stage models; hotkeys (G/R/S/T)
-                            // and the toolstrip can switch modes immediately afterward.
-                            sandbox.tool = 0;
-                            d.map_piece_tool = 0;
-                            const double key_lo =
-                                double(std::uint32_t(cand.piece_key & 0xFFFFFFFFu));
-                            const double key_hi = double(std::uint32_t(cand.piece_key >> 32));
-                            d.send_pose(EditorAction::MapEditAction,
-                                        double(map_edit_wire::kOpSelectOrTouch),
-                                        {key_lo, key_hi, double(map_edit_wire::kKindPiece),
-                                         double(cand.orig_pos[0]), double(cand.orig_pos[1]),
-                                         double(cand.orig_pos[2]), pack_size3(cand.orig_size)});
-                            sandbox_pointer_consumed_ = true;
-                        }
+                    }
+                }
+
+                // Draw crisp Kara 3D bounds + center markers for nearby selectable objects.
+                const std::uint64_t sel_key = map_sel ? map_sel->piece_key : 0u;
+                const std::uint64_t hov_key = picked_hit ? cand.piece_key : 0u;
+                for (std::size_t vi = 0; vi < vis_n; ++vi) {
+                    const auto& vp = vis_pieces[vi];
+                    if (vp.piece_key == sel_key || vp.piece_key == hov_key)
+                        continue;
+                    const float fade =
+                        std::clamp(1.0f - (vp.distance / 2400.0f) * 0.52f, 0.44f, 1.0f);
+                    ImVec4 bc = vp.movable ? t::accent_default : t::key_gold;
+                    bc.w = (vp.movable ? 0.62f : 0.40f) * fade;
+                    draw_wire_aabb(vp.mins, vp.maxs, t::U32(bc),
+                                   (vp.movable ? 1.35f : 1.15f) * scale);
+                    const ImVec2 dpt(vp.screen_x, vp.screen_y);
+                    const float drad = (vp.movable ? 3.4f : 2.7f) * scale;
+                    mdl->AddCircleFilled(dpt, drad + 1.3f * scale,
+                                         IM_COL32(12, 14, 18, int(170.0f * fade)), 12);
+                    ImVec4 dc = bc;
+                    dc.w = (vp.movable ? 0.94f : 0.78f) * fade;
+                    mdl->AddCircleFilled(dpt, drad, t::U32(dc), 12);
+                }
+
+                if (picked_hit && cand.piece_key != 0u) {
+                    mg.hover_valid = true;
+                    mg.hover_key = cand.piece_key;
+                    for (int c = 0; c < 3; ++c) {
+                        mg.hover_mins[c] = cand.mins[c];
+                        mg.hover_maxs[c] = cand.maxs[c];
+                        mg.hover_orig_pos[c] = cand.orig_pos[c];
+                        mg.hover_orig_size[c] = cand.orig_size[c];
+                    }
+                    ImVec4 hov_base = cand.movable ? t::accent_default : t::key_gold;
+                    ImVec4 hov_fill = hov_base;
+                    hov_fill.w = 0.09f;
+                    draw_wire_aabb(cand.mins, cand.maxs, t::U32(hov_base), 2.1f * scale,
+                                   t::U32(hov_fill));
+                    const Vec3 ctr{0.5 * (double(cand.mins[0]) + double(cand.maxs[0])),
+                                   0.5 * (double(cand.mins[1]) + double(cand.maxs[1])),
+                                   0.5 * (double(cand.mins[2]) + double(cand.maxs[2]))};
+                    ImVec2 ctr_s{};
+                    if (project_world(mview, ctr, ctr_s)) {
+                        mdl->AddCircleFilled(ctr_s, 3.6f * scale, t::U32(hov_base), 12);
+                        mdl->AddCircle(ctr_s, 5.8f * scale, t::U32(t::text_primary), 12,
+                                       1.2f * scale);
+                    }
+                    const char* cls_name =
+                        cand.piece_class == map_edit_runtime::kPieceDynamicProp
+                            ? "Dynamic prop"
+                        : cand.piece_class == map_edit_runtime::kPieceInstancedProp
+                            ? "Instanced prop"
+                        : cand.piece_class == map_edit_runtime::kPieceClutter
+                            ? "Map clutter"
+                        : cand.piece_class == map_edit_runtime::kPieceArchitecture
+                            ? "Baked map chunk"
+                            : "Map prop";
+                    constexpr float kHuToMeters = 0.0254f;
+                    char badge_txt[112];
+                    if (!cand.movable) {
+                        std::snprintf(
+                            badge_txt, sizeof(badge_txt),
+                            "%s \xC2\xB7 %.1f\xC3\x97%.1f\xC3\x97%.1fm \xC2\xB7 Hide only",
+                            cls_name, double(cand.orig_size[0] * kHuToMeters),
+                            double(cand.orig_size[1] * kHuToMeters),
+                            double(cand.orig_size[2] * kHuToMeters));
+                    } else {
+                        std::snprintf(
+                            badge_txt, sizeof(badge_txt),
+                            "%s \xC2\xB7 %.1f\xC3\x97%.1f\xC3\x97%.1fm \xC2\xB7 Click to edit",
+                            cls_name, double(cand.orig_size[0] * kHuToMeters),
+                            double(cand.orig_size[1] * kHuToMeters),
+                            double(cand.orig_size[2] * kHuToMeters));
+                    }
+                    k::ViewportBadge(
+                        ImGui::GetForegroundDrawList(),
+                        ImVec2(io.MousePos.x + 16.0f * scale, io.MousePos.y - 12.0f * scale),
+                        badge_txt);
+                    if (!io.WantCaptureMouse && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                        // Default to Move on select just like Stage models; hotkeys (G/R/S/T)
+                        // and the toolstrip can switch modes immediately afterward.
+                        sandbox.tool = 0;
+                        d.map_piece_tool = 0;
+                        const double key_lo =
+                            double(std::uint32_t(cand.piece_key & 0xFFFFFFFFu));
+                        const double key_hi = double(std::uint32_t(cand.piece_key >> 32));
+                        d.send_pose(EditorAction::MapEditAction,
+                                    double(map_edit_wire::kOpSelectOrTouch),
+                                    {key_lo, key_hi, double(map_edit_wire::kKindPiece),
+                                     double(cand.orig_pos[0]), double(cand.orig_pos[1]),
+                                     double(cand.orig_pos[2]), pack_size3(cand.orig_size)});
+                        sandbox_pointer_consumed_ = true;
                     }
                 }
             }

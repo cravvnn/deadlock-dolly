@@ -62,17 +62,31 @@ inline constexpr std::uintptr_t kVtableClutterObject = 0x612FB8;
 inline constexpr std::uintptr_t kVtableInstancedMeshObject = 0x613CE0;
 inline constexpr std::uintptr_t kVtableMeshBuilderObject = 0x613E70;
 inline constexpr std::uintptr_t kVtableBarnLightObject = 0x61AF18;
+inline constexpr std::uintptr_t kVtableLightProbeVolumeObject = 0x61AF60;
+inline constexpr std::uintptr_t kVtableFarfieldProbeVolumeObject = 0x61AF80;
 inline constexpr std::uintptr_t kVtableLightObject = 0x61B028;
+
+// Verified build-6965 scenesystem.dll CConVar<bool> ConVarData* slot RVAs
+// (ConVarRef global + 0x08 -> ConVarData*, name at +0x00, bool value at +0x58).
+// Toggling these disables baked lightmaps, map sunlight, and stationary map lights
+// while leaving lb_enable_envmaps, CEnvMapSceneObject, CSceneLightProbeVolumeObject,
+// and Dolly-owned dynamic Stage lights completely untouched.
+inline constexpr std::uintptr_t kCvarDisableBakedLightingPtrRva = 0x956100;
+inline constexpr std::uintptr_t kCvarEnableStationaryLightsPtrRva = 0x956D58;
+inline constexpr std::uintptr_t kCvarEnableSunlightPtrRva = 0x956F68;
+inline constexpr std::size_t kConVarNameOff = 0x00;
+inline constexpr std::size_t kConVarValueByteOff = 0x58;
 
 inline constexpr std::size_t kMaxObservedObjects = 16384;
 inline constexpr std::size_t kMaxObservedLamps = 1024;
+inline constexpr std::size_t kMaxObservedProbes = 512;
 inline constexpr std::size_t kMaxLampFrusta = 6;
-inline constexpr std::size_t kMaxPieceSiblings = 16;
 inline constexpr std::size_t kMaxExcludedObjects = 512;
 inline constexpr std::size_t kMaxExcludedOwners = 32;
 
 inline constexpr float kMaxPickableHullDiag = 6000.0f;
 inline constexpr float kMaxPickableArchDiag = 24000.0f;
+inline constexpr float kMaxVisibleOverlayArchDiag = 1600.0f;
 inline constexpr float kDepthHitPadHU = 18.0f;
 inline constexpr float kDepthOccludeSlackHU = 40.0f;
 inline constexpr float kMaxRayPickDistHU = 3072.0f;
@@ -111,6 +125,21 @@ struct PickedCandidate {
     float hit_distance = 0.0f;
 };
 
+struct VisiblePiece {
+    std::uint64_t piece_key = 0;
+    std::uint8_t piece_class = kPieceUnknown;
+    bool movable = true;
+    bool hidden = false;
+    void* scene_object = nullptr;
+    float orig_pos[3]{};
+    float orig_size[3]{};
+    float mins[3]{};
+    float maxs[3]{};
+    float screen_x = 0.0f;
+    float screen_y = 0.0f;
+    float distance = 0.0f;
+};
+
 struct VisibleLamp {
     std::uint64_t piece_key = 0;
     std::uintptr_t entity_ptr = 0;
@@ -131,6 +160,7 @@ struct RuntimeStatus {
     std::uint32_t world_generation = 0;
     std::uint64_t world_ptr = 0;
     std::uint64_t stale_skips = 0;
+    bool baked_lighting_disabled = false;
 };
 
 // Configures the live scenesystem.dll base address so vtable classification
@@ -169,6 +199,13 @@ void set_hero_owner_handles(const std::uint32_t* handles, std::size_t count) noe
 // giant world hulls (diag > 3600 HU) and Dolly-owned sandbox objects.
 bool pick_piece_ray(const float ray_origin[3], const float ray_dir[3], bool depth_hit_valid,
                     const float depth_hit_world[3], PickedCandidate& out_candidate) noexcept;
+
+// Projects nearby on-screen selectable map objects (individual bounds) for the
+// Edit Map Pieces viewport overlay (sorted nearest-first).
+std::size_t snapshot_visible_pieces(const float cam_pos[3], const float cam_angles[3],
+                                    float horizontal_fov_deg, float viewport_w, float viewport_h,
+                                    float max_dist, VisiblePiece* out_pieces,
+                                    std::size_t capacity) noexcept;
 
 // Projects observed live map lamps within max_dist onto screen coordinates for
 // Kara viewport markers (sorted nearest-first).
@@ -210,6 +247,10 @@ void reset_on_disconnect(bool world_still_alive, void* scene, SyncFlagsFn sync_f
                          BoundsRefreshFn light_bounds_refresh = nullptr) noexcept;
 
 RuntimeStatus status() noexcept;
+
+// Overrides scenesystem.dll lighting ConVarData* slots for isolated unit tests.
+void set_light_cvar_slots_for_test(void** baked_slot, void** stationary_slot,
+                                   void** sunlight_slot) noexcept;
 
 // Clears all static state (for isolated unit tests).
 void reset_for_test() noexcept;

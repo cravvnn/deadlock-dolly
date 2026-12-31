@@ -405,10 +405,35 @@ void test_world_scan_vtable_filter_and_picking() {
     reset_for_test();
 }
 
+struct alignas(16) FakeConVar {
+    unsigned char raw[0x80]{};
+
+    void init(const char* name, std::uint8_t val) {
+        std::memset(raw, 0, sizeof(raw));
+        *reinterpret_cast<const char**>(raw + kConVarNameOff) = name;
+        raw[kConVarValueByteOff] = val;
+    }
+
+    std::uint8_t value() const { return raw[kConVarValueByteOff]; }
+};
+
 void test_all_lights_off_preserves_probes_envmaps_and_dolly_lights() {
     reset_for_test();
     constexpr std::uintptr_t kBase = 0x7FF600000000ULL;
     set_scene_module_base(kBase);
+
+    FakeConVar baked_cv{}, stationary_cv{}, sun_cv{}, wrong_cv{};
+    baked_cv.init("sc_disable_baked_lighting", 0u);
+    stationary_cv.init("lb_enable_stationary_lights", 1u);
+    sun_cv.init("lb_enable_sunlight", 1u);
+    wrong_cv.init("unrelated_cvar", 0u);
+    void* baked_slot = &baked_cv;
+    void* stationary_slot = &stationary_cv;
+    void* sun_slot = &sun_cv;
+    void* wrong_slot = &wrong_cv;
+
+    // First verify fail-closed name guard rejects mismatched ConVar slot.
+    set_light_cvar_slots_for_test(&wrong_slot, &stationary_slot, &sun_slot);
 
     FakeSceneWorld world{};
     FakeSceneObject map_barn[6]{};
@@ -467,9 +492,19 @@ void test_all_lights_off_preserves_probes_envmaps_and_dolly_lights() {
     cfg.all_lights_off = true;
     sync_desired_with_generation(&cfg, &world, 1u, nullptr, fake_sync_flags, fake_set_bounds,
                                  nullptr, fake_light_bounds);
+    require(wrong_cv.value() == 0u && !status().baked_lighting_disabled,
+            "fail-closed ConVar name check must NEVER mutate a mismatched ConVar");
+
+    // Wire verified ConVar slots and re-sync.
+    set_light_cvar_slots_for_test(&baked_slot, &stationary_slot, &sun_slot);
     scan_scene_world(&world, 0u);
     sync_desired_with_generation(&cfg, &world, 1u, nullptr, fake_sync_flags, fake_set_bounds,
                                  nullptr, fake_light_bounds);
+
+    // Baked lightmaps disabled + stationary & sunlight disabled.
+    require(baked_cv.value() == 1u && stationary_cv.value() == 0u && sun_cv.value() == 0u &&
+                status().baked_lighting_disabled,
+            "All lights off must disable baked lightmaps, stationary map lights, and sunlight");
 
     // Direct map lights are muted.
     for (int f = 0; f < 6; ++f) {
@@ -486,7 +521,8 @@ void test_all_lights_off_preserves_probes_envmaps_and_dolly_lights() {
                 "All lights off must mute map CSceneLightObject");
     }
 
-    // Dolly's own light AND all PBR probes/envmaps MUST stay completely untouched.
+    // Dolly's own light AND all PBR envmaps MUST stay completely untouched, while
+    // diffuse LightProbeVolume / FarfieldProbeVolume ambient bounce volumes ARE muted.
     {
         float c[3]{};
         std::memcpy(c, dolly_own_barn.raw + kObjectBarnDesc + kBarnDescColor, sizeof(c));
@@ -495,11 +531,11 @@ void test_all_lights_off_preserves_probes_envmaps_and_dolly_lights() {
                     dolly_own_barn.raw[kObjectBarnDesc + kBarnDescFlags] == kBarnFlagLit,
                 "All lights off must NEVER mute Dolly-owned Stage lights");
     }
-    require(light_probe.type_flags() == 0x10ULL && light_probe.object_flags() == 0x85000ULL &&
-                farfield_probe.type_flags() == 0x10ULL &&
-                farfield_probe.object_flags() == 0x80085000ULL &&
-                envmap.type_flags() == 0x10ULL && envmap.object_flags() == 0xA1000ULL,
-            "All lights off must NEVER touch light probes or envmaps (protects metal PBR props)");
+    require((light_probe.type_flags() & kObjectTypeDisabledBit) != 0 &&
+                (farfield_probe.type_flags() & kObjectTypeDisabledBit) != 0,
+            "All lights off must mute diffuse LPV and Farfield probe bounce volumes");
+    require(envmap.type_flags() == 0x10ULL && envmap.object_flags() == 0xA1000ULL,
+            "All lights off must NEVER touch CEnvMapSceneObject cubemaps (protects metal PBR props)");
 
     // Drift on face 2 while All lights off is ON gets re-muted automatically.
     std::memcpy(map_barn[2].raw + kObjectBarnDesc + kBarnDescColor, col_a, sizeof(col_a));
@@ -511,10 +547,18 @@ void test_all_lights_off_preserves_probes_envmaps_and_dolly_lights() {
         require(c[0] == 0.0f, "All lights off must re-enforce drift on bulk-muted frusta");
     }
 
-    // Toggle All lights off back OFF -> every map light restores exact original state.
+    // Toggle All lights off back OFF -> every map light, probe, AND all 3 lighting ConVars restore cleanly.
     cfg.all_lights_off = false;
     sync_desired_with_generation(&cfg, &world, 1u, nullptr, fake_sync_flags, fake_set_bounds,
                                  nullptr, fake_light_bounds);
+    require(baked_cv.value() == 0u && stationary_cv.value() == 1u && sun_cv.value() == 1u &&
+                !status().baked_lighting_disabled,
+            "Restoring All lights off must recover baked lightmaps, stationary lights, and sunlight");
+    require(light_probe.type_flags() == 0x10ULL && light_probe.object_flags() == 0x85000ULL &&
+                farfield_probe.type_flags() == 0x10ULL &&
+                farfield_probe.object_flags() == 0x80085000ULL &&
+                envmap.type_flags() == 0x10ULL && envmap.object_flags() == 0xA1000ULL,
+            "Restoring All lights off must restore diffuse LPV/Farfield probes while keeping envmaps intact");
     for (int f = 0; f < 6; ++f) {
         float c[3]{};
         std::memcpy(c, map_barn[f].raw + kObjectBarnDesc + kBarnDescColor, sizeof(c));
@@ -530,6 +574,17 @@ void test_all_lights_off_preserves_probes_envmaps_and_dolly_lights() {
                     std::fabs(c[0] - col_b[0]) < 1e-3f,
                 "Restoring All lights off must recover map CSceneLightObject");
     }
+
+    // Re-enable All lights off, then simulate world destruction -> ConVars MUST still restore!
+    cfg.all_lights_off = true;
+    sync_desired_with_generation(&cfg, &world, 1u, nullptr, fake_sync_flags, fake_set_bounds,
+                                 nullptr, fake_light_bounds);
+    require(baked_cv.value() == 1u && sun_cv.value() == 0u,
+            "ConVars must re-apply on second toggle");
+    on_world_destroyed(&world);
+    require(baked_cv.value() == 0u && stationary_cv.value() == 1u && sun_cv.value() == 1u &&
+                !status().baked_lighting_disabled,
+            "on_world_destroyed must always restore process-global lighting ConVars");
     reset_for_test();
 }
 
@@ -641,154 +696,193 @@ void test_depth_occluded_camera_collision_picking() {
     require(!pick_piece_ray(origin, ray_to_far, false, nullptr, c5),
             "depth-less ray pick must reject distant props beyond kMaxRayPickDistHU");
 
+    // 6. Front visible prop (at X=350, Y=-300 -> dist ~461 HU) MUST still be picked even when
+    //    the 1-pixel GPU depth probe slipped past its edge onto a background wall at dist ~1500 HU!
+    const float bg_depth[3]{1135.0f, -973.0f, 50.0f};
+    PickedCandidate c6{};
+    require(pick_piece_ray(origin, ray_to_side, true, bg_depth, c6),
+            "front visible prop must NEVER be rejected when GPU depth slips to far wall behind it");
+    require(c6.scene_object == &side_prop,
+            "front visible prop must win over far background depth hit");
+
+    // 7. High-FPS frame advance (+5000 frames without rescan) must NEVER expire world-scanned objects.
+    observe_scene_object(&side_prop, kNoOwner, 100000u);
+    PickedCandidate c7{};
+    require(pick_piece_ray(origin, dir_x, true, depth_wall, c7) && c7.scene_object == &near_wall,
+            "world-scanned static pieces must stay pickable even across +5000 rendered frames");
+
     reset_for_test();
 }
 
-void test_multipart_owner_group_and_skinned_bones_and_hide_only_arch() {
+void test_individual_pieces_visible_bounds_and_skinned_bones() {
     reset_for_test();
     constexpr std::uintptr_t kBase = 0x7FF600000000ULL;
     set_scene_module_base(kBase);
 
     FakeSceneWorld world{};
 
-    // Multi-part dynamic entity (e.g. car body + wheels) sharing entity owner 0x4242,
-    // each with 3 world-space bone matrices at obj + 0xF0 / +0xF8.
-    constexpr std::uint32_t kCarOwner = 0x00004242u;
-    FakeSceneObject car_body{}, car_wheels{};
-    const float body_pos[3]{300.0f, 0.0f, 40.0f};
-    const float body_min[3]{260.0f, -40.0f, 20.0f};
-    const float body_max[3]{340.0f, 40.0f, 80.0f};
-    const float wheel_pos[3]{300.0f, 0.0f, 10.0f};
-    const float wheel_min[3]{250.0f, -45.0f, 0.0f};
-    const float wheel_max[3]{350.0f, 45.0f, 25.0f};
-    car_body.init(kBase + kVtableAnimatableObject, &world, body_pos, body_min, body_max, kCarOwner);
-    car_wheels.init(kBase + kVtableAnimatableObject, &world, wheel_pos, wheel_min, wheel_max,
-                    kCarOwner);
+    // Two adjacent objects sharing the same entity owner handle MUST stay individually
+    // selectable (no broken owner chunking/merging), while skinned bones still move cleanly.
+    constexpr std::uint32_t kSharedOwner = 0x00010000u;
+    FakeSceneObject prop_a{}, prop_b{}, identity_static{};
+    const float pos_a[3]{300.0f, 0.0f, 40.0f};
+    const float min_a[3]{260.0f, -40.0f, 20.0f};
+    const float max_a[3]{340.0f, 40.0f, 80.0f};
+    const float pos_b[3]{300.0f, -120.0f, 40.0f};
+    const float min_b[3]{260.0f, -160.0f, 20.0f};
+    const float max_b[3]{340.0f, -80.0f, 80.0f};
+    prop_a.init(kBase + kVtableAnimatableObject, &world, pos_a, min_a, max_a, kSharedOwner);
+    prop_b.init(kBase + kVtableAnimatableObject, &world, pos_b, min_b, max_b, kSharedOwner);
 
-    float body_bones[3][3][4]{};
-    float wheel_bones[3][3][4]{};
+    // Identity-matrix static CSceneObject (obj+0x30 translation == (0,0,0), world-space bounds).
+    const float zero_pos[3]{0.0f, 0.0f, 0.0f};
+    const float id_min[3]{420.0f, -30.0f, 10.0f};
+    const float id_max[3]{480.0f, 30.0f, 90.0f};
+    identity_static.init(kBase + kVtableSceneObject, &world, zero_pos, id_min, id_max);
+
+    float bones_a[3][3][4]{};
     for (int bi = 0; bi < 3; ++bi) {
-        body_bones[bi][0][0] = body_bones[bi][1][1] = body_bones[bi][2][2] = 1.0f;
-        body_bones[bi][0][3] = 280.0f + float(bi) * 20.0f;
-        body_bones[bi][1][3] = 0.0f;
-        body_bones[bi][2][3] = 50.0f;
-        wheel_bones[bi][0][0] = wheel_bones[bi][1][1] = wheel_bones[bi][2][2] = 1.0f;
-        wheel_bones[bi][0][3] = 270.0f + float(bi) * 30.0f;
-        wheel_bones[bi][1][3] = -35.0f;
-        wheel_bones[bi][2][3] = 12.0f;
+        bones_a[bi][0][0] = bones_a[bi][1][1] = bones_a[bi][2][2] = 1.0f;
+        bones_a[bi][0][3] = 280.0f + float(bi) * 20.0f;
+        bones_a[bi][1][3] = 0.0f;
+        bones_a[bi][2][3] = 50.0f;
     }
-    car_body.attach_bones(body_bones, 3);
-    car_wheels.attach_bones(wheel_bones, 3);
+    prop_a.attach_bones(bones_a, 3);
 
-    // Baked architecture chunk (hide-only).
-    FakeSceneObject baked_wall{};
+    // Compact baked chunk (diag < 1600 -> shows gold bounds in snapshot_visible_pieces, hide-only)
+    // and giant baked chunk (diag > 1600 -> omitted from bounds overlay so viewport stays clean).
+    FakeSceneObject compact_arch{}, giant_arch{};
     const float wall_pos[3]{600.0f, 200.0f, 100.0f};
     const float wall_min[3]{580.0f, 100.0f, 0.0f};
     const float wall_max[3]{620.0f, 300.0f, 200.0f};
-    baked_wall.init(kBase + kVtableAggregateObject, &world, wall_pos, wall_min, wall_max);
+    compact_arch.init(kBase + kVtableAggregateObject, &world, wall_pos, wall_min, wall_max);
 
-    FakeWorldEntry entries[3]{};
-    entries[0].obj = &car_body;
-    entries[1].obj = &car_wheels;
-    entries[2].obj = &baked_wall;
-    world.set_list(kWorldDynamicList, entries, 3);
+    const float giant_min[3]{400.0f, -2000.0f, -200.0f};
+    const float giant_max[3]{3400.0f, 2000.0f, 1500.0f};
+    giant_arch.init(kBase + kVtableAggregateObject, &world, zero_pos, giant_min, giant_max);
+
+    FakeWorldEntry entries[5]{};
+    entries[0].obj = &prop_a;
+    entries[1].obj = &prop_b;
+    entries[2].obj = &identity_static;
+    entries[3].obj = &compact_arch;
+    entries[4].obj = &giant_arch;
+    world.set_list(kWorldDynamicList, entries, 5);
 
     mw::Config empty_cfg{};
     sync_desired_with_generation(&empty_cfg, &world, 1u, nullptr, fake_sync_flags, fake_set_bounds,
                                  nullptr, fake_light_bounds);
     scan_scene_world(&world, 0u);
 
-    // Picking car_body must return ONE unified candidate covering both parts (union AABB).
-    const float origin[3]{0.0f, 0.0f, 50.0f};
+    // snapshot_visible_pieces must return the 3 movable props + 1 compact arch (sorted nearest-first)
+    // and omit giant_arch so the overlay shows clean individual bounds.
+    const float cam_pos[3]{0.0f, 0.0f, 50.0f};
+    const float cam_ang[3]{0.0f, 0.0f, 0.0f};
+    VisiblePiece vis[16]{};
+    const std::size_t vn =
+        snapshot_visible_pieces(cam_pos, cam_ang, 90.0f, 1920.0f, 1080.0f, 2400.0f, vis, 16);
+    require(vn == 4, "snapshot_visible_pieces must return 3 movable props + 1 compact baked piece");
+    require(vis[0].scene_object == &prop_a && vis[0].movable,
+            "nearest visible piece must be prop_a (movable)");
+    require(vis[1].scene_object == &prop_b && vis[1].movable,
+            "second visible piece must be prop_b (individual, un-chunked)");
+    require(vis[2].scene_object == &identity_static && vis[2].movable,
+            "third visible piece must be identity_static");
+    require(vis[3].scene_object == &compact_arch && !vis[3].movable,
+            "fourth visible piece must be compact_arch (hide-only)");
+
+    // Picking prop_a must select ONLY prop_a (part_count == 1, own AABB, never merged with prop_b).
     const float dir[3]{1.0f, 0.0f, 0.0f};
-    const float depth_car[3]{260.0f, 0.0f, 50.0f};
-    PickedCandidate car_pick{};
-    require(pick_piece_ray(origin, dir, true, depth_car, car_pick),
-            "picking multi-part dynamic prop must succeed");
-    require(car_pick.movable && car_pick.part_count == 2 && is_piece_movable(car_pick.piece_key),
-            "multi-part entity sharing owner must group into 2 parts and report movable=true");
-    require(std::fabs(car_pick.mins[2] - 0.0f) < 1e-3f &&
-                std::fabs(car_pick.maxs[2] - 80.0f) < 1e-3f,
-            "multi-part pick must compute union AABB across all sibling parts");
+    const float depth_a[3]{260.0f, 0.0f, 50.0f};
+    PickedCandidate pick_a{};
+    require(pick_piece_ray(cam_pos, dir, true, depth_a, pick_a),
+            "picking individual prop_a must succeed");
+    require(pick_a.scene_object == &prop_a && pick_a.part_count == 1 && pick_a.movable,
+            "prop_a must be picked individually without merging shared-owner prop_b");
+    require(std::fabs(pick_a.maxs[1] - 40.0f) < 1e-3f,
+            "prop_a bounds must stay its own AABB (not expanded to prop_b)");
 
-    // Translate the car group by (+100, +50, +25) -> BOTH sibling matrices AND all 6 bone matrices move!
+    // Translate prop_a by (+100, +50, +25) -> prop_a + its bones move, while prop_b stays put!
     mw::Config move_cfg{};
-    move_cfg.count = 1;
-    auto& r = move_cfg.rows[0];
-    r.uid = 20;
-    r.kind = mw::kKindPiece;
-    r.piece_key = car_pick.piece_key;
-    r.transformed = true;
-    r.scale = 1.0f;
-    for (int a = 0; a < 3; ++a) {
-        r.orig_pos[a] = car_pick.orig_pos[a];
-        r.orig_size[a] = car_pick.orig_size[a];
+    move_cfg.count = 2;
+    {
+        auto& r = move_cfg.rows[0];
+        r.uid = 20;
+        r.kind = mw::kKindPiece;
+        r.piece_key = pick_a.piece_key;
+        r.transformed = true;
+        r.scale = 1.0f;
+        for (int a = 0; a < 3; ++a) {
+            r.orig_pos[a] = pick_a.orig_pos[a];
+            r.orig_size[a] = pick_a.orig_size[a];
+        }
+        r.pos[0] = pick_a.orig_pos[0] + 100.0f;
+        r.pos[1] = pick_a.orig_pos[1] + 50.0f;
+        r.pos[2] = pick_a.orig_pos[2] + 25.0f;
     }
-    r.pos[0] = car_pick.orig_pos[0] + 100.0f;
-    r.pos[1] = car_pick.orig_pos[1] + 50.0f;
-    r.pos[2] = car_pick.orig_pos[2] + 25.0f;
+    // Also translate identity_static by (+50, -20, +10) around its bounds center pivot (450, 0, 50).
+    {
+        auto& r = move_cfg.rows[1];
+        r.uid = 22;
+        r.kind = mw::kKindPiece;
+        r.piece_key = vis[2].piece_key;
+        r.transformed = true;
+        r.scale = 1.0f;
+        for (int a = 0; a < 3; ++a) {
+            r.orig_pos[a] = vis[2].orig_pos[a];
+            r.orig_size[a] = vis[2].orig_size[a];
+        }
+        r.pos[0] = vis[2].orig_pos[0] + 50.0f;
+        r.pos[1] = vis[2].orig_pos[1] - 20.0f;
+        r.pos[2] = vis[2].orig_pos[2] + 10.0f;
+    }
 
     sync_desired_with_generation(&move_cfg, &world, 1u, nullptr, fake_sync_flags, fake_set_bounds,
                                  nullptr, fake_light_bounds);
-    float moved_body[3]{}, moved_wheels[3]{};
-    car_body.read_pos(moved_body);
-    car_wheels.read_pos(moved_wheels);
-    require(std::fabs(moved_body[0] - 400.0f) < 1e-2f &&
-                std::fabs(moved_body[1] - 50.0f) < 1e-2f &&
-                std::fabs(moved_body[2] - 65.0f) < 1e-2f,
-            "car_body transform matrix must translate by (+100, +50, +25)");
-    require(std::fabs(moved_wheels[0] - 400.0f) < 1e-2f &&
-                std::fabs(moved_wheels[1] - 50.0f) < 1e-2f &&
-                std::fabs(moved_wheels[2] - 35.0f) < 1e-2f,
-            "sibling car_wheels transform matrix must move cohesively with car_body");
+    float moved_a[3]{}, stay_b[3]{}, moved_id[3]{};
+    prop_a.read_pos(moved_a);
+    prop_b.read_pos(stay_b);
+    identity_static.read_pos(moved_id);
+    require(std::fabs(moved_a[0] - 400.0f) < 1e-2f && std::fabs(moved_a[1] - 50.0f) < 1e-2f &&
+                std::fabs(moved_a[2] - 65.0f) < 1e-2f,
+            "prop_a transform matrix must translate by (+100, +50, +25)");
+    require(std::fabs(stay_b[0] - 300.0f) < 1e-2f && std::fabs(stay_b[1] + 120.0f) < 1e-2f,
+            "prop_b must stay completely unmoved when prop_a is moved");
+    require(std::fabs(moved_id[0] - 50.0f) < 1e-2f && std::fabs(moved_id[1] + 20.0f) < 1e-2f &&
+                std::fabs(moved_id[2] - 10.0f) < 1e-2f,
+            "identity-matrix static CSceneObject must translate by exact delta (+50, -20, +10)");
     for (int bi = 0; bi < 3; ++bi) {
-        require(std::fabs(body_bones[bi][0][3] - (380.0f + float(bi) * 20.0f)) < 1e-2f &&
-                    std::fabs(body_bones[bi][1][3] - 50.0f) < 1e-2f &&
-                    std::fabs(body_bones[bi][2][3] - 75.0f) < 1e-2f,
-                "skinned car_body world-space bones must translate with prop");
-        require(std::fabs(wheel_bones[bi][0][3] - (370.0f + float(bi) * 30.0f)) < 1e-2f &&
-                    std::fabs(wheel_bones[bi][1][3] - 15.0f) < 1e-2f &&
-                    std::fabs(wheel_bones[bi][2][3] - 37.0f) < 1e-2f,
-                "skinned sibling car_wheels world-space bones must translate with prop");
+        require(std::fabs(bones_a[bi][0][3] - (380.0f + float(bi) * 20.0f)) < 1e-2f &&
+                    std::fabs(bones_a[bi][1][3] - 50.0f) < 1e-2f &&
+                    std::fabs(bones_a[bi][2][3] - 75.0f) < 1e-2f,
+                "skinned prop_a world-space bones must translate with prop");
     }
 
-    // Simulate engine tick overwriting bone 0 back to bind pose -> next sync must re-enforce!
-    body_bones[0][0][3] = 280.0f;
+    // Bone drift re-enforcement.
+    bones_a[0][0][3] = 280.0f;
     sync_desired_with_generation(&move_cfg, &world, 1u, nullptr, fake_sync_flags, fake_set_bounds,
                                  nullptr, fake_light_bounds);
-    require(std::fabs(body_bones[0][0][3] - 380.0f) < 1e-2f,
-            "bone drift re-enforcement must restore transformed bone position after engine tick");
+    require(std::fabs(bones_a[0][0][3] - 380.0f) < 1e-2f,
+            "bone drift re-enforcement must restore transformed bone position");
 
-    // Hide the multi-part group -> both siblings hidden cleanly!
-    r.hidden = true;
-    sync_desired_with_generation(&move_cfg, &world, 1u, nullptr, fake_sync_flags, fake_set_bounds,
-                                 nullptr, fake_light_bounds);
-    require((car_body.type_flags() & kObjectTypeDisabledBit) != 0 &&
-                (car_wheels.type_flags() & kObjectTypeDisabledBit) != 0 &&
-                is_object_hidden(&car_body) && is_object_hidden(&car_wheels),
-            "hiding multi-part group must disable and mark all sibling parts hidden");
-
-    // Restore group -> BOTH sibling matrices, flags, AND all 6 bone matrices recover exact originals!
+    // Restore both -> exact original matrices & bones recover!
     sync_desired_with_generation(&empty_cfg, &world, 1u, nullptr, fake_sync_flags, fake_set_bounds,
                                  nullptr, fake_light_bounds);
-    car_body.read_pos(moved_body);
-    car_wheels.read_pos(moved_wheels);
-    require(std::fabs(moved_body[0] - 300.0f) < 1e-2f &&
-                std::fabs(moved_wheels[0] - 300.0f) < 1e-2f &&
-                !is_object_hidden(&car_body) && !is_object_hidden(&car_wheels),
-            "restoring multi-part group must recover original matrices and visibility on all parts");
+    prop_a.read_pos(moved_a);
+    identity_static.read_pos(moved_id);
+    require(std::fabs(moved_a[0] - 300.0f) < 1e-2f && std::fabs(moved_id[0]) < 1e-2f &&
+                std::fabs(moved_id[1]) < 1e-2f && std::fabs(moved_id[2]) < 1e-2f,
+            "restoring must recover original matrices on animated and identity static props");
     for (int bi = 0; bi < 3; ++bi) {
-        require(std::fabs(body_bones[bi][0][3] - (280.0f + float(bi) * 20.0f)) < 1e-2f &&
-                    std::fabs(wheel_bones[bi][0][3] - (270.0f + float(bi) * 30.0f)) < 1e-2f,
-                "restoring multi-part group must recover exact original bone matrices");
+        require(std::fabs(bones_a[bi][0][3] - (280.0f + float(bi) * 20.0f)) < 1e-2f,
+                "restoring must recover exact original bone matrices");
     }
 
-    // Baked CAggregateSceneObject: even if a row sets transformed=true, obj+0x30 MUST NOT be mutated,
-    // while hidden=true still hides and restores cleanly.
+    // Baked CAggregateSceneObject: hide-only, never mutates obj+0x30.
     const float ray_wall[3]{600.0f, 200.0f, 50.0f};
     const float depth_wall[3]{580.0f, 200.0f, 100.0f};
     PickedCandidate wall_pick{};
-    require(pick_piece_ray(origin, ray_wall, true, depth_wall, wall_pick) && !wall_pick.movable,
+    require(pick_piece_ray(cam_pos, ray_wall, true, depth_wall, wall_pick) && !wall_pick.movable,
             "baked wall pick must report movable=false");
     mw::Config arch_cfg{};
     arch_cfg.count = 1;
@@ -806,15 +900,15 @@ void test_multipart_owner_group_and_skinned_bones_and_hide_only_arch() {
     sync_desired_with_generation(&arch_cfg, &world, 1u, nullptr, fake_sync_flags, fake_set_bounds,
                                  nullptr, fake_light_bounds);
     float wall_after[3]{};
-    baked_wall.read_pos(wall_after);
-    require((baked_wall.type_flags() & kObjectTypeDisabledBit) != 0,
+    compact_arch.read_pos(wall_after);
+    require((compact_arch.type_flags() & kObjectTypeDisabledBit) != 0,
             "baked architecture chunk must still hide cleanly");
     require(std::fabs(wall_after[0] - wall_pos[0]) < 1e-3f &&
                 std::fabs(wall_after[1] - wall_pos[1]) < 1e-3f,
             "hide-only baked architecture chunk must NEVER have obj+0x30 overwritten");
     sync_desired_with_generation(&empty_cfg, &world, 1u, nullptr, fake_sync_flags, fake_set_bounds,
                                  nullptr, fake_light_bounds);
-    require(baked_wall.type_flags() == 0x10ULL,
+    require(compact_arch.type_flags() == 0x10ULL,
             "restoring baked architecture chunk must clear disabled bit");
 
     reset_for_test();
@@ -827,7 +921,7 @@ int main() {
         test_world_scan_vtable_filter_and_picking();
         test_all_lights_off_preserves_probes_envmaps_and_dolly_lights();
         test_depth_occluded_camera_collision_picking();
-        test_multipart_owner_group_and_skinned_bones_and_hide_only_arch();
+        test_individual_pieces_visible_bounds_and_skinned_bones();
         std::puts("map_edit_runtime_tests: OK");
         return 0;
     } catch (const std::exception& e) {

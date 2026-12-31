@@ -11324,7 +11324,7 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
             }
             if (map_cfg.piece_pick_mode) {
                 k::VGap(6);
-                k::Text("Click a map prop in the viewport to move or hide it.", t::text_dim,
+                k::Text("Blue boxes move or hide. Gold boxes hide only.", t::text_dim,
                         k::Role::Small, 16);
             }
             const auto* sel_row = map_cfg.selected_row();
@@ -11540,7 +11540,7 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                             {all_off ? 1.0 : 0.0});
             }
             k::ItemTooltip(
-                "Turns off all dynamic map lights while keeping Dolly Stage lights on.");
+                "Turns off map lamps, baked map lights, and sunlight while keeping metallic reflections and Dolly Stage lights on.");
             k::VGap(8);
             const char* lamp_lbl = map_cfg.lamp_pick_mode ? "Done picking lamps###map-lamp-pick"
                                                           : "Pick lamps to mute###map-lamp-pick";
