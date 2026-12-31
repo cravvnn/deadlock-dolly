@@ -13,7 +13,7 @@ In-game DirectX 11 overlay and desktop editor for local replays and offline stag
 [![Sponsor](https://img.shields.io/badge/Sponsor-db61a2?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/cravvnn)
 [![Report an issue](https://img.shields.io/badge/Report%20an%20issue-6e7781?logo=github&logoColor=white)](https://github.com/cravvnn/deadlock-dolly/issues)
 
-[![Latest release](https://img.shields.io/badge/latest%20release-v0.9.41--beta-orange)](https://github.com/cravvnn/deadlock-dolly/releases/latest)
+[![Latest release](https://img.shields.io/badge/latest%20release-v0.9.42--beta-orange)](https://github.com/cravvnn/deadlock-dolly/releases/latest)
 ![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D4)
 ![License](https://img.shields.io/badge/license-MIT-2ea44f)
 
@@ -27,7 +27,7 @@ In-game DirectX 11 overlay and desktop editor for local replays and offline stag
 
 Shoot smooth multi-camera paths inside local `.dem` replays, or jump onto a live offline stage to spawn heroes, light sets, pose character rigs, and animate scenes from scratch. When your shot is ready, export high-framerate video, depth passes, isolated layers, or Blender and After Effects cameras.
 
-**Current source: 0.9.41-beta · Windows x64 · DirectX 11**
+**Current source: 0.9.42-beta · Windows x64 · DirectX 11**
 
 > **Local replays and offline stages only (use at your own risk).** Dolly loads a local helper DLL into the editing session it launches. Keep `-insecure` in Deadlock's Steam launch options while using Dolly, and close your editing session before playing normally.
 
