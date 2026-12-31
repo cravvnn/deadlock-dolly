@@ -405,7 +405,8 @@ class Wave2WireAndFeatureTests(unittest.TestCase):
         m_start = gui_src.index("file_menu = self.file_menu")
         m_end = gui_src.index("self.edit_menu = tk.Menu", m_start)
         menu_block = gui_src[m_start:m_end]
-        self.assertLessEqual(menu_block.count("file_menu.add_command("), 10)
+        self.assertLessEqual(menu_block.count("file_menu.add_command("), 11)
+        self.assertIn("Recover last autosave", menu_block)
         self.assertIn('("Tools", "tools", self.tools_tab)', gui_src)
 
         # Instantiate StudioToolsPage in a hidden Tk root and verify Kara layout & all 3 modes.

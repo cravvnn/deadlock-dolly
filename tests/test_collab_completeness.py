@@ -55,6 +55,11 @@ COLLAB_LOCAL_ONLY_PROJECT_FIELDS = frozenset({
     "physical_shake",               # local D1-2 physical camera shake & timeline knocks
     "proj_follow_v2",               # local D1-4 projectile follow v2 & ADS aiming framing
     "map_edits",                    # local D1-4 interactive map piece & lamp overrides
+    "stage_map",                    # local session launch map context (room pins its own map)
+    "session_mode",                 # local Replay vs Stage launch mode preference
+    "exposure_pin",                 # local viewport exposure lock override
+    "stage_map_events_paused",      # local Stage map event pause state
+    "replay_hud_visible",           # local Replay HUD visibility toggle
 })
 
 # Project fields synced per-player under tl:<peer_id>:* (mirrored during True Follow).
