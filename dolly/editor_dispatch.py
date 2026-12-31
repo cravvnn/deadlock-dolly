@@ -5850,7 +5850,7 @@ def _dispatch(app, event, bridge, *, publish):
     elif action == "set_actor_look":
         _dispatch_actor_look_action(app, event, bridge, publish)
     elif action == "reserved_vdb_volume":
-        return
+        return True
     elif action == "set_dxr_sun":
         _dispatch_dxr_sun_action(app, event, bridge, publish)
     elif action == "object_picker_open":
