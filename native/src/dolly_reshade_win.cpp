@@ -176,11 +176,43 @@ std::string read_dll_file_version(const wchar_t* path) noexcept {
     return out;
 }
 
+std::uint32_t preferred_api_for_version(const std::string& version) noexcept {
+    unsigned maj = 0, min = 0;
+    if (std::sscanf(version.c_str(), "%u.%u", &maj, &min) != 2 || maj != 6)
+        return 0;
+    if (min >= 9)
+        return 21;
+    switch (min) {
+    case 8: return 20;
+    case 7: return 19;
+    case 6: return 18;
+    case 5: return 17;
+    case 4: return 16;
+    case 3: return 14;
+    case 2: return 13;
+    case 1: return 12;
+    case 0: return 10;
+    default: return 0;
+    }
+}
+
 bool negotiate_reshade_api(RegisterAddon register_addon, void* addon,
+                           const std::string& runtime_version,
                            std::uint32_t& negotiated) noexcept {
     if (!register_addon || !addon)
         return false;
+    const std::uint32_t preferred = preferred_api_for_version(runtime_version);
+    if (preferred >= kReShadeApiMin && preferred <= kReShadeApiMax &&
+        register_addon(addon, preferred)) {
+        negotiated = preferred;
+        return true;
+    }
     for (std::uint32_t api = kReShadeApiMax; api >= kReShadeApiMin; --api) {
+        if (api == preferred) {
+            if (api == kReShadeApiMin)
+                break;
+            continue;
+        }
         if (register_addon(addon, api)) {
             negotiated = api;
             return true;
@@ -515,7 +547,8 @@ static bool initialize_impl(const wchar_t* library_path, const wchar_t* config_p
                                     GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                 reinterpret_cast<LPCWSTR>(&reshade_initialize),
                                 &candidate->addon) ||
-            !negotiate_reshade_api(register_addon, candidate->addon, candidate->negotiated_api)) {
+            !negotiate_reshade_api(register_addon, candidate->addon, candidate->runtime_version,
+                                   candidate->negotiated_api)) {
             char detail[192]{};
             if (!candidate->runtime_version.empty()) {
                 std::snprintf(

@@ -7,6 +7,7 @@
 #include "dolly_visualization.hpp"
 #include "dolly_visualization_runtime.hpp"
 #include "dolly_video.hpp"
+#include "dolly_panorama_clock.hpp"
 #include "dolly_depth_live.hpp"
 #include "dolly_depth_scene.hpp"
 #include "dolly_hdr_tap.hpp"
@@ -1683,6 +1684,8 @@ HRESULT STDMETHODCALLTYPE present_hook(IDXGISwapChain* chain, UINT interval, UIN
         } else
             diagnostic_lock_skips.fetch_add(1, std::memory_order_relaxed);
     }
+    if (!(flags & DXGI_PRESENT_TEST) && (!swapchain || chain == swapchain))
+        panorama_clock::on_present_frame(video::wants_fixed_step(), video::fixed_step_fps());
     HRESULT result;
     {
         DiagnosticTimer timer(diagnostic_present_last_us, diagnostic_present_max_us,
@@ -1990,6 +1993,7 @@ bool overlay_take_sandbox_cancel() noexcept {
 }
 void shutdown_overlay() noexcept {
     enabled = false;
+    panorama_clock::uninstall();
     // Unclip before taking the render lock: a stalled Present must not keep
     // the cursor locked to the window.
     editor_force_release_boundless_rmb_look();

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 
 namespace dolly::video {
@@ -142,6 +143,27 @@ inline std::uint64_t final_sample_end(std::uint64_t previous_pts, std::uint32_t 
     if (end <= previous_pts)
         end = clock_units(frame + 2, fixed_fps, 10000000);
     return end;
+}
+// Real-time (non-fixed-step) CFR frame-hold count for FFmpeg rawvideo pipes.
+// FFmpeg assigns constant frame duration 1/fps to every piped rawvideo frame.
+// When the game renders slower than the target FPS or hitches, the next
+// captured frame arrives with pts_100ns ahead of the next CFR slot
+// (written_frames / fps). Adding 1 tick (100 ns) compensates for floor
+// truncation when converting QPC ticks -> 100ns -> fps slot. Returns how many
+// copies of the previous frame must be held before emitting the new frame so
+// real-time duration and A/V sync stay exact.
+inline std::uint32_t realtime_cfr_hold_count(std::uint64_t written_frames,
+                                             std::uint64_t pts_100ns, std::uint32_t fps,
+                                             std::uint32_t max_hold = 600u) noexcept {
+    if (!written_frames || !fps || !max_hold)
+        return 0u;
+    const std::uint64_t adjusted =
+        pts_100ns < (std::numeric_limits<std::uint64_t>::max)() ? pts_100ns + 1ull : pts_100ns;
+    const std::uint64_t target_slot = clock_units(adjusted, 10000000ull, fps);
+    if (target_slot <= written_frames)
+        return 0u;
+    const std::uint64_t gap = target_slot - written_frames;
+    return static_cast<std::uint32_t>(std::min<std::uint64_t>(gap, max_hold));
 }
 struct CaptureTrace {
     enum Outcome : unsigned { other, admitted, cadence_wait, repeated_phase, queue_full, count };

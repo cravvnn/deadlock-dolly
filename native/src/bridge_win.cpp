@@ -68,6 +68,8 @@
 #include "dolly_pov_smooth_runtime.hpp"
 #include "dolly_proj_follow_runtime.hpp"
 #include "dolly_custom_mesh_dx11.hpp"
+#include "dolly_panorama_clock.hpp"
+#include "dolly_team_colors.hpp"
 
 namespace {
 using namespace dolly;
@@ -568,12 +570,20 @@ struct HostFramerateStep {
     ReliefCvar cvar{};
     bool tried = false;
 
-    bool write(double rate) noexcept {
+    bool ensure_bound() noexcept {
         if (!tried) {
             tried = true;
             cvar.bind("host_framerate", 0.0);
         }
-        return cvar.bound && cvar.type == 2 && cvar.write(rate);
+        return cvar.bound && cvar.type == 2;
+    }
+
+    bool read(double& out) noexcept {
+        return ensure_bound() && cvar.read(out);
+    }
+
+    bool write(double rate) noexcept {
+        return ensure_bound() && cvar.write(rate);
     }
 };
 HostFramerateStep gHostFramerateStep;
@@ -2226,6 +2236,7 @@ static bool session_matches(const char* expected, bool demo_ok, const DemoState&
     return demo_ok && demo.playing && !demo.seeking && same_demo(expected, demo.name);
 }
 #include "native_follow_anchor_win.hpp"
+#include "native_team_colors_win.hpp"
 
 static void publish_local_pawn_pose(bool stage_session) noexcept {
     static bool last_valid = false;
@@ -3771,6 +3782,18 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     // Published for the worker's seek relief: the setup hook is the only place
     // that reads the game's demo state safely, once per main view.
     gDemoSeeking.store(demo.seeking, std::memory_order_relaxed);
+    // Keep Panorama UI animation clocks synchronized with host_framerate during
+    // fixed-step export (POV HUD flashes stay at real video cadence).
+    {
+        const std::uint32_t stage_step = editor_stage_fixed_step_fps();
+        const bool fixed_step_active = video::wants_fixed_step() || stage_step > 0;
+        double host_rate = 0.0;
+        if (fixed_step_active)
+            gHostFramerateStep.read(host_rate);
+        panorama_clock::set_fixed_step_hint(stage_step > 0, host_rate, stage_step);
+    }
+    // Replay Ally-green / Enemy-red HUD team-color override relative to observed hero.
+    update_replay_ally_enemy_colors(stage_session, demo_ok, demo);
     // D1-5: Guarded <60 fps live replay preview helper for ragdoll simulation.
     {
         const bool live_replay_preview =
@@ -5918,6 +5941,8 @@ static void release_worker_session() noexcept {
     player_capture::set_stage_hidden_handle(0);
     seek_relief_release();
     gLowFpsRagdollGuard.restore();
+    panorama_clock::reset_for_session_end();
+    reset_replay_team_colors();
     dense_anim_worker_tick(nullptr, false);
     pov_smooth::worker_tick(nullptr, false);
     map_edit_runtime::set_hero_owner_handles(nullptr, 0);
@@ -6067,6 +6092,7 @@ static DWORD WINAPI worker(void*) {
             gCapabilities.at(Capability::FollowAnchor) = {
                 CapabilityState::Unavailable, CapabilityReason::InitializationException};
         }
+        install_replay_team_colors(client);
         // Collect shader metadata during hideout/replay loading, not only after
         // the first camera command (when character shaders may already exist).
         // Keep disk hashing off the render callback and retain the exact gate.

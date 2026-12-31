@@ -110,6 +110,20 @@ int main() {
     // Real-time recordings continue to preserve elapsed time through stop.
     require(final_sample_end(200000, 0, 350000) == 350000);
     require(final_sample_end(200000, 0, 150000) == 200001);
+    // Real-time FFmpeg CFR frame-hold fills hitch gaps without truncating video.
+    require(realtime_cfr_hold_count(0, 1000000, 60) == 0);
+    require(realtime_cfr_hold_count(1, 166666, 60) == 0);
+    require(realtime_cfr_hold_count(1, 333332, 60) == 0);
+    require(realtime_cfr_hold_count(1, 333333, 60) == 1);
+    require(realtime_cfr_hold_count(2, 833333, 60) == 3);
+    require(realtime_cfr_hold_count(1, 100000000, 60, 120) == 120);
+    require(realtime_cfr_hold_count(5, 1000000, 0) == 0);
+    for (const auto fps : {30u, 60u, 120u, 300u, 600u}) {
+        const auto slot1_pts = clock_units(1, fps, 10000000);
+        const auto slot5_pts = clock_units(5, fps, 10000000);
+        require(realtime_cfr_hold_count(1, slot1_pts, fps) == 0);
+        require(realtime_cfr_hold_count(1, slot5_pts, fps) == 4);
+    }
     Cadence ntsc_clock;
     ntsc_clock.frequency = 3579545;
     ntsc_clock.fps = 30;

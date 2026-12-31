@@ -1102,6 +1102,7 @@ native/include/dolly_optical_sampler.hpp
 native/include/dolly_optical_still_wire.hpp
 native/include/dolly_optional_hooks.hpp
 native/include/dolly_overlay.hpp
+native/include/dolly_panorama_clock.hpp
 native/include/dolly_path.hpp
 native/include/dolly_pattern_scan.hpp
 native/include/dolly_phys_shake_wire.hpp
@@ -1158,6 +1159,7 @@ native/include/dolly_stage.hpp
 native/include/dolly_stage_constraints.hpp
 native/include/dolly_stage_fx.hpp
 native/include/dolly_stage_fx_meta.hpp
+native/include/dolly_team_colors.hpp
 native/include/dolly_video.hpp
 native/include/dolly_video_math.hpp
 native/include/dolly_viewport_pick.hpp
@@ -1398,6 +1400,7 @@ native/src/dolly_overlay_assets.rc.in
 native/src/dolly_overlay_panel.cpp
 native/src/dolly_overlay_panel.hpp
 native/src/dolly_overlay_win.cpp
+native/src/dolly_panorama_clock_win.cpp
 native/src/dolly_path.cpp
 native/src/dolly_player_capture.cpp
 native/src/dolly_pose_bake.cpp
@@ -1481,6 +1484,7 @@ native/src/native_follow_anchor_win.hpp
 native/src/native_gameplay_effects_win.hpp
 native/src/native_minimap_win.hpp
 native/src/native_relief_win.hpp
+native/src/native_team_colors_win.hpp
 native/tests/anim_dock_regressions.hpp
 native/tests/anim_layers_tests.cpp
 native/tests/anim_timeline_tests.cpp
@@ -1543,6 +1547,7 @@ native/tests/object_picker_tests.cpp
 native/tests/optical_dof_warp_tests.cpp
 native/tests/optical_sampler_tests.cpp
 native/tests/overlay_smoke.cpp
+native/tests/panorama_clock_tests.cpp
 native/tests/path_tests.cpp
 native/tests/pattern_tests.cpp
 native/tests/pip_tests.cpp
@@ -1588,6 +1593,7 @@ native/tests/stage_fx_meta_tests.cpp
 native/tests/stage_fx_tests.cpp
 native/tests/stage_ui_regressions.hpp
 native/tests/studio_ui_regressions.hpp
+native/tests/team_colors_tests.cpp
 native/tests/video_late_fault_smoke.cpp
 native/tests/video_math_tests.cpp
 native/tests/video_smoke.cpp

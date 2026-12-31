@@ -194,6 +194,12 @@ if(BUILD_TESTING)
     add_executable(replay_clock_tests tests/replay_clock_tests.cpp)
     target_include_directories(replay_clock_tests PRIVATE include)
     add_test(NAME native_replay_clock_tests COMMAND replay_clock_tests)
+    add_executable(panorama_clock_tests tests/panorama_clock_tests.cpp)
+    target_include_directories(panorama_clock_tests PRIVATE include)
+    add_test(NAME native_panorama_clock_tests COMMAND panorama_clock_tests)
+    add_executable(team_colors_tests tests/team_colors_tests.cpp)
+    target_include_directories(team_colors_tests PRIVATE include)
+    add_test(NAME native_team_colors_tests COMMAND team_colors_tests)
     add_executable(video_math_tests tests/video_math_tests.cpp)
     target_include_directories(video_math_tests PRIVATE include)
     add_test(NAME native_video_math_tests COMMAND video_math_tests)
@@ -402,6 +408,7 @@ if(WIN32)
         src/dolly_cut_thumbs.cpp
         src/dolly_renderer_diagnostics_win.cpp
         src/dolly_video_win.cpp
+        src/dolly_panorama_clock_win.cpp
         src/dolly_reshade_win.cpp
         src/dolly_media_win.cpp
         src/dolly_sound_capture_win.cpp

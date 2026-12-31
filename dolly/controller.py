@@ -196,6 +196,17 @@ def _fill_diagnostics_archive(archive, report, history, session_files, session, 
             file = session.session_dir / name
             if file.is_file():
                 core_entries.append(("session/" + name, _to_archive_bytes(_diagnostic_file_text(file))))
+    try:
+        from .reshade_setup import reshade_log_path
+        from .settings import reshade_config_path
+        rs_ini = reshade_config_path()
+        rs_log = reshade_log_path(rs_ini)
+        if rs_log.is_file():
+            core_entries.append(("reshade/ReShade.log", _to_archive_bytes(_diagnostic_file_text(rs_log, 512_000))))
+        if rs_ini.is_file():
+            core_entries.append(("reshade/ReShade.ini", _to_archive_bytes(_diagnostic_file_text(rs_ini, 256_000))))
+    except Exception:
+        LOG.debug("Skipping optional ReShade diagnostics files", exc_info=True)
 
     prev_entries: list[tuple[str, bytes]] = []
     # A successful retry must not hide the previous crashed launch.
@@ -4570,6 +4581,12 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     self.set_replay_hud(want_hud)
                 except Exception:
                     LOG.debug("Applying saved replay_hud_visible failed", exc_info=True)
+            kf = getattr(project, "killfeed", None)
+            if kf is not None and callable(getattr(self, "set_ally_enemy_team_colors", None)):
+                try:
+                    self.set_ally_enemy_team_colors(bool(getattr(kf, "ally_enemy_minimap", False)))
+                except Exception:
+                    LOG.debug("Applying saved ally_enemy_minimap failed", exc_info=True)
 
     def set_exposure_pin(self, value):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):

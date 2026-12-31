@@ -1684,8 +1684,13 @@ bool spawn_depth_ffmpeg(Session& s, Child& child, std::uint32_t width, std::uint
                          L"depth", error);
 }
 void reject_incomplete_take(Session& s, bool& finalized, bool cancelled) noexcept {
-    if (!finalized || cancelled || FAILED(s.error.load()) ||
-        !(s.fixed_step || s.encoder == Encoder::ffmpeg) || !s.dropped.load())
+    if (!finalized || cancelled || FAILED(s.error.load()) || !s.dropped.load())
+        return;
+    // Real-time (non-fixed-step) color exports preserve wall-clock timing via
+    // Media Foundation PTS or FFmpeg CFR frame-hold, so missed capture slots do
+    // not shorten or corrupt the exported MP4 unless paired depth/AOV EXR
+    // streams require strict 1:1 frame correspondence.
+    if (!s.fixed_step && !s.depth_enabled && !s.aov_needs_any_exr())
         return;
     fail(s, HRESULT_FROM_WIN32(ERROR_INVALID_DATA),
          L"Export lost frames and was discarded to prevent a shortened or incomplete video. "
@@ -1768,6 +1773,9 @@ void encode_ffmpeg(std::shared_ptr<Session> s) noexcept {
     std::uint64_t frames = 0;
     Child child, depth_child;
     std::vector<std::uint16_t> depth_gray;
+    const bool realtime_cfr = !s->fixed_step && !s->depth_enabled && !s->aov_needs_any_exr();
+    std::vector<std::uint8_t> last_pixels;
+    FrameStamp last_stamp{};
     std::unique_ptr<WriteStallGuard> stall_guard;
     try {
         const auto deadline = GetTickCount64() + 10000;
@@ -1852,12 +1860,57 @@ void encode_ffmpeg(std::shared_ptr<Session> s) noexcept {
             }
             return S_OK;
         };
+        const auto write_hold_frames = [&](std::uint32_t count, const wchar_t* color_failed) -> bool {
+            if (!count || last_pixels.empty())
+                return true;
+            write_stage = WriteStage::color_pipe;
+            for (std::uint32_t h = 0; h < count; ++h) {
+                if (s->cancel.load(std::memory_order_acquire) || FAILED(s->error.load()))
+                    return false;
+                if (s->max_frames && frames >= s->max_frames)
+                    break;
+                const HRESULT hr = write_all(*s, child.input, last_pixels.data(), last_pixels.size());
+                if (FAILED(hr)) {
+                    if (s->cancel.load(std::memory_order_acquire))
+                        return false;
+                    std::wstring message = color_failed;
+                    message += L" (" + write_failure_detail(write_stage, hr, child, depth_child) + L")";
+                    fail_text(*s, hr, message);
+                    return false;
+                }
+                wrote_any = true;
+                ++frames;
+                observe_written_frame(*s, last_stamp,
+                                      double(frames - 1) / std::max<std::uint32_t>(1, s->fps));
+                s->duration.store(frames * 10000000ull / std::max<std::uint32_t>(1, s->fps),
+                                  std::memory_order_release);
+            }
+            return true;
+        };
         const auto write_next = [&](const wchar_t* color_failed,
                                     const wchar_t* paired_failed) -> bool {
             const auto read = s->consumed.load(std::memory_order_relaxed);
             const auto& frame = s->cpu[read % kSlots];
             const auto stamp = frame.stamp;
+            const auto pts = frame.pts;
+            if (realtime_cfr && !last_pixels.empty()) {
+                std::uint32_t hold = realtime_cfr_hold_count(frames, pts, s->fps);
+                if (s->max_frames) {
+                    const std::uint64_t room =
+                        frames + 1 < s->max_frames ? (s->max_frames - frames - 1) : 0ull;
+                    hold = static_cast<std::uint32_t>(std::min<std::uint64_t>(hold, room));
+                }
+                if (hold && !write_hold_frames(hold, color_failed)) {
+                    s->consumed.store(read + 1, std::memory_order_release);
+                    notify_all_locked(*s);
+                    return false;
+                }
+            }
             const HRESULT hr = write_frame(frame);
+            if (SUCCEEDED(hr) && realtime_cfr) {
+                last_pixels.assign(frame.pixels.begin(), frame.pixels.end());
+                last_stamp = stamp;
+            }
             s->consumed.store(read + 1, std::memory_order_release);
             notify_all_locked(*s);
             if (FAILED(hr)) {
@@ -1905,6 +1958,21 @@ void encode_ffmpeg(std::shared_ptr<Session> s) noexcept {
             if (!write_next(L"FFmpeg stopped accepting frames while finishing.",
                             L"Paired color/depth recording failed while finishing."))
                 break;
+        }
+        if (realtime_cfr && child.process && !s->cancel.load() && SUCCEEDED(s->error.load()) &&
+            wrote_any && !last_pixels.empty()) {
+            const auto first = s->first_qpc.load(std::memory_order_acquire);
+            const auto last = s->stop_qpc.load(std::memory_order_acquire);
+            const auto elapsed =
+                last > first ? clock_units(last - first, s->frequency, 10000000ull) : 0ull;
+            const auto max_tail = std::min<std::uint32_t>(std::max<std::uint32_t>(1u, s->fps) * 2u, 600u);
+            std::uint32_t trailing = realtime_cfr_hold_count(frames, elapsed, s->fps, max_tail);
+            if (s->max_frames) {
+                const std::uint64_t room = frames < s->max_frames ? (s->max_frames - frames) : 0ull;
+                trailing = static_cast<std::uint32_t>(std::min<std::uint64_t>(trailing, room));
+            }
+            if (trailing)
+                write_hold_frames(trailing, L"FFmpeg stopped accepting frames while finishing.");
         }
         if (stall_guard)
             stall_guard->close();

@@ -103,6 +103,7 @@ class SettingsActions:
     toggle_log: Callable[..., object]
     show_reshade_keybinds: Callable[..., object]
     open_reshade_custom_folder: Callable[..., object] | None = None
+    open_reshade_log: Callable[..., object] | None = None
     refresh_previews: Callable[..., object] | None = None
     save_ui_scale: Callable[..., object] | None = None
     restart_app: Callable[..., object] | None = None
@@ -197,10 +198,21 @@ class SettingsPage:
         fx_specs = [("Add FX folder...", commands.browse_reshade_library)]
         if commands.open_reshade_custom_folder is not None:
             fx_specs.append(("Custom FX folder", commands.open_reshade_custom_folder))
+        if commands.open_reshade_log is not None:
+            fx_specs.append(("Open ReShade log", commands.open_reshade_log))
         fx_specs.append(("Menu shortcut...", commands.show_reshade_keybinds))
         fx_buttons = self._buttons(shade, tuple(fx_specs), indent=INDENT)
         self.reshade_library_button = fx_buttons[0]
-        self.reshade_custom_folder_button = fx_buttons[1] if commands.open_reshade_custom_folder is not None else None
+        next_idx = 1
+        if commands.open_reshade_custom_folder is not None:
+            self.reshade_custom_folder_button = fx_buttons[next_idx]
+            next_idx += 1
+        else:
+            self.reshade_custom_folder_button = None
+        if commands.open_reshade_log is not None:
+            self.reshade_log_button = fx_buttons[next_idx]
+        else:
+            self.reshade_log_button = None
         self.reshade_status = shade.text(textvariable=state.reshade_status_text, top=15)
         presence = self.presence_card = page.add_card("Discord Rich Presence")
         self.discord_presence = tk.BooleanVar(page, value=state.discord_presence_initial)

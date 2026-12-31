@@ -3608,7 +3608,20 @@ class DollyApp:
             menu = "Menu open." if shade.get("open") else (f"{binding.label} opens its menu." if binding else "Set its menu shortcut in Controls.")
             native_msg = str(shade.get("message") or "").strip()
             prefix = native_msg if native_msg.startswith("ReShade ") and "ready" in native_msg.lower() else f"{runtime_label} ready."
-            _set_var(self.reshade_status_text, prefix + " " + menu)
+            from dolly.reshade_setup import reshade_log_path, summarize_reshade_log_errors
+            from dolly.settings import reshade_config_path
+            log_info = summarize_reshade_log_errors(reshade_log_path(reshade_config_path()))
+            if log_info.get("summary"):
+                _set_var(self.reshade_status_text, prefix + " " + str(log_info["summary"]))
+                sig = log_info.get("signature")
+                if sig is not None and getattr(self, "_last_reshade_log_error_sig", None) != sig:
+                    self._last_reshade_log_error_sig = sig
+                    self._log("ReShade: " + str(log_info["summary"]))
+                    for err_line in list(log_info.get("error_lines") or ())[:5]:
+                        self._log("ReShade log: " + str(err_line))
+            else:
+                self._last_reshade_log_error_sig = None
+                _set_var(self.reshade_status_text, prefix + " " + menu)
         elif state == 1:
             _set_var(self.reshade_status_text, f"Loading {runtime_label}…")
         elif not self.busy:
@@ -3672,6 +3685,26 @@ class DollyApp:
             self.reshade_status_text.set(msg)
             self._log(msg)
         self._guard("Open custom ReShade FX folder", open_folder)
+
+    def _open_reshade_log(self):
+        def open_log():
+            from dolly.reshade_setup import reshade_log_path, summarize_reshade_log_errors
+            from dolly.settings import reshade_config_path
+            config = reshade_config_path()
+            log_file = reshade_log_path(config)
+            if log_file.is_file():
+                os.startfile(str(log_file))
+                info = summarize_reshade_log_errors(log_file)
+                detail = f" {info['summary']}" if info.get("summary") else ""
+                msg = f"Opened ReShade log ({log_file}).{detail}"
+            else:
+                log_file.parent.mkdir(parents=True, exist_ok=True)
+                os.startfile(str(log_file.parent))
+                msg = (f"ReShade.log has not been created yet ({log_file}). "
+                       "Opened its folder; launch a session with ReShade enabled to generate it.")
+            self.reshade_status_text.set(msg)
+            self._log(msg)
+        self._guard("Open ReShade log", open_log)
 
     def _browse_reshade_library(self):
         path = _run_file_dialog(self, filedialog.askdirectory, parent=self.root, title="Add a ReShade FX folder")

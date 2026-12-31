@@ -148,6 +148,12 @@ class CustomEffectsAndSearchPathsTests(unittest.TestCase):
         self.assertIn(f"{custom_root}\\**", text)
         self.assertIn(f"{root / 'ExtraFX'}\\**", text)
         self.assertIn(f"{bundled_t}\\**", text)
+        # User, Custom, and added FX library folders must precede bundled shaders
+        # so newer ReShade 6.9.1 headers are never shadowed by older bundled headers.
+        eff_line = next(line for line in text.splitlines() if line.startswith("EffectSearchPaths="))
+        self.assertLess(eff_line.index(f"{custom_root}\\**"), eff_line.index(f"{bundled_s}\\**"))
+        self.assertLess(eff_line.index(f"{root / 'ExtraFX'}\\**"), eff_line.index(f"{bundled_s}\\**"))
+        self.assertLess(eff_line.index("D:\\UserFX\\**"), eff_line.index(f"{bundled_s}\\**"))
 
         # Second pass is idempotent and preserves user-edited Custom README.
         (custom_root / "README.txt").write_text("user notes", encoding="utf-8")
@@ -156,6 +162,29 @@ class CustomEffectsAndSearchPathsTests(unittest.TestCase):
             second = reshade_setup.prepare_config(config, library_root=root / "ExtraFX")
         self.assertFalse(second["changed"])
         self.assertEqual((custom_root / "README.txt").read_text(encoding="utf-8"), "user notes")
+
+    def test_existing_bundled_first_ini_migrates_custom_ahead_of_bundled(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        config = root / "ReShade" / "ReShade.ini"
+        bundled_s = root / "app" / "third_party" / "reshade_shaders" / "Shaders"
+        bundled_t = root / "app" / "third_party" / "reshade_shaders" / "Textures"
+        bundled_s.mkdir(parents=True)
+        bundled_t.mkdir(parents=True)
+        custom_root = config.parent / "Custom"
+        config.parent.mkdir(parents=True)
+        config.write_text(
+            f"[GENERAL]\r\nEffectSearchPaths={bundled_s}\\**,{custom_root}\\**\r\n"
+            f"TextureSearchPaths={bundled_t}\\**,{custom_root}\\**\r\n",
+            encoding="utf-8",
+        )
+        with mock.patch.object(reshade_setup, "bundled_shader_paths", return_value=(bundled_s, bundled_t)), \
+                mock.patch.object(reshade_setup, "bundled_preset", return_value=None):
+            summary = reshade_setup.prepare_config(config)
+        self.assertTrue(summary["changed"])
+        text = config.read_text(encoding="utf-8")
+        eff_line = next(line for line in text.splitlines() if line.startswith("EffectSearchPaths="))
+        self.assertLess(eff_line.index(f"{custom_root}\\**"), eff_line.index(f"{bundled_s}\\**"))
 
     def test_merge_path_list_upgrades_existing_non_recursive_entry_without_duplicating(self):
         merged = reshade_setup.merge_path_list(
@@ -216,6 +245,7 @@ class RuntimeInspectionTests(unittest.TestCase):
         self.assertIn("kReShadeApiMax = 21", src)
         self.assertIn("kReShadeApiMin = 10", src)
         self.assertIn("negotiate_reshade_api", src)
+        self.assertIn("preferred_api_for_version", src)
 
         vendor = repo / "native" / "vendor" / "reshade"
         upstream = json.loads((vendor / "UPSTREAM.json").read_text(encoding="utf-8"))
@@ -225,6 +255,68 @@ class RuntimeInspectionTests(unittest.TestCase):
             raw = (vendor / name).read_bytes().replace(b"\r\n", b"\n")
             actual = hashlib.sha256(raw).hexdigest()
             self.assertEqual(actual, expected_hash, f"Hash mismatch for {name}")
+
+
+class ReShadeLogAndDiagnosticsTests(unittest.TestCase):
+    def test_summarize_reshade_log_reads_only_latest_session_and_ignores_api_probe(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        log = root / "ReShade.log"
+        log.write_text(
+            "10:00:00:000 [1] | INFO  | Initializing crosire's ReShade version '6.8.0'\n"
+            "10:00:01:000 [1] | ERROR | Failed to compile 'C:\\Old\\BrokenOld.fx':\n"
+            "11:00:00:000 [2] | INFO  | Initializing crosire's ReShade version '6.9.1'\n"
+            "11:00:00:100 [2] | ERROR | Failed to register add-on, because the requested API version (21) is not supported (20)!\n"
+            "11:00:01:000 [2] | INFO  | Successfully compiled 'C:\\Shaders\\Vignette.fx' in 0.01s.\n",
+            encoding="utf-8",
+        )
+        reshade_setup._LOG_ERROR_CACHE.clear()
+        clean = reshade_setup.summarize_reshade_log_errors(log)
+        self.assertTrue(clean["log_exists"])
+        self.assertEqual(clean["count"], 0)
+        self.assertEqual(clean["summary"], "")
+
+        log.write_text(
+            "11:00:00:000 [2] | INFO  | Initializing crosire's ReShade version '6.9.1'\n"
+            "11:00:01:000 [2] | ERROR | Failed to compile 'C:\\Custom\\Shaders\\OldDOF.fx':\n"
+            "C:\\Custom\\Shaders\\OldDOF.fx(42, 1): error X3004: undeclared identifier 'foo'\n"
+            "11:00:01:050 [2] | ERROR | Failed to compile 'C:\\Custom\\Shaders\\LegacyLUT.fx':\n",
+            encoding="utf-8",
+        )
+        info = reshade_setup.summarize_reshade_log_errors(log)
+        self.assertEqual(info["count"], 2)
+        self.assertEqual(info["failed_effects"], ["OldDOF.fx", "LegacyLUT.fx"])
+        self.assertIn("2 effects failed to compile", str(info["summary"]))
+        self.assertIn("OldDOF.fx", str(info["summary"]))
+        self.assertIn("LegacyLUT.fx", str(info["summary"]))
+
+    def test_diagnostics_archive_includes_reshade_log_and_ini(self):
+        import zipfile
+        from dolly import controller, settings as dolly_settings
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        rs_dir = root / "ReShade"
+        rs_dir.mkdir(parents=True)
+        rs_ini = rs_dir / "ReShade.ini"
+        rs_log = rs_dir / "ReShade.log"
+        rs_ini.write_text("[GENERAL]\nEffectSearchPaths=.\\\n", encoding="utf-8")
+        rs_log.write_text("12:00:00 [1] | INFO  | Initializing crosire's ReShade version '6.9.1'\n",
+                          encoding="utf-8")
+        out_zip = root / "diag.zip"
+        with mock.patch.object(dolly_settings, "reshade_config_path", return_value=rs_ini):
+            controller._write_diagnostics_archive(out_zip, {"ok": True}, "", (), None, ())
+        with zipfile.ZipFile(out_zip, "r") as zf:
+            names = set(zf.namelist())
+            self.assertIn("reshade/ReShade.log", names)
+            self.assertIn("reshade/ReShade.ini", names)
+
+    def test_settings_actions_exposes_open_reshade_log(self):
+        from dolly.ui.settings_page import SettingsActions
+        import dataclasses
+        field_names = {f.name for f in dataclasses.fields(SettingsActions)}
+        self.assertIn("open_reshade_log", field_names)
+        self.assertIn("open_reshade_custom_folder", field_names)
 
 
 if __name__ == "__main__":

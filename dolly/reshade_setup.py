@@ -13,6 +13,7 @@ import ctypes
 from pathlib import Path
 import ntpath
 import os
+import re
 import secrets
 import struct
 import sys
@@ -47,6 +48,12 @@ _REQUIRED_RESHADE_EXPORTS = ("ReShadeCreateEffectRuntime", "ReShadeRegisterAddon
 _DLL_INSPECT_CACHE: dict[tuple[str, int, int], dict[str, object]] = {}
 _RUNTIME_ISSUE_CACHE: dict[tuple[str, str], tuple[float, str | None]] = {}
 _RUNTIME_LABEL_CACHE: dict[str, tuple[float, str]] = {}
+_LOG_ERROR_CACHE: dict[tuple[str, int, int], dict[str, object]] = {}
+_RESHADE_SESSION_MARKER = "Initializing crosire's ReShade"
+_RESHADE_LOG_TAIL_BYTES = 512 * 1024
+_RESHADE_COMPILE_FAIL_RE = re.compile(r"Failed to compile\s+'([^']+)'", re.IGNORECASE)
+_RESHADE_FX_ERROR_RE = re.compile(r"([^\s'\"<>|]+?\.fxh?)\(\d+,\s*\d+(?:-\d+)?\):\s*(?:preprocessor\s+)?error\b", re.IGNORECASE)
+_RESHADE_BENIGN_API_PROBE = "Failed to register add-on, because the requested API version"
 
 
 def _candidate_roots() -> list[Path]:
@@ -78,6 +85,116 @@ def bundled_preset() -> Path | None:
 
 def custom_effects_root(config_path) -> Path:
     return Path(str(config_path)).expanduser().parent / CUSTOM_FOLDER_NAME
+
+
+def reshade_log_path(config_path) -> Path:
+    """Return the ReShade.log path written beside Dolly's private ReShade.ini."""
+    return Path(str(config_path)).expanduser().parent / "ReShade.log"
+
+
+def summarize_reshade_log_errors(log_path, *, max_effects: int = 5) -> dict[str, object]:
+    """Parse the latest ReShade session in ``ReShade.log`` for shader/effect errors.
+
+    Results are cached by ``(path, mtime_ns, size)`` so polling from the desktop
+    refresh loop performs zero file reads unless ReShade wrote new output.
+    """
+    path = Path(str(log_path)).expanduser()
+    empty: dict[str, object] = {
+        "log_exists": False,
+        "log_path": path,
+        "count": 0,
+        "failed_effects": [],
+        "error_lines": [],
+        "summary": "",
+        "signature": None,
+    }
+    try:
+        st = path.stat()
+    except OSError:
+        return empty
+
+    cache_key = (str(path), st.st_mtime_ns, st.st_size)
+    cached = _LOG_ERROR_CACHE.get(cache_key)
+    if cached is not None:
+        return {
+            **cached,
+            "failed_effects": list(cached["failed_effects"]),
+            "error_lines": list(cached["error_lines"]),
+        }
+
+    try:
+        with path.open("rb") as handle:
+            if st.st_size > _RESHADE_LOG_TAIL_BYTES:
+                handle.seek(st.st_size - _RESHADE_LOG_TAIL_BYTES)
+            raw = handle.read()
+    except OSError:
+        return empty
+
+    text = raw.decode("utf-8", errors="replace")
+    marker_idx = text.rfind(_RESHADE_SESSION_MARKER)
+    session_text = text[marker_idx:] if marker_idx >= 0 else text
+
+    failed_effects: list[str] = []
+    seen_effects: set[str] = set()
+    error_lines: list[str] = []
+    seen_lines: set[str] = set()
+
+    def _add_effect(raw_name: str) -> None:
+        base = ntpath.basename(raw_name.replace("/", "\\").strip())
+        if not base:
+            return
+        key = base.lower()
+        if key not in seen_effects:
+            seen_effects.add(key)
+            failed_effects.append(base)
+
+    for raw_line in session_text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        is_error_entry = "| ERROR |" in line
+        if is_error_entry and _RESHADE_BENIGN_API_PROBE in line:
+            continue
+        body = line.split("| ERROR |", 1)[1].strip() if is_error_entry else line
+        matched_compile = _RESHADE_COMPILE_FAIL_RE.search(body)
+        if matched_compile:
+            _add_effect(matched_compile.group(1))
+        matched_fx = _RESHADE_FX_ERROR_RE.search(body)
+        if matched_fx:
+            _add_effect(matched_fx.group(1))
+        if is_error_entry or matched_compile or matched_fx:
+            if body and body not in seen_lines:
+                seen_lines.add(body)
+                error_lines.append(body)
+
+    count = len(failed_effects) if failed_effects else len(error_lines)
+    summary = ""
+    if failed_effects:
+        shown = ", ".join(failed_effects[:max_effects])
+        extra = f" (+{len(failed_effects) - max_effects} more)" if len(failed_effects) > max_effects else ""
+        noun = "effect" if len(failed_effects) == 1 else "effects"
+        summary = f"{len(failed_effects)} {noun} failed to compile ({shown}{extra}). Click Open ReShade log for details."
+    elif error_lines:
+        noun = "error" if len(error_lines) == 1 else "errors"
+        summary = f"ReShade logged {len(error_lines)} {noun}. Click Open ReShade log for details."
+
+    result: dict[str, object] = {
+        "log_exists": True,
+        "log_path": path,
+        "count": count,
+        "failed_effects": failed_effects,
+        "error_lines": error_lines[:20],
+        "summary": summary,
+        "signature": (st.st_mtime_ns, st.st_size, tuple(failed_effects), len(error_lines)) if count else None,
+    }
+    if len(_LOG_ERROR_CACHE) > 16:
+        _LOG_ERROR_CACHE.clear()
+    _LOG_ERROR_CACHE[cache_key] = {
+        **result,
+        "failed_effects": list(failed_effects),
+        "error_lines": list(result["error_lines"]),
+    }
+    return result
 
 
 def ensure_custom_effects_dir(config_path) -> Path:
@@ -451,8 +568,16 @@ def merge_path_list(existing: str, additions: list[Path], *, recursive: bool = T
     addition_by_key = {_normalize_path(entry): entry for entry in additions_entries}
     families = {_bundled_family(entry) for entry in additions_entries}
     families.discard(None)
-    result: list[str] = []
+    user_entries: list[str] = []
+    bundled_entries: list[str] = []
     seen: set[str] = set()
+
+    def _append_entry(entry: str) -> None:
+        if _bundled_family(entry) is not None:
+            bundled_entries.append(entry)
+        else:
+            user_entries.append(entry)
+
     for token in tokens:
         text = token.strip()
         normalized = _normalize_path(text)
@@ -464,16 +589,16 @@ def merge_path_list(existing: str, additions: list[Path], *, recursive: bool = T
         seen.add(normalized)
         # Upgrade an existing non-recursive entry to recursive \** when it is
         # one of the managed/added paths, without duplicating it.
-        if normalized in addition_by_key:
-            result.append(addition_by_key[normalized])
-        else:
-            result.append(text)
+        _append_entry(addition_by_key[normalized] if normalized in addition_by_key else text)
     for entry in additions_entries:
         normalized = _normalize_path(entry)
         if normalized and normalized not in seen:
             seen.add(normalized)
-            result.append(entry)
-    return ",".join(result)
+            _append_entry(entry)
+    # Keep user, Custom, and added FX library folders ahead of Dolly's bundled
+    # shaders so newer user packs (e.g. ReShade 6.9.1 ReShade.fxh/ReShadeUI.fxh)
+    # are never shadowed by older bundled headers.
+    return ",".join(user_entries + bundled_entries)
 
 
 def _install_presets(config: Path, preset: Path | None) -> tuple[Path | None, list[Path]]:
@@ -544,8 +669,8 @@ def prepare_config(config_path, library_root=None) -> dict:
     library_shaders = library_textures = None
     if library_root is not None:
         library_shaders, library_textures = library_paths(library_root)
-    shader_paths = [path for path in (shaders, custom_shaders, library_shaders) if path is not None]
-    texture_paths = [path for path in (textures, custom_textures, library_textures) if path is not None]
+    shader_paths = [path for path in (custom_shaders, library_shaders, shaders) if path is not None]
+    texture_paths = [path for path in (custom_textures, library_textures, textures) if path is not None]
     summary = {"shaders": shaders, "textures": textures, "preset": preset,
                "custom_root": custom_shaders,
                "library": Path(str(library_root)).expanduser() if library_root is not None else None,
