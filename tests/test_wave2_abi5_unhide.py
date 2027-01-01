@@ -247,6 +247,48 @@ class Wave2Abi5AndUnhideTests(unittest.TestCase):
         bridge.request_cvar_unhide.assert_called_once_with(timeout=5.0)
         session.restore_gameinfo.assert_called_once()
 
+    def test_definitions_current_falls_back_to_bundled_offline_and_respects_cache(self):
+        with tempfile.TemporaryDirectory(prefix="dolly-defs-bundled-") as td:
+            root = Path(td)
+            cache = root / "DOLLY_DEFINITIONS.json"
+            bundled = root / "definitions.json"
+            bundled_doc = {
+                "format": 1,
+                "native_abi": 5,
+                "updated": "2027-01-01T15:00:00Z",
+                "modules": {"citadel/bin/win64/client.dll": {"accepted": ["a" * 64]}},
+            }
+            cache_doc = {
+                "format": 1,
+                "native_abi": 5,
+                "updated": "2027-01-02T00:00:00Z",
+                "modules": {"citadel/bin/win64/client.dll": {"accepted": ["b" * 64]}},
+            }
+            bundled.write_text(json.dumps(bundled_doc), encoding="utf-8")
+            saved = definitions._ACTIVE
+            try:
+                with patch.object(definitions, "cache_path", return_value=cache), \
+                     patch.object(definitions, "bundled_path", return_value=bundled):
+                    # Missing cache falls back to bundled definitions.json offline.
+                    definitions.reset()
+                    self.assertEqual(
+                        definitions.current().modules["citadel/bin/win64/client.dll"],
+                        ("a" * 64,),
+                    )
+                    # Present cache overrides bundled (including withdrawal).
+                    cache.write_text(json.dumps(cache_doc), encoding="utf-8")
+                    definitions.reset()
+                    self.assertEqual(
+                        definitions.current().modules["citadel/bin/win64/client.dll"],
+                        ("b" * 64,),
+                    )
+                    # Corrupt cache fails closed to EMPTY instead of falling back.
+                    cache.write_bytes(b"{corrupt")
+                    definitions.reset()
+                    self.assertIs(definitions.current(), definitions.EMPTY)
+            finally:
+                definitions._ACTIVE = saved
+
 
 if __name__ == "__main__":
     unittest.main()

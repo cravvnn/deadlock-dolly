@@ -1840,6 +1840,8 @@ def build_definitions_patch(report: dict[str, Any]) -> dict[str, Any]:
         },
         "client": {"profiles": [client_profile]},
         "editing": editing_block,
+        **({"fog_volume": {"profiles": [dict(report["fog_volume"])]}}
+           if report.get("fog_volume") else {}),
         "runtime": {"profiles": [runtime_profile]},
     }
 
@@ -1962,6 +1964,20 @@ def merge_definitions(existing: dict[str, Any], patch: dict[str, Any]) -> dict[s
             if mapping not in depots_list:
                 depots_list.append(dict(mapping))
 
+    # fog_volume.profiles
+    if patch.get("fog_volume", {}).get("profiles"):
+        fog_block = merged.setdefault("fog_volume", {"profiles": []})
+        f_profiles = fog_block.setdefault("profiles", [])
+        seen_fog = {
+            (row.get("client_sha256"), row.get("scenesystem_sha256"))
+            for row in f_profiles if isinstance(row, dict)
+        }
+        for row in patch["fog_volume"]["profiles"]:
+            key = (row.get("client_sha256"), row.get("scenesystem_sha256"))
+            if key not in seen_fog:
+                f_profiles.append(json.loads(json.dumps(row)))
+                seen_fog.add(key)
+
     # runtime.profiles
     if patch.get("runtime", {}).get("profiles"):
         runtime_block = merged.setdefault("runtime", {"profiles": []})
@@ -2044,6 +2060,27 @@ def analyze_install(
         )
         depots = read_installed_depots(install_root)
 
+        fog_volume_entry: dict[str, Any] | None = None
+        client_ver_raw = steam_inf.get("ClientVersion", "")
+        if client_ver_raw.isdigit():
+            c_bytes = loaded["client"].data
+            s_bytes = loaded["scenesystem"].data
+            has_fog_classes = (
+                b"env_volumetric_fog_volume" in c_bytes
+                and b"C_EnvVolumetricFogVolume" in c_bytes
+                and b"IVolumetricFog" in s_bytes
+                and all(f.encode("ascii") in c_bytes for f in dolly_definitions.FOG_VOLUME_SCHEMA_FIELDS)
+            )
+            if has_fog_classes:
+                fog_volume_entry = {
+                    "build": int(client_ver_raw),
+                    "client_sha256": inventory["client"]["sha256"],
+                    "scenesystem_sha256": inventory["scenesystem"]["sha256"],
+                    "entity_class": "env_volumetric_fog_volume",
+                    "client_class": "C_EnvVolumetricFogVolume",
+                    "live_verified": False,
+                }
+
         cvar_report: dict[str, Any] | None = None
         if cvar_diff:
             documented = load_documented_cvars(supported_cvars_path)
@@ -2080,6 +2117,7 @@ def analyze_install(
             "tier0": tier0_res,
             "scenesystem": scene_res,
             "installed_depots": depots,
+            "fog_volume": fog_volume_entry,
             "cvar_diff": cvar_report,
         }
         patch = build_definitions_patch(report)

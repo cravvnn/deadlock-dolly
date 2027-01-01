@@ -31,7 +31,7 @@ import urllib.request
 from .tls import build_https_opener
 
 from . import file_ops
-from .runtime import application_root
+from .runtime import application_root, resource_root
 
 LOG = logging.getLogger("dolly")
 
@@ -168,6 +168,15 @@ class RuntimeProfile:
 # schema fields above; scenesystem.dll hosts CVolumetricFog / IVolumetricFog.
 # live_verified stays False until an in-game spawn/update probe passes on build 6913.
 BUNDLED_FOG_VOLUME_PROFILES: tuple[FogVolumeProfile, ...] = (
+    FogVolumeProfile(
+        build=6968,
+        client_sha256="a4342879daa2d3665379003f5a557e1fa60032588699b3ec77a223392ef7a5b9",
+        scenesystem_sha256="b52a47c7a3184b7b614944390631bae4c8cbea468900472d07356cdbd837e769",
+        entity_class="env_volumetric_fog_volume",
+        client_class="C_EnvVolumetricFogVolume",
+        live_verified=False,
+        schema_fields=FOG_VOLUME_SCHEMA_FIELDS,
+    ),
     FogVolumeProfile(
         build=6965,
         client_sha256="e1afea21fd2ad66380e0eef49b1e83e2539b3f2c4776e8f39e11f5b2db089f14",
@@ -359,6 +368,11 @@ EMPTY = Definitions(
 def cache_path(root: Path | None = None) -> Path:
     base = application_root() if root is None else Path(root)
     return base / CACHE_NAME
+
+
+def bundled_path(root: Path | None = None) -> Path:
+    base = resource_root() if root is None else Path(root)
+    return base / DEFINITIONS_PATH
 
 
 def _object(value, field: str) -> dict:
@@ -893,10 +907,21 @@ def current() -> Definitions:
     global _ACTIVE
     with _ACTIVE_LOCK:
         if _ACTIVE is None:
-            try:
-                _ACTIVE = load(cache_path())
-            except DefinitionsError:
-                _ACTIVE = EMPTY
+            target = cache_path()
+            if target.exists():
+                try:
+                    _ACTIVE = load(target)
+                except DefinitionsError:
+                    _ACTIVE = EMPTY
+            else:
+                bundled = bundled_path()
+                if bundled.is_file():
+                    try:
+                        _ACTIVE = load(bundled)
+                    except DefinitionsError:
+                        _ACTIVE = EMPTY
+                else:
+                    _ACTIVE = EMPTY
         return _ACTIVE
 
 

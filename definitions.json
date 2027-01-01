@@ -1,9 +1,45 @@
 {
   "format": 1,
   "native_abi": 5,
-  "updated": "2026-10-25T00:00:00Z",
+  "updated": "2027-01-01T15:24:40Z",
   "notes": "Additive Deadlock build definitions for released Dolly versions. Entries are appended by tools/publish_definitions.py; nothing here can remove a pin that shipped in a release. See docs/DEFINITIONS.md.",
-  "modules": {},
+  "modules": {
+    "citadel/bin/win64/client.dll": {
+      "accepted": [
+        "a4342879daa2d3665379003f5a557e1fa60032588699b3ec77a223392ef7a5b9"
+      ]
+    },
+    "bin/win64/engine2.dll": {
+      "accepted": [
+        "fd3cca1b1a057f4768180e3a338a7f333c23473260c440c56f797d73310dbc04"
+      ]
+    },
+    "bin/win64/tier0.dll": {
+      "accepted": [
+        "f5567818eacdbf9643a76f3e15ea7acb345b3f4593f95971e5261e146643e0f0"
+      ]
+    },
+    "bin/win64/scenesystem.dll": {
+      "accepted": [
+        "b52a47c7a3184b7b614944390631bae4c8cbea468900472d07356cdbd837e769"
+      ]
+    },
+    "bin/win64/soundsystem.dll": {
+      "accepted": [
+        "b456ff18c41517798e3f5e5c4f0928a67ec70fff3a89861ed2cd94afd469d0e5"
+      ]
+    },
+    "bin/win64/resourcesystem.dll": {
+      "accepted": [
+        "e9ba18021de47e3ffba3f9a7b050a82d00d19409861ca1a5e74746c292ea75dd"
+      ]
+    },
+    "bin/win64/rendersystemdx11.dll": {
+      "accepted": [
+        "4be9f8cc87c3215b65497bd086a68dc40741dfdd999e742cae746d26398ca008"
+      ]
+    }
+  },
   "engine": {
     "layouts": {
       "legacy": {
@@ -38,9 +74,26 @@
         "seeking": "0x28b40",
         "tick": "0x34ee0",
         "filename": "0x73310"
+      },
+      "build_6968": {
+        "demo_global": "0x5ba440",
+        "demo_table": "0x4d9ed8",
+        "engine_table": "0x4e4820",
+        "playing": "0x2d450",
+        "active": "0x73190",
+        "paused": "0x34c30",
+        "seeking": "0x28b30",
+        "tick": "0x34c70",
+        "filename": "0x731e0"
       }
     },
-    "profiles": []
+    "profiles": [
+      {
+        "sha256": "fd3cca1b1a057f4768180e3a338a7f333c23473260c440c56f797d73310dbc04",
+        "image_size": "0x907000",
+        "layout": "build_6968"
+      }
+    ]
   },
   "tier0": {
     "layouts": {
@@ -83,12 +136,188 @@
         "data": "0x6c5f0",
         "data_slot": 41,
         "extended": true
+      },
+      "build_6968": {
+        "table": "0x313208",
+        "setter": "0x210020",
+        "find": "0x6c730",
+        "data": "0x6c670",
+        "data_slot": 41,
+        "extended": true,
+        "season2_types": true
       }
     },
-    "profiles": []
+    "profiles": [
+      {
+        "sha256": "f5567818eacdbf9643a76f3e15ea7acb345b3f4593f95971e5261e146643e0f0",
+        "image_size": "0x3fa000",
+        "layout": "build_6968"
+      }
+    ]
   },
   "client": {
-    "profiles": []
+    "profiles": [
+      {
+        "sha256": "a4342879daa2d3665379003f5a557e1fa60032588699b3ec77a223392ef7a5b9",
+        "image_size": 73834496,
+        "main_view_setup": "0x1ae95d0",
+        "main_view_caller": "0x1ae2ff4",
+        "primary_vtable": "0x28fc450",
+        "globals": "0x3602210",
+        "engine_client": "0x40dc010",
+        "render_fraction": "0x38",
+        "camera_layout_revision": 1,
+        "view_setup_delegate": "0x68ddb0",
+        "setup_prologue": "48895c24084889742410574883ec20488bf1c6813013000001b9ffffffffe8dd",
+        "signature": "48895c24084889742410574883ec20488bf1c6813013000001b9ffffffffe8dd18bcfe488bc8488b104c8b4278488d561041ffd0488b0d052a5f02448b864c0400008b9644040000488b01ff90c00200004c8d0d48c75f02f30f1186d01c00004c8d0529c75f02488d1512c75f02488d8ec8040000e8d69a8a00f20f1086b0040000488b5c2430f20f1105d1c65f028b86b80400008905cdc65f02f20f1086c8040000f20f1105c5c65f028b86d00400008905c1c65f02c6863013000000488b7424384883c4205fc3cccccccccccccc40555356574157488bec4881ec800000004d8bf88bda488bf9e8a2d2b200488bf04885c00f84ba0100004c89a424b00000004c89ac24b80000004533ed4c89b424c00000004c8b7708410fb74e28e86d",
+        "signature_mask": "010101010101010101010101010101010101010101010101010101010101010000000001010101010101010101010101010101010101010000000001010101010101010101010101010101010101010101010101000000000101010101010101010101000000000101010000000001010101010101010000000001010101010101010101010101010101010000000001010101010101010000000001010101010101010101010100000000010101010101010100000000010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101000000000101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101"
+      }
+    ]
   },
-  "editing": {}
+  "editing": {
+    "configuration_modules": {
+      "bin/win64/engine2.dll": [
+        "fd3cca1b1a057f4768180e3a338a7f333c23473260c440c56f797d73310dbc04"
+      ],
+      "bin/win64/tier0.dll": [
+        "f5567818eacdbf9643a76f3e15ea7acb345b3f4593f95971e5261e146643e0f0"
+      ],
+      "bin/win64/filesystem_stdio.dll": [
+        "a5f0d223ad9c3460ac83500901da534e3d94ab9dd7cb9ff3f65132059f4dc663"
+      ],
+      "bin/win64/rendersystemdx11.dll": [
+        "4be9f8cc87c3215b65497bd086a68dc40741dfdd999e742cae746d26398ca008"
+      ]
+    },
+    "reviewed_depots": [
+      {
+        "1422451": "5232276992611164343",
+        "1422452": "5550090997740803227",
+        "1422456": "293171971873237150"
+      }
+    ]
+  },
+  "runtime": {
+    "profiles": [
+      {
+        "client_sha256": "a4342879daa2d3665379003f5a557e1fa60032588699b3ec77a223392ef7a5b9",
+        "client_image_size": 73834496,
+        "preload": {
+          "resource_sha256": "e9ba18021de47e3ffba3f9a7b050a82d00d19409861ca1a5e74746c292ea75dd",
+          "resource_renderer_sha256": "4be9f8cc87c3215b65497bd086a68dc40741dfdd999e742cae746d26398ca008",
+          "manager": "0x34fb770",
+          "manager_vtable": "0x28f3168",
+          "resource_global": "0x429fd00",
+          "resource_vtable": "0x3f8b18",
+          "resource_query": "0x5bc10",
+          "intro_global": "0x40fce40",
+          "intro_vtable": "0x2e008a8"
+        },
+        "replay_camera": {
+          "manager": "0x3a66420",
+          "manager_vtable": "0x28f66c0",
+          "gameplay_camera_vtable": "0x28fe068",
+          "rules_global": "0x40e0050",
+          "rules_vtable": "0x2930e08",
+          "hud_root": "0x40fc088",
+          "hud_root_vtable": "0x2dfc978",
+          "minimap_vtable": "0x2e72bc0",
+          "minimap_update": "0x1f7b9c0",
+          "minimap_callers": [
+            "0x1f62520",
+            "0x1f625c8",
+            "0x1f62c24"
+          ],
+          "minimap_range_read": "0x1f7bc33",
+          "minimap_update_prefix": "488bc45553564154415541564157488d68a84881ec20010000448b05305d3202",
+          "minimap_range_read_bytes": "488b8680000000f30f5ef0488b4808"
+        },
+        "follow_target": {
+          "controller_vtable": "0x295ddc0",
+          "controller_final_vtable": "0x295dd90",
+          "observer_pawn_vtable": "0x28d9b18",
+          "player_pawn_vtable": "0x28e67c0",
+          "familiar_clone_pawn_vtable": "0x2b07850",
+          "services_vtables": [
+            "0x295fbe0",
+            "0x2d6f0b8"
+          ],
+          "observer_services_offset": "0xe98",
+          "entity_list": "0x37d0638",
+          "controller": "0x40954d8",
+          "observer_predicate": "0x4262e0",
+          "get_observer_mode": "0x91cf80",
+          "get_observer_target": "0x91cf90",
+          "player_predicate": "0x1818030",
+          "player_data_predicate": "0x4268a0",
+          "controller_predicate": "0x7cd650"
+        },
+        "follow_anchor": {
+          "controller": "0x40954d8",
+          "observer_base": "0x2d6f0b8",
+          "composition": "0x69e3a0",
+          "blend": "0x6b52b0",
+          "blend_caller": "0x69e5cc",
+          "rig": "0x3a67e50",
+          "manager": "0x3a66420",
+          "manager_table": "0x28f66c0",
+          "camera_table": "0x28fe068",
+          "controller_table": "0x295ddc0",
+          "entity_list": "0x37d0638",
+          "observer_table": "0x28d9b18",
+          "services_table": "0x295fbe0",
+          "pawn_table": "0x28e67c0",
+          "observer_services_offset": "0xe98",
+          "local_player_table": "0x28e67c0"
+        },
+        "attach_runtime": {
+          "entity_list": "0x37d0638",
+          "player_pawn_vtable": "0x28e67c0",
+          "familiar_clone_pawn_vtable": "0x2b07850",
+          "initializer": "0x225f2c0",
+          "entity_vtable": "0x2d5da60",
+          "entity_global": "0x421c588",
+          "initializer_bytes": "83ec2048833a00488bda488bf9752333d2488bcbe8"
+        },
+        "follow_capabilities": {
+          "tier0_sha256": "f5567818eacdbf9643a76f3e15ea7acb345b3f4593f95971e5261e146643e0f0",
+          "tier0_image_size": 4169728,
+          "enabled_ref": "0x3a67e50",
+          "follow_aim_ref": "0x3a67ba0",
+          "own_health_ref": "0x40fcb88",
+          "refs": {
+            "pivot_x_offset": "0x3a67e60",
+            "pivot_y_offset": "0x3a67e70",
+            "pivot_z_offset": "0x3a67e80",
+            "pivot_x_offset_crouching": "0x3a67e90",
+            "pivot_y_offset_crouching": "0x3a67ea0",
+            "pivot_z_offset_crouching": "0x3a67eb0",
+            "x_offset": "0x3a67ec0",
+            "y_offset": "0x3a67ed0",
+            "z_offset": "0x3a67ee0",
+            "x_worst_case_offset": "0x3a67ef0",
+            "y_worst_case_offset": "0x3a67f00",
+            "z_worst_case_offset": "0x3a67f10",
+            "ads_x_offset": "0x3a67f20",
+            "ads_y_offset": "0x3a67f30",
+            "ads_z_offset": "0x3a67f40",
+            "fov": "0x3a67f50",
+            "ads_fov": "0x3a67f60"
+          }
+        }
+      }
+    ]
+  },
+  "fog_volume": {
+    "profiles": [
+      {
+        "build": 6968,
+        "client_sha256": "a4342879daa2d3665379003f5a557e1fa60032588699b3ec77a223392ef7a5b9",
+        "scenesystem_sha256": "b52a47c7a3184b7b614944390631bae4c8cbea468900472d07356cdbd837e769",
+        "entity_class": "env_volumetric_fog_volume",
+        "client_class": "C_EnvVolumetricFogVolume",
+        "live_verified": false
+      }
+    ]
+  }
 }
