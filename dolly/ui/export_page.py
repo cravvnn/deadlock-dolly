@@ -283,14 +283,15 @@ class ExportPage:
             "Fixed-step export (frame-accurate)", state.video_fixed_step)
         self._build_motion_blur(card, state)
 
-        files = self.video_files_disclosure = card.disclosure("Audio & camera files", top=15)
-        row = files.body.row(height=18)
-        self.video_game_audio_check = row.check("Include game audio", state.video_game_audio)
-        row.gap(20)
-        self.video_reconstructed_audio_check = row.check(
+        audio_row = card.row(height=18, top=12)
+        self.video_game_audio_check = audio_row.check("Include game audio", state.video_game_audio)
+        audio_row.gap(20)
+        self.video_reconstructed_audio_check = audio_row.check(
             "Include reconstructed audio", state.video_reconstructed_audio)
-        row.gap(5)
-        self.video_audio_info = row.info(AUDIO_INFO)
+        audio_row.gap(5)
+        self.video_audio_info = audio_row.info(AUDIO_INFO)
+
+        files = self.video_files_disclosure = card.disclosure("Camera & project files", top=15)
         section = self.video_camera_options = files.body.section()
         row = section.row(height=18)
         self.video_ae_camera_check = row.check("Export After Effects camera (.jsx)", state.video_ae_camera)

@@ -1011,6 +1011,8 @@ def configure(app):
         video_ae_camera=bool(_value(app, "video_ae_camera", False)),
         video_usd_camera=bool(_value(app, "video_usd_camera", False)),
         video_sfx_ref=stage_active and bool(_value(app, "video_sfx_ref", False)),
+        video_game_audio=bool(_value(app, "video_game_audio", False)),
+        video_reconstructed_audio=(not stage_active) and bool(_value(app, "video_reconstructed_audio", False)),
         video_clean_world_plate=bool(_value(app, "video_clean_world_plate", False)),
         video_world_hide_shadows=bool(_value(app, "video_world_hide_shadows", False)),
         video_players_edge_aa=bool(_value(app, "video_players_edge_aa", True)),

@@ -6310,7 +6310,7 @@ def _dispatch(app, event, bridge, *, publish):
     elif action == "set_video_aov":
         raw = event["value"]
         if (isinstance(raw, bool) or not isinstance(raw, (int, float))
-                or not math.isfinite(raw) or raw != int(raw) or raw < 0 or raw >= 19 * 256):
+                or not math.isfinite(raw) or raw != int(raw) or raw < 0 or raw >= 21 * 256):
             raise ValueError("Invalid Cinema HDR AOV setting.")
         field, val = divmod(int(raw), 256)
         bool_fields = {
@@ -6328,10 +6328,14 @@ def _dispatch(app, event, bridge, *, publish):
             16: "video_world_hide_shadows",
             17: "video_layer_npcs",
             18: "video_players_edge_aa",
+            19: "video_game_audio",
+            20: "video_reconstructed_audio",
         }
         if field in bool_fields:
             if val not in (0, 1):
                 raise ValueError("AOV switch must be on or off.")
+            if field == 20 and val == 1 and getattr(getattr(app, "controller", None), "_stage_map", None):
+                raise ValueError("Reconstructed audio is only available in Replay mode.")
             var = getattr(app, bool_fields[field], None)
             if var is not None:
                 var.set(bool(val))

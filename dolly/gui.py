@@ -617,6 +617,13 @@ class DollyApp:
         self._take_rates = capture_estimate.RateMemory()
         self._take_progress = capture_estimate.TakeProgress(self._take_rates)
         self.video_sfx_ref.trace_add("write", self._sync_sfx_ref_controls)
+        for export_var_name in (
+            "video_game_audio", "video_reconstructed_audio", "video_ae_camera",
+            "video_usd_camera", "video_sfx_ref", "video_fixed_step", "video_fps",
+            "video_export_speed", "video_bitrate", "video_codec",
+        ):
+            getattr(self, export_var_name).trace_add(
+                "write", lambda *_args: self._publish_native_editor_state())
         self._output_template_presets = file_ops.OUTPUT_TEMPLATE_PRESETS
         self._take_sidecar_policy = self._sfx_ref_take = self.clip_audio = None
         self._pending_auto_play = self._auto_finish_layered = self._pipeline_advance = self._take_playing_seen = False
@@ -5057,7 +5064,7 @@ class DollyApp:
                     aspect_ratio=seed.aspect_ratio if seed is not None else self.project.standard_aspect,
                     lens_scale=seed.lens_scale if seed is not None else None,
                 )
-                editor_dispatch.apply_camera_rig(self, rig, publish=self._publish_native_editor)
+                editor_dispatch.apply_camera_rig(self, rig, publish=self._publish_native_editor_state)
             except Exception as exc:
                 self.status_text.set(str(exc))
 
@@ -5468,9 +5475,7 @@ class DollyApp:
                     operation()
                 except Exception as exc:
                     self.status_text.set(f"Import failed: {exc}")
-                    publish = getattr(self, "_publish_editor_snapshot", None)
-                    if callable(publish):
-                        publish()
+                    self._publish_native_editor_state()
             else:
                 self._guard("Importing custom mesh", operation)
 
@@ -5482,9 +5487,7 @@ class DollyApp:
             self._custom_mesh_import_inflight = False
             self.status_text.set(f"Mesh import failed: {err_msg}")
             if place_after:
-                publish = getattr(self, "_publish_editor_snapshot", None)
-                if callable(publish):
-                    publish()
+                self._publish_native_editor_state()
             else:
                 messagebox.showerror("Importing custom mesh", err_msg, parent=self.root)
 
@@ -9601,7 +9604,7 @@ class DollyApp:
 
     def _copy_diagnostics_zip(self):
         game_path = self.game_path.get().strip()
-        target_dir = self._output_dir()
+        target_dir = screenshot_ui._output_directory(self)
         target = target_dir / "dolly-diagnostics.zip"
         def _package():
             target_dir.mkdir(parents=True, exist_ok=True)
@@ -9648,11 +9651,11 @@ class DollyApp:
         def operation():
             if self.controller.hero_take_recording_active():
                 editor_dispatch.stop_and_bake_hero_take(
-                    self, publish=self._publish_native_editor,
+                    self, publish=self._publish_native_editor_state,
                 )
             else:
                 editor_dispatch.start_hero_take(
-                    self, publish=self._publish_native_editor,
+                    self, publish=self._publish_native_editor_state,
                 )
 
         self._guard("Live Hero Take", operation)
@@ -9670,7 +9673,7 @@ class DollyApp:
             editor_dispatch.settle_actor_ragdoll(
                 self,
                 surface=ragdoll_settle.FlatFloorSurface(floor_z),
-                publish=self._publish_native_editor,
+                publish=self._publish_native_editor_state,
             )
 
         self._guard("Ragdoll Pose Settle", operation)
@@ -9696,12 +9699,13 @@ class DollyApp:
             if not chosen:
                 return
             playhead = float(getattr(self, "_anim_playhead_s", 0.0) or 0.0)
+            candidate = copy.deepcopy(self.project)
             updated_tl = mocap_retarget.import_mocap_to_stage_project(
-                self.project, int(actor.uid), Path(chosen), start_s=playhead, foot_lock=True,
+                candidate, int(actor.uid), Path(chosen), start_s=playhead, foot_lock=True,
             )
-            self.project.anim_timeline = updated_tl
-            self._commit_shot_edit(f"Import mocap onto {actor.name or 'Hero'}")
-            self._publish_native_editor()
+            candidate.anim_timeline = updated_tl
+            self._commit_project(candidate)
+            self._publish_native_editor_state()
             self.status_text.set(f"Imported mocap {Path(chosen).name} onto {actor.name or 'Hero'}.")
 
         self._guard("Import Mocap", operation)
@@ -9780,6 +9784,7 @@ class DollyApp:
                     sync_fn()
                 except Exception:
                     pass
+        self._publish_native_editor_state()
 
     def _record_completed_render_take(self, status=None, *, base=None) -> bool:
         spec = getattr(self, "_pending_render_take_spec", None)

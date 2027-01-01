@@ -496,6 +496,8 @@ FRONTIER_D2_ACTIONS = (
 )
 EXTRA_ACTIONS += FRONTIER_D2_ACTIONS
 LAST_ACTION = 287
+CONFIG_VIDEO_GAME_AUDIO = 1 << 1
+CONFIG_VIDEO_RECONSTRUCTED_AUDIO = 1 << 2
 CONFIG_SHUTTER_SAMPLES_SHIFT = 8
 CONFIG_SHUTTER_ANGLE_SHIFT = 11
 CONFIG_SHUTTER_PROFILE_SHIFT = 13
@@ -1275,6 +1277,8 @@ def pack_config(sequence, owner_sequence, ack_event, values):
         ("video_ae_camera", "After Effects camera export must be a boolean"),
         ("video_usd_camera", "USD camera export must be a boolean"),
         ("video_sfx_ref", "Reference SFX export must be a boolean"),
+        ("video_game_audio", "Game audio export must be a boolean"),
+        ("video_reconstructed_audio", "Reconstructed audio export must be a boolean"),
         ("blender_exporting", "Blender export state must be a boolean"),
         ("video_clean_world_plate", "Clean World plate must be a boolean"),
         ("video_layer_sky", "Sky layer must be a boolean"),
@@ -1357,6 +1361,8 @@ def pack_config(sequence, owner_sequence, ack_event, values):
                  | (aov_comp_code << (CONFIG_AOV_SHIFT + 8))
                  | (odt_code << (CONFIG_AOV_SHIFT + 14)))
     config_flags = (int(bool(values.get("invert_y", False)))
+                    | (CONFIG_VIDEO_GAME_AUDIO if values.get("video_game_audio", False) else 0)
+                    | (CONFIG_VIDEO_RECONSTRUCTED_AUDIO if values.get("video_reconstructed_audio", False) else 0)
                     | shutter.samples_code(shutter_samples) << CONFIG_SHUTTER_SAMPLES_SHIFT
                     | shutter.angle_code(shutter_angle) << CONFIG_SHUTTER_ANGLE_SHIFT
                     | shutter_profile_code << CONFIG_SHUTTER_PROFILE_SHIFT

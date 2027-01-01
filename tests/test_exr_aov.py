@@ -866,6 +866,9 @@ class SchemaV29AndVideoOptionsTests(unittest.TestCase):
             video_world_hide_shadows=var("video_world_hide_shadows", False),
             video_layer_npcs=var("video_layer_npcs", False),
             video_players_edge_aa=var("video_players_edge_aa", True),
+            video_game_audio=var("video_game_audio", False),
+            video_reconstructed_audio=var("video_reconstructed_audio", False),
+            controller=NS(_stage_map=None),
             _layer_toggled=layer_toggled,
             export_page=NS(
                 sync_pass_options=lambda: synced.append("pass"),
@@ -922,6 +925,26 @@ class SchemaV29AndVideoOptionsTests(unittest.TestCase):
             app, {"action": "set_video_aov", "value": 18 * 256 + 0, "pose": [0.0] * 7}, None, publish=pub))
         self.assertFalse(store["video_players_edge_aa"])
 
+        # Fields 19..20: in-game Export audio toggles (game audio & reconstructed audio).
+        self.assertTrue(editor_dispatch.dispatch(
+            app, {"action": "set_video_aov", "value": 19 * 256 + 1, "pose": [0.0] * 7}, None, publish=pub))
+        self.assertTrue(store["video_game_audio"])
+        self.assertTrue(editor_dispatch.dispatch(
+            app, {"action": "set_video_aov", "value": 20 * 256 + 1, "pose": [0.0] * 7}, None, publish=pub))
+        self.assertTrue(store["video_reconstructed_audio"])
+        packed_audio = editor_wire.pack_config(
+            2, 0, 0, {"video_game_audio": True, "video_reconstructed_audio": True}
+        )
+        cfg_flags = struct.unpack_from("<I", packed_audio, 40)[0]
+        self.assertTrue(cfg_flags & editor_wire.CONFIG_VIDEO_GAME_AUDIO)
+        self.assertTrue(cfg_flags & editor_wire.CONFIG_VIDEO_RECONSTRUCTED_AUDIO)
+        # Reconstructed audio is Replay-only and rejected when Stage mode is active.
+        app.controller._stage_map = "dl_hideout"
+        with self.assertRaises(ValueError):
+            editor_dispatch.dispatch(
+                app, {"action": "set_video_aov", "value": 20 * 256 + 1, "pose": [0.0] * 7}, None, publish=pub)
+        app.controller._stage_map = None
+
         for bad_val in (
             -1.0,
             2.0,
@@ -932,7 +955,9 @@ class SchemaV29AndVideoOptionsTests(unittest.TestCase):
             16 * 256 + 2,
             17 * 256 + 2,
             18 * 256 + 2,
-            19 * 256,
+            19 * 256 + 2,
+            20 * 256 + 2,
+            21 * 256,
             float("nan"),
         ):
             with self.assertRaises(ValueError):

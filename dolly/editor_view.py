@@ -150,7 +150,8 @@ def attach_state(project, roster, selected, count):
 def editor_values(*, active, settings, project, selected, count, playhead, status,
                   busy, playback, video, message, video_pov, pov_duration, layers,
                   video_ae_camera=False, video_usd_camera=False, blender_exporting=False,
-                  video_sfx_ref=False, video_clean_world_plate=False,
+                  video_sfx_ref=False, video_game_audio=False, video_reconstructed_audio=False,
+                  video_clean_world_plate=False,
                   video_world_hide_shadows=False, video_players_edge_aa=False):
     playback_speed, playback_rate = playback
     video_fps, video_bitrate, video_encoder, video_fixed_step, video_speed, video_depth, video_depth_exr = video
@@ -177,6 +178,8 @@ def editor_values(*, active, settings, project, selected, count, playhead, statu
                   video_ae_camera=bool(video_ae_camera),
                   video_usd_camera=bool(video_usd_camera),
                   video_sfx_ref=bool(video_sfx_ref),
+                  video_game_audio=bool(video_game_audio),
+                  video_reconstructed_audio=bool(video_reconstructed_audio),
                   video_clean_world_plate=bool(video_clean_world_plate),
                   video_world_hide_shadows=bool(video_world_hide_shadows),
                   video_layer_npcs=bool(layers.get("npcs", False)),

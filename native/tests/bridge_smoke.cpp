@@ -5688,11 +5688,27 @@ void run() {
                     editor_snapshot().video_players_edge_aa,
                 "C1-2 World shadow hide / NPCs / Players AA flags were rejected with the whole config");
         config->sequence += 2;
+        config->flags = kEditorConfigVideoGameAudio | kEditorConfigVideoReconstructedAudio;
+        std::memcpy(f.mapping.data() + kEditorConfigOffset, config.get(), sizeof(*config));
+        editor_worker_tick(f.mapping.data(), true);
+        require(editor_snapshot().video_game_audio &&
+                    editor_snapshot().video_reconstructed_audio &&
+                    editor_enqueue(EditorAction::SetVideoAov,
+                                   double(kEditorAovFieldGameAudio * 256u + 1u)) &&
+                    editor_enqueue(EditorAction::SetVideoAov,
+                                   double(kEditorAovFieldReconstructedAudio * 256u + 1u)) &&
+                    !editor_enqueue(EditorAction::SetVideoAov,
+                                    double(kEditorAovFieldCount * 256u)),
+                "Export audio config flags or SetVideoAov audio fields were rejected");
+        config->sequence += 2;
+        config->flags = 0;
         config->video_flags = 0;
         config->camera_export_flags = 0;
         std::memcpy(f.mapping.data() + kEditorConfigOffset, config.get(), sizeof(*config));
         editor_worker_tick(f.mapping.data(), true);
-        require(!editor_snapshot().video_usd_camera, "USD camera export did not turn off");
+        require(!editor_snapshot().video_usd_camera && !editor_snapshot().video_game_audio &&
+                    !editor_snapshot().video_reconstructed_audio,
+                "USD camera or audio export flags did not turn off");
     }
 
     stage_session_checks(f);

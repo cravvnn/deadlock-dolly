@@ -1123,6 +1123,8 @@ EditorSnapshot editor_snapshot() noexcept {
         result.video_usd_camera = (c->camera_export_flags & 1) != 0;
         result.blender_exporting = (c->camera_export_flags & 2) != 0;
         result.video_sfx_ref = (c->camera_export_flags & 4) != 0;
+        result.video_game_audio = (c->flags & kEditorConfigVideoGameAudio) != 0;
+        result.video_reconstructed_audio = (c->flags & kEditorConfigVideoReconstructedAudio) != 0;
         result.video_clean_world_plate = (c->camera_export_flags & 8) != 0;
         result.video_layer_sky = (c->camera_export_flags & 16) != 0;
         result.video_world_hide_shadows = (c->camera_export_flags & 32) != 0;

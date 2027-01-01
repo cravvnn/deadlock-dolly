@@ -10892,6 +10892,41 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                             }
                         }
                     }
+                    // Audio capture options (Replay game + reconstructed audio; Stage uses Reference SFX)
+                    {
+                        const bool stage_sfx_blocks_game = s.stage && s.video_sfx_ref;
+                        bool game_audio = stage_sfx_blocks_game ? false : s.video_game_audio;
+                        {
+                            f::Inert ga_inert(stage_sfx_blocks_game);
+                            if (k::Checkbox("Include game audio##exp-game-audio", &game_audio,
+                                            stage_sfx_blocks_game) &&
+                                !stage_sfx_blocks_game) {
+                                d.send(EditorAction::SetVideoAov,
+                                       double(kEditorAovFieldGameAudio * 256u +
+                                              (game_audio ? 1u : 0u)));
+                            }
+                            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                                k::ShowTooltip(
+                                    stage_sfx_blocks_game
+                                        ? "Stage mode uses Reference SFX (.wav) instead of live game audio. "
+                                          "Uncheck Export reference SFX (.wav) below to record live audio."
+                                        : "Record Deadlock's live game audio (.wav) alongside the video.");
+                        }
+                        if (!s.stage) {
+                            k::VGap(10);
+                            bool recon_audio = s.video_reconstructed_audio;
+                            if (k::Checkbox("Include reconstructed audio##exp-recon-audio",
+                                            &recon_audio)) {
+                                d.send(EditorAction::SetVideoAov,
+                                       double(kEditorAovFieldReconstructedAudio * 256u +
+                                              (recon_audio ? 1u : 0u)));
+                            }
+                            k::ItemTooltip(
+                                "Export clean reconstructed replay audio stems (installs the "
+                                "verified audio helper automatically on first use).");
+                        }
+                        k::VGap(12);
+                    }
                     // Encoder and quality
                     {
                         k::Disclosure("Encoder and quality", &d.encoder);

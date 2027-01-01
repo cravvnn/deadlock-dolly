@@ -97,6 +97,12 @@ class ExportPageLayoutTests(unittest.TestCase):
         self.assertLessEqual(advanced[3], 640)                        # above the fold at 1200x810
         for disclosure in (view.video_files_disclosure, view.encoder_disclosure, view.ffmpeg_disclosure):
             self.assertFalse(disclosure.opened)
+        # Audio export checkboxes are promoted right onto Video Export (not hidden
+        # inside the folded camera/project disclosure).
+        page.reveal(self.app.video_game_audio_check)
+        self.assertFalse(view.video_files_disclosure.opened)
+        page.reveal(self.app.video_reconstructed_audio_check)
+        self.assertFalse(view.video_files_disclosure.opened)
         # Reveal opens the disclosure that holds a control.
         page.reveal(self.app.video_ae_camera_check)
         self.assertTrue(view.video_files_disclosure.opened)

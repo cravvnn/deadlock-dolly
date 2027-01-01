@@ -2604,7 +2604,7 @@
     },
     {
       "path": "dolly/editor_dispatch.py",
-      "sha256": "0be60c6d9824c3b67cb3db8c0eaa96e3acbab4fcbec4cd8678b71f0da84e2027",
+      "sha256": "41ad7885cdfd1b9daf915b2507c1bf456b3a148394b3f85b55bc9f8f9bdcb558",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -2817,7 +2817,7 @@
     },
     {
       "path": "dolly/editor_publication.py",
-      "sha256": "8321dbb5e3270dff5cebffeb692bd2f58a2b6abe49c1972ef951027d3bb923cc",
+      "sha256": "d57fe045d6406884f55f881952fc71e0beb0c027afe6ab21870eb8aab097a767",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -2932,7 +2932,7 @@
     },
     {
       "path": "dolly/editor_view.py",
-      "sha256": "01601a54041ea8a4839f9b97fb3cc9f13d6fac3592b7d228a4de12d1d310988d",
+      "sha256": "41a28c6ff8724980c13a89f46fc1757a46613136e882f25a91c43da69aa3169f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -2970,7 +2970,7 @@
     },
     {
       "path": "dolly/editor_wire.py",
-      "sha256": "67d6199ad526d9da7242b1c7eb47df22a647a065a526abc81506952faa3296e0",
+      "sha256": "ac4c75077cdf0f0f47254563e008799812532f8a04da5c2b39075dc335d4b5ae",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -3983,7 +3983,7 @@
     },
     {
       "path": "dolly/gui.py",
-      "sha256": "aceab8407b89cd6e1ddd6161dc1ba0f74c19bfd53d588173facfc919efde4e5b",
+      "sha256": "76c474ada526311066e743d4e6f80f10758d17e99c9cff242300b68a9941b1fb",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -8378,7 +8378,7 @@
     },
     {
       "path": "dolly/ui/export_page.py",
-      "sha256": "bd6bde8e933c7629d2d8528c4ef7faa1a1488400027e6e3f0d47127e65637608",
+      "sha256": "6dab110d8bea58b5bbe98d8cbd96603239ac7cef2fa4e8e58fd75137f8af1477",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -11334,7 +11334,7 @@
     },
     {
       "path": "native/include/dolly_editor.hpp",
-      "sha256": "6b45c52b35a97c0c6d4c5b071d90102415e3253a9788ef116a5326142169ee1c",
+      "sha256": "5d2490bad854d4d91df4b988d2e481c7c2d91624bef79ba8dbaaf61116da0078",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -16696,7 +16696,7 @@
     },
     {
       "path": "native/src/dolly_editor_win.cpp",
-      "sha256": "5f438da03df477df0cd9a5a3cf0ed7674377b65041998b015b7dd4d74fe387e2",
+      "sha256": "fc052d78116709db12ee0f4739a68591b0f08e5f096eef0edeab649af9430fa0",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -17894,7 +17894,7 @@
     },
     {
       "path": "native/src/dolly_rail_drawers.cpp",
-      "sha256": "12de5b375b8c95d0ab1beb15a5413838439f7bba5aa6ba14a9bedf533d44a6ec",
+      "sha256": "e16a73ef53ced642e5898129b86d574482a83f4c90758d8283e01c69e5e81896",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -21671,7 +21671,7 @@
         "dolly/CloseFlow.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "aceab8407b89cd6e1ddd6161dc1ba0f74c19bfd53d588173facfc919efde4e5b"
+      "owner_utf8_lf_sha256": "76c474ada526311066e743d4e6f80f10758d17e99c9cff242300b68a9941b1fb"
     },
     "dolly/CollabRoom.tla": {
       "path": "dolly/collab_ws.py",
@@ -21753,7 +21753,7 @@
         "dolly/DialogRule.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "aceab8407b89cd6e1ddd6161dc1ba0f74c19bfd53d588173facfc919efde4e5b"
+      "owner_utf8_lf_sha256": "76c474ada526311066e743d4e6f80f10758d17e99c9cff242300b68a9941b1fb"
     },
     "dolly/DollyRoot.tla": {
       "path": "dolly/controller.py",
@@ -22138,7 +22138,7 @@
       "instances": [
         "ProjectOpenSnapshotApi"
       ],
-      "owner_utf8_lf_sha256": "aceab8407b89cd6e1ddd6161dc1ba0f74c19bfd53d588173facfc919efde4e5b"
+      "owner_utf8_lf_sha256": "76c474ada526311066e743d4e6f80f10758d17e99c9cff242300b68a9941b1fb"
     },
     "dolly/PublishReplay.tla": {
       "path": "dolly/replay_repair.py",

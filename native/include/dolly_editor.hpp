@@ -720,7 +720,8 @@ constexpr unsigned kEditorAovFieldBeautyHdr = 0, kEditorAovFieldPlayersHdr = 1,
                    kEditorAovFieldLutShaper = 15,
                    kEditorAovFieldWorldHideShadows = 16, kEditorAovFieldLayerNpcs = 17,
                    kEditorAovFieldPlayersEdgeAa = 18,
-                   kEditorAovFieldCount = 19;
+                   kEditorAovFieldGameAudio = 19, kEditorAovFieldReconstructedAudio = 20,
+                   kEditorAovFieldCount = 21;
 constexpr bool editor_aov_action_valid(double value) noexcept {
     if (!(value >= 0.0 && value < double(kEditorAovFieldCount * 256u)))
         return false;
@@ -757,6 +758,10 @@ static_assert(editor_aov_action_valid(0.0) && editor_aov_action_valid(1.0) &&
                   !editor_aov_action_valid(double(kEditorAovFieldWorldHideShadows * 256u + 2u)) &&
                   editor_aov_action_valid(double(kEditorAovFieldLayerNpcs * 256u + 1u)) &&
                   editor_aov_action_valid(double(kEditorAovFieldPlayersEdgeAa * 256u + 1u)) &&
+                  editor_aov_action_valid(double(kEditorAovFieldGameAudio * 256u + 1u)) &&
+                  !editor_aov_action_valid(double(kEditorAovFieldGameAudio * 256u + 2u)) &&
+                  editor_aov_action_valid(double(kEditorAovFieldReconstructedAudio * 256u + 1u)) &&
+                  !editor_aov_action_valid(double(kEditorAovFieldReconstructedAudio * 256u + 2u)) &&
                   !editor_aov_action_valid(double(kEditorAovFieldCount * 256u)),
               "EditorAction::SetVideoAov encoding");
 constexpr std::uint32_t kConstraintOpAdd = 0, kConstraintOpHandoff = 1,
@@ -1217,10 +1222,13 @@ constexpr std::uint32_t kEditorConfigShutterMask = 0xFFu << kEditorConfigShutter
 //   21 multipart, 22..23 normal_mode (0..2), 24..25 compression (0..2),
 //   26 crypto_hero, 27 crypto_object, 28 crypto_material,
 //   29 shutter_linear, 30..31 odt_mode (0..3).
+constexpr std::uint32_t kEditorConfigVideoGameAudio = 1u << 1;
+constexpr std::uint32_t kEditorConfigVideoReconstructedAudio = 1u << 2;
 constexpr unsigned kEditorConfigAovShift = 16;
 constexpr std::uint32_t kEditorConfigAovMask = 0xFFFFu << kEditorConfigAovShift;
 constexpr bool editor_config_flags_valid(std::uint32_t flags) noexcept {
-    return (flags & ~(1u | kEditorConfigShutterMask | kEditorConfigAovMask)) == 0 &&
+    return (flags & ~(1u | kEditorConfigVideoGameAudio | kEditorConfigVideoReconstructedAudio |
+                      kEditorConfigShutterMask | kEditorConfigAovMask)) == 0 &&
            ((flags >> kEditorConfigShutterProfileShift) & 3u) <= 2u &&
            ((flags >> 22) & 3u) <= 2u && ((flags >> 24) & 3u) <= 2u;
 }
@@ -1251,13 +1259,15 @@ static_assert(editor_shutter_samples(0) == 1 && editor_shutter_angle(0) == 180 &
                   editor_shutter_samples(2u << 8) == 8 && editor_shutter_angle(2u << 11) == 360 &&
                   editor_shutter_samples(7u << 8) == 1 && editor_shutter_angle(3u << 11) == 180 &&
                   editor_shutter_profile(1u << 13) == 1u && editor_shutter_centered(1u << 15) &&
-                  editor_config_flags_valid(1u | (0x1Fu << 8) | (2u << 13) | (1u << 15)) &&
+                  editor_config_flags_valid(1u | kEditorConfigVideoGameAudio |
+                                            kEditorConfigVideoReconstructedAudio |
+                                            (0x1Fu << 8) | (2u << 13) | (1u << 15)) &&
                   editor_config_flags_valid((0x3Fu << 16) | (2u << 22) | (2u << 24) |
                                             (0x3Fu << 26)) &&
                   !editor_config_flags_valid(3u << 13) &&
                   !editor_config_flags_valid(3u << 22) && !editor_config_flags_valid(3u << 24) &&
-                  !editor_config_flags_valid(2u),
-              "EditorConfig.flags motion-blur, AOV, Cryptomatte, and ODT bits");
+                  !editor_config_flags_valid(8u),
+              "EditorConfig.flags motion-blur, AOV, Cryptomatte, audio, and ODT bits");
 constexpr std::uint32_t kEditorStatusStage = 128u;
 struct EditorEvent {
     std::uint32_t sequence, action;
@@ -1988,6 +1998,8 @@ struct EditorSnapshot {
     bool video_usd_camera = false;
     bool blender_exporting = false;
     bool video_sfx_ref = false;
+    bool video_game_audio = false;
+    bool video_reconstructed_audio = false;
     bool video_clean_world_plate = false;
     bool video_world_hide_shadows = false;
     bool video_layer_npcs = false;
