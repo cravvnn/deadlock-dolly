@@ -320,6 +320,116 @@ class LiveHudAndBoneUxTests(unittest.TestCase):
         )
         self.assertEqual(committed[-1], 30)
 
+    def test_bone_camera_attach_keeps_hud_clean_across_attach_detach_reattach(self):
+        from types import SimpleNamespace
+        from dolly import editor_dispatch, gui
+        from dolly.controller import Controller
+        from dolly.follow_camera import FollowSettings, MODE_HERO_CHASE, MODE_PLAYER_VIEW
+        from dolly.hud_presets import HudPresets
+        from dolly.native_effects import model_token
+
+        ctrl = Controller()
+        cvars = {
+            "citadel_hud_visible": 0.0,
+            "citadel_hide_replay_hud": 1.0,
+            "hud_free_cursor": 0.0,
+            "citadel_hud_hide_own_health": 1.0,
+            "r_drawviewmodel": 0.0,
+        }
+        ctrl._session = object()
+        ctrl._demo = "match.dem"
+        ctrl._stage_map = None
+        ctrl._game_ui_visible = False
+        ctrl._native_manual = True
+        ctrl._alive = lambda: True
+        ctrl._require_connection = lambda: None
+        ctrl._own_health_hud_value = lambda: cvars["citadel_hud_hide_own_health"]
+        ctrl._verify_health_hud_handoff = lambda: (_ for _ in ()).throw(RuntimeError("native active"))
+
+        def fake_req(cmd):
+            parts = [p.strip() for p in cmd.split(";") if p.strip()]
+            out = []
+            for p in parts:
+                toks = p.split()
+                name = toks[0]
+                if len(toks) > 1:
+                    cvars[name] = float(toks[1])
+                out.append(f"{name} = {cvars[name]}")
+            return "\n".join(out)
+
+        ctrl._request = fake_req
+
+        model_path = "models/heroes_staging/warden/warden.vmdl"
+        k0 = Keyframe(
+            time=0.0, x=0.0, y=0.0, z=0.0, pitch=0.0, yaw=0.0, roll=0.0, aspect_ratio=1.0,
+            source="attach",
+            attach=AttachKey(handle=100, entity_id=81, model=model_path, point="bone", bone="head"),
+        )
+        proj = Project(name="bone", keyframes=[k0], hud_presets=HudPresets())
+        bridge = SimpleNamespace(_editor_attach_sequence=4)
+
+        class Var:
+            def __init__(self, v=""):
+                self.v = v
+
+            def set(self, v):
+                self.v = v
+
+            def get(self):
+                return self.v
+
+        app = SimpleNamespace(
+            project=proj,
+            controller=ctrl,
+            preview_attach=False,
+            _attach_snap_pending=True,
+            _attach_snap_context={"project": proj, "index": 0, "key": k0, "bridge": bridge},
+            _attach_snap_started=0.0,
+            camera_tree=None,
+            video_source=Var("Camera path"),
+            status_text=Var(),
+            playing=False,
+            _selection_index=lambda _t: 0,
+            _mark_dirty=lambda: None,
+            _refresh_attach_card=lambda _k: None,
+            _publish_editor=lambda: None,
+            _submit=lambda _label, fn, *_a: fn(),
+        )
+        ctrl._native_bridge = lambda: bridge
+
+        snap_result = {
+            "valid": True,
+            "sequence": 2,
+            "config_sequence": 4,
+            "handle": 100,
+            "entity_index": 81,
+            "model": model_token(model_path),
+            "point": 2,
+            "offset": (10.0, 20.0, 30.0, 0.0, 0.0, 0.0),
+        }
+
+        # 1) Attach via Bone Camera / Bone Picker snap: default HUD must stay hidden (No HUD).
+        gui.DollyApp._attach_result_changed(app, snap_result)
+        self.assertTrue(app.preview_attach)
+        self.assertEqual(cvars["citadel_hud_visible"], 0.0)
+        self.assertEqual(cvars["r_drawviewmodel"], 0.0)
+        self.assertEqual(cvars["citadel_hud_hide_own_health"], 1.0)
+        self.assertEqual(editor_dispatch._active_live_hud_kind(app), ("follow", False))
+
+        # 2) Free camera with video_source="Player POV" (Follow off) must stay "free", not "pov".
+        app.preview_attach = False
+        app.video_source.set("Player POV")
+        self.assertEqual(editor_dispatch._active_live_hud_kind(app), ("free", False))
+
+        # 3) Hero Chase with video_source="Player POV" must stay "follow", not "pov".
+        ctrl._follow_active = True
+        ctrl._follow_settings = FollowSettings(mode=MODE_HERO_CHASE)
+        self.assertEqual(editor_dispatch._active_live_hud_kind(app), ("follow", False))
+
+        # 4) Player POV Follow maps to ("pov", True).
+        ctrl._follow_settings = FollowSettings(mode=MODE_PLAYER_VIEW)
+        self.assertEqual(editor_dispatch._active_live_hud_kind(app), ("pov", True))
+
 
 if __name__ == "__main__":
     unittest.main()

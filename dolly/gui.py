@@ -7741,7 +7741,7 @@ class DollyApp:
                 sync_fn = getattr(self.controller, "sync_live_hud_preset", None)
                 if callable(sync_fn):
                     self._submit("Updating HUD preset",
-                                 lambda: sync_fn("pov", hp, hero_verified=True))
+                                 lambda: sync_fn("follow", hp, hero_verified=False))
 
     def _apply_attach(self, apply_all):
         def operation():

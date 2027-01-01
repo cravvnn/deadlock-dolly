@@ -5365,13 +5365,13 @@ def _active_live_hud_kind(app):
     ctrl = getattr(app, "controller", None)
     if getattr(ctrl, "_follow_active", False) is True:
         follow_settings = getattr(ctrl, "_follow_settings", None)
-        if (_value(app, "video_source", "Camera path") == "Player POV"
-                or getattr(follow_settings, "mode", None) != MODE_HERO_CHASE):
+        if getattr(follow_settings, "mode", None) != MODE_HERO_CHASE:
             return "pov", True
         return "follow", False
-    if (getattr(app, "preview_attach", False) is True
-            or _value(app, "video_source", "Camera path") == "Player POV"):
+    if getattr(ctrl, "_pov_active", False) is True:
         return "pov", True
+    if getattr(app, "preview_attach", False) is True:
+        return "follow", False
     if getattr(app, "playing", False) is True:
         return "path", False
     return "free", False
