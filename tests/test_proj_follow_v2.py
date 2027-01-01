@@ -375,7 +375,11 @@ class ProjFollowV3AndPovBakeTests(unittest.TestCase):
         from dolly import attach_camera, editor_publication
 
         class StubCtrl:
+            def __init__(self):
+                self.cmds = []
+
             def _request(self, cmd, **_kw):
+                self.cmds.append(cmd)
                 if "CGameSceneNode" in cmd:
                     return (
                         "0 16 CGameSceneNode m_pOwner CEntityInstance*\n"
@@ -398,7 +402,10 @@ class ProjFollowV3AndPovBakeTests(unittest.TestCase):
                     return "0 4272 C_BasePlayerPawn m_hController CHandle<CBasePlayerController>\n"
                 return ""
 
-        fields = attach_camera.query_field_offsets(StubCtrl())
+        stub = StubCtrl()
+        fields = attach_camera.query_field_offsets(stub)
+        self.assertIn("schema_dump_binding C_BasePlayerPawn", stub.cmds)
+        self.assertNotIn("schema_detailed_class_layout C_BasePlayerPawn", stub.cmds)
         self.assertEqual(fields.get("owner_entity"), 1320)
         self.assertEqual(fields.get("pawn_controller"), 4272)
 

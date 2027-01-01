@@ -400,7 +400,7 @@
     },
     {
       "path": "dolly/attach_camera.py",
-      "sha256": "3c25e64ffb9fc77eec04c7f1da23599ac3a1637fd275c11cb5f8c062cbe52015",
+      "sha256": "f287e6ab08a559de5df9c86b6b7e6cabc0cf89311c47e875d3bba7bde5100a59",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",

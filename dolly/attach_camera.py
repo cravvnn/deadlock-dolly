@@ -212,8 +212,10 @@ def query_field_offsets(controller) -> dict[str, int]:
         texts[layout_class] = str(controller._request(
             command + " " + layout_class, timeout=5))
     try:
+        # C_BasePlayerPawn (like C_CitadelPlayerPawn) crashes schemasystem.dll
+        # under schema_detailed_class_layout; always use schema_dump_binding.
         texts["C_BasePlayerPawn"] = str(controller._request(
-            "schema_detailed_class_layout C_BasePlayerPawn", timeout=5, allow_error=True))
+            "schema_dump_binding C_BasePlayerPawn", timeout=5, allow_error=True))
     except Exception:  # noqa: BLE001 - optional controller handle for projectile owner filter
         pass
     offsets = parse_fields(texts)
