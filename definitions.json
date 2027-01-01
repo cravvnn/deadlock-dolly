@@ -1,7 +1,7 @@
 {
   "format": 1,
   "native_abi": 5,
-  "updated": "2027-01-01T15:24:40Z",
+  "updated": "2027-01-01T18:16:48Z",
   "notes": "Additive Deadlock build definitions for released Dolly versions. Entries are appended by tools/publish_definitions.py; nothing here can remove a pin that shipped in a release. See docs/DEFINITIONS.md.",
   "modules": {
     "citadel/bin/win64/client.dll": {
@@ -274,7 +274,7 @@
           "entity_list": "0x37d0638",
           "player_pawn_vtable": "0x28e67c0",
           "familiar_clone_pawn_vtable": "0x2b07850",
-          "initializer": "0x225f2c0",
+          "initializer": "0x225f2f0",
           "entity_vtable": "0x2d5da60",
           "entity_global": "0x421c588",
           "initializer_bytes": "83ec2048833a00488bda488bf9752333d2488bcbe8"

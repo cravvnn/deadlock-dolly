@@ -21,6 +21,24 @@ RULES_VTABLE = _profile.RULES_VTABLE
 CODE_SPANS = _profile.CODE_SPANS
 
 
+def follow_supported_for_client(client_sha256: str | None) -> bool:
+    """Return True when Follow camera, targets, capabilities, and anchor are covered."""
+    if not isinstance(client_sha256, str) or not client_sha256:
+        return False
+    digest = client_sha256.casefold()
+    if digest == CLIENT_SHA256:
+        return True
+    from . import definitions as _defs
+    remote = _defs.runtime_profile_for(digest)
+    return bool(
+        remote is not None
+        and remote.replay_camera
+        and remote.follow_target
+        and remote.follow_capabilities
+        and remote.follow_anchor
+    )
+
+
 class ReplayCameraMonitor:
     def __init__(self, session):
         self.session = session

@@ -112,7 +112,7 @@
     },
     {
       "path": "dolly/__init__.py",
-      "sha256": "e415587de24b514a481680a36696005c35112e450b21eb003c589810db76f4f7",
+      "sha256": "5e5127c5a8d8b058e1b8b4977a59a5ed57c6c4d5215f24f458863c020826dec7",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -2817,7 +2817,7 @@
     },
     {
       "path": "dolly/editor_publication.py",
-      "sha256": "d57fe045d6406884f55f881952fc71e0beb0c027afe6ab21870eb8aab097a767",
+      "sha256": "a67e188db661bf81aef92f8015ab1b90b286ecb8d375a183b2f54ca3c462cdd8",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -6287,7 +6287,7 @@
     },
     {
       "path": "dolly/replay_camera.py",
-      "sha256": "ee8e16e1cf9eb341af6839289f6b016503f77df3b1909806b02a00b2fd2dbc7e",
+      "sha256": "4c7359c038444693c7ed05c9383bb06271f46f1a0634e60eadd4a831f71fe172",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -6445,7 +6445,7 @@
     },
     {
       "path": "dolly/replay_player_focus.py",
-      "sha256": "eb0080abad0a519888b18d239d9c88ce82a84162989ba4e98438b52d75c62772",
+      "sha256": "f461fd665630059abace30a7b09a708184df3081584eee31aea36c03e1371c6e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -15821,7 +15821,7 @@
     },
     {
       "path": "native/src/dolly_attach_runtime.hpp",
-      "sha256": "06feb9245498247b28bedb77d954ce334938cd2edc6ae2aeea078e2a4d5219f7",
+      "sha256": "37462d20a87dbf0e714daae50a1a5640f9935d8ed637730e955cd6afaee2a8ae",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -20220,7 +20220,7 @@
     },
     {
       "path": "tools/analyze_update.py",
-      "sha256": "e8140c708dd92c83c2f8070a6cdd5b12fd53ca7b264055999be4f4514f56efc4",
+      "sha256": "e47fed7e0e0f24322b72734eeb6bc05bd3a8908b3dfee71de5b4b81aa4a47e23",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "dolly",
       "disposition": "unit_tested",
@@ -20566,7 +20566,7 @@
     },
     {
       "path": "tools/check_game_update.py",
-      "sha256": "7abd1096286a10cbe4ed7c772cecfac03e9f139b23869df933498a064a8422d6",
+      "sha256": "78e5e85f268a3fa5be47de67a7180d40fff6b1edcca1d185ded7b19629be86f9",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -23278,7 +23278,7 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "docs/RELEASE_NOTES_0.9.45-beta.md",
+      "path": "docs/RELEASE_NOTES_0.9.46-beta.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -24678,6 +24678,11 @@
     },
     {
       "path": "docs/releases/RELEASE_NOTES_0.9.44-beta.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/releases/RELEASE_NOTES_0.9.45-beta.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },

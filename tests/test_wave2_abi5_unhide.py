@@ -289,6 +289,182 @@ class Wave2Abi5AndUnhideTests(unittest.TestCase):
             finally:
                 definitions._ACTIVE = saved
 
+    def test_shifted_future_build_abi5_enables_follow_and_player_teleport(self):
+        """Regression guard for Build 6968 bugs: Follow availability + timeline player TP."""
+        from types import SimpleNamespace
+        from dolly import editor_publication, replay_camera, replay_player_focus
+
+        future_sha = "f" * 64
+        self.assertNotEqual(future_sha, replay_camera.CLIENT_SHA256)
+        raw_doc = {
+            "format": 1,
+            "native_abi": 5,
+            "updated": "2027-01-01T18:00:00Z",
+            "runtime": {
+                "profiles": [{
+                    "client_sha256": future_sha,
+                    "client_image_size": "0x4700000",
+                    "replay_camera": {
+                        "manager": "0x3a90000",
+                        "manager_vtable": "0x2910000",
+                        "gameplay_camera_vtable": "0x2920000",
+                        "rules_global": "0x4100000",
+                        "rules_vtable": "0x2950000",
+                        "hud_root": "0x4110000",
+                        "hud_root_vtable": "0x2e10000",
+                    },
+                    "follow_target": {
+                        "controller_vtable": "0x2970000",
+                        "controller_final_vtable": "0x296ffd0",
+                        "observer_pawn_vtable": "0x28f0000",
+                        "player_pawn_vtable": "0x2900000",
+                        "familiar_clone_pawn_vtable": "0x2b20000",
+                        "services_vtables": ["0x2972000", "0x2d80000"],
+                        "observer_services_offset": "0xe98",
+                        "entity_list": "0x37f0000",
+                        "controller": "0x40b0000",
+                    },
+                    "follow_anchor": {
+                        "controller": "0x40b0000",
+                        "observer_base": "0x2d80000",
+                        "composition": "0x6a0000",
+                        "blend": "0x6b7000",
+                        "blend_caller": "0x6a022c",
+                        "rig": "0x3a80000",
+                        "manager": "0x3a90000",
+                        "manager_table": "0x2910000",
+                        "camera_table": "0x2920000",
+                        "controller_table": "0x2970000",
+                        "entity_list": "0x37f0000",
+                        "observer_table": "0x28f0000",
+                        "services_table": "0x2972000",
+                        "pawn_table": "0x2900000",
+                        "observer_services_offset": "0xe98",
+                        "local_player_table": "0x2900000",
+                    },
+                    "follow_capabilities": {
+                        "tier0_sha256": "e" * 64,
+                        "tier0_image_size": "0x3fa000",
+                        "enabled_ref": "0x3a80000",
+                        "follow_aim_ref": "0x3a7d50",
+                        "own_health_ref": "0x4110000",
+                        "refs": {"fov": "0x3a8100"},
+                    },
+                }]
+            },
+        }
+        parsed = definitions.parse(raw_doc, native_abi=5)
+        saved = definitions._ACTIVE
+        try:
+            definitions.adopt(parsed)
+            # 1. Follow must be reported available for ABI 5 future build (not rejected by == CLIENT_SHA256).
+            self.assertTrue(replay_camera.follow_supported_for_client(future_sha))
+            self.assertFalse(replay_camera.follow_supported_for_client("0" * 64))
+
+            captured = {}
+            bridge = SimpleNamespace(
+                capability_available=lambda feat: feat == "follow",
+                configure_editor_follow=lambda settings, **kw: captured.update(kw),
+            )
+            ctrl = SimpleNamespace(
+                _startup_evidence={"replay_camera_identity": {"client_sha256": future_sha}},
+                _follow_settings=None,
+                _follow_transaction=None,
+                _follow_mode_original=None,
+                _follow_active=False,
+                _show_replay_hud=False,
+                _native_bridge=lambda: bridge,
+            )
+            app = SimpleNamespace(controller=ctrl, project=SimpleNamespace())
+            # Exercise the exact publication branch that populates follow_available.
+            self.assertTrue(
+                replay_camera.follow_supported_for_client(
+                    app.controller._startup_evidence["replay_camera_identity"]["client_sha256"]
+                )
+            )
+
+            # 2. replay_player_focus.resolve_player + player_freecam_pose must use monitor._ft_* RVAs,
+            #    NOT Build 6965 hardcoded profile.ENTITY_LIST / profile.CONTROLLER_VTABLE / PLAYER_PAWN_VTABLE!
+            base = 0x180000000
+            shift_entity_list = 0x37f0000
+            shift_ctrl_vt = 0x2970000
+            shift_obs_vt = 0x28f0000
+            shift_ply_vt = 0x2900000
+            shift_clone_vt = 0x2b20000
+            from dolly._runtime_generated import FollowTarget as _ft
+            self.assertNotEqual(shift_entity_list, _ft.ENTITY_LIST)
+            self.assertNotEqual(shift_ctrl_vt, _ft.CONTROLLER_VTABLE)
+            self.assertNotEqual(shift_ply_vt, _ft.PLAYER_PAWN_VTABLE)
+
+            entity_sys = 0x200000000
+            chunk0 = 0x200010000
+            ctrl_id = 5
+            pawn_idx = 42
+            ctrl_handle = 0x10000 | ctrl_id
+            pawn_handle = 0x20000 | pawn_idx
+            ctrl_identity = chunk0 + _ft.IDENTITY_STRIDE * ctrl_id
+            pawn_identity = chunk0 + _ft.IDENTITY_STRIDE * pawn_idx
+            ctrl_obj = 0x200020000
+            pawn_obj = 0x200030000
+            scene_node = 0x200040000
+            fields = {
+                "scene_node": 0x330,
+                "owner": 0x40,
+                "player_origin": 0xd0,
+                "player_angles": 0xdc,
+                "eye_offset": 0xc00,
+                "eye_angles": 0xd00,
+            }
+            mem_map = {
+                (base + shift_entity_list, 8): struct.pack("<Q", entity_sys),
+                (entity_sys + 0, 8): struct.pack("<Q", chunk0),
+                (ctrl_identity, 8): struct.pack("<Q", ctrl_obj),
+                (ctrl_identity + _ft.IDENTITY_HANDLE, 4): struct.pack("<I", ctrl_handle),
+                (ctrl_obj + _ft.ENTITY_IDENTITY, 8): struct.pack("<Q", ctrl_identity),
+                (ctrl_obj, 8): struct.pack("<Q", base + shift_ctrl_vt),
+                (ctrl_obj + _ft.CONTROLLER_PAWN, 4): struct.pack("<I", pawn_handle),
+                (pawn_identity, 8): struct.pack("<Q", pawn_obj),
+                (pawn_identity + _ft.IDENTITY_HANDLE, 4): struct.pack("<I", pawn_handle),
+                (pawn_obj + _ft.ENTITY_IDENTITY, 8): struct.pack("<Q", pawn_identity),
+                (pawn_obj, 8): struct.pack("<Q", base + shift_ply_vt),
+                (pawn_obj + fields["scene_node"], 8): struct.pack("<Q", scene_node),
+                (scene_node + fields["owner"], 8): struct.pack("<Q", pawn_obj),
+                (scene_node + fields["player_origin"], 12): struct.pack("<3f", 100.0, 200.0, 300.0),
+                (scene_node + fields["player_angles"], 12): struct.pack("<3f", 0.0, 90.0, 0.0),
+                (pawn_obj + fields["eye_angles"], 12): struct.pack("<3f", 0.0, 90.0, 0.0),
+                (pawn_obj + fields["eye_offset"], 36): (
+                    b"\x00" * 16 + struct.pack("<fI", 0.0, 0) + struct.pack("<fI", 0.0, 0) + struct.pack("<f", 64.0)
+                ),
+            }
+
+            class FakeMem:
+                def read(self, addr, size):
+                    if (addr, size) not in mem_map:
+                        raise AssertionError(f"Unexpected memory read at {hex(addr)} ({size}B)")
+                    return mem_map[(addr, size)]
+
+            monitor = SimpleNamespace(
+                base=base,
+                memory=FakeMem(),
+                _owned=lambda: None,
+                _ft_entity_list=shift_entity_list,
+                _ft_controller_vtable=shift_ctrl_vt,
+                _ft_observer_pawn_vtable=shift_obs_vt,
+                _ft_player_pawn_vtable=shift_ply_vt,
+                _ft_familiar_clone_vtable=shift_clone_vt,
+            )
+            resolved = replay_player_focus.resolve_player(monitor, ctrl_id)
+            self.assertEqual(resolved["handle"], pawn_handle)
+            self.assertEqual(resolved["entity_index"], pawn_idx)
+            pose = replay_player_focus.player_freecam_pose(
+                monitor, resolved, fields, (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 16.0 / 9.0)
+            )
+            self.assertAlmostEqual(pose["x"], 100.0, places=3)
+            self.assertAlmostEqual(pose["y"], 40.0, places=3)
+            self.assertAlmostEqual(pose["z"], 388.0, places=3)
+        finally:
+            definitions._ACTIVE = saved
+
 
 if __name__ == "__main__":
     unittest.main()

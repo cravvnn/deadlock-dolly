@@ -30,6 +30,17 @@ class ReplayPlayerPoseChanged(RuntimeError):
 POSE_SAMPLE_ATTEMPTS = 3
 
 
+def _monitor_ft_rvas(monitor):
+    """Return active FollowTarget RVAs from monitor (ABI 5 remote or compiled baseline)."""
+    return (
+        getattr(monitor, '_ft_entity_list', profile.ENTITY_LIST),
+        getattr(monitor, '_ft_controller_vtable', profile.CONTROLLER_VTABLE),
+        getattr(monitor, '_ft_observer_pawn_vtable', profile.OBSERVER_PAWN_VTABLE),
+        getattr(monitor, '_ft_player_pawn_vtable', profile.PLAYER_PAWN_VTABLE),
+        getattr(monitor, '_ft_familiar_clone_vtable', profile.FAMILIAR_CLONE_PAWN_VTABLE),
+    )
+
+
 def resolve_participant(monitor, identifier, roster, *, evidence=None):
     evidence = evidence if evidence is not None else {}
     try:
@@ -47,10 +58,7 @@ def resolve_participant(monitor, identifier, roster, *, evidence=None):
         return struct.unpack('<Q', read(address, 8))[0]
     def uint(address):
         return struct.unpack('<I', read(address, 4))[0]
-    entity_list_rva = getattr(monitor, '_ft_entity_list', profile.ENTITY_LIST)
-    ctrl_vt = getattr(monitor, '_ft_controller_vtable', profile.CONTROLLER_VTABLE)
-    ply_vt = getattr(monitor, '_ft_player_pawn_vtable', profile.PLAYER_PAWN_VTABLE)
-    clone_vt = getattr(monitor, '_ft_familiar_clone_vtable', profile.FAMILIAR_CLONE_PAWN_VTABLE)
+    entity_list_rva, ctrl_vt, _obs_vt, ply_vt, clone_vt = _monitor_ft_rvas(monitor)
     system = pointer(monitor.base + entity_list_rva)
     chunk = pointer(system + 8*(identifier >> 9)) if system else 0
     identity = chunk + profile.IDENTITY_STRIDE*(identifier & 0x1ff) if chunk else 0
@@ -127,7 +135,8 @@ def resolve_player(monitor, identifier, players=None, *, evidence=None):
         monitor._owned()
         raise ReplayPlayerUnavailable(message)
 
-    system = pointer(monitor.base + profile.ENTITY_LIST)
+    entity_list_rva, ctrl_vt, obs_vt, ply_vt, clone_vt = _monitor_ft_rvas(monitor)
+    system = pointer(monitor.base + entity_list_rva)
     if not system:
         raise RuntimeError('The player entity system is unavailable.')
     chunk = pointer(system + 8 * (identifier >> 9)) if system else 0
@@ -141,7 +150,7 @@ def resolve_player(monitor, identifier, players=None, *, evidence=None):
         unavailable('This player is unavailable at this tick. Camera unchanged.')
     if (handle & 0x7fff != identifier
             or pointer(controller + profile.ENTITY_IDENTITY) != identity
-            or pointer(controller) != monitor.base + profile.CONTROLLER_VTABLE):
+            or pointer(controller) != monitor.base + ctrl_vt):
         raise RuntimeError('The selected player controller changed. Select the player again.')
     pawn = struct.unpack('<I', read(controller + profile.CONTROLLER_PAWN, 4))[0]
     evidence.update(stage='pawn_identity', pawn_handle=pawn)
@@ -163,10 +172,10 @@ def resolve_player(monitor, identifier, players=None, *, evidence=None):
         raise RuntimeError('The selected player pawn changed. Select the player again.')
     vtable = pointer(instance)
     evidence['pawn_vtable_rva'] = vtable - monitor.base
-    if vtable == monitor.base + profile.OBSERVER_PAWN_VTABLE:
+    if vtable == monitor.base + obs_vt:
         unavailable('This player has no hero at this tick. Camera unchanged. Scrub forward to the match start, then select again.')
-    if vtable not in (monitor.base + profile.PLAYER_PAWN_VTABLE,
-                      monitor.base + profile.FAMILIAR_CLONE_PAWN_VTABLE):
+    if vtable not in (monitor.base + ply_vt,
+                      monitor.base + clone_vt):
         raise RuntimeError('The selected player pawn identity differs. Select the player again.')
     evidence['stage'] = 'identity_consistency'
     if any(monitor.memory.read(address, len(value)) != value for address, value in reads):
@@ -211,9 +220,10 @@ def player_freecam_pose(monitor, player, fields, current_pose, *, evidence=None,
         return struct.unpack('<Q',read(address,8,name))[0]
     def verify_structure():
         _verify_pose_structure(monitor,reads,evidence)
+    entity_list_rva, _ctrl_vt, _obs_vt, ply_vt, clone_vt = _monitor_ft_rvas(monitor)
     handle = player['handle']
     evidence['stage'] = 'pose_pawn_identity'
-    system = pointer(monitor.base + profile.ENTITY_LIST,'entity_system')
+    system = pointer(monitor.base + entity_list_rva,'entity_system')
     chunk = pointer(system + 8*((handle & 0x7fff) >> 9),'pawn_chunk') if system else 0
     if not chunk:
         raise RuntimeError('The selected player is unavailable at this tick.')
@@ -221,8 +231,8 @@ def player_freecam_pose(monitor, player, fields, current_pose, *, evidence=None,
     pawn = pointer(identity,'pawn_instance')
     if (not pawn or struct.unpack('<I',read(identity+profile.IDENTITY_HANDLE,4,'pawn_handle'))[0] != handle
             or pointer(pawn+profile.ENTITY_IDENTITY,'pawn_backpointer') != identity
-            or pointer(pawn,'pawn_vtable') not in (monitor.base+profile.PLAYER_PAWN_VTABLE,
-                                    monitor.base+profile.FAMILIAR_CLONE_PAWN_VTABLE)):
+            or pointer(pawn,'pawn_vtable') not in (monitor.base+ply_vt,
+                                    monitor.base+clone_vt)):
         raise RuntimeError('The selected player changed. Select the player again.')
     node = pointer(pawn+fields['scene_node'],'scene_node')
     evidence['stage'] = 'scene_identity'

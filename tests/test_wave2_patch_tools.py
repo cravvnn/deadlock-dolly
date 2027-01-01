@@ -753,6 +753,42 @@ class CheckGameUpdateBlindSpotTests(unittest.TestCase):
             self.assertEqual(fa_ok, "ok", fa_detail)
             self.assertIn("definitions.json", fa_detail)
 
+            # Real PE byte-proof failure (e.g. off-by-0x30 attach_runtime.initializer) must return ERROR!
+            pe_bytes, _ = build_synthetic_pe64(text_bytes=b"\x90" * 64 + bytes.fromhex("83ec2048833a00488bda488bf9752333d2488bcbe8"))
+            client.write_bytes(pe_bytes)
+            pe_hash = check_game_update.compatibility.hash_file(client)
+            pe_view = check_game_update._PEView(pe_bytes)
+            bad_defs = {
+                "runtime": {
+                    "profiles": [
+                        {
+                            "client_sha256": pe_hash,
+                            "client_image_size": pe_view.image_size,
+                            "preload": {"resource_sha256": r_h, "resource_renderer_sha256": rn_h},
+                            "replay_camera": {},
+                            "follow_target": {},
+                            "follow_anchor": {},
+                            "attach_runtime": {
+                                "initializer": "0x1010",  # 0x30 bytes before actual 0x1040!
+                                "initializer_bytes": "83ec2048833a00488bda488bf9752333d2488bcbe8",
+                            },
+                            "follow_capabilities": {"tier0_sha256": t_h},
+                        }
+                    ]
+                }
+            }
+            st_bad, det_bad = check_game_update.check_runtime_generated(
+                game, root=repo, raw_defs=bad_defs, client_pe=pe_view
+            )
+            self.assertEqual(st_bad, "ERROR", det_bad)
+            self.assertIn("attach_runtime.initializer bytes mismatch", det_bad)
+
+            bad_defs["runtime"]["profiles"][0]["attach_runtime"]["initializer"] = "0x1040"
+            st_good, det_good = check_game_update.check_runtime_generated(
+                game, root=repo, raw_defs=bad_defs, client_pe=pe_view
+            )
+            self.assertEqual(st_good, "ok", det_good)
+
     def test_blind_spot_7_renderer_diagnostics(self):
         pe_with_rtti, _ = build_synthetic_pe64(
             timestamp=0x6B1ACC31,
@@ -968,6 +1004,7 @@ class CheckGameUpdateBlindSpotTests(unittest.TestCase):
                     patch.object(check_game_update, "check_game_clock_seconds", return_value=("ok", "")), \
                     patch.object(check_game_update, "check_runtime_generated", return_value=("ok", "")), \
                     patch.object(check_game_update, "check_follow_anchor_generated", return_value=("ok", "")), \
+                    patch.object(check_game_update, "check_team_colors", return_value=("ok", "")), \
                     patch.object(check_game_update, "check_fog_volume", return_value=("ok", "")), \
                     patch.object(check_game_update, "check_stock_provenance_depots", return_value=("ok", "")), \
                     contextlib.redirect_stdout(out_a):
@@ -987,6 +1024,7 @@ class CheckGameUpdateBlindSpotTests(unittest.TestCase):
                     patch.object(check_game_update, "check_game_clock_seconds", return_value=("ok", "")), \
                     patch.object(check_game_update, "check_runtime_generated", return_value=("ok", "")), \
                     patch.object(check_game_update, "check_follow_anchor_generated", return_value=("ok", "")), \
+                    patch.object(check_game_update, "check_team_colors", return_value=("ok", "")), \
                     patch.object(check_game_update, "check_fog_volume", return_value=("ok", "")), \
                     patch.object(check_game_update, "check_stock_provenance_depots", return_value=("ok", "")), \
                     contextlib.redirect_stdout(out_b):

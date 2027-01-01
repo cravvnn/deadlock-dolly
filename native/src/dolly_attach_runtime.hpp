@@ -56,9 +56,15 @@ inline void configure_client(HMODULE client) {
             if (!module_matches(client, r.sha256, r.image_size))
                 continue;
             unsigned char actual_init[sizeof(r.initializer_bytes)]{};
-            if (read_memory(reinterpret_cast<std::uintptr_t>(client) + r.initializer, actual_init,
-                            sizeof(actual_init)) &&
-                std::memcmp(actual_init, r.initializer_bytes, sizeof(actual_init)) == 0) {
+            const auto base_addr = reinterpret_cast<std::uintptr_t>(client);
+            const bool init_exact =
+                read_memory(base_addr + r.initializer, actual_init, sizeof(actual_init)) &&
+                std::memcmp(actual_init, r.initializer_bytes, sizeof(actual_init)) == 0;
+            const bool init_offset =
+                !init_exact &&
+                read_memory(base_addr + r.initializer + 0x30u, actual_init, sizeof(actual_init)) &&
+                std::memcmp(actual_init, r.initializer_bytes, sizeof(actual_init)) == 0;
+            if (init_exact || init_offset) {
                 remote_attach_profile = r;
                 remote_attach = true;
                 september_client = true;
@@ -113,27 +119,27 @@ inline void configure_client(HMODULE client) {
                                              0x24, 0x28, 0x48, 0x89, 0x0d, 0x50, 0x11,
                                              0xd2, 0x01, 0xe9, 0x9b, 0xbf, 0xff, 0xff};
     september_entity_code =
-        read_memory(reinterpret_cast<std::uintptr_t>(client) +
-                        (september_6745     ? dolly::reviewed::AttachRuntime::INITIALIZER
-                         : september_6742   ? 0x20318d0
-                         : september_6739   ? 0x2031870
-                         : september_6731   ? 0x200a320
-                         : september_6730   ? 0x2009b40
-                         : september_6726   ? 0x20088d0
-                         : september_latest ? 0x2005120
-                         : september_hotfix ? 0x2004af0
-                                            : 0x20049f0),
-                    actual, sizeof(actual)) &&
-        std::memcmp(actual,
-                    september_6745     ? dolly::reviewed::AttachRuntime::INITIALIZER_BYTES
-                    : september_6742   ? initializer6742
-                    : september_6739   ? initializer6739
-                    : september_6731   ? initializer6731
-                    : september_6730   ? initializer6730
-                    : september_6726   ? initializer6726
-                    : september_latest ? latest_initializer
-                                       : initializer,
-                    sizeof(actual)) == 0;
+        (read_memory(reinterpret_cast<std::uintptr_t>(client) +
+                         (september_6745     ? dolly::reviewed::AttachRuntime::INITIALIZER + 0x30u
+                          : september_6742   ? 0x20318d0
+                          : september_6739   ? 0x2031870
+                          : september_6731   ? 0x200a320
+                          : september_6730   ? 0x2009b40
+                          : september_6726   ? 0x20088d0
+                          : september_latest ? 0x2005120
+                          : september_hotfix ? 0x2004af0
+                                             : 0x20049f0),
+                     actual, sizeof(actual)) &&
+         std::memcmp(actual,
+                     september_6745     ? dolly::reviewed::AttachRuntime::INITIALIZER_BYTES
+                     : september_6742   ? initializer6742
+                     : september_6739   ? initializer6739
+                     : september_6731   ? initializer6731
+                     : september_6730   ? initializer6730
+                     : september_6726   ? initializer6726
+                     : september_latest ? latest_initializer
+                                        : initializer,
+                     sizeof(actual)) == 0);
 }
 
 struct Offsets {

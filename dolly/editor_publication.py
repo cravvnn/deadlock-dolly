@@ -1225,11 +1225,11 @@ def configure(app):
         _publish_cached(app, bridge, "_native_anim_audio", _anim_audio_signature(audio_values), fn, audio_values)
     if callable(fn := getattr(bridge, "configure_editor_follow", None)):
         from .follow_camera import FollowSettings
-        from .replay_camera import CLIENT_SHA256
+        from .replay_camera import follow_supported_for_client
         fsettings = getattr(app.controller, "_follow_settings", None)
         fsettings = fsettings if isinstance(fsettings, FollowSettings) else FollowSettings()
         identity = getattr(app.controller, "_startup_evidence", {}).get("replay_camera_identity", {})
-        follow_available = active and identity.get("client_sha256") == CLIENT_SHA256
+        follow_available = active and follow_supported_for_client(identity.get("client_sha256"))
         cap_fn = getattr(bridge, "capability_available", None)
         if follow_available and callable(cap_fn):
             follow_available = cap_fn("follow")

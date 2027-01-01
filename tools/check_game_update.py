@@ -743,11 +743,59 @@ def _runtime_profiles_from_raw(raw_defs: dict | None) -> list[dict]:
     return [p for p in profiles if isinstance(p, dict)] if isinstance(profiles, list) else []
 
 
+def _parse_int_or_hex(val) -> int | None:
+    if type(val) is int:
+        return val
+    if isinstance(val, str) and val.lower().startswith("0x"):
+        try:
+            return int(val, 16)
+        except ValueError:
+            return None
+    return None
+
+
+def _verify_runtime_profile_pe_bytes(
+    prof: dict, client_pe: _PEView | None
+) -> str | None:
+    """Return an error string if any byte/call proof in ``prof`` fails against ``client_pe``."""
+    if client_pe is None:
+        return None
+    ar = prof.get("attach_runtime")
+    if isinstance(ar, dict) and "initializer" in ar and "initializer_bytes" in ar:
+        init_rva = _parse_int_or_hex(ar["initializer"])
+        try:
+            expected = bytes.fromhex(str(ar["initializer_bytes"]))
+        except ValueError:
+            return "attach_runtime.initializer_bytes is invalid hex"
+        if init_rva is None or client_pe.read(init_rva, len(expected)) != expected:
+            return f"attach_runtime.initializer bytes mismatch at {ar['initializer']}"
+    rc = prof.get("replay_camera")
+    if isinstance(rc, dict):
+        if "minimap_update" in rc and "minimap_update_prefix" in rc:
+            u_rva = _parse_int_or_hex(rc["minimap_update"])
+            try:
+                u_exp = bytes.fromhex(str(rc["minimap_update_prefix"]))
+            except ValueError:
+                return "replay_camera.minimap_update_prefix is invalid hex"
+            if u_rva is None or client_pe.read(u_rva, len(u_exp)) != u_exp:
+                return f"replay_camera.minimap_update_prefix mismatch at {rc['minimap_update']}"
+        if "minimap_range_read" in rc and "minimap_range_read_bytes" in rc:
+            r_rva = _parse_int_or_hex(rc["minimap_range_read"])
+            try:
+                r_exp = bytes.fromhex(str(rc["minimap_range_read_bytes"]))
+            except ValueError:
+                return "replay_camera.minimap_range_read_bytes is invalid hex"
+            if r_rva is None or client_pe.read(r_rva, len(r_exp)) != r_exp:
+                return f"replay_camera.minimap_range_read_bytes mismatch at {rc['minimap_range_read']}"
+    return None
+
+
 def check_runtime_generated(
     game_dir: Path,
     root: Path = ROOT,
     *,
     raw_defs: dict | None = None,
+    client_pe: _PEView | None = None,
 ) -> tuple[str, str]:
     """Blind spot #4: dolly_runtime_generated.hpp (all 5 groups) OR definitions.json runtime.profiles."""
     client_path = game_dir / CLIENT
@@ -824,13 +872,20 @@ def check_runtime_generated(
             ren_ok = ren_hash is None or pl.get("resource_renderer_sha256") in (None, ren_hash)
             t0_ok = t0_hash is None or fc.get("tier0_sha256") in (None, t0_hash)
             if res_ok and ren_ok and t0_ok:
+                pe_err = _verify_runtime_profile_pe_bytes(prof, client_pe)
+                if pe_err is not None:
+                    return "ERROR", f"  <- definitions.json {pe_err}"
                 return "ok", "  (via definitions.json runtime.profiles)"
 
     return "STALE", f"  <- uncovered runtime groups: {', '.join(missing_groups)}"
 
 
 def check_follow_anchor_generated(
-    client_path: Path, root: Path = ROOT, *, raw_defs: dict | None = None
+    client_path: Path,
+    root: Path = ROOT,
+    *,
+    raw_defs: dict | None = None,
+    client_pe: _PEView | None = None,
 ) -> tuple[str, str]:
     """Blind spot #5: dolly_follow_anchor_generated.hpp kFollowAnchorProfiles OR definitions.json."""
     if not client_path.is_file():
@@ -844,8 +899,159 @@ def check_follow_anchor_generated(
         return "ok", ""
     for prof in _runtime_profiles_from_raw(raw_defs):
         if prof.get("client_sha256") == client_hash and isinstance(prof.get("follow_anchor"), dict):
+            fa = prof["follow_anchor"]
+            if client_pe is not None and "blend_caller" in fa and "blend" in fa:
+                bc = _parse_int_or_hex(fa["blend_caller"])
+                bl = _parse_int_or_hex(fa["blend"])
+                call_bytes = client_pe.read(bc - 5, 5) if bc is not None and bc >= 5 else None
+                if (call_bytes is None or bl is None or call_bytes[0] != 0xE8
+                        or (bc + struct.unpack_from("<i", call_bytes, 1)[0]) != bl):
+                    return "ERROR", (
+                        f"  <- definitions.json follow_anchor blend_caller {fa['blend_caller']} "
+                        f"does not CALL blend {fa['blend']}"
+                    )
             return "ok", "  (via definitions.json runtime.profiles)"
     return "STALE", f"  <- {client_hash[:16]} missing from kFollowAnchorProfiles and definitions.json"
+
+
+_TEAM_FN_PATTERN: tuple[int | None, ...] = (
+    0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x8B, 0xD9, 0xF7, 0xC1, 0xFB, 0xFF, 0xFF, 0xFF, 0x74, None,
+    0x33, 0xC9, 0xE8, None, None, None, None, 0x48, 0x85, 0xC0, 0x75, None, 0x33, 0xC9, 0xEB, None,
+    0x0F, 0xB6, 0x88, None, None, None, None, 0x83, 0xF9, 0x01, 0x74, None, 0x85, 0xC9, 0x74, None,
+    0x48, 0x8B, 0x05, None, None, None, None, 0x80, 0x78, None, 0x00, 0x74, None, 0x83, 0xFB, 0x02,
+    0x75, None, 0xB8, 0x04, 0x00, 0x00, 0x00,
+)
+_ENTITY_TEAM_FN_PATTERN: tuple[int | None, ...] = (
+    0x48, 0x83, 0xEC, 0x28, 0x48, 0x85, 0xC9, 0x75, None, 0x33, 0xC0, 0x48, 0x83, 0xC4, 0x28, 0xC3,
+    0x48, 0x89, 0x5C, 0x24, 0x20, 0x0F, 0xB6, 0x99, None, None, None, None, 0xF6, 0xC3, 0xFB,
+    0x0F, 0x84, None, None, None, None, 0x33, 0xC9, 0xE8, None, None, None, None, 0x48, 0x85, 0xC0,
+    0x75, None, 0x33, 0xC9, 0xEB, None, 0x0F, 0xB6, 0x88, None, None, None, None, 0x83, 0xF9, 0x01,
+    0x74, None, 0x85, 0xC9, 0x74, None, 0x48, 0x8B, 0x05, None, None, None, None, 0x80, 0x78, None,
+    0x00, 0x74, None, 0x80, 0xFB, 0x02,
+)
+
+
+def _find_masked_pattern(buf: bytes, pat: tuple[int | None, ...]) -> list[int]:
+    hits: list[int] = []
+    if not pat or pat[0] is None or len(buf) < len(pat):
+        return hits
+    first = bytes([pat[0]])
+    plen = len(pat)
+    limit = len(buf) - plen
+    pos = 0
+    while pos <= limit:
+        idx = buf.find(first, pos, limit + 1)
+        if idx < 0:
+            break
+        ok = True
+        for j in range(1, plen):
+            expected = pat[j]
+            if expected is not None and buf[idx + j] != expected:
+                ok = False
+                break
+        if ok:
+            hits.append(idx)
+            if len(hits) > 1:
+                break
+        pos = idx + 1
+    return hits
+
+
+def check_team_colors(client_path: Path, *, pe: _PEView | None = None) -> tuple[str, str]:
+    """Verify Ally-green / Enemy-red HUD AOB discovery (dolly_team_colors.hpp) against client.dll."""
+    if not client_path.is_file():
+        return "n/a", ""
+    view = pe
+    if view is None:
+        try:
+            view = _PEView(client_path.read_bytes())
+        except ValueError as exc:
+            return "ERROR", f"  <- {exc}"
+    sec = view.section_bytes(".text")
+    if sec is None:
+        return "ERROR", "  <- client.dll has no .text section"
+    tva, text = sec
+    h1 = _find_masked_pattern(text, _TEAM_FN_PATTERN)
+    h2 = _find_masked_pattern(text, _ENTITY_TEAM_FN_PATTERN)
+    if len(h1) != 1 or len(h2) != 1:
+        return "ERROR", f"  <- team color AOB mismatch (team_hits={len(h1)}, entity_hits={len(h2)})"
+    f1 = struct.unpack_from("<I", text, h1[0] + 35)[0]
+    f2a = struct.unpack_from("<I", text, h2[0] + 24)[0]
+    f2b = struct.unpack_from("<I", text, h2[0] + 56)[0]
+    c1 = tva + h1[0] + 55 + struct.unpack_from("<i", text, h1[0] + 51)[0]
+    c2 = tva + h2[0] + 76 + struct.unpack_from("<i", text, h2[0] + 72)[0]
+    if not (f1 == f2a == f2b and c1 == c2):
+        return "ERROR", "  <- team color AOB field/cvar disagreement"
+    return "ok", (
+        f"  (team=0x{tva + h1[0]:x} entity=0x{tva + h2[0]:x} "
+        f"m_iTeamNum=0x{f1:x} cvar=0x{c1:x})"
+    )
+
+
+def _pe_imports_symbol(path: Path, dll_name: str, fn_name: str) -> bool:
+    data = path.read_bytes()
+    view = _PEView(data)
+    pe = struct.unpack_from("<I", data, 0x3C)[0]
+    opt = pe + 24
+    # Import directory is DataDirectory[1] at opt + 112 + 8 (PE32+ optional header)
+    if opt + 128 > len(data):
+        return False
+    imp_rva, imp_sz = struct.unpack_from("<II", data, opt + 120)
+    if not imp_rva or imp_sz < 20:
+        return False
+    target_dll = dll_name.lower().encode("ascii")
+    target_fn = fn_name.encode("ascii")
+    pos = imp_rva
+    for _ in range(256):
+        desc = view.read(pos, 20)
+        if not desc:
+            break
+        oft, _ts, _fwd, name_rva, ft = struct.unpack_from("<IIIII", desc, 0)
+        if not (oft or name_rva or ft):
+            break
+        pos += 20
+        raw_name = view.rva_to_raw(name_rva)
+        if raw_name is None:
+            continue
+        end = data.find(b"\0", raw_name, min(len(data), raw_name + 128))
+        if end < 0 or data[raw_name:end].lower() != target_dll:
+            continue
+        thunk_rva = oft or ft
+        for _ in range(4096):
+            raw_t = view.read(thunk_rva, 8)
+            if not raw_t:
+                break
+            val = struct.unpack_from("<Q", raw_t, 0)[0]
+            if val == 0:
+                break
+            thunk_rva += 8
+            if val & (1 << 63):
+                continue
+            hint_raw = view.rva_to_raw(int(val & 0x7FFFFFFF) + 2)
+            if hint_raw is None:
+                continue
+            fn_end = data.find(b"\0", hint_raw, min(len(data), hint_raw + 128))
+            if fn_end >= 0 and data[hint_raw:fn_end] == target_fn:
+                return True
+    return False
+
+
+def check_panorama_clock(game_dir: Path) -> tuple[str, str]:
+    """Verify fixed-step POV Panorama HUD clock IAT targets (Plat_FloatTime from tier0.dll)."""
+    targets = ("bin/win64/panorama.dll", "bin/win64/panoramauiclient.dll")
+    present = [game_dir / rel for rel in targets if (game_dir / rel).is_file()]
+    if not present:
+        return "n/a", ""
+    missing: list[str] = []
+    for path in present:
+        try:
+            if not _pe_imports_symbol(path, "tier0.dll", "Plat_FloatTime"):
+                missing.append(path.name)
+        except (OSError, ValueError):
+            missing.append(path.name)
+    if missing:
+        return "ERROR", f"  <- missing tier0.dll!Plat_FloatTime import in {', '.join(missing)}"
+    return "ok", f"  ({', '.join(p.name for p in present)} import tier0!Plat_FloatTime)"
 
 
 def check_player_scene_generated(
@@ -1471,13 +1677,25 @@ def check_native_pin_surfaces(
     me_state, me_detail = check_map_edit_runtime(scene_path, root=root, pe=scene_pe)
     rows.append(("Map Edit runtime (dolly_map_edit_runtime)", "scenesystem.dll", me_state, me_detail))
 
-    # Blind spot #4: dolly_runtime_generated (all 5 groups)
-    rt_state, rt_detail = check_runtime_generated(game_dir, root=root, raw_defs=raw_defs)
+    # Blind spot #4: dolly_runtime_generated (all 5 groups) + PE byte-proof verification
+    rt_state, rt_detail = check_runtime_generated(
+        game_dir, root=root, raw_defs=raw_defs, client_pe=client_pe
+    )
     rows.append(("Runtime contracts (dolly_runtime_generated.hpp)", "client.dll", rt_state, rt_detail))
 
-    # Blind spot #5: dolly_follow_anchor_generated.hpp
-    fa_state, fa_detail = check_follow_anchor_generated(client_path, root=root, raw_defs=raw_defs)
+    # Blind spot #5: dolly_follow_anchor_generated.hpp + blend CALL verification
+    fa_state, fa_detail = check_follow_anchor_generated(
+        client_path, root=root, raw_defs=raw_defs, client_pe=client_pe
+    )
     rows.append(("Follow anchor (dolly_follow_anchor_generated.hpp)", "client.dll", fa_state, fa_detail))
+
+    # Blind spot #15: Replay Ally-green / Enemy-red HUD AOB (dolly_team_colors.hpp)
+    tc_state, tc_detail = check_team_colors(client_path, pe=client_pe)
+    rows.append(("Replay team colors (dolly_team_colors.hpp)", "client.dll", tc_state, tc_detail))
+
+    # Blind spot #16: Fixed-step POV Panorama HUD clock IAT (dolly_panorama_clock_win.cpp)
+    pc_state, pc_detail = check_panorama_clock(game_dir)
+    rows.append(("Panorama HUD clock IAT (dolly_panorama_clock)", "panorama.dll", pc_state, pc_detail))
 
     # Blind spot #6: dolly_player_scene_generated.hpp
     ps_state, ps_detail = check_player_scene_generated(scene_path, ren_path, root=root)

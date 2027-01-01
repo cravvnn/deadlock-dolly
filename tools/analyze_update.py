@@ -1260,7 +1260,11 @@ def analyze_client(
         client.find_all(_ATTACH_INIT_BYTES, ".text"),
         "attach_runtime.initializer",
     )
-    attach_initializer = attach_init_hit - 0x30
+    attach_initializer = attach_init_hit
+    if client.read(attach_initializer, len(_ATTACH_INIT_BYTES)) != _ATTACH_INIT_BYTES:
+        raise AnalysisError(
+            f"attach_runtime.initializer bytes mismatch at 0x{attach_initializer:x}"
+        )
     # Dual cross-verification of entity_global: consumer prologue + leaf setter
     cons_hit = _require_unique(
         client.find_all(_ENTITY_CONSUMER_PROLOGUE, ".text"),
@@ -1978,15 +1982,24 @@ def merge_definitions(existing: dict[str, Any], patch: dict[str, Any]) -> dict[s
                 f_profiles.append(json.loads(json.dumps(row)))
                 seen_fog.add(key)
 
-    # runtime.profiles
+    # runtime.profiles (update existing entry for the same client_sha256 in place
+    # so re-running analyze_update.py --write after a resolver fix refreshes offsets)
     if patch.get("runtime", {}).get("profiles"):
         runtime_block = merged.setdefault("runtime", {"profiles": []})
         r_profiles = runtime_block.setdefault("profiles", [])
-        seen_rt = {row.get("client_sha256") for row in r_profiles if isinstance(row, dict)}
+        index_by_sha = {
+            row.get("client_sha256"): idx
+            for idx, row in enumerate(r_profiles)
+            if isinstance(row, dict)
+        }
         for row in patch["runtime"]["profiles"]:
-            if row.get("client_sha256") not in seen_rt:
-                r_profiles.append(json.loads(json.dumps(row)))
-                seen_rt.add(row.get("client_sha256"))
+            sha = row.get("client_sha256")
+            cloned = json.loads(json.dumps(row))
+            if sha in index_by_sha:
+                r_profiles[index_by_sha[sha]] = cloned
+            else:
+                index_by_sha[sha] = len(r_profiles)
+                r_profiles.append(cloned)
 
     return merged
 
