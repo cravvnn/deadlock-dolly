@@ -2604,7 +2604,7 @@
     },
     {
       "path": "dolly/editor_dispatch.py",
-      "sha256": "1def3fffd771a725100a010008fd391b6a38fce5e2bc1652d5ef59802d334c94",
+      "sha256": "fba60b222a2a1c8d07c1d6826e5a654094f477d2f07472c90e601a6857eaeef5",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",

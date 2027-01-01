@@ -472,6 +472,56 @@ class ProjFollowV3AndPovBakeTests(unittest.TestCase):
         self.assertEqual(app.project.kill_feed.projectile_target, 412)
         self.assertTrue(published_kf)
 
+    def test_play_path_and_start_video_dispatch_read_event_value(self):
+        from types import SimpleNamespace
+        from dolly import editor_dispatch
+
+        class Var:
+            def __init__(self, v="Camera path"):
+                self.v = v
+
+            def set(self, v):
+                self.v = v
+
+            def get(self):
+                return self.v
+
+        calls = []
+
+        def make_app(follow=False):
+            return SimpleNamespace(
+                video_source=Var("Camera path"),
+                controller=SimpleNamespace(status=lambda: {"stage_map": "", "game_follow_active": follow}),
+                _play=lambda: calls.append("play"),
+                _preview_pov=lambda: calls.append("preview_pov"),
+                _start_video_recording=lambda: calls.append("start_video"),
+                busy=False,
+                playing=False,
+            )
+
+        app = make_app(follow=False)
+        editor_dispatch.dispatch(app, {"action": "play_path", "value": 0.0}, bridge=None, publish=lambda: None)
+        self.assertEqual(calls, ["play"])
+        self.assertEqual(app.video_source.get(), "Camera path")
+
+        calls.clear()
+        app = make_app(follow=True)
+        editor_dispatch.dispatch(app, {"action": "play_path", "value": 1.0}, bridge=None, publish=lambda: None)
+        self.assertEqual(calls, ["preview_pov"])
+        self.assertEqual(app.video_source.get(), "Player POV")
+
+        calls.clear()
+        app = make_app(follow=True)
+        editor_dispatch.dispatch(app, {"action": "start_video", "value": 0.0}, bridge=None, publish=lambda: None)
+        self.assertEqual(calls, ["start_video"])
+        self.assertEqual(app.video_source.get(), "Camera path")
+
+        calls.clear()
+        app = make_app(follow=True)
+        editor_dispatch.dispatch(app, {"action": "start_video", "value": 1.0}, bridge=None, publish=lambda: None)
+        self.assertEqual(calls, ["start_video"])
+        self.assertEqual(app.video_source.get(), "Player POV")
+
 
 if __name__ == "__main__":
     unittest.main()

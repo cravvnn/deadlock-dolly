@@ -5888,7 +5888,7 @@ def _dispatch(app, event, bridge, *, publish):
     elif action == "play_path":
         status_fn = getattr(getattr(app, "controller", None), "status", None)
         st = status_fn() if callable(status_fn) else {}
-        if value == 1.0 and not st.get("stage_map") and hasattr(app, "video_source"):
+        if event.get("value") == 1.0 and not st.get("stage_map") and hasattr(app, "video_source"):
             app.video_source.set("Player POV")
         if (not st.get("stage_map")
                 and _value(app, "video_source", "Camera path") == "Player POV"
@@ -6032,7 +6032,7 @@ def _dispatch(app, event, bridge, *, publish):
     elif action == "start_video":
         status_fn = getattr(getattr(app, "controller", None), "status", None)
         st = status_fn() if callable(status_fn) else {}
-        if value == 1.0 and not st.get("stage_map") and hasattr(app, "video_source"):
+        if event.get("value") == 1.0 and not st.get("stage_map") and hasattr(app, "video_source"):
             app.video_source.set("Player POV")
         app._start_video_recording()
     elif action == "export_blender":

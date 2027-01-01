@@ -494,7 +494,7 @@ class StageSessionGuardTests(AppCase):
         replay = {**self.stage_status(), "stage_map": None}
         app._refresh_video(replay)
         self.assertEqual(state(app.video_source_combo), "readonly")
-        self.assertEqual(state(app.video_pov_duration_combo), "readonly")
+        self.assertEqual(state(app.video_pov_duration_combo), "normal")
         self.assertNotEqual(state(app.video_reconstructed_audio_check), "disabled")
         self.assertNotEqual(state(app.blender_export_button), "disabled")
         self.assertIn("60 frames", self.gui.take_estimate_text(app))
