@@ -356,6 +356,14 @@ SHOT_REPLAY_INACTIVE_SECONDS = 30.0
 HEALTHBAR_SWITCH_CVARS = ("citadel_healthbars_enabled", "citadel_unit_status_use_new")
 HEALTHBAR_SWITCH_ON = {"citadel_healthbars_enabled": 1.0, "citadel_unit_status_use_new": 1.0}
 HEALTHBAR_SCALE_CVARS = ("citadel_unit_status_min_distance_scale", "citadel_unit_status_max_distance_scale")
+HEALTHBAR_SCALE_DEFAULTS = {
+    "citadel_unit_status_min_distance_scale": 0.2,
+    "citadel_unit_status_max_distance_scale": 1.0,
+}
+HEALTHBAR_ENABLED_CVAR = "citadel_unit_status_enabled"
+HEALTHBAR_HIDE_NAMES_CVAR = "citadel_unit_status_hide_names"
+HEALTHBAR_NAME_MODE_CVAR = "citadel_unit_status_hero_name_mode"
+HEALTHBAR_DRAW_LOCAL_CVAR = "citadel_unit_status_draw_local"
 REPLAY_CLEANUP_COMMANDS = (
     "cl_destroy_ragdolls",
     "citadel_clear_all_post_process_effects",
@@ -482,7 +490,10 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         self._classic_map_no_snow = False
         self._fx_filter = None
         self._healthbar_restore = {}
+        self._healthbar_show_restore = {}
+        self._healthbar_show_targets = {}
         self._healthbars_hidden = False
+        self._overhead_bars_layer_restore = None
         self._look_restore = {}
         self._glow_disabled = False
         self._debug_view = DebugViewState()
@@ -1224,7 +1235,10 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._world_shadow_cheats_owned = False
             self._classic_map_no_snow = bool(classic_map_no_snow)
             self._healthbar_restore.clear()
+            self._healthbar_show_restore.clear()
+            self._healthbar_show_targets.clear()
             self._healthbars_hidden = False
+            self._overhead_bars_layer_restore = None
             self._look_restore.clear()
             self._debug_view.reset_local()
             self._aov_pass_session = None
@@ -2250,6 +2264,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._write_look_values({DRAW_PARTICLES_CVAR: 0})
             if self._healthbars_hidden:
                 self._write_look_values({name: 0 for name in self._healthbar_restore})
+            elif self._healthbar_show_restore and self._healthbar_show_targets:
+                self._write_look_values(dict(self._healthbar_show_targets))
             if self._glow_disabled:
                 self._apply_citadel_glow()
             self._reapply_debug_view(include_heavy=False)
@@ -3395,9 +3411,24 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 current = read_cvar_value(name, self._request(name))
                 self._restore[name] = current if name not in overrides else overrides[name]
 
+    def _suppress_overhead_bars_for_aux_plate(self):
+        """Hide floating overhead health bars/names during non-Color export plates."""
+        if getattr(self, "_healthbars_hidden", False):
+            return
+        for name in (HEALTHBAR_ENABLED_CVAR, *HEALTHBAR_SCALE_CVARS):
+            try:
+                cur_val = read_cvar_value(name, self._request(name))
+            except (ValueError, RuntimeError, KeyError):
+                continue
+            if cur_val != 0.0:
+                if name not in self._game_ui_restore and name not in self._replay_hud_restore:
+                    self._playback_restore.setdefault(name, cur_val)
+                self._request(name + " 0")
+
     def _prepare_playback_settings(self, hide_hud, *, hud_presets=None, camera_kind="path",
                                    plate="color", hero_verified=False):
-        from .hud_presets import HudPresets
+        from .hud_presets import NON_COLOR_PLATES, HudPresets
+        is_aux_plate = str(plate or "color").lower() in NON_COLOR_PLATES
         if (isinstance(hud_presets, HudPresets) and hud_presets.follows_camera_kind
                 and (hide_hud or not hud_presets.is_default())):
             # H1: When per-camera-kind HUD presets are enabled, apply the resolved
@@ -3410,6 +3441,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._request("citadel_hud_visible 0")
             self._temporary_playback_value("citadel_hide_replay_hud", 1.0)
             self._suppress_own_health_hud()
+            if is_aux_plate:
+                self._suppress_overhead_bars_for_aux_plate()
         self._temporary_playback_value("engine_no_focus_sleep", 0.0)
 
     def apply_camera_kind_hud(self, kind: str, presets=None, *, plate: str = "color",
@@ -3421,12 +3454,13 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         auxiliary export plates, and guards ``citadel_hud_hide_own_health = 0``
         behind ``hero_verified`` + `_safe_health_hud_values`.
         """
-        from .hud_presets import HUD_PRESETS_DEFAULT, HudPresets, preset_cvar_targets
+        from .hud_presets import HUD_PRESETS_DEFAULT, NON_COLOR_PLATES, HudPresets, preset_cvar_targets
         if getattr(self, "_game_ui_visible", False) and not getattr(self, "_pov_active", False):
             return None
         cfg = presets if isinstance(presets, HudPresets) else HUD_PRESETS_DEFAULT
         if not cfg.follows_camera_kind:
             return None
+        is_aux_plate = str(plate or "color").lower() in NON_COLOR_PLATES
         target_preset = cfg.resolve(kind, plate=plate)
         allow_own = bool(hero_verified and kind == "pov" and target_preset == "pov_full")
         targets = preset_cvar_targets(target_preset, allow_own_health=allow_own)
@@ -3452,6 +3486,11 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 if name not in self._game_ui_restore and name not in self._replay_hud_restore:
                     self._playback_restore.setdefault(name, cur_val)
                 self._request(name + " " + numeric(target_val))
+        if is_aux_plate:
+            # Auxiliary non-Color export plates (world/players/effects/sky/depth)
+            # must never bake floating overhead health bars or player names even
+            # when the user toggled them on for Color views.
+            self._suppress_overhead_bars_for_aux_plate()
         self._active_camera_kind = kind
         self._active_hud_preset = target_preset
         return target_preset
@@ -4424,19 +4463,86 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
     def _restore_near_player_opacity(self):
         self._restore_look_journal("_near_opacity_restore")
 
+    def _ensure_overhead_bars_and_names_visible(self):
+        """Ensure overhead health bars & player names render independently of Game HUD.
+
+        Deadlock renders overhead health bars and player names through world-space
+        ``CUnitStatusOverlayV2`` panels, independent of ``citadel_hud_visible``.
+        Enabling them solely therefore keeps Valve's main HUD hidden while
+        guaranteeing ``citadel_unit_status_enabled 1``, positive distance scales,
+        visible player names (``hero_name_mode != 2``, ``hide_names = 0``), and
+        in Stage mode temporarily clearing ``citadel_photomode_enabled`` (which
+        otherwise blocks every unit-status overlay) while keeping the hidden
+        local hero's own bar off. Every override is journaled in
+        ``_healthbar_show_restore`` for exact restoration on hide/stop/disconnect.
+        """
+        from .stage_mode import STAGE_PHOTOMODE
+        probe_names = [
+            HEALTHBAR_ENABLED_CVAR,
+            *HEALTHBAR_SCALE_CVARS,
+            HEALTHBAR_HIDE_NAMES_CVAR,
+            HEALTHBAR_NAME_MODE_CVAR,
+        ]
+        if self._stage_map:
+            probe_names.extend((STAGE_PHOTOMODE, HEALTHBAR_DRAW_LOCAL_CVAR))
+        queried = self._console_cvars(probe_names)
+        originals = {}
+        targets = {}
+
+        def want(name, target):
+            cur = queried.get(name)
+            if cur is not None and cur != target:
+                originals[name] = cur
+                targets[name] = target
+
+        want(HEALTHBAR_ENABLED_CVAR, 1.0)
+        for scale_name, default_val in HEALTHBAR_SCALE_DEFAULTS.items():
+            cur = queried.get(scale_name)
+            if cur is not None and cur <= 0.0:
+                originals[scale_name] = cur
+                targets[scale_name] = default_val
+        want(HEALTHBAR_HIDE_NAMES_CVAR, 0.0)
+        if queried.get(HEALTHBAR_NAME_MODE_CVAR) == 2.0:
+            originals[HEALTHBAR_NAME_MODE_CVAR] = 2.0
+            targets[HEALTHBAR_NAME_MODE_CVAR] = 0.0
+        if self._stage_map:
+            want(STAGE_PHOTOMODE, 0.0)
+            want(HEALTHBAR_DRAW_LOCAL_CVAR, 0.0)
+
+        if not any(queried.get(n) is not None for n in (HEALTHBAR_ENABLED_CVAR, *HEALTHBAR_SCALE_CVARS)):
+            legacy = self._console_cvars(HEALTHBAR_SWITCH_CVARS)
+            for name, cur in legacy.items():
+                if cur is not None and cur <= 0.0:
+                    originals[name] = cur
+                    targets[name] = HEALTHBAR_SWITCH_ON[name]
+
+        if targets:
+            self._write_look_values(targets)
+            self._healthbar_show_restore.update(originals)
+            self._healthbar_show_targets.update(targets)
+
     def toggle_healthbars(self):
         with self._op_lock:
             self._require_quiet_session("toggling health bars")
             if self._healthbar_restore:
                 self._restore_look_journal("_healthbar_restore")
-                self._message("Health bars restored.")
+                self._ensure_overhead_bars_and_names_visible()
+                self._message("Overhead health bars and player names shown.")
                 return
+            if self._healthbar_show_restore:
+                self._restore_look_journal("_healthbar_show_restore")
+                self._healthbar_show_targets.clear()
             scales = self._console_cvars(HEALTHBAR_SCALE_CVARS)
-            if all(value is not None and value >= 0 for value in scales.values()):
-                self._write_look_values({name: 0 for name in scales})
-                self._healthbar_restore = scales
+            unit_enabled = self._console_cvar(HEALTHBAR_ENABLED_CVAR)
+            has_scales = all(value is not None and value >= 0 for value in scales.values())
+            if has_scales or unit_enabled is not None:
+                originals = dict(scales) if has_scales else {}
+                if unit_enabled is not None:
+                    originals[HEALTHBAR_ENABLED_CVAR] = unit_enabled
+                self._write_look_values({name: 0 for name in originals})
+                self._healthbar_restore = originals
                 self._healthbars_hidden = True
-                self._message("Floating health bars hidden. The game HUD option controls the hero health panel.")
+                self._message("Overhead health bars and player names hidden.")
                 return
             snapshot = self._console_cvars(HEALTHBAR_SWITCH_CVARS)
             if any(value is None for value in snapshot.values()):
@@ -4452,7 +4558,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     "This game build did not accept the health-bar switches. "
                     "Press again to restore the saved settings.")
             self._healthbars_hidden = True
-            self._message("Health bars hidden.")
+            self._message("Overhead health bars and player names hidden.")
 
     def near_player_opacity_fix(self):
         with self._op_lock:
@@ -4540,6 +4646,10 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             (getattr(self, "_particles_hidden_restore", None), lambda _: self._write_look_values({DRAW_PARTICLES_CVAR: 0})),
             (getattr(self, "_healthbar_restore", None) if getattr(self, "_healthbars_hidden", False) else None,
              lambda j: self._write_look_values(dict.fromkeys(j, 0))),
+            (getattr(self, "_healthbar_show_targets", None)
+             if (not getattr(self, "_healthbars_hidden", False)
+                 and getattr(self, "_healthbar_show_restore", None)) else None,
+             lambda t: self._write_look_values(dict(t))),
             (getattr(self, "_glow_disabled", False), lambda _: self._apply_citadel_glow()),
         )
         for cond, fn in reasserts:
@@ -6929,7 +7039,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._recording_warmup = None
             self._recording_pending = False
             for journal in ('_game_ui_restore','_playback_restore','_replay_hud_restore',
-                            '_healthbar_restore','_near_opacity_restore','_no_pop_in_restore',
+                            '_healthbar_restore','_healthbar_show_restore','_healthbar_show_targets',
+                            '_near_opacity_restore','_no_pop_in_restore',
                             '_ae_lock_restore','_exposure_pin_restore','_particles_hidden_restore',
                             '_seasonal_snow_restore','_look_restore',
                             '_dof_shader_restore','_stage_restore','_restore'):
@@ -6943,6 +7054,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._replay_hud_session = None
             self._layer_hidden = self._matte_cvar_restore = None
             self._snow_cvar_restore = self._world_shadow_restore = None
+            self._overhead_bars_layer_restore = None
             self._world_shadow_cheats_owned = False
             self._layer_modes_clean_session = None
             self._export_timing = self._export_resolution = None
@@ -7036,6 +7148,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                   "pending_cvar_restoration": self._restore,
                   "pending_look_restoration": dict(self._look_restore),
                   "healthbar_originals": dict(self._healthbar_restore),
+                  "healthbar_show_originals": dict(self._healthbar_show_restore),
                   "floating_healthbars_hidden": self._healthbars_hidden,
                   "scene_appearance_flags": _scene_appearance_flags(self),
                   "pending_particles_restoration": dict(self._particles_hidden_restore),
@@ -7882,6 +7995,7 @@ _LOOK_JOURNALS = {
     "_particles_hidden_restore": ("The game did not restore {name}. Particles stay hidden until a retry restores it.", "r_drawparticles", None, None),
     "_seasonal_snow_restore": ("Seasonal snow restoration remains pending.", "seasonal snow ConVars", None, None),
     "_healthbar_restore": ("The game did not restore {name}. Saved health-bar settings remain pending; retry.", "healthbar values", "_healthbars_hidden", False),
+    "_healthbar_show_restore": ("The game did not restore {name}. Saved overhead health-bar settings remain pending; retry.", "overhead healthbar overrides", None, None),
 }
 
 

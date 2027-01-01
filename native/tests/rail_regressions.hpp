@@ -6963,7 +6963,7 @@ static void rail_regressions(const char* output, bool motion = false) {
             auto* look = find("##rail-tab3");
             const dolly::EditorAction actions[] = {dolly::EditorAction::ToggleCitadelGlow,
                 dolly::EditorAction::ToggleHealthbars, dolly::EditorAction::NearPlayerOpacityFix};
-            const char* labels[] = {"Hide Citadel glow", "Hide floating health bars", "Near player opacity fix"};
+            const char* labels[] = {"Hide Citadel glow", "Overhead health bars & names", "Near player opacity fix"};
             for (unsigned state : {0u, 7u}) {
                 snapshot.scene_appearance_flags = static_cast<std::uint8_t>(state);
                 for (unsigned i = 0; i < 3; ++i) {

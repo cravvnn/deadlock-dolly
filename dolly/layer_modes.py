@@ -67,6 +67,8 @@ class LayerModesMixin:
             self.begin_world_shadow_hide()
         else:
             self.end_world_shadow_hide()
+        if getattr(self, "_healthbars_hidden", True) is False:
+            self.begin_overhead_bars_suppression()
         return {"mode": mode, "hidden": targets, "classes": classes,
                 "hide_shadows": bool(mode == "world" and hide_shadows)}
 
@@ -79,7 +81,8 @@ class LayerModesMixin:
                     and getattr(self, "_layer_modes_clean_session", None) is session
                     and not getattr(self, "_world_shadow_restore", None)
                     and not getattr(self, "_world_shadow_cheats_owned", False)
-                    and not getattr(self, "_snow_cvar_restore", None)):
+                    and not getattr(self, "_snow_cvar_restore", None)
+                    and not getattr(self, "_overhead_bars_layer_restore", None)):
                 return
             if session is not None and getattr(self, "_layer_modes_clean_session", None) is session:
                 classes = []
@@ -102,7 +105,8 @@ class LayerModesMixin:
         if class_err is None:
             self._layer_hidden = None
         first_err = class_err
-        for restore_fn in (self.end_world_shadow_hide, self.end_snow_suppression):
+        for restore_fn in (self.end_world_shadow_hide, self.end_snow_suppression,
+                           self.end_overhead_bars_suppression):
             try:
                 restore_fn()
             except Exception as exc:  # noqa: BLE001
@@ -133,6 +137,15 @@ class LayerModesMixin:
     )
 
     WORLD_SHADOW_CVARS = ("r_shadows",)
+
+    # World-space unit status overlays (floating health bars & player names)
+    # draw outside sc_setclassflags scene classes and must stay hidden on
+    # auxiliary non-Color export passes even when enabled on Color views.
+    OVERHEAD_BARS_SUPPRESS_CVARS = (
+        "citadel_unit_status_enabled",
+        "citadel_unit_status_min_distance_scale",
+        "citadel_unit_status_max_distance_scale",
+    )
 
     def _begin_zeroed_cvars(self, attr: str, names: tuple[str, ...], *, only_nonzero: bool = False):
         if getattr(self, attr, None) is not None:
@@ -179,6 +192,14 @@ class LayerModesMixin:
 
     def end_snow_suppression(self):
         self._end_zeroed_cvars("_snow_cvar_restore", "snow")
+
+    def begin_overhead_bars_suppression(self):
+        """Suppress floating overhead health bars & player names during non-Color passes."""
+        self._begin_zeroed_cvars("_overhead_bars_layer_restore", self.OVERHEAD_BARS_SUPPRESS_CVARS,
+                                 only_nonzero=True)
+
+    def end_overhead_bars_suppression(self):
+        self._end_zeroed_cvars("_overhead_bars_layer_restore", "overhead health bars")
 
     def begin_world_shadow_hide(self):
         """Suppress dynamic shadows during a shadowless World clean plate pass."""
@@ -230,6 +251,7 @@ class LayerModesMixin:
     def begin_matte_layer(self):
         self._begin_zeroed_cvars("_matte_cvar_restore", self.MATTE_CVARS, only_nonzero=False)
         self.begin_snow_suppression()
+        self.begin_overhead_bars_suppression()
 
     def end_matte_layer(self):
         matte_err = None
@@ -237,12 +259,12 @@ class LayerModesMixin:
             self._end_zeroed_cvars("_matte_cvar_restore", "matte")
         except Exception as exc:  # noqa: BLE001
             matte_err = exc
-        try:
-            self.end_snow_suppression()
-        except Exception:
-            if matte_err is not None:
-                raise matte_err
-            raise
+        for restore_fn in (self.end_snow_suppression, self.end_overhead_bars_suppression):
+            try:
+                restore_fn()
+            except Exception as exc:  # noqa: BLE001
+                if matte_err is None:
+                    matte_err = exc
         if matte_err is not None:
             raise matte_err
 

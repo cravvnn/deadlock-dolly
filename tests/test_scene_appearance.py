@@ -1,7 +1,16 @@
 """Scene toggles: verified choices, exact off values, retry, fixed-size wire."""
 import unittest
 from unittest.mock import Mock, patch
-from dolly.controller import Controller, HEALTHBAR_SCALE_CVARS, HEALTHBAR_SWITCH_CVARS
+from dolly.controller import (
+    Controller,
+    HEALTHBAR_DRAW_LOCAL_CVAR,
+    HEALTHBAR_ENABLED_CVAR,
+    HEALTHBAR_HIDE_NAMES_CVAR,
+    HEALTHBAR_NAME_MODE_CVAR,
+    HEALTHBAR_SCALE_CVARS,
+    HEALTHBAR_SCALE_DEFAULTS,
+    HEALTHBAR_SWITCH_CVARS,
+)
 from dolly.editor_wire import CONFIG, pack_config
 from core_helpers import FakeConsole
 
@@ -54,14 +63,23 @@ class SceneAppearance(unittest.TestCase):
             self.c.toggle_healthbars()
             self.assertEqual(self.c.status()["scene_appearance_flags"], 0)
             self.assertTrue(all(self.console.values[n] == 1 for n in backend))
-            # Already hidden externally: on owns the hide choice, off restores zero.
+            # Already hidden externally: Hide owns the off state; Show actively
+            # enables overhead health bars with journaled originals, and hiding
+            # again restores the external zero values cleanly.
             self.console.values.update(dict.fromkeys(backend, 0))
             self.c.toggle_healthbars()
             self.assertEqual(self.c.status()["scene_appearance_flags"], 2)
             self.assertTrue(all(self.console.values[n] == 0 for n in backend))
             self.c.toggle_healthbars()
             self.assertEqual(self.c.status()["scene_appearance_flags"], 0)
+            self.assertTrue(all(self.console.values[n] > 0 for n in backend))
+            self.assertTrue(self.c._healthbar_show_restore)
+            self.c.toggle_healthbars()
+            self.assertEqual(self.c.status()["scene_appearance_flags"], 2)
+            self.assertEqual(self.c._healthbar_show_restore, {})
             self.assertTrue(all(self.console.values[n] == 0 for n in backend))
+            self.c._healthbar_restore.clear()
+            self.c._healthbars_hidden = False
             for n in backend:
                 self.console.values.pop(n)
 
@@ -163,3 +181,85 @@ class SceneAppearance(unittest.TestCase):
         self.assertEqual(self.c.status()["scene_appearance_flags"], 0)
         self.assertEqual({n: self.console.values[n] for n in self.opacity}, self.opacity)
         self.assertTrue(all(self.console.values[n] == 1.0 for n in HEALTHBAR_SCALE_CVARS))
+
+    def test_overhead_healthbars_and_names_sole_toggle_independent_of_game_hud(self):
+        # Game HUD is No HUD (citadel_hud_visible=0), names were hidden (mode=2),
+        # hide_names=1, and unit_status_enabled=1 with standard distance scales.
+        self.console.values.update({
+            "citadel_hud_visible": 0.0,
+            HEALTHBAR_ENABLED_CVAR: 1.0,
+            HEALTHBAR_SCALE_CVARS[0]: 0.2,
+            HEALTHBAR_SCALE_CVARS[1]: 1.0,
+            HEALTHBAR_HIDE_NAMES_CVAR: 1.0,
+            HEALTHBAR_NAME_MODE_CVAR: 2.0,
+        })
+        # Hide overhead bars (default clean state): hides unit_status + scales, leaves HUD alone.
+        self.c.toggle_healthbars()
+        self.assertTrue(self.c._healthbars_hidden)
+        self.assertEqual(self.console.values["citadel_hud_visible"], 0.0)
+        self.assertEqual(self.console.values[HEALTHBAR_ENABLED_CVAR], 0.0)
+        self.assertEqual(self.console.values[HEALTHBAR_SCALE_CVARS[0]], 0.0)
+        self.assertEqual(self.console.values[HEALTHBAR_SCALE_CVARS[1]], 0.0)
+        # Toggle SOLELY ON while Game HUD stays No HUD: enables unit_status + scales + player names.
+        self.c.toggle_healthbars()
+        self.assertFalse(self.c._healthbars_hidden)
+        self.assertEqual(self.console.values["citadel_hud_visible"], 0.0)
+        self.assertEqual(self.console.values[HEALTHBAR_ENABLED_CVAR], 1.0)
+        self.assertEqual(self.console.values[HEALTHBAR_SCALE_CVARS[0]], 0.2)
+        self.assertEqual(self.console.values[HEALTHBAR_SCALE_CVARS[1]], 1.0)
+        self.assertEqual(self.console.values[HEALTHBAR_HIDE_NAMES_CVAR], 0.0)
+        self.assertEqual(self.console.values[HEALTHBAR_NAME_MODE_CVAR], 0.0)
+        self.assertEqual(self.c._healthbar_show_restore, {
+            HEALTHBAR_HIDE_NAMES_CVAR: 1.0,
+            HEALTHBAR_NAME_MODE_CVAR: 2.0,
+        })
+        # Toggle OFF again while Game HUD is Spectator HUD (citadel_hud_visible=1):
+        # restores name overrides and hides ONLY overhead bars without touching Game HUD.
+        self.console.values["citadel_hud_visible"] = 1.0
+        self.c.toggle_healthbars()
+        self.assertTrue(self.c._healthbars_hidden)
+        self.assertEqual(self.console.values["citadel_hud_visible"], 1.0)
+        self.assertEqual(self.console.values[HEALTHBAR_ENABLED_CVAR], 0.0)
+        self.assertEqual(self.console.values[HEALTHBAR_HIDE_NAMES_CVAR], 1.0)
+        self.assertEqual(self.console.values[HEALTHBAR_NAME_MODE_CVAR], 2.0)
+
+    def test_stage_overhead_healthbars_clears_photomode_and_restores_on_hide(self):
+        self.c._stage_map = "dl_midtown"
+        self.console.values.update({
+            "citadel_hud_visible": 0.0,
+            "citadel_photomode_enabled": 1.0,
+            HEALTHBAR_ENABLED_CVAR: 1.0,
+            HEALTHBAR_SCALE_CVARS[0]: 0.2,
+            HEALTHBAR_SCALE_CVARS[1]: 1.0,
+            HEALTHBAR_DRAW_LOCAL_CVAR: 1.0,
+        })
+        self.c.toggle_healthbars()
+        self.assertTrue(self.c._healthbars_hidden)
+        # Showing overhead bars in Stage clears photomode while keeping Game HUD hidden
+        # and suppressing the hidden local hero's own floating bar.
+        self.c.toggle_healthbars()
+        self.assertFalse(self.c._healthbars_hidden)
+        self.assertEqual(self.console.values["citadel_hud_visible"], 0.0)
+        self.assertEqual(self.console.values["citadel_photomode_enabled"], 0.0)
+        self.assertEqual(self.console.values[HEALTHBAR_DRAW_LOCAL_CVAR], 0.0)
+        self.assertEqual(self.console.values[HEALTHBAR_ENABLED_CVAR], 1.0)
+        # Hiding again restores Stage photomode and draw_local originals cleanly.
+        self.c.toggle_healthbars()
+        self.assertTrue(self.c._healthbars_hidden)
+        self.assertEqual(self.console.values["citadel_photomode_enabled"], 1.0)
+        self.assertEqual(self.console.values[HEALTHBAR_DRAW_LOCAL_CVAR], 1.0)
+
+    def test_aux_layer_mode_suppresses_overhead_bars_and_restores_cleanly(self):
+        self.console.values.update({
+            HEALTHBAR_ENABLED_CVAR: 1.0,
+            HEALTHBAR_SCALE_CVARS[0]: 0.2,
+            HEALTHBAR_SCALE_CVARS[1]: 1.0,
+        })
+        self.c.begin_overhead_bars_suppression()
+        self.assertEqual(self.console.values[HEALTHBAR_ENABLED_CVAR], 0.0)
+        self.assertEqual(self.console.values[HEALTHBAR_SCALE_CVARS[0]], 0.0)
+        self.assertEqual(self.console.values[HEALTHBAR_SCALE_CVARS[1]], 0.0)
+        self.c.end_overhead_bars_suppression()
+        self.assertEqual(self.console.values[HEALTHBAR_ENABLED_CVAR], 1.0)
+        self.assertEqual(self.console.values[HEALTHBAR_SCALE_CVARS[0]], 0.2)
+        self.assertEqual(self.console.values[HEALTHBAR_SCALE_CVARS[1]], 1.0)

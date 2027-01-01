@@ -9282,7 +9282,8 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                 k::InfoIcon("Choose which stock Deadlock HUD is shown for each camera mode. "
                             "Press F8 to hide or show Dolly's overlay at any time. "
                             "Killfeed only renders Dolly's clean Kara killfeed without Valve's "
-                            "HUD. Auxiliary export plates always stay clean.");
+                            "HUD. Overhead health bars and player names are toggled separately "
+                            "in Look > Scene appearance. Auxiliary export plates always stay clean.");
                 k::EndRow();
                 k::VGap(8);
                 k::BeginRow(16, 10);
@@ -10711,10 +10712,10 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                          EditorAction::ToggleCitadelGlow, s.playing || locked);
             k::ItemTooltip("Hide hero, trooper, boss and health-bar glow together.");
             k::VGap(12);
-            scene_toggle("Hide floating health bars", (s.scene_appearance_flags & 2) != 0,
+            scene_toggle("Overhead health bars & names", (s.scene_appearance_flags & 2) == 0,
                          EditorAction::ToggleHealthbars, s.playing || locked);
-            k::ItemTooltip(s.stage ? "Hide floating unit bars with Dolly; uncheck to restore the saved values."
-                                   : "Hide floating unit bars with Dolly; uncheck to restore the saved values. Replay HUD controls the hero health panel.");
+            k::ItemTooltip("Solely show or hide floating overhead health bars and player names, "
+                           "independent of Game HUD. Auxiliary export plates always stay clean.");
             k::VGap(12);
             scene_toggle("Near player opacity fix", (s.scene_appearance_flags & 4) != 0,
                          EditorAction::NearPlayerOpacityFix, s.playing || locked);

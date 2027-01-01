@@ -562,9 +562,13 @@ class StageModeMixin:
 
     def _apply_stage_hud(self):
         current = self._journal_stage_hud()[1]
-        self._request("; ".join(name + " " + numeric(value) for name, value in STAGE_HUD_VALUES.items()))
-        self._verify_game_ui_values(dict(STAGE_HUD_VALUES))
-        if current.get(STAGE_PHOTOMODE) != STAGE_HUD_VALUES[STAGE_PHOTOMODE]:
+        values = dict(STAGE_HUD_VALUES)
+        if (not getattr(self, "_healthbars_hidden", True)
+                and STAGE_PHOTOMODE in getattr(self, "_healthbar_show_restore", {})):
+            values[STAGE_PHOTOMODE] = 0
+        self._request("; ".join(name + " " + numeric(value) for name, value in values.items()))
+        self._verify_game_ui_values(values)
+        if current.get(STAGE_PHOTOMODE) != values[STAGE_PHOTOMODE]:
             self._stage_particles_hidden_at = time.monotonic()
 
     def _stage_wait_particles_settled(self):
