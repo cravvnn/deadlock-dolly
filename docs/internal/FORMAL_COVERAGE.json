@@ -3983,7 +3983,7 @@
     },
     {
       "path": "dolly/gui.py",
-      "sha256": "76c474ada526311066e743d4e6f80f10758d17e99c9cff242300b68a9941b1fb",
+      "sha256": "0ae59de3d628f6fbb20c615a1cc9c4051784604400d46f76072314d62b0c2379",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -21671,7 +21671,7 @@
         "dolly/CloseFlow.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "76c474ada526311066e743d4e6f80f10758d17e99c9cff242300b68a9941b1fb"
+      "owner_utf8_lf_sha256": "0ae59de3d628f6fbb20c615a1cc9c4051784604400d46f76072314d62b0c2379"
     },
     "dolly/CollabRoom.tla": {
       "path": "dolly/collab_ws.py",
@@ -21753,7 +21753,7 @@
         "dolly/DialogRule.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "76c474ada526311066e743d4e6f80f10758d17e99c9cff242300b68a9941b1fb"
+      "owner_utf8_lf_sha256": "0ae59de3d628f6fbb20c615a1cc9c4051784604400d46f76072314d62b0c2379"
     },
     "dolly/DollyRoot.tla": {
       "path": "dolly/controller.py",
@@ -22138,7 +22138,7 @@
       "instances": [
         "ProjectOpenSnapshotApi"
       ],
-      "owner_utf8_lf_sha256": "76c474ada526311066e743d4e6f80f10758d17e99c9cff242300b68a9941b1fb"
+      "owner_utf8_lf_sha256": "0ae59de3d628f6fbb20c615a1cc9c4051784604400d46f76072314d62b0c2379"
     },
     "dolly/PublishReplay.tla": {
       "path": "dolly/replay_repair.py",

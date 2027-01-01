@@ -9784,7 +9784,9 @@ class DollyApp:
                     sync_fn()
                 except Exception:
                     pass
-        self._publish_native_editor_state()
+        publish_fn = getattr(self, "_publish_native_editor_state", None)
+        if callable(publish_fn):
+            publish_fn()
 
     def _record_completed_render_take(self, status=None, *, base=None) -> bool:
         spec = getattr(self, "_pending_render_take_spec", None)
