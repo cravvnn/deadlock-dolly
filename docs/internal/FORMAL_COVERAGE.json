@@ -112,7 +112,7 @@
     },
     {
       "path": "dolly/__init__.py",
-      "sha256": "1d8c5966546aae49e6c05ac60cbee94e40818e8e13db971ce12548aca8e6f296",
+      "sha256": "7b36abef7d8699872a949b913c59d8ef6cda32600d0905edafab325ba8af685e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -23278,7 +23278,7 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "docs/RELEASE_NOTES_0.9.42-beta.md",
+      "path": "docs/RELEASE_NOTES_0.9.43-beta.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -24663,6 +24663,11 @@
     },
     {
       "path": "docs/releases/RELEASE_NOTES_0.9.41-beta.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/releases/RELEASE_NOTES_0.9.42-beta.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
