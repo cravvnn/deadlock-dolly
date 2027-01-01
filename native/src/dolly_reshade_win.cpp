@@ -13,6 +13,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
@@ -22,8 +23,16 @@
 #include <thread>
 #include "../vendor/reshade/reshade_events.hpp"
 
+struct K32ModuleInfo {
+    LPVOID lpBaseOfDll;
+    DWORD SizeOfImage;
+    LPVOID EntryPoint;
+};
+
 extern "C" BOOL WINAPI K32EnumProcessModules(HANDLE process, HMODULE* modules, DWORD size,
                                              DWORD* needed);
+extern "C" BOOL WINAPI K32GetModuleInformation(HANDLE process, HMODULE module, K32ModuleInfo* info,
+                                               DWORD size);
 
 namespace dolly {
 namespace {
@@ -75,6 +84,448 @@ ReShadeCleanFrame frame_callback = nullptr;
 void* frame_user = nullptr;
 ID3D11Device* frame_device = nullptr;
 ID3D11DeviceContext* frame_context = nullptr;
+
+struct ReShadeRuntimeVec {
+    Runtime** first;
+    Runtime** last;
+    Runtime** end;
+};
+struct ReShadeRuntimeRegistry {
+    SRWLOCK* mutex = nullptr;
+    ReShadeRuntimeVec* runtimes = nullptr;
+};
+enum class CompatBindResult { NotNeeded, AlreadyRegistered, Registered, Unresolved };
+ReShadeRuntimeRegistry compat_registry{};
+Runtime** compat_slot = nullptr;
+Runtime* compat_runtime = nullptr;
+bool compat_registered = false;
+
+bool needs_690_691_runtime_compat(const char* version) noexcept {
+    // ReShade 6.9.0 and 6.9.1 moved Win32 input dispatch into user32_input.cpp
+    // (scanning internal g_runtimes) while ReShadeCreateEffectRuntime omitted
+    // pushing the runtime into g_runtimes (fixed upstream in crosire/reshade
+    // commit 5810f2f2 after v6.9.1). Older 6.0-6.8.x and fixed 6.9.2+ work
+    // natively without any compatibility shim.
+    if (!version || !*version)
+        return false;
+    return std::strcmp(version, "6.9.0") == 0 || std::strcmp(version, "6.9.1") == 0;
+}
+
+bool addr_in_range(std::uintptr_t addr, std::size_t size, std::uintptr_t start,
+                   std::uintptr_t end) noexcept {
+    return addr >= start && size <= (end - start) && addr <= end - size;
+}
+
+bool memory_range_accessible(const void* ptr, std::size_t size, bool want_write) noexcept {
+    if (!ptr || size == 0)
+        return false;
+    const auto start = reinterpret_cast<std::uintptr_t>(ptr);
+    const auto end = start + size;
+    if (end < start)
+        return false;
+    std::uintptr_t cur = start;
+    while (cur < end) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (VirtualQuery(reinterpret_cast<LPCVOID>(cur), &mbi, sizeof(mbi)) != sizeof(mbi))
+            return false;
+        if (mbi.State != MEM_COMMIT || mbi.RegionSize == 0)
+            return false;
+        if ((mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0)
+            return false;
+        const DWORD base_prot = mbi.Protect & 0xFFu;
+        const bool writable = base_prot == PAGE_READWRITE || base_prot == PAGE_WRITECOPY ||
+                              base_prot == PAGE_EXECUTE_READWRITE ||
+                              base_prot == PAGE_EXECUTE_WRITECOPY;
+        const bool readable =
+            writable || base_prot == PAGE_READONLY || base_prot == PAGE_EXECUTE_READ;
+        if (want_write ? !writable : !readable)
+            return false;
+        const auto region_end = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+        if (region_end <= cur)
+            return false;
+        cur = region_end;
+    }
+    return true;
+}
+
+bool pe_range_in_section(const void* image_base, std::size_t image_size_hint, std::uintptr_t addr,
+                         std::size_t size, bool want_exec, bool want_write) noexcept {
+    if (!image_base || size == 0)
+        return false;
+    const auto base = reinterpret_cast<std::uintptr_t>(image_base);
+    if (image_size_hint < sizeof(IMAGE_DOS_HEADER))
+        return false;
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < 0 ||
+        static_cast<std::size_t>(dos->e_lfanew) + sizeof(IMAGE_NT_HEADERS64) > image_size_hint)
+        return false;
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE ||
+        nt->FileHeader.SizeOfOptionalHeader < sizeof(IMAGE_OPTIONAL_HEADER64) ||
+        nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC)
+        return false;
+    const std::size_t img_size =
+        std::min<std::size_t>(image_size_hint, nt->OptionalHeader.SizeOfImage);
+    const std::size_t headers_size = nt->OptionalHeader.SizeOfHeaders;
+    const std::size_t sec_off = static_cast<std::size_t>(dos->e_lfanew) +
+                                offsetof(IMAGE_NT_HEADERS64, OptionalHeader) +
+                                nt->FileHeader.SizeOfOptionalHeader;
+    const std::size_t sec_count = nt->FileHeader.NumberOfSections;
+    if (sec_count == 0 || sec_count > 96 ||
+        sec_off + sec_count * sizeof(IMAGE_SECTION_HEADER) > img_size)
+        return false;
+    const auto* sections = reinterpret_cast<const IMAGE_SECTION_HEADER*>(base + sec_off);
+    for (std::size_t i = 0; i < sec_count; ++i) {
+        const std::size_t span =
+            sections[i].Misc.VirtualSize ? sections[i].Misc.VirtualSize : sections[i].SizeOfRawData;
+        if (sections[i].VirtualAddress < headers_size || sections[i].VirtualAddress >= img_size ||
+            span == 0)
+            continue;
+        const std::size_t clamped =
+            std::min<std::size_t>(span, img_size - sections[i].VirtualAddress);
+        const std::uintptr_t sec_start = base + sections[i].VirtualAddress;
+        const std::uintptr_t sec_end = sec_start + clamped;
+        if (!addr_in_range(addr, size, sec_start, sec_end))
+            continue;
+        const DWORD ch = sections[i].Characteristics;
+        if ((ch & IMAGE_SCN_MEM_READ) == 0 || (ch & IMAGE_SCN_MEM_DISCARDABLE) != 0)
+            return false;
+        const bool is_exec = (ch & IMAGE_SCN_MEM_EXECUTE) != 0;
+        const bool is_write = (ch & IMAGE_SCN_MEM_WRITE) != 0;
+        if (want_exec && !is_exec)
+            return false;
+        if (!want_exec && is_exec)
+            return false;
+        if (want_write && !is_write)
+            return false;
+        return true;
+    }
+    return false;
+}
+
+std::int32_t read_rel32(std::uintptr_t addr) noexcept {
+    std::int32_t value = 0;
+    std::memcpy(&value, reinterpret_cast<const void*>(addr), sizeof(value));
+    return value;
+}
+
+bool iat_slot_matches_import(const void* image_base, std::size_t image_size, std::uintptr_t iat_slot,
+                             const void* expected_proc) noexcept {
+    if (!expected_proc || !iat_slot || (iat_slot % alignof(void*)) != 0)
+        return false;
+    if (!pe_range_in_section(image_base, image_size, iat_slot, sizeof(void*), false, false))
+        return false;
+    void* target = nullptr;
+    std::memcpy(&target, reinterpret_cast<const void*>(iat_slot), sizeof(target));
+    return target == expected_proc;
+}
+
+bool thunk_resolves_to_import(const void* image_base, std::size_t image_size,
+                              std::uintptr_t thunk_addr, const void* expected_proc) noexcept {
+    if (!expected_proc)
+        return false;
+    std::uintptr_t iat_slot = 0;
+    if (pe_range_in_section(image_base, image_size, thunk_addr, 7, true, false)) {
+        const auto* p = reinterpret_cast<const std::uint8_t*>(thunk_addr);
+        if (p[0] == 0x48 && p[1] == 0xFF && p[2] == 0x25)
+            iat_slot = thunk_addr + 7 + static_cast<std::intptr_t>(read_rel32(thunk_addr + 3));
+        else if (p[0] == 0xFF && p[1] == 0x25)
+            iat_slot = thunk_addr + 6 + static_cast<std::intptr_t>(read_rel32(thunk_addr + 2));
+    } else if (pe_range_in_section(image_base, image_size, thunk_addr, 6, true, false)) {
+        const auto* p = reinterpret_cast<const std::uint8_t*>(thunk_addr);
+        if (p[0] == 0xFF && p[1] == 0x25)
+            iat_slot = thunk_addr + 6 + static_cast<std::intptr_t>(read_rel32(thunk_addr + 2));
+    }
+    return iat_slot_matches_import(image_base, image_size, iat_slot, expected_proc);
+}
+
+bool call_site_resolves_to_import(const void* image_base, std::size_t image_size,
+                                  const std::uint8_t* h, std::uintptr_t helper_addr, std::size_t off,
+                                  std::size_t limit, const void* expected_proc,
+                                  std::size_t& call_end_off) noexcept {
+    if (off + 5 <= limit && h[off] == 0xE8) {
+        const std::uintptr_t target =
+            helper_addr + off + 5 + static_cast<std::intptr_t>(read_rel32(helper_addr + off + 1));
+        if (thunk_resolves_to_import(image_base, image_size, target, expected_proc)) {
+            call_end_off = off + 5;
+            return true;
+        }
+    }
+    if (off + 6 <= limit && h[off] == 0xFF && h[off + 1] == 0x15) {
+        const std::uintptr_t iat_slot =
+            helper_addr + off + 6 + static_cast<std::intptr_t>(read_rel32(helper_addr + off + 2));
+        if (iat_slot_matches_import(image_base, image_size, iat_slot, expected_proc)) {
+            call_end_off = off + 6;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool find_closest_preceding_lea_rcx(const std::uint8_t* h, std::uintptr_t helper_addr,
+                                    std::size_t min_off, std::size_t call_off,
+                                    std::uintptr_t& out_target) noexcept {
+    if (call_off < min_off + 7)
+        return false;
+    for (std::size_t pos = call_off - 7;; --pos) {
+        if (h[pos] == 0x48 && h[pos + 1] == 0x8D && h[pos + 2] == 0x0D) {
+            out_target = helper_addr + pos + 7 +
+                         static_cast<std::intptr_t>(read_rel32(helper_addr + pos + 3));
+            return true;
+        }
+        if (pos == min_off)
+            break;
+    }
+    return false;
+}
+
+bool resolve_69x_runtime_registry_in_image(const void* image_base, std::size_t image_size,
+                                           const void* post_message_w,
+                                           const void* acquire_srw_shared,
+                                           const void* release_srw_shared,
+                                           ReShadeRuntimeRegistry& out) noexcept {
+    out = {};
+    if (!image_base || !post_message_w || !acquire_srw_shared || !release_srw_shared)
+        return false;
+    const auto post_addr = reinterpret_cast<std::uintptr_t>(post_message_w);
+    if (!pe_range_in_section(image_base, image_size, post_addr, 64, true, false))
+        return false;
+
+    // 1. Inside exported PostMessageW, locate:
+    //      cmp edx, WM_MOUSEMOVE (81 FA 00 02 00 00)
+    //      jne short             (75 xx)
+    //      call is_blocking_any_mouse_input (E8 rel32)
+    std::uintptr_t helper_addr = 0;
+    const auto* post_bytes = reinterpret_cast<const std::uint8_t*>(post_addr);
+    for (std::size_t i = 0; i + 13 <= 64; ++i) {
+        if (post_bytes[i] == 0x81 && post_bytes[i + 1] == 0xFA && post_bytes[i + 2] == 0x00 &&
+            post_bytes[i + 3] == 0x02 && post_bytes[i + 4] == 0x00 && post_bytes[i + 5] == 0x00 &&
+            post_bytes[i + 6] == 0x75 && post_bytes[i + 8] == 0xE8) {
+            const std::uintptr_t call_end = post_addr + i + 13;
+            helper_addr = call_end + static_cast<std::intptr_t>(read_rel32(post_addr + i + 9));
+            break;
+        }
+    }
+    if (!helper_addr || !pe_range_in_section(image_base, image_size, helper_addr, 152, true, false))
+        return false;
+
+    // 2. Inside is_blocking_any_mouse_input, find:
+    //      call AcquireSRWLockShared (thunk or FF 15) preceded closely by lea rcx, [g_runtimes_mutex]
+    //      mov reg, [g_runtimes._Myfirst] ; mov reg, [g_runtimes._Mylast] (== first + 8)
+    //      call ReleaseSRWLockShared (thunk or FF 15) preceded closely by lea rcx, [g_runtimes_mutex]
+    const auto* h = reinterpret_cast<const std::uint8_t*>(helper_addr);
+    std::uintptr_t mutex_addr = 0;
+    std::size_t acquire_end_off = 0;
+    for (std::size_t off = 7; off < 136; ++off) {
+        std::size_t end_off = 0;
+        if (!call_site_resolves_to_import(image_base, image_size, h, helper_addr, off, 136,
+                                          acquire_srw_shared, end_off))
+            continue;
+        const std::size_t min_off = off > 32 ? off - 32 : 0;
+        if (find_closest_preceding_lea_rcx(h, helper_addr, min_off, off, mutex_addr)) {
+            acquire_end_off = end_off;
+            break;
+        }
+    }
+    if (!mutex_addr || acquire_end_off == 0)
+        return false;
+
+    std::uintptr_t vec_first_addr = 0;
+    std::size_t vec_end_off = 0;
+    for (std::size_t i = acquire_end_off; i + 14 <= std::min<std::size_t>(acquire_end_off + 24, 144);
+         ++i) {
+        if ((h[i] == 0x48 || h[i] == 0x4C) && h[i + 1] == 0x8B && (h[i + 2] & 0xC7) == 0x05 &&
+            (h[i + 7] == 0x48 || h[i + 7] == 0x4C) && h[i + 8] == 0x8B &&
+            (h[i + 9] & 0xC7) == 0x05) {
+            const std::uintptr_t a0 =
+                helper_addr + i + 7 + static_cast<std::intptr_t>(read_rel32(helper_addr + i + 3));
+            const std::uintptr_t a1 =
+                helper_addr + i + 14 + static_cast<std::intptr_t>(read_rel32(helper_addr + i + 10));
+            if (a1 == a0 + sizeof(void*)) {
+                vec_first_addr = a0;
+                vec_end_off = i + 14;
+                break;
+            }
+        }
+    }
+    if (!vec_first_addr || vec_end_off == 0)
+        return false;
+
+    bool release_verified = false;
+    for (std::size_t off = vec_end_off + 7; off < 152; ++off) {
+        std::size_t end_off = 0;
+        if (!call_site_resolves_to_import(image_base, image_size, h, helper_addr, off, 152,
+                                          release_srw_shared, end_off))
+            continue;
+        const std::size_t min_off = std::max<std::size_t>(vec_end_off, off > 24 ? off - 24 : 0);
+        std::uintptr_t rel_mutex = 0;
+        if (find_closest_preceding_lea_rcx(h, helper_addr, min_off, off, rel_mutex) &&
+            rel_mutex == mutex_addr) {
+            release_verified = true;
+            break;
+        }
+    }
+    if (!release_verified)
+        return false;
+
+    const bool disjoint = (mutex_addr + sizeof(SRWLOCK) <= vec_first_addr) ||
+                          (vec_first_addr + sizeof(ReShadeRuntimeVec) <= mutex_addr);
+    if ((mutex_addr % alignof(SRWLOCK)) != 0 || (vec_first_addr % alignof(void*)) != 0 || !disjoint)
+        return false;
+    if (!pe_range_in_section(image_base, image_size, mutex_addr, sizeof(SRWLOCK), false, true) ||
+        !pe_range_in_section(image_base, image_size, vec_first_addr, sizeof(ReShadeRuntimeVec),
+                             false, true))
+        return false;
+
+    out.mutex = reinterpret_cast<SRWLOCK*>(mutex_addr);
+    out.runtimes = reinterpret_cast<ReShadeRuntimeVec*>(vec_first_addr);
+    return true;
+}
+
+bool resolve_69x_runtime_registry(HMODULE module, ReShadeRuntimeRegistry& out) noexcept {
+    out = {};
+    if (!module)
+        return false;
+    K32ModuleInfo mi{};
+    if (!K32GetModuleInformation(GetCurrentProcess(), module, &mi, sizeof(mi)) || !mi.lpBaseOfDll ||
+        mi.SizeOfImage < sizeof(IMAGE_DOS_HEADER))
+        return false;
+    const HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+    if (!k32)
+        return false;
+    const auto post_msg = reinterpret_cast<const void*>(GetProcAddress(module, "PostMessageW"));
+    const auto acq_srw =
+        reinterpret_cast<const void*>(GetProcAddress(k32, "AcquireSRWLockShared"));
+    const auto rel_srw =
+        reinterpret_cast<const void*>(GetProcAddress(k32, "ReleaseSRWLockShared"));
+    if (!resolve_69x_runtime_registry_in_image(mi.lpBaseOfDll, mi.SizeOfImage, post_msg, acq_srw,
+                                               rel_srw, out))
+        return false;
+    if (!memory_range_accessible(out.mutex, sizeof(SRWLOCK), true) ||
+        !memory_range_accessible(out.runtimes, sizeof(ReShadeRuntimeVec), true)) {
+        out = {};
+        return false;
+    }
+    return true;
+}
+
+bool runtime_vec_range_valid(const ReShadeRuntimeVec& vec, bool want_write,
+                             std::size_t& out_count) noexcept {
+    out_count = 0;
+    if (!vec.first || !vec.last || !vec.end)
+        return false;
+    const auto first_a = reinterpret_cast<std::uintptr_t>(vec.first);
+    const auto last_a = reinterpret_cast<std::uintptr_t>(vec.last);
+    const auto end_a = reinterpret_cast<std::uintptr_t>(vec.end);
+    if ((first_a % alignof(Runtime*)) != 0 || (last_a % alignof(Runtime*)) != 0 ||
+        (end_a % alignof(Runtime*)) != 0 || last_a < first_a || end_a < last_a)
+        return false;
+    const std::size_t count = static_cast<std::size_t>(vec.last - vec.first);
+    if (count > 64u)
+        return false;
+    if (count > 0 && !memory_range_accessible(vec.first, count * sizeof(Runtime*), want_write))
+        return false;
+    out_count = count;
+    return true;
+}
+
+CompatBindResult register_compat_runtime_in_registry(ReShadeRuntimeRegistry reg,
+                                                     Runtime* created) noexcept {
+    if (!created || !reg.mutex || !reg.runtimes)
+        return CompatBindResult::Unresolved;
+    // Allocate on the Windows process heap (the same heap used by UCRT static CRT
+    // __acrt_heap) BEFORE acquiring SRWLOCK so the lock section performs pure
+    // pointer inspection/writes and even an abrupt ExitProcess that skips
+    // reshade_release_device() allows ReShade's static ~vector() to HeapFree cleanly.
+    auto** slot = static_cast<Runtime**>(HeapAlloc(GetProcessHeap(), 0, sizeof(Runtime*)));
+    if (!slot)
+        return CompatBindResult::Unresolved;
+    *slot = created;
+
+    bool used_slot = false;
+    CompatBindResult result = CompatBindResult::Unresolved;
+    AcquireSRWLockExclusive(reg.mutex);
+    const auto& vec = *reg.runtimes;
+    if (vec.first != nullptr || vec.last != nullptr || vec.end != nullptr) {
+        std::size_t count = 0;
+        bool already = false;
+        if (runtime_vec_range_valid(vec, false, count)) {
+            for (std::size_t i = 0; i < count; ++i) {
+                if (vec.first[i] == created) {
+                    already = true;
+                    break;
+                }
+            }
+        }
+        result = already ? CompatBindResult::AlreadyRegistered : CompatBindResult::Unresolved;
+    } else {
+        reg.runtimes->first = slot;
+        reg.runtimes->last = slot + 1;
+        reg.runtimes->end = slot + 1;
+        compat_registry = reg;
+        compat_slot = slot;
+        compat_runtime = created;
+        compat_registered = true;
+        used_slot = true;
+        result = CompatBindResult::Registered;
+    }
+    ReleaseSRWLockExclusive(reg.mutex);
+
+    if (!used_slot)
+        HeapFree(GetProcessHeap(), 0, slot);
+    return result;
+}
+
+CompatBindResult register_compat_runtime(const Backend& api, Runtime* created) noexcept {
+    if (!created || !needs_690_691_runtime_compat(api.runtime_version.c_str()))
+        return CompatBindResult::NotNeeded;
+    ReShadeRuntimeRegistry reg{};
+    if (!resolve_69x_runtime_registry(api.module, reg))
+        return CompatBindResult::Unresolved;
+    return register_compat_runtime_in_registry(reg, created);
+}
+
+void unregister_compat_runtime(Runtime* target) noexcept {
+    if (!compat_registered || !compat_registry.mutex || !compat_registry.runtimes)
+        return;
+    SRWLOCK* mutex = compat_registry.mutex;
+    ReShadeRuntimeVec* vec = compat_registry.runtimes;
+    Runtime** owned_slot = compat_slot;
+    Runtime* expected = target ? target : compat_runtime;
+    Runtime** slot_to_free = nullptr;
+
+    AcquireSRWLockExclusive(mutex);
+    if (vec->first == owned_slot && vec->end == owned_slot + 1 &&
+        (vec->last == owned_slot ||
+         (vec->last == owned_slot + 1 && memory_range_accessible(owned_slot, sizeof(Runtime*), false) &&
+          *owned_slot == expected))) {
+        vec->first = nullptr;
+        vec->last = nullptr;
+        vec->end = nullptr;
+        slot_to_free = owned_slot;
+    } else if (expected) {
+        std::size_t count = 0;
+        if (runtime_vec_range_valid(*vec, true, count)) {
+            for (std::size_t i = 0; i < count; ++i) {
+                if (vec->first[i] == expected) {
+                    const std::size_t tail = count - i - 1;
+                    if (tail > 0)
+                        std::memmove(vec->first + i, vec->first + i + 1, tail * sizeof(Runtime*));
+                    --vec->last;
+                    break;
+                }
+            }
+        }
+    }
+    compat_slot = nullptr;
+    compat_runtime = nullptr;
+    compat_registered = false;
+    compat_registry = {};
+    ReleaseSRWLockExclusive(mutex);
+
+    if (slot_to_free)
+        HeapFree(GetProcessHeap(), 0, slot_to_free);
+}
 
 template <class T> struct Com {
     T* p = nullptr;
@@ -893,6 +1344,12 @@ bool reshade_render(IDXGISwapChain* chain, ID3D11Device* device, ID3D11DeviceCon
                 message("ReShade could not create a runtime for this DirectX 11 view.");
                 return false;
             }
+            // Work around the upstream ReShade 6.9.0/6.9.1 bug (crosire/reshade
+            // commit 5810f2f2) where ReShadeCreateEffectRuntime omitted adding
+            // the runtime to g_runtimes, leaving user32_input.cpp unable to
+            // deliver mouse or keyboard input. Older 6.0-6.8.x and fixed 6.9.2+
+            // skip this shim automatically.
+            const CompatBindResult compat = register_compat_runtime(*api, created);
             // SDL3 registers raw mouse input on its helper HWND after startup;
             // republish existing mouse/keyboard raw registrations now that the
             // runtime and swapchain window are bound so ReShade sees them.
@@ -907,7 +1364,14 @@ bool reshade_render(IDXGISwapChain* chain, ID3D11Device* device, ID3D11DeviceCon
             const std::string ready_label =
                 format_runtime_label(api->runtime_version, api->negotiated_api);
             char ready_msg[192]{};
-            std::snprintf(ready_msg, sizeof(ready_msg), "%s is ready.", ready_label.c_str());
+            if (compat == CompatBindResult::Unresolved) {
+                std::snprintf(
+                    ready_msg, sizeof(ready_msg),
+                    "%s could not bind mouse/keyboard input (upstream 6.9.0/6.9.1 bug). Use official ReShade 6.8.0, 6.9.1, or 6.9.2+.",
+                    ready_label.c_str());
+            } else {
+                std::snprintf(ready_msg, sizeof(ready_msg), "%s is ready.", ready_label.c_str());
+            }
             message(ready_msg);
         }
         const unsigned request = requested.load(std::memory_order_acquire);
@@ -982,6 +1446,10 @@ void reshade_release_device() noexcept {
     runtime = nullptr;
     runtime_chain = nullptr;
     creation_failed = false;
+    // Unregister the 6.9.0/6.9.1 compatibility entry BEFORE destroying runtime
+    // so ReShade's HookPeekMessageW / HookPostMessageW cannot dereference a
+    // freed runtime pointer across threads.
+    unregister_compat_runtime(previous);
     if (previous) {
         const auto api = std::atomic_load(&backend);
         if (api) {
@@ -1015,5 +1483,39 @@ void reshade_set_uniform_catalog_for_test(std::vector<ReShadeUniformInfo> items)
 void reshade_set_overlay_open_for_test(bool open) noexcept {
     opened.store(open, std::memory_order_release);
     requested.store(0u, std::memory_order_release);
+}
+
+bool reshade_needs_69x_runtime_compat(const char* version) noexcept {
+    return needs_690_691_runtime_compat(version);
+}
+
+bool reshade_resolve_69x_runtime_registry_for_test(
+    const void* image_base, std::size_t image_size, const void* post_message_w,
+    const void* acquire_srw_shared, const void* release_srw_shared, void** out_mutex,
+    void** out_runtimes) noexcept {
+    if (out_mutex)
+        *out_mutex = nullptr;
+    if (out_runtimes)
+        *out_runtimes = nullptr;
+    ReShadeRuntimeRegistry reg{};
+    if (!resolve_69x_runtime_registry_in_image(image_base, image_size, post_message_w,
+                                               acquire_srw_shared, release_srw_shared, reg))
+        return false;
+    if (out_mutex)
+        *out_mutex = reg.mutex;
+    if (out_runtimes)
+        *out_runtimes = reg.runtimes;
+    return true;
+}
+
+int reshade_compat_register_for_test(void* mutex, void* runtimes, void* runtime_ptr) noexcept {
+    ReShadeRuntimeRegistry reg{static_cast<SRWLOCK*>(mutex),
+                               static_cast<ReShadeRuntimeVec*>(runtimes)};
+    return static_cast<int>(
+        register_compat_runtime_in_registry(reg, static_cast<Runtime*>(runtime_ptr)));
+}
+
+void reshade_compat_unregister_for_test(void* runtime_ptr) noexcept {
+    unregister_compat_runtime(static_cast<Runtime*>(runtime_ptr));
 }
 }

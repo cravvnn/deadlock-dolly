@@ -74,5 +74,15 @@ struct ReShadeUniformInfo {
 std::vector<ReShadeUniformInfo> reshade_uniform_catalog() noexcept;
 void reshade_set_uniform_catalog_for_test(std::vector<ReShadeUniformInfo> items) noexcept;
 void reshade_set_overlay_open_for_test(bool open) noexcept;
+
+// Test hooks for verifying the fail-closed ReShade 6.9.0/6.9.1 runtime registry
+// compatibility shim (upstream crosire/reshade commit 5810f2f2).
+bool reshade_needs_69x_runtime_compat(const char* version) noexcept;
+bool reshade_resolve_69x_runtime_registry_for_test(
+    const void* image_base, std::size_t image_size, const void* post_message_w,
+    const void* acquire_srw_shared, const void* release_srw_shared, void** out_mutex,
+    void** out_runtimes) noexcept;
+int reshade_compat_register_for_test(void* mutex, void* runtimes, void* runtime_ptr) noexcept;
+void reshade_compat_unregister_for_test(void* runtime_ptr) noexcept;
 }
 #endif

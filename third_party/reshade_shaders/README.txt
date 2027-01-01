@@ -70,8 +70,9 @@ Second curated batch (4 effects)
   Droste (SirCobra / CobraFX): recursive circular/rectangular spiral warping.
 
 Only these effects and their required shared headers are included, not the
-whole upstream packs. Pinned source hashes and original notices are retained
-in EXPANSION.json, notices/ and the source headers. No source adaptations.
+whole upstream packs. Pinned source hashes, local changes, and original notices
+are retained in EXPANSION.json, notices/ and the source headers (shared/cMath.fxh
+removes a duplicate CMath_Med3_FLT1 definition for ReShade 6.9+ compatibility).
 These additions are disabled by default; existing presets remain unchanged.
 CanvasMask differs from ColorMask's hue/luma selection: it masks the effect
 chain spatially, with optional depth conditioning. Mask order matters.

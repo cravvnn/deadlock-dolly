@@ -12897,7 +12897,7 @@
     },
     {
       "path": "native/include/dolly_reshade.hpp",
-      "sha256": "a4a1136e11e52995c5c9dbe3f0ac37557eebbc3d264fd163c02286aa0a30bd14",
+      "sha256": "47f9a819a21b55aa688da0a08e5f8aa2c3e8ca437607ed411e74e0c19dda1b07",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -18424,7 +18424,7 @@
     },
     {
       "path": "native/src/dolly_reshade_win.cpp",
-      "sha256": "612f0a1fdeff4a01cb35bc50cfdb57de74528355bdc219968dc23f9e14131e66",
+      "sha256": "d1b868031b3b536ab2c27f66d8ed02db7ecf751371f42bc72dc9097d54095337",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",

@@ -2520,6 +2520,286 @@ int main(int argc, char** argv) {
                 "An unconfigured optional ReShade runtime must not hide the editor");
         require(!dolly::reshade_request_overlay(true),
                 "Opening absent ReShade must leave ordinary editor input available");
+        {
+            require(!dolly::reshade_needs_69x_runtime_compat(nullptr) &&
+                        !dolly::reshade_needs_69x_runtime_compat("") &&
+                        !dolly::reshade_needs_69x_runtime_compat("6.0.0") &&
+                        !dolly::reshade_needs_69x_runtime_compat("6.8.0") &&
+                        !dolly::reshade_needs_69x_runtime_compat("6.9.2") &&
+                        !dolly::reshade_needs_69x_runtime_compat("6.10.0"),
+                    "ReShade 6.9.0/6.9.1 compat gate triggered for unaffected versions");
+            require(dolly::reshade_needs_69x_runtime_compat("6.9.0") &&
+                        dolly::reshade_needs_69x_runtime_compat("6.9.1"),
+                    "ReShade 6.9.0/6.9.1 compat gate missed affected versions");
+
+            // Build a minimal 64-bit PE image mirroring ReShade 6.9.0/6.9.1's
+            // PostMessageW -> is_blocking_any_mouse_input layout and verify both
+            // exact resolution and fail-closed mutation checks.
+            std::vector<std::uint8_t> img(0x4000, 0xCC);
+            auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(img.data());
+            dos->e_magic = IMAGE_DOS_SIGNATURE;
+            dos->e_lfanew = 0x80;
+            auto* nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(img.data() + 0x80);
+            nt->Signature = IMAGE_NT_SIGNATURE;
+            nt->FileHeader.Machine = IMAGE_FILE_MACHINE_AMD64;
+            nt->FileHeader.NumberOfSections = 3;
+            nt->FileHeader.SizeOfOptionalHeader = sizeof(IMAGE_OPTIONAL_HEADER64);
+            nt->OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR64_MAGIC;
+            nt->OptionalHeader.SizeOfHeaders = 0x400;
+            nt->OptionalHeader.SizeOfImage = static_cast<DWORD>(img.size());
+            auto* secs = reinterpret_cast<IMAGE_SECTION_HEADER*>(
+                img.data() + 0x80 + offsetof(IMAGE_NT_HEADERS64, OptionalHeader) +
+                sizeof(IMAGE_OPTIONAL_HEADER64));
+            std::memcpy(secs[0].Name, ".text\0\0\0", 8);
+            secs[0].VirtualAddress = 0x1000;
+            secs[0].Misc.VirtualSize = 0x1000;
+            secs[0].SizeOfRawData = 0x1000;
+            secs[0].Characteristics = IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE;
+            std::memcpy(secs[1].Name, ".rdata\0\0", 8);
+            secs[1].VirtualAddress = 0x2000;
+            secs[1].Misc.VirtualSize = 0x1000;
+            secs[1].SizeOfRawData = 0x1000;
+            secs[1].Characteristics = IMAGE_SCN_MEM_READ;
+            std::memcpy(secs[2].Name, ".data\0\0\0", 8);
+            secs[2].VirtualAddress = 0x3000;
+            secs[2].Misc.VirtualSize = 0x1000;
+            secs[2].SizeOfRawData = 0x1000;
+            secs[2].Characteristics = IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE;
+
+            const auto write_rel32 = [&](std::size_t at, std::size_t next_ip, std::size_t target) {
+                const auto disp = static_cast<std::int32_t>(
+                    static_cast<std::intptr_t>(target) - static_cast<std::intptr_t>(next_ip));
+                std::memcpy(img.data() + at, &disp, 4);
+            };
+            int acq_sentinel = 0, rel_sentinel = 0, wrong_sentinel = 0;
+            const std::size_t kIatAcq = 0x2010;
+            const std::size_t kIatRel = 0x2018;
+            const void* acq_ptr = &acq_sentinel;
+            const void* rel_ptr = &rel_sentinel;
+            std::memcpy(img.data() + kIatAcq, &acq_ptr, sizeof(void*));
+            std::memcpy(img.data() + kIatRel, &rel_ptr, sizeof(void*));
+
+            const std::size_t kMutexOff = 0x3040;
+            const std::size_t kVecOff = 0x3080;
+            const std::size_t kThunkAcq = 0x1300;
+            const std::size_t kThunkRel = 0x1320;
+            img[kThunkAcq] = 0x48;
+            img[kThunkAcq + 1] = 0xFF;
+            img[kThunkAcq + 2] = 0x25;
+            write_rel32(kThunkAcq + 3, kThunkAcq + 7, kIatAcq);
+            img[kThunkRel] = 0x48;
+            img[kThunkRel + 1] = 0xFF;
+            img[kThunkRel + 2] = 0x25;
+            write_rel32(kThunkRel + 3, kThunkRel + 7, kIatRel);
+
+            const std::size_t kHelper = 0x1100;
+            // lea rcx, [g_runtimes_mutex]
+            img[kHelper + 0x2C] = 0x48;
+            img[kHelper + 0x2D] = 0x8D;
+            img[kHelper + 0x2E] = 0x0D;
+            write_rel32(kHelper + 0x2F, kHelper + 0x33, kMutexOff);
+            // call AcquireSRWLockShared thunk
+            img[kHelper + 0x3D] = 0xE8;
+            write_rel32(kHelper + 0x3E, kHelper + 0x42, kThunkAcq);
+            // mov rbx, [g_runtimes._Myfirst] ; mov rsi, [g_runtimes._Mylast]
+            img[kHelper + 0x42] = 0x48;
+            img[kHelper + 0x43] = 0x8B;
+            img[kHelper + 0x44] = 0x1D;
+            write_rel32(kHelper + 0x45, kHelper + 0x49, kVecOff);
+            img[kHelper + 0x49] = 0x48;
+            img[kHelper + 0x4A] = 0x8B;
+            img[kHelper + 0x4B] = 0x35;
+            write_rel32(kHelper + 0x4C, kHelper + 0x50, kVecOff + 8);
+            // lea rcx, [g_runtimes_mutex] ; call ReleaseSRWLockShared thunk
+            img[kHelper + 0x86] = 0x48;
+            img[kHelper + 0x87] = 0x8D;
+            img[kHelper + 0x88] = 0x0D;
+            write_rel32(kHelper + 0x89, kHelper + 0x8D, kMutexOff);
+            img[kHelper + 0x8D] = 0xE8;
+            write_rel32(kHelper + 0x8E, kHelper + 0x92, kThunkRel);
+
+            const std::size_t kPostMsg = 0x1020;
+            const std::uint8_t cmp_jne[] = {0x81, 0xFA, 0x00, 0x02, 0x00, 0x00, 0x75, 0x20, 0xE8};
+            std::memcpy(img.data() + kPostMsg + 0x19, cmp_jne, sizeof(cmp_jne));
+            write_rel32(kPostMsg + 0x22, kPostMsg + 0x26, kHelper);
+
+            void* got_mutex = nullptr;
+            void* got_runtimes = nullptr;
+            require(dolly::reshade_resolve_69x_runtime_registry_for_test(
+                        img.data(), img.size(), img.data() + kPostMsg, &acq_sentinel, &rel_sentinel,
+                        &got_mutex, &got_runtimes) &&
+                        got_mutex == img.data() + kMutexOff &&
+                        got_runtimes == img.data() + kVecOff,
+                    "Synthetic ReShade 6.9.x runtime registry did not resolve exact globals");
+
+            // Negative fail-closed checks: wrong import, mismatched unlock mutex,
+            // overlapping mutex/vector spans, non-adjacent vector fields, read-only
+            // targets, discardable/unreadable sections, and PE bounds must fail.
+            require(!dolly::reshade_resolve_69x_runtime_registry_for_test(
+                        img.data(), img.size(), img.data() + kPostMsg, &wrong_sentinel,
+                        &rel_sentinel, &got_mutex, &got_runtimes) &&
+                        got_mutex == nullptr && got_runtimes == nullptr,
+                    "Resolver accepted wrong AcquireSRWLockShared import");
+            require(!dolly::reshade_resolve_69x_runtime_registry_for_test(
+                        img.data(), img.size(), img.data() + kPostMsg, &acq_sentinel,
+                        &wrong_sentinel, &got_mutex, &got_runtimes),
+                    "Resolver accepted wrong ReleaseSRWLockShared import");
+            auto write_rel32_buf = [](std::vector<std::uint8_t>& buf, std::size_t at,
+                                      std::size_t next_ip, std::size_t target) {
+                const auto disp = static_cast<std::int32_t>(
+                    static_cast<std::intptr_t>(target) - static_cast<std::intptr_t>(next_ip));
+                std::memcpy(buf.data() + at, &disp, 4);
+            };
+            {
+                auto bad_unlock = img;
+                write_rel32_buf(bad_unlock, kHelper + 0x89, kHelper + 0x8D, kMutexOff + 8);
+                require(!dolly::reshade_resolve_69x_runtime_registry_for_test(
+                            bad_unlock.data(), bad_unlock.size(), bad_unlock.data() + kPostMsg,
+                            &acq_sentinel, &rel_sentinel, &got_mutex, &got_runtimes),
+                        "Resolver accepted mismatched unlock mutex address");
+            }
+            {
+                auto overlap_mid = img;
+                write_rel32_buf(overlap_mid, kHelper + 0x2F, kHelper + 0x33, kVecOff + 8);
+                write_rel32_buf(overlap_mid, kHelper + 0x89, kHelper + 0x8D, kVecOff + 8);
+                require(!dolly::reshade_resolve_69x_runtime_registry_for_test(
+                            overlap_mid.data(), overlap_mid.size(), overlap_mid.data() + kPostMsg,
+                            &acq_sentinel, &rel_sentinel, &got_mutex, &got_runtimes),
+                        "Resolver accepted mutex overlapping g_runtimes._Mylast");
+            }
+            {
+                auto bad_vec = img;
+                write_rel32_buf(bad_vec, kHelper + 0x4C, kHelper + 0x50, kVecOff + 16);
+                require(!dolly::reshade_resolve_69x_runtime_registry_for_test(
+                            bad_vec.data(), bad_vec.size(), bad_vec.data() + kPostMsg,
+                            &acq_sentinel, &rel_sentinel, &got_mutex, &got_runtimes),
+                        "Resolver accepted non-adjacent vector first/last fields");
+            }
+            {
+                auto ro_target = img;
+                write_rel32_buf(ro_target, kHelper + 0x45, kHelper + 0x49, 0x2080);
+                write_rel32_buf(ro_target, kHelper + 0x4C, kHelper + 0x50, 0x2088);
+                require(!dolly::reshade_resolve_69x_runtime_registry_for_test(
+                            ro_target.data(), ro_target.size(), ro_target.data() + kPostMsg,
+                            &acq_sentinel, &rel_sentinel, &got_mutex, &got_runtimes),
+                        "Resolver accepted read-only .rdata target for g_runtimes");
+            }
+            {
+                auto ro_mutex = img;
+                write_rel32_buf(ro_mutex, kHelper + 0x2F, kHelper + 0x33, 0x2090);
+                write_rel32_buf(ro_mutex, kHelper + 0x89, kHelper + 0x8D, 0x2090);
+                require(!dolly::reshade_resolve_69x_runtime_registry_for_test(
+                            ro_mutex.data(), ro_mutex.size(), ro_mutex.data() + kPostMsg,
+                            &acq_sentinel, &rel_sentinel, &got_mutex, &got_runtimes),
+                        "Resolver accepted read-only .rdata target for g_runtimes_mutex");
+            }
+            {
+                // Earlier decoy lea rcx before the real mutex load must NOT shadow the real mutex.
+                auto decoy = img;
+                decoy[kHelper + 0x20] = 0x48;
+                decoy[kHelper + 0x21] = 0x8D;
+                decoy[kHelper + 0x22] = 0x0D;
+                write_rel32_buf(decoy, kHelper + 0x23, kHelper + 0x27, 0x30C0);
+                require(dolly::reshade_resolve_69x_runtime_registry_for_test(
+                            decoy.data(), decoy.size(), decoy.data() + kPostMsg, &acq_sentinel,
+                            &rel_sentinel, &got_mutex, &got_runtimes) &&
+                            got_mutex == decoy.data() + kMutexOff &&
+                            got_runtimes == decoy.data() + kVecOff,
+                        "Earlier decoy lea rcx shadowed the real mutex load");
+            }
+            {
+                // 6-byte FF 25 thunk and direct FF 15 IAT call must both resolve cleanly.
+                auto ff25 = img;
+                ff25[kThunkAcq] = 0xFF;
+                ff25[kThunkAcq + 1] = 0x25;
+                write_rel32_buf(ff25, kThunkAcq + 2, kThunkAcq + 6, kIatAcq);
+                ff25[kHelper + 0x8D] = 0xFF;
+                ff25[kHelper + 0x8E] = 0x15;
+                write_rel32_buf(ff25, kHelper + 0x8F, kHelper + 0x93, kIatRel);
+                require(dolly::reshade_resolve_69x_runtime_registry_for_test(
+                            ff25.data(), ff25.size(), ff25.data() + kPostMsg, &acq_sentinel,
+                            &rel_sentinel, &got_mutex, &got_runtimes) &&
+                            got_mutex == ff25.data() + kMutexOff &&
+                            got_runtimes == ff25.data() + kVecOff,
+                        "Resolver rejected valid 6-byte FF 25 thunk / direct FF 15 IAT call");
+            }
+            {
+                // Discardable or unreadable .data section and malformed PE headers must fail closed.
+                auto disc = img;
+                auto* dsecs = reinterpret_cast<IMAGE_SECTION_HEADER*>(
+                    disc.data() + 0x80 + offsetof(IMAGE_NT_HEADERS64, OptionalHeader) +
+                    sizeof(IMAGE_OPTIONAL_HEADER64));
+                dsecs[2].Characteristics |= IMAGE_SCN_MEM_DISCARDABLE;
+                require(!dolly::reshade_resolve_69x_runtime_registry_for_test(
+                            disc.data(), disc.size(), disc.data() + kPostMsg, &acq_sentinel,
+                            &rel_sentinel, &got_mutex, &got_runtimes),
+                        "Resolver accepted discardable .data section");
+
+                auto noread = img;
+                auto* rsecs = reinterpret_cast<IMAGE_SECTION_HEADER*>(
+                    noread.data() + 0x80 + offsetof(IMAGE_NT_HEADERS64, OptionalHeader) +
+                    sizeof(IMAGE_OPTIONAL_HEADER64));
+                rsecs[2].Characteristics &= ~IMAGE_SCN_MEM_READ;
+                require(!dolly::reshade_resolve_69x_runtime_registry_for_test(
+                            noread.data(), noread.size(), noread.data() + kPostMsg, &acq_sentinel,
+                            &rel_sentinel, &got_mutex, &got_runtimes),
+                        "Resolver accepted unreadable .data section");
+
+                require(!dolly::reshade_resolve_69x_runtime_registry_for_test(
+                            img.data(), 0x40, img.data() + kPostMsg, &acq_sentinel, &rel_sentinel,
+                            &got_mutex, &got_runtimes),
+                        "Resolver accepted truncated PE image");
+                require(!dolly::reshade_resolve_69x_runtime_registry_for_test(
+                            img.data(), img.size(), img.data() + 0x1FE0, &acq_sentinel,
+                            &rel_sentinel, &got_mutex, &got_runtimes),
+                        "Resolver accepted PostMessageW too close to end of .text");
+            }
+
+            // Lifecycle tests for compat register/unregister: empty -> register ->
+            // unregister -> re-register, already-registered (5810f2f2), foreign/invalid,
+            // and reallocated-vector UAF-safe erasure.
+            struct TestVec {
+                void** first;
+                void** last;
+                void** end;
+            };
+            SRWLOCK test_lock = SRWLOCK_INIT;
+            TestVec test_vec{nullptr, nullptr, nullptr};
+            int rt_a = 1, rt_b = 2;
+            require(dolly::reshade_compat_register_for_test(&test_lock, &test_vec, &rt_a) == 2 &&
+                        test_vec.first != nullptr && test_vec.last == test_vec.first + 1 &&
+                        test_vec.end == test_vec.first + 1 && test_vec.first[0] == &rt_a,
+                    "Compat register did not populate empty g_runtimes");
+            dolly::reshade_compat_unregister_for_test(&rt_a);
+            require(test_vec.first == nullptr && test_vec.last == nullptr &&
+                        test_vec.end == nullptr,
+                    "Compat unregister did not reset g_runtimes cleanly");
+            // Re-register after release (resize/reload cycle) + external reallocation path.
+            require(dolly::reshade_compat_register_for_test(&test_lock, &test_vec, &rt_a) == 2,
+                    "Compat re-register after unregister failed");
+            void** old_slot = test_vec.first;
+            void* reallocated[2] = {&rt_b, &rt_a};
+            test_vec.first = reallocated;
+            test_vec.last = reallocated + 2;
+            test_vec.end = reallocated + 2;
+            dolly::reshade_compat_unregister_for_test(&rt_a);
+            HeapFree(GetProcessHeap(), 0, old_slot);
+            require(test_vec.first == reallocated && test_vec.last == reallocated + 1 &&
+                        test_vec.first[0] == &rt_b,
+                    "Compat unregister left dangling runtime in reallocated g_runtimes");
+            // Already-registered (upstream 5810f2f2) returns AlreadyRegistered (1) untouched.
+            require(dolly::reshade_compat_register_for_test(&test_lock, &test_vec, &rt_b) == 1 &&
+                        test_vec.first == reallocated && test_vec.last == reallocated + 1,
+                    "Compat register mutated already-registered g_runtimes");
+            // Foreign non-empty vector and unaligned bogus pointers fail closed (Unresolved == 3).
+            require(dolly::reshade_compat_register_for_test(&test_lock, &test_vec, &rt_a) == 3,
+                    "Compat register did not fail closed on foreign non-empty g_runtimes");
+            TestVec bogus_vec{reinterpret_cast<void**>(std::uintptr_t(0x1)),
+                              reinterpret_cast<void**>(std::uintptr_t(0x9)),
+                              reinterpret_cast<void**>(std::uintptr_t(0x9))};
+            require(dolly::reshade_compat_register_for_test(&test_lock, &bogus_vec, &rt_a) == 3,
+                    "Compat register did not fail closed on unaligned/invalid vector pointers");
+        }
         const auto instance = GetModuleHandleW(nullptr);
         WNDCLASSW wc{};
         wc.lpfnWndProc = DefWindowProcW;

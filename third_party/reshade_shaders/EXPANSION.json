@@ -157,12 +157,14 @@
     },
     {
       "path": "Shaders/shared/cMath.fxh",
-      "sha256": "837f9cd4c360e14b698f79766fd98859371a37d549925ea2297d84c1d9754ec3",
+      "sha256": "780c2d44d8709ecb3c10212a3dc8fd72d88c3797d4d9742414d9d320eb61222d",
       "upstream_repository": "https://github.com/papadanku/CShade",
       "upstream_commit": "2b220380477c9b227acb9201e31c23f5c6669ba5",
       "upstream_path": "shaders/shared/cMath.fxh",
       "upstream_sha256": "837f9cd4c360e14b698f79766fd98859371a37d549925ea2297d84c1d9754ec3",
-      "changes": [],
+      "changes": [
+        "Remove duplicate CMath_Med3_FLT1 definition already emitted by CMATH_MAX_MIN_MED(float, 1) so kMirror.fx compiles cleanly on ReShade 6.9+."
+      ],
       "license": "BSD-3-Clause root; embedded MIT and BSD contribution notices retained"
     },
     {
