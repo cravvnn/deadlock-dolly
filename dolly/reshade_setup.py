@@ -53,6 +53,7 @@ _RESHADE_SESSION_MARKER = "Initializing crosire's ReShade"
 _RESHADE_LOG_TAIL_BYTES = 512 * 1024
 _RESHADE_COMPILE_FAIL_RE = re.compile(r"Failed to compile\s+'([^']+)'", re.IGNORECASE)
 _RESHADE_FX_ERROR_RE = re.compile(r"([^\s'\"<>|]+?\.fxh?)\(\d+,\s*\d+(?:-\d+)?\):\s*(?:preprocessor\s+)?error\b", re.IGNORECASE)
+_RESHADE_INPUT_WARN = "Cannot capture input for window"
 _RESHADE_BENIGN_API_PROBE = "Failed to register add-on, because the requested API version"
 
 
@@ -138,6 +139,7 @@ def summarize_reshade_log_errors(log_path, *, max_effects: int = 5) -> dict[str,
     seen_effects: set[str] = set()
     error_lines: list[str] = []
     seen_lines: set[str] = set()
+    input_warn_seen = False
 
     def _add_effect(raw_name: str) -> None:
         base = ntpath.basename(raw_name.replace("/", "\\").strip())
@@ -153,16 +155,24 @@ def summarize_reshade_log_errors(log_path, *, max_effects: int = 5) -> dict[str,
         if not line:
             continue
         is_error_entry = "| ERROR |" in line
+        is_input_warn = _RESHADE_INPUT_WARN in line
         if is_error_entry and _RESHADE_BENIGN_API_PROBE in line:
             continue
-        body = line.split("| ERROR |", 1)[1].strip() if is_error_entry else line
+        if is_input_warn:
+            input_warn_seen = True
+        if is_error_entry:
+            body = line.split("| ERROR |", 1)[1].strip()
+        elif is_input_warn and "| WARN" in line:
+            body = line.split("|", 2)[-1].strip()
+        else:
+            body = line
         matched_compile = _RESHADE_COMPILE_FAIL_RE.search(body)
         if matched_compile:
             _add_effect(matched_compile.group(1))
         matched_fx = _RESHADE_FX_ERROR_RE.search(body)
         if matched_fx:
             _add_effect(matched_fx.group(1))
-        if is_error_entry or matched_compile or matched_fx:
+        if is_error_entry or is_input_warn or matched_compile or matched_fx:
             if body and body not in seen_lines:
                 seen_lines.add(body)
                 error_lines.append(body)
@@ -174,6 +184,11 @@ def summarize_reshade_log_errors(log_path, *, max_effects: int = 5) -> dict[str,
         extra = f" (+{len(failed_effects) - max_effects} more)" if len(failed_effects) > max_effects else ""
         noun = "effect" if len(failed_effects) == 1 else "effects"
         summary = f"{len(failed_effects)} {noun} failed to compile ({shown}{extra}). Click Open ReShade log for details."
+    elif input_warn_seen:
+        summary = (
+            "ReShade could not capture game input (disable external overlays or restart). "
+            "Click Open ReShade log for details."
+        )
     elif error_lines:
         noun = "error" if len(error_lines) == 1 else "errors"
         summary = f"ReShade logged {len(error_lines)} {noun}. Click Open ReShade log for details."

@@ -853,6 +853,12 @@ class Session:
         return False
 
 
+def sanitize_reshade_environment(environment: dict[str, str]) -> None:
+    """Strip any inherited RESHADE_DISABLE_INPUT_HOOK regardless of Windows case."""
+    for env_key in [k for k in environment if k.upper() == "RESHADE_DISABLE_INPUT_HOOK"]:
+        environment.pop(env_key, None)
+
+
 def launch(game_path: str | os.PathLike[str], demo_path: str | os.PathLike[str] | None = None, port: int = 29090, protocol: str = "netcon", native: bool = False, launch_options: str = "", graphics_profile: str = "", allow_mod_overrides: bool = False, nvidia_dlss: bool = False, skip_game_mods: bool = False, classic_map_no_snow: bool = False, custom_map: str | os.PathLike[str] | object | None = None) -> Session:
     _check_runtime()
     from .replays import parse_launch_options
@@ -1100,6 +1106,7 @@ def _launch_locked(config_lock: contextlib.ExitStack, paths: GamePaths, demo: Pa
                 # This environment belongs only to the launched development game.
                 if native:
                     from .settings import reshade_config_path
+                    sanitize_reshade_environment(environment)
                     environment["RESHADE_DISABLE_GRAPHICS_HOOK"] = "1"
                     environment["RESHADE_BASE_PATH_OVERRIDE"] = str(reshade_config_path().parent)
                     environment["RESHADE_DISABLE_LOADING_CHECK"] = "1"

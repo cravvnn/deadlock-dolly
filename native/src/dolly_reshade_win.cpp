@@ -494,6 +494,10 @@ static bool initialize_impl(const wchar_t* library_path, const wchar_t* config_p
             message("Start a new Dolly session with its optional ReShade setting enabled.");
             return false;
         }
+        // Clear any inherited RESHADE_DISABLE_INPUT_HOOK unconditionally before
+        // LoadLibraryExW: ReShade checks variable existence (even "0" disables
+        // user32/DirectInput hooks and causes "No keyboard or mouse input available.").
+        SetEnvironmentVariableW(L"RESHADE_DISABLE_INPUT_HOOK", nullptr);
         if (another_runtime_loaded()) {
             message(
                 "Another ReShade runtime is already loaded. Dolly's managed runtime was not started.");
@@ -869,6 +873,17 @@ bool reshade_render(IDXGISwapChain* chain, ID3D11Device* device, ID3D11DeviceCon
                     "ReShade requires a single-sample SDR RGBA/BGRA game backbuffer. Disable MSAA/HDR and restart the editing session.");
                 return false;
             }
+            DWORD window_pid = 0;
+            if (!desc.OutputWindow ||
+                !GetWindowThreadProcessId(desc.OutputWindow, &window_pid) ||
+                window_pid != GetCurrentProcessId()) {
+                creation_failed = true;
+                failed.store(true, std::memory_order_release);
+                active.store(false, std::memory_order_release);
+                message(
+                    "ReShade cannot attach input to a swapchain owned by another process. Disable external overlays (Special K, RivaTuner, capture wrappers) and restart.");
+                return false;
+            }
             Runtime* created = nullptr;
             if (!api->create(reshade::api::device_api::d3d11, device, context, chain,
                              api->config_utf8.c_str(), &created) ||
@@ -878,6 +893,10 @@ bool reshade_render(IDXGISwapChain* chain, ID3D11Device* device, ID3D11DeviceCon
                 message("ReShade could not create a runtime for this DirectX 11 view.");
                 return false;
             }
+            // SDL3 registers raw mouse input on its helper HWND after startup;
+            // republish existing mouse/keyboard raw registrations now that the
+            // runtime and swapchain window are bound so ReShade sees them.
+            publish_existing_raw_registrations();
             runtime = created;
             runtime_chain = chain;
             opened.store(false);
@@ -893,9 +912,12 @@ bool reshade_render(IDXGISwapChain* chain, ID3D11Device* device, ID3D11DeviceCon
         }
         const unsigned request = requested.load(std::memory_order_acquire);
         if (request) {
+            if (request == 2)
+                publish_existing_raw_registrations();
             applying_request = true;
-            const bool accepted =
-                runtime->open_overlay(request == 2, reshade::api::input_source::keyboard);
+            const bool accepted = runtime->open_overlay(
+                request == 2, request == 2 ? reshade::api::input_source::mouse
+                                           : reshade::api::input_source::none);
             applying_request = false;
             if (accepted)
                 opened.store(request == 2, std::memory_order_release);
@@ -988,5 +1010,10 @@ void reshade_set_uniform_catalog_for_test(std::vector<ReShadeUniformInfo> items)
     std::lock_guard<std::mutex> lock(gUniformCatalogMutex);
     gUniformCatalog.swap(items);
     gUniformCatalogDirty.store(false, std::memory_order_release);
+}
+
+void reshade_set_overlay_open_for_test(bool open) noexcept {
+    opened.store(open, std::memory_order_release);
+    requested.store(0u, std::memory_order_release);
 }
 }

@@ -2043,6 +2043,107 @@ void editor_cursor_startup_checks() {
                        saved_view.horizontal_fov, saved_view.view_width, saved_view.view_height);
 }
 
+unsigned set_cursor_pos_spy_calls = 0;
+BOOL WINAPI observe_set_cursor_pos(int, int) {
+    ++set_cursor_pos_spy_calls;
+    return TRUE;
+}
+unsigned clip_cursor_spy_calls = 0;
+bool clip_cursor_spy_last_nonnull = false;
+BOOL WINAPI observe_clip_cursor_ptr(const RECT* rect) {
+    ++clip_cursor_spy_calls;
+    clip_cursor_spy_last_nonnull = (rect != nullptr);
+    return TRUE;
+}
+
+void editor_reshade_cursor_checks() {
+    const auto saved_window = dolly::gWindow.load();
+    const auto saved_fg = editor_foreground_window_stub;
+    const auto saved_connected = dolly::gConnected.load();
+    const auto saved_overlay = dolly::gOverlay.load();
+    const auto saved_input = dolly::gInput.load();
+    const auto saved_owner = dolly::gOwner.load();
+    const auto saved_set_pos = dolly::gSetCursorPos;
+    const auto saved_clip = dolly::gClipCursor;
+    const auto saved_config = std::atomic_load(&dolly::gConfig);
+
+    const HWND synthetic_hwnd = reinterpret_cast<HWND>(std::uintptr_t(0x52534844));
+    auto cfg = std::make_shared<EditorConfig>();
+    if (saved_config)
+        *cfg = *saved_config;
+    cfg->enabled = 1;
+    std::atomic_store(&dolly::gConfig, std::shared_ptr<const EditorConfig>(cfg));
+    dolly::gWindow = synthetic_hwnd;
+    editor_foreground_window_stub = synthetic_hwnd;
+    dolly::gConnected = true;
+    dolly::gOverlay = true;
+    dolly::gInput = true;
+    dolly::gSetCursorPos = observe_set_cursor_pos;
+    dolly::gClipCursor = observe_clip_cursor_ptr;
+    set_cursor_pos_spy_calls = 0;
+    clip_cursor_spy_calls = 0;
+
+    // Engage boundless look on Panel, then hand off to ReShade: boundless look
+    // must be released cleanly so the cursor is not left trapped.
+    editor_set_owner(EditorOwner::Panel);
+    dolly::gBoundlessLook.request(true);
+    dolly::gBoundlessLook.tick(true, true, {100, 100}, {0, 0, 1280, 720});
+    require(dolly::gBoundlessLook.engaged(), "Synthetic boundless look did not engage");
+    reshade_set_overlay_open_for_test(true);
+    editor_set_owner(EditorOwner::ReShade);
+    require(!dolly::gBoundlessLook.engaged() && !dolly::gBoundlessLook.wanted(),
+            "Switching owner to ReShade left boundless look active or wanted");
+
+    // While ReShade owns the cursor, Deadlock SetCursorPos warps must be blocked
+    // and Deadlock ClipCursor(&rect) calls must be turned into ClipCursor(nullptr).
+    require(dolly::reshade_owns_cursor(), "ReShade cursor ownership was not active");
+    const auto pos_before = set_cursor_pos_spy_calls;
+    require(dolly::set_cursor_pos_hook(640, 360) == TRUE &&
+                set_cursor_pos_spy_calls == pos_before,
+            "Game SetCursorPos warp was not blocked while ReShade overlay was open");
+
+    const RECT game_clip{10, 10, 1270, 710};
+    const auto clip_before = clip_cursor_spy_calls;
+    clip_cursor_spy_last_nonnull = true;
+    require(dolly::clip_cursor_hook(&game_clip) == TRUE &&
+                clip_cursor_spy_calls == clip_before + 1 && !clip_cursor_spy_last_nonnull,
+            "Game ClipCursor rect was not turned into unclipped nullptr while ReShade was open");
+
+    // WM_SETCURSOR over the client area hides the OS cursor while ReShade draws
+    // its software cursor; non-client chrome (titlebar) passes through normally.
+    LRESULT wm_result = 0;
+    require(editor_window_message(synthetic_hwnd, WM_SETCURSOR, 0, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE),
+                                  wm_result) &&
+                wm_result == TRUE,
+            "Client-area WM_SETCURSOR was not handled while ReShade overlay was open");
+    wm_result = 0;
+    require(!editor_window_message(synthetic_hwnd, WM_SETCURSOR, 0,
+                                   MAKELPARAM(HTCAPTION, WM_MOUSEMOVE), wm_result),
+            "Non-client titlebar WM_SETCURSOR was swallowed while ReShade overlay was open");
+
+    // Switching back to GameUI releases ReShade cursor protection so normal
+    // SetCursorPos and ClipCursor pass through again.
+    reshade_set_overlay_open_for_test(false);
+    editor_set_owner(EditorOwner::GameUI);
+    require(!dolly::reshade_owns_cursor(), "ReShade cursor ownership lingered after leaving ReShade");
+    require(dolly::set_cursor_pos_hook(320, 240) == TRUE &&
+                set_cursor_pos_spy_calls == pos_before + 1,
+            "SetCursorPos did not resume pass-through after leaving ReShade");
+    require(dolly::clip_cursor_hook(&game_clip) == TRUE && clip_cursor_spy_last_nonnull,
+            "ClipCursor did not resume pass-through after leaving ReShade");
+
+    editor_force_release_boundless_rmb_look();
+    std::atomic_store(&dolly::gConfig, saved_config);
+    dolly::gSetCursorPos = saved_set_pos;
+    dolly::gClipCursor = saved_clip;
+    dolly::gConnected = saved_connected;
+    dolly::gOverlay = saved_overlay;
+    dolly::gInput = saved_input;
+    editor_foreground_window_stub = saved_fg;
+    dolly::gWindow = saved_window;
+    editor_set_owner(saved_owner);
+}
+
 void editor_input_checks() {
     // Feed the real key-transition handler after its callers' focus checks.
     // No foreground window or OS input injection is needed for this fixture.
@@ -5521,6 +5622,7 @@ void run() {
     f.frame();
     effect_checks(f);
     editor_cursor_startup_checks();
+    editor_reshade_cursor_checks();
     editor_input_checks();
     editor_function_key_lockup_checks();
     editor_alt_tab_focus_checks();

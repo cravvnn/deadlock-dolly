@@ -246,6 +246,11 @@ class RuntimeInspectionTests(unittest.TestCase):
         self.assertIn("kReShadeApiMin = 10", src)
         self.assertIn("negotiate_reshade_api", src)
         self.assertIn("preferred_api_for_version", src)
+        self.assertIn("reshade::api::input_source::mouse", src)
+        self.assertNotIn("reshade::api::input_source::keyboard", src)
+        self.assertIn("GetWindowThreadProcessId", src)
+        self.assertIn('SetEnvironmentVariableW(L"RESHADE_DISABLE_INPUT_HOOK", nullptr)', src)
+        self.assertGreaterEqual(src.count("publish_existing_raw_registrations()"), 3)
 
         vendor = repo / "native" / "vendor" / "reshade"
         upstream = json.loads((vendor / "UPSTREAM.json").read_text(encoding="utf-8"))
@@ -289,6 +294,36 @@ class ReShadeLogAndDiagnosticsTests(unittest.TestCase):
         self.assertIn("2 effects failed to compile", str(info["summary"]))
         self.assertIn("OldDOF.fx", str(info["summary"]))
         self.assertIn("LegacyLUT.fx", str(info["summary"]))
+
+    def test_summarize_reshade_log_reports_input_capture_warning(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        log = root / "ReShade.log"
+        log.write_text(
+            "12:00:00:000 [3] | INFO  | Initializing crosire's ReShade version '6.9.1'\n"
+            "12:00:01:000 [3] | WARN  | Cannot capture input for window 0x00123456 created by a different process.\n",
+            encoding="utf-8",
+        )
+        reshade_setup._LOG_ERROR_CACHE.clear()
+        info = reshade_setup.summarize_reshade_log_errors(log)
+        self.assertEqual(info["count"], 1)
+        self.assertIn("input", str(info["summary"]).lower())
+
+    def test_launcher_strips_inherited_reshade_disable_input_hook_case_insensitively(self):
+        from dolly import launcher
+
+        env = {
+            "RESHADE_DISABLE_INPUT_HOOK": "1",
+            "Reshade_Disable_Input_Hook": "0",
+            "reshade_disable_input_hook": "",
+            "KEEP_ME": "yes",
+        }
+        launcher.sanitize_reshade_environment(env)
+        self.assertEqual(env, {"KEEP_ME": "yes"})
+        repo = Path(__file__).resolve().parents[1]
+        src = (repo / "dolly" / "launcher.py").read_text(encoding="utf-8")
+        self.assertIn("sanitize_reshade_environment(environment)", src)
+        self.assertIn('environment["RESHADE_DISABLE_GRAPHICS_HOOK"] = "1"', src)
 
     def test_diagnostics_archive_includes_reshade_log_and_ini(self):
         import zipfile

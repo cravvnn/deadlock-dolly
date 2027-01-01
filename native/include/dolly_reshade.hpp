@@ -73,5 +73,6 @@ struct ReShadeUniformInfo {
 
 std::vector<ReShadeUniformInfo> reshade_uniform_catalog() noexcept;
 void reshade_set_uniform_catalog_for_test(std::vector<ReShadeUniformInfo> items) noexcept;
+void reshade_set_overlay_open_for_test(bool open) noexcept;
 }
 #endif

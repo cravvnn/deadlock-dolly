@@ -1018,8 +1018,13 @@ UINT WINAPI raw_buffer_hook(PRAWINPUT data, PUINT size, UINT header) {
     }
     return result;
 }
+bool reshade_owns_cursor() noexcept {
+    return configured() && focused() &&
+           (gOwner.load() == EditorOwner::ReShade || reshade_overlay_open() ||
+            reshade_overlay_pending());
+}
 BOOL WINAPI set_cursor_pos_hook(int x, int y) {
-    if (owns_input() && gOwner.load() == EditorOwner::Panel)
+    if ((owns_input() && gOwner.load() == EditorOwner::Panel) || reshade_owns_cursor())
         return TRUE;
     return gSetCursorPos(x, y);
 }
@@ -1031,7 +1036,7 @@ BOOL WINAPI clip_cursor_hook(const RECT* rect) {
         const RECT keep{LONG(held.left), LONG(held.top), LONG(held.right), LONG(held.bottom)};
         return gClipCursor(&keep);
     }
-    if (owns_input() && gOwner.load() == EditorOwner::Panel)
+    if ((owns_input() && gOwner.load() == EditorOwner::Panel) || reshade_owns_cursor())
         return gClipCursor(nullptr);
     if (rect && gGameMenu.load())
         gGameMenuGameClip = true;
@@ -3392,8 +3397,11 @@ void editor_set_owner(EditorOwner owner) noexcept {
         reshade_request_overlay(false);
     if (owner == EditorOwner::ReShade && !reshade_overlay_open() && !reshade_overlay_pending())
         return;
-    if (owner != EditorOwner::Panel)
+    if (owner != EditorOwner::Panel) {
         gAnimCameraLock.store(false, std::memory_order_release);
+        if (gBoundlessLook.engaged() || gBoundlessLook.wanted())
+            editor_force_release_boundless_rmb_look();
+    }
     if (owner == EditorOwner::Disabled)
         gAnimCameraSolo.store(false, std::memory_order_release);
     if (owner != EditorOwner::Panel)
@@ -3740,9 +3748,11 @@ bool editor_window_message(HWND window, UINT message, WPARAM wparam, LPARAM lpar
     }
     if (before && (message == WM_CHAR || message == WM_SYSCHAR || message == WM_UNICHAR))
         return true;
-    // Hide the OS pointer on its owning window thread. The panel draws its own
-    // pointer; Present must not change OS cursor/capture ownership.
-    if (before && message == WM_SETCURSOR) {
+    // Hide the OS pointer on its owning window thread while Dolly's panel or
+    // ReShade's overlay draws its own software pointer; Present must not
+    // change OS cursor/capture ownership.
+    if ((before || (reshade_owns_cursor() && LOWORD(lparam) == HTCLIENT)) &&
+        message == WM_SETCURSOR) {
         SetCursor(nullptr);
         result = TRUE;
         return true;
