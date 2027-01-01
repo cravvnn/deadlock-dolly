@@ -82,6 +82,7 @@ inline constexpr std::size_t kConVarValueByteOff = 0x58;
 inline constexpr std::size_t kMaxObservedObjects = 16384;
 inline constexpr std::size_t kMaxObservedLamps = 1024;
 inline constexpr std::size_t kMaxObservedProbes = 512;
+inline constexpr std::size_t kMaxObservedEmissives = 512;
 inline constexpr std::size_t kMaxLampFrusta = 6;
 inline constexpr std::size_t kMaxExcludedObjects = 512;
 inline constexpr std::size_t kMaxExcludedOwners = 32;
@@ -267,6 +268,11 @@ void reset_for_test() noexcept;
 // Reports whether a CModel / renderable asset path is a non-editable FX card,
 // smoke/steam plume, volumetric cloud, particle model, or overlay sheet.
 bool is_excluded_fx_model_name(const char* name) noexcept;
+
+// Reports whether a CModel / renderable asset path is a pure emissive lit
+// window, neon sign, lightbox, or lamp-bulb glow mesh that should dim/hide
+// under "All lights off" without touching cars, lamp posts, or metal surfaces.
+bool is_emissive_window_model_name(const char* name) noexcept;
 
 // Pure math helper exposed for testing: composes orig_matrix with delta
 // position/angles/scale around pivot_pos and transforms orig_mins/orig_maxs.

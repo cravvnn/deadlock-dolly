@@ -95,6 +95,8 @@ std::uint32_t gPhysShakeSequence = 0;
 std::shared_ptr<const pov_smooth_wire::Config> gPovSmoothConfig;
 std::uint32_t gPovSmoothSequence = 0;
 std::shared_ptr<const proj_follow_wire::Config> gProjFollowV2Config;
+std::mutex gProjFollowTelemetryMutex;
+proj_follow_runtime::LiveTelemetry gProjFollowTelemetry{};
 std::uint32_t gProjFollowV2Sequence = 0;
 std::shared_ptr<const map_edit_wire::Config> gMapEditConfig;
 std::uint32_t gMapEditSequence = 0;
@@ -804,6 +806,20 @@ void dispatch_key_press(unsigned vk) noexcept {
             return;
         }
     }
+    // Direct keyframe jump: 1-9, 0 (keys 1-10) and Shift+1-9, Shift+0 (keys 11-20)
+    // when no custom shortcut claimed the digit chord.
+    if ((owner == EditorOwner::Panel || owner == EditorOwner::Flight) && !gTextInput.load() &&
+        !sandbox_busy && !reshade_overlay_open() && !gGameMenu.load() && vk >= '0' && vk <= '9' &&
+        (modifiers() & 3u) == 0u && !key_down(VK_LWIN) && !key_down(VK_RWIN) &&
+        (c->playback_flags & kEditorPlaybackStateMask) == 0u &&
+        !editor_recording_locks_cameras(editor_recording_status().state)) {
+        const std::uint32_t base_slot = (vk == '0') ? 9u : std::uint32_t(vk - '1');
+        const std::uint32_t slot = base_slot + ((modifiers() & 4u) != 0u ? 10u : 0u);
+        if (slot < c->camera_count) {
+            editor_enqueue(EditorAction::SelectView, double(slot));
+            return;
+        }
+    }
 }
 void key_event(unsigned vk, bool down) noexcept {
     if (vk >= 256)
@@ -1068,6 +1084,17 @@ bool editor_stage_mode() noexcept {
 }
 std::uint32_t editor_stage_fixed_step_fps() noexcept {
     return gConnected.load() ? gStageStepFps.load(std::memory_order_acquire) : 0;
+}
+std::uint32_t editor_stage_shutter_sub_steps() noexcept {
+    auto c = std::atomic_load(&gConfig);
+    if (!c || !gConnected.load() || (c->reserved & kEditorConfigStage) == 0 ||
+        (c->video_flags & 1u) == 0)
+        return 1u;
+    const std::uint32_t samples = editor_shutter_samples(c->flags);
+    if (samples <= 1u)
+        return 1u;
+    const std::uint32_t angle = editor_shutter_angle(c->flags);
+    return angle == 360u ? samples : (angle == 90u ? samples * 4u : samples * 2u);
 }
 double editor_stage_playback_speed() noexcept {
     auto c = std::atomic_load(&gConfig);
@@ -1813,6 +1840,15 @@ void editor_set_proj_follow_v2_config_for_test(const proj_follow_wire::Config* c
     else
         std::atomic_store(&gProjFollowV2Config,
                           std::make_shared<const proj_follow_wire::Config>(*cfg));
+}
+void editor_publish_proj_follow_telemetry(const proj_follow_runtime::LiveTelemetry& status) noexcept {
+    std::unique_lock<std::mutex> lock(gProjFollowTelemetryMutex, std::try_to_lock);
+    if (lock.owns_lock())
+        gProjFollowTelemetry = status;
+}
+proj_follow_runtime::LiveTelemetry editor_proj_follow_telemetry() noexcept {
+    std::lock_guard<std::mutex> lock(gProjFollowTelemetryMutex);
+    return gProjFollowTelemetry;
 }
 std::shared_ptr<const map_edit_wire::Config> editor_map_edit_snapshot() noexcept {
     if (!gConnected.load())

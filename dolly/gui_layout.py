@@ -471,6 +471,7 @@ def build_settings(app):
         show_reshade_keybinds=lambda: app._show_keybinds("reshade"),
         open_reshade_custom_folder=app._open_reshade_custom_folder,
         open_reshade_log=getattr(app, "_open_reshade_log", None),
+        configure_reshade_depth=getattr(app, "_configure_reshade_depth", None),
         refresh_previews=getattr(app, "_refresh_character_previews", None),
         save_ui_scale=getattr(app, "_save_ui_scale_preference", None),
         restart_app=getattr(app, "_restart_for_ui_scale", None),
@@ -489,6 +490,7 @@ def build_settings(app):
     app.reshade_library_button = view.reshade_library_button
     app.reshade_custom_folder_button = view.reshade_custom_folder_button
     app.reshade_log_button = view.reshade_log_button
+    app.reshade_depth_button = view.reshade_depth_button
     app.reshade_card = view.reshade_card
     app.reshade_configure_button = view.reshade_configure_button
     app.reshade_disable_button = view.reshade_disable_button
@@ -638,6 +640,8 @@ def build_export(app):
     app.video_camera_options = view.video_camera_options
     app.video_pov_duration_combo = view.video_pov_duration_combo
     app.video_pov_duration_combo.bind("<<ComboboxSelected>>", app._pov_duration_changed)
+    app.video_pov_duration_combo.bind("<FocusOut>", app._pov_duration_changed, add="+")
+    app.video_pov_duration_combo.bind("<Return>", app._pov_duration_changed, add="+")
     app.video_reconstructed_audio_check = view.video_reconstructed_audio_check
     app.video_ae_camera_check = view.video_ae_camera_check
     app.video_usd_camera_check = view.video_usd_camera_check

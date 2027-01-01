@@ -211,6 +211,11 @@ def query_field_offsets(controller) -> dict[str, int]:
                    else "schema_detailed_class_layout")
         texts[layout_class] = str(controller._request(
             command + " " + layout_class, timeout=5))
+    try:
+        texts["C_BasePlayerPawn"] = str(controller._request(
+            "schema_detailed_class_layout C_BasePlayerPawn", timeout=5, allow_error=True))
+    except Exception:  # noqa: BLE001 - optional controller handle for projectile owner filter
+        pass
     offsets = parse_fields(texts)
     offsets["scene_node"] = player_layer.parse_scene_node_offset(texts["C_BaseEntity"])
     offsets["owner"] = player_layer.parse_owner_offset(texts["CGameSceneNode"])
@@ -221,6 +226,7 @@ def query_field_offsets(controller) -> dict[str, int]:
     if missing:
         raise RuntimeError("The live schema did not report: " + ", ".join(missing))
     result = {name: offsets[name] for name in RUNTIME_FIELD_ORDER}
-    if "life_state" in offsets:
-        result["life_state"] = offsets["life_state"]
+    for optional_name in ("life_state", "owner_entity", "pawn_controller"):
+        if optional_name in offsets:
+            result[optional_name] = offsets[optional_name]
     return result

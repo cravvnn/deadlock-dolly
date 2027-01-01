@@ -29,6 +29,7 @@
 #include "dolly_phys_shake_wire.hpp"
 #include "dolly_pov_smooth_wire.hpp"
 #include "dolly_proj_follow_wire.hpp"
+#include "dolly_proj_follow_runtime.hpp"
 #include "dolly_anim_layers.hpp"
 #include "dolly_dense_anim.hpp"
 #include "dolly_curve_sculpt.hpp"
@@ -2060,6 +2061,7 @@ struct EditorSnapshot {
 EditorSnapshot editor_snapshot() noexcept;
 bool editor_stage_mode() noexcept;
 std::uint32_t editor_stage_fixed_step_fps() noexcept;
+std::uint32_t editor_stage_shutter_sub_steps() noexcept;
 double editor_stage_playback_speed() noexcept;
 video::Status editor_recording_status() noexcept;
 inline bool editor_recording_locks_cameras(video::State state) noexcept {
@@ -2204,6 +2206,8 @@ pov_smooth_wire::Config editor_pov_smooth_config() noexcept;
 void editor_set_pov_smooth_config_for_test(const pov_smooth_wire::Config* cfg) noexcept;
 proj_follow_wire::Config editor_proj_follow_v2_config() noexcept;
 void editor_set_proj_follow_v2_config_for_test(const proj_follow_wire::Config* cfg) noexcept;
+void editor_publish_proj_follow_telemetry(const proj_follow_runtime::LiveTelemetry& status) noexcept;
+proj_follow_runtime::LiveTelemetry editor_proj_follow_telemetry() noexcept;
 std::shared_ptr<const map_edit_wire::Config> editor_map_edit_snapshot() noexcept;
 void editor_set_map_edit_snapshot_for_test(
     std::shared_ptr<const map_edit_wire::Config> snap) noexcept;

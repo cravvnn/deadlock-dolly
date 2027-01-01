@@ -41,6 +41,11 @@ _CUSTOM_README_TEXT = (
 _SHADER_RELATIVE = Path("third_party") / "reshade_shaders"
 _PRESET_RELATIVE = Path("assets") / "reshade" / PRESET_NAME
 OVERLAY_KEY_OFF = "0,0,0,0"
+DEPTH_PREPROCESSOR_DEFS: tuple[tuple[str, str], ...] = (
+    ("RESHADE_DEPTH_INPUT_IS_UPSIDE_DOWN", "0"),
+    ("RESHADE_DEPTH_INPUT_IS_REVERSED", "1"),
+    ("RESHADE_DEPTH_INPUT_IS_LOGARITHMIC", "0"),
+)
 
 _IMAGE_FILE_MACHINE_AMD64 = 0x8664
 _IMAGE_FILE_MACHINE_I386 = 0x014C
@@ -665,6 +670,128 @@ def _write_config(path: Path, data: bytes) -> None:
             pass
 
 
+def _merge_preprocessor_defs(existing: str, updates: tuple[tuple[str, str], ...] = DEPTH_PREPROCESSOR_DEFS) -> str:
+    """Merge ``KEY=VAL`` preprocessor entries while preserving user definitions."""
+    wanted = {k.strip(): (k.strip(), str(v).strip()) for k, v in updates if k.strip()}
+    wanted_lower = {k.lower(): k for k in wanted}
+    entries: list[str] = []
+    seen: set[str] = set()
+    for raw in (existing or "").split(","):
+        token = raw.strip()
+        if not token:
+            continue
+        if "=" in token:
+            key, val = token.split("=", 1)
+            key_s = key.strip()
+            low = key_s.lower()
+            if low in seen:
+                continue
+            seen.add(low)
+            if low in wanted_lower:
+                canon_k, canon_v = wanted[wanted_lower[low]]
+                entries.append(f"{canon_k}={canon_v}")
+            else:
+                entries.append(f"{key_s}={val.strip()}")
+        else:
+            low = token.lower()
+            if low in seen:
+                continue
+            seen.add(low)
+            if low in wanted_lower:
+                canon_k, canon_v = wanted[wanted_lower[low]]
+                entries.append(f"{canon_k}={canon_v}")
+            else:
+                entries.append(token)
+    for canon_k, canon_v in wanted.values():
+        if canon_k.lower() not in seen:
+            seen.add(canon_k.lower())
+            entries.append(f"{canon_k}={canon_v}")
+    return ",".join(entries)
+
+
+def configure_depth_preprocessor(config_path) -> dict[str, object]:
+    """Write Deadlock DX11 Reversed-Z depth preprocessor flags into ``ReShade.ini``."""
+    path = Path(str(config_path)).expanduser()
+    try:
+        original_bytes = path.read_bytes()
+    except FileNotFoundError:
+        original_bytes = b""
+    original = original_bytes.decode("utf-8-sig")
+    newline = "\r\n" if "\r\n" in original else ("\n" if original else "\r\n")
+    lines = original.splitlines()
+
+    header, end = _section(lines, "GENERAL")
+    index, existing = _find_field(lines, header, end, "PreprocessorDefinitions")
+    merged = _merge_preprocessor_defs(existing, DEPTH_PREPROCESSOR_DEFS)
+    if index is None:
+        lines.insert(end, f"PreprocessorDefinitions={merged}")
+    else:
+        lines[index] = f"PreprocessorDefinitions={merged}"
+
+    result = newline.join(lines) + newline
+    changed = result != original
+    if changed:
+        bom = b"\xef\xbb\xbf" if original_bytes.startswith(b"\xef\xbb\xbf") else b""
+        _write_config(path, bom + result.encode("utf-8"))
+    return {"path": path, "changed": changed, "definitions": merged}
+
+
+def list_installed_shaders(config_path, library_root=None) -> dict[str, object]:
+    """Count installed ``.fx`` shaders grouped by pack across Custom, external, and bundled folders."""
+    roots: list[tuple[str, Path]] = []
+    custom_root = custom_effects_root(config_path)
+    if custom_root.is_dir():
+        roots.append(("Custom", custom_root))
+    if library_root is not None:
+        lib_shaders, _ = library_paths(library_root)
+        if lib_shaders is not None and lib_shaders.is_dir():
+            roots.append((lib_shaders.name or "Library", lib_shaders))
+    bundled_shaders, _ = bundled_shader_paths()
+    if bundled_shaders is not None and bundled_shaders.is_dir():
+        roots.append(("Bundled", bundled_shaders))
+
+    packs: dict[str, int] = {}
+    seen_files: set[str] = set()
+    for base_label, root in roots:
+        try:
+            for dirpath, _dirnames, filenames in os.walk(root):
+                for fname in filenames:
+                    if not fname.lower().endswith(".fx"):
+                        continue
+                    full = Path(dirpath) / fname
+                    norm = _normalize_path(str(full))
+                    if norm in seen_files:
+                        continue
+                    seen_files.add(norm)
+                    try:
+                        rel_parts = full.relative_to(root).parts
+                    except ValueError:
+                        rel_parts = ()
+                    if base_label == "Custom":
+                        if len(rel_parts) >= 3 and rel_parts[0].lower() == "shaders":
+                            pack = rel_parts[1]
+                        elif len(rel_parts) >= 2 and rel_parts[0].lower() != "shaders":
+                            pack = rel_parts[0]
+                        else:
+                            pack = "Custom"
+                    else:
+                        pack = base_label
+                    packs[pack] = packs.get(pack, 0) + 1
+        except OSError:
+            continue
+
+    ordered = sorted(packs.items(), key=lambda item: (-item[1], item[0].casefold()))
+    total = sum(count for _name, count in ordered)
+    if not ordered:
+        summary = "No .fx shaders found yet."
+    else:
+        shown = ", ".join(f"{name} ({count})" for name, count in ordered[:4])
+        extra = f" +{len(ordered) - 4} more" if len(ordered) > 4 else ""
+        noun = "shader" if total == 1 else "shaders"
+        summary = f"{total} {noun} ready: {shown}{extra}."
+    return {"total_fx": total, "packs": ordered, "summary": summary}
+
+
 def prepare_config(config_path, library_root=None) -> dict:
     """Merge bundled, custom, and chosen shader paths and preset into a ReShade config.
 
@@ -708,6 +835,15 @@ def prepare_config(config_path, library_root=None) -> dict:
 
     if has_library:
         _merge_library(lines, shader_paths, texture_paths, preset)
+        # Seed Deadlock DX11 Reversed-Z depth preprocessor defaults when absent so
+        # depth shaders (MXAO, DOF, DisplayDepth) work out of the box without
+        # overwriting a user's existing custom PreprocessorDefinitions.
+        gen_header, gen_end = _section(lines, "GENERAL")
+        prep_index, prep_existing = _find_field(lines, gen_header, gen_end, "PreprocessorDefinitions")
+        if prep_index is None:
+            lines.insert(gen_end, f"PreprocessorDefinitions={_merge_preprocessor_defs('')}")
+        elif not prep_existing.strip():
+            lines[prep_index] = f"PreprocessorDefinitions={_merge_preprocessor_defs('')}"
 
     header, end = _section(lines, "INPUT")
     index, existing = _find_field(lines, header, end, "KeyOverlay")

@@ -111,6 +111,7 @@ class SettingsActions:
     show_reshade_keybinds: Callable[..., object]
     open_reshade_custom_folder: Callable[..., object] | None = None
     open_reshade_log: Callable[..., object] | None = None
+    configure_reshade_depth: Callable[..., object] | None = None
     refresh_previews: Callable[..., object] | None = None
     save_ui_scale: Callable[..., object] | None = None
     restart_app: Callable[..., object] | None = None
@@ -221,7 +222,6 @@ class SettingsPage:
             fx_specs.append(("Custom FX folder", commands.open_reshade_custom_folder))
         if commands.open_reshade_log is not None:
             fx_specs.append(("Open ReShade log", commands.open_reshade_log))
-        fx_specs.append(("Menu shortcut...", commands.show_reshade_keybinds))
         fx_buttons = self._buttons(shade, tuple(fx_specs), indent=INDENT)
         self.reshade_library_button = fx_buttons[0]
         next_idx = 1
@@ -234,6 +234,12 @@ class SettingsPage:
             self.reshade_log_button = fx_buttons[next_idx]
         else:
             self.reshade_log_button = None
+        extra_specs = []
+        if commands.configure_reshade_depth is not None:
+            extra_specs.append(("Setup Reversed-Z Depth", commands.configure_reshade_depth))
+        extra_specs.append(("Menu shortcut...", commands.show_reshade_keybinds))
+        extra_buttons = self._buttons(shade, tuple(extra_specs), indent=INDENT)
+        self.reshade_depth_button = extra_buttons[0] if commands.configure_reshade_depth is not None else None
         self.reshade_status = shade.text(textvariable=state.reshade_status_text, top=15)
         presence = self.presence_card = page.add_card("Discord Rich Presence")
         self.discord_presence = tk.BooleanVar(page, value=state.discord_presence_initial)

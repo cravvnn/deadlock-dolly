@@ -1014,6 +1014,8 @@ class StageModeMixin:
         self._restore_hero_take_perks()
         if recorder is not None and recorder.is_recording:
             recorder.cancel()
+        if getattr(self, "_stage_movers_paused", False):
+            self._stage_pause_map_movers(False)
         journal = getattr(self, "_stage_restore", None)
         if not journal or not self._alive() or self._console is None:
             if not self._alive():
@@ -1125,8 +1127,26 @@ class StageModeMixin:
         if project is None:
             self._resume_debug_view()
         self._stage_wait_particles_settled()
+        # Hold live map func_movers (e.g. Hideout train) during export prep and
+        # multi-pass handoffs so they do not drift before frame 0 begins.
+        self._stage_pause_map_movers(True)
         self._recording_replay = (self._session, self._session_name(), 0)
         self._message("Stage prepared for recording. Play the shot once, then finish recording.")
+
+    def _stage_pause_map_movers(self, paused: bool):
+        if not self._stage_map or not self._alive() or self._console is None:
+            if not self._alive() or self._console is None:
+                self._stage_movers_paused = False
+            return
+        want = bool(paused)
+        if want == bool(getattr(self, "_stage_movers_paused", False)):
+            return
+        cmd = "ent_fire func_mover Stop" if want else "ent_fire func_mover Start"
+        try:
+            self._request(cmd, allow_error=True, timeout=2.0)
+            self._stage_movers_paused = want
+        except Exception:  # noqa: BLE001 - maps without func_mover must never fail export
+            LOG.debug("Stage map mover sync command skipped (%s)", cmd, exc_info=True)
 
     def _stage_prepare_shot(self):
         if self._recorder_active():
@@ -1194,6 +1214,17 @@ class StageModeMixin:
             self._playback_samples.clear()
             try:
                 self._temporary_playback_value("engine_no_focus_sleep", 0.0)
+                if export is None:
+                    # Sync live map entities (Hideout train, map movers) with Stage playback speed
+                    # whenever fixed-step host_framerate is not already driving the engine clock.
+                    stage_timescale = speed
+                    if project.speed_keys:
+                        from . import speed_curve as _sc
+                        stage_timescale = _sc.compile_map(project.speed_keys, project.duration, speed).speed_at(start)
+                    if abs(stage_timescale - 1.0) > 1e-4 or project.speed_keys:
+                        self._temporary_playback_value(
+                            "host_timescale", stage_timescale, force_journal=bool(project.speed_keys)
+                        )
                 frame = project.evaluate(start)
                 frame["cvars"] = {}
                 self.resume_export_timing()
@@ -1202,6 +1233,8 @@ class StageModeMixin:
                 self._native_last_status = native.status()
                 self._require_native_demo(self._native_last_status)
                 self._resume_debug_view()
+                if getattr(self, "_stage_movers_paused", False):
+                    self._stage_pause_map_movers(False)
                 native.play()
                 self._applied_pose = frame
                 self._message("Playing the stage camera path at render time.", playing=True,
@@ -1215,6 +1248,8 @@ class StageModeMixin:
                     self._thread = None
                     raise
             except Exception as exc:
+                if getattr(self, "_stage_movers_paused", False):
+                    self._stage_pause_map_movers(False)
                 if self._debug_view.suspended:
                     self._resume_debug_view()
                 self._playback_details["error"] = str(exc)
@@ -1238,6 +1273,12 @@ class StageModeMixin:
         failure = None
         identity_misses = 0
         waiter = FrameWait()
+        stage_curve = None
+        stage_curve_sent = None
+        if project.speed_keys and getattr(self, "_export_timing", None) is None:
+            from . import speed_curve as _sc
+            stage_curve = _sc.compile_map(project.speed_keys, project.duration, speed)
+            stage_curve_sent = round(stage_curve.speed_at(start), 4)
         try:
             evaluator = (project.compile_evaluator()
                          if callable(getattr(project, "compile_evaluator", None))
@@ -1280,6 +1321,14 @@ class StageModeMixin:
                             if identity_misses > 1:
                                 raise
                     next_identity = time.perf_counter() + 1
+                if stage_curve is not None and status.get("state") == "playing":
+                    target_ts = round(stage_curve.speed_at(phase), 4)
+                    if stage_curve_sent is None or abs(target_ts - stage_curve_sent) > 0.01 * max(0.05, stage_curve_sent):
+                        try:
+                            self._request("host_timescale " + numeric(target_ts), allow_error=True, timeout=1.0)
+                            stage_curve_sent = target_ts
+                        except Exception:  # noqa: BLE001 - best-effort curve sync
+                            LOG.debug("Stage speed curve host_timescale update skipped", exc_info=True)
                 eval_t = min(project.duration, max(0, phase))
                 cvars_fn = getattr(project, "evaluate_cvars", None)
                 evaluated_cvars = (evaluator.evaluate_cvars(eval_t) if evaluator is not None

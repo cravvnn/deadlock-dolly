@@ -1460,5 +1460,82 @@ class StageCrashReportingTests(unittest.TestCase):
         self.assertFalse(hasattr(Controller, "_require_native_dof_support"))
 
 
+class StageLiveMapPropSyncTests(unittest.TestCase):
+    def test_stage_pause_map_movers_issues_stop_start_and_restores_on_disconnect(self):
+        bridge = FakeBridge()
+        controller, console = stage_controller(bridge=bridge, stage="dl_hideout")
+        console.requests.clear()
+
+        controller._stage_pause_map_movers(True)
+        self.assertTrue(any("ent_fire func_mover Stop" in cmd for cmd in console.requests))
+        self.assertTrue(controller._stage_movers_paused)
+
+        # Idempotent pause does not spam duplicate Stop commands.
+        before = len(console.requests)
+        controller._stage_pause_map_movers(True)
+        self.assertEqual(len(console.requests), before)
+
+        controller._stage_pause_map_movers(False)
+        self.assertTrue(any("ent_fire func_mover Start" in cmd for cmd in console.requests))
+        self.assertFalse(controller._stage_movers_paused)
+
+        # Leaving movers paused before disconnect safely resets state.
+        controller._stage_pause_map_movers(True)
+        controller.disconnect()
+        self.assertFalse(controller._stage_movers_paused)
+
+    def test_players_capture_preserves_shutter_samples_when_not_frozen(self):
+        from dolly import video_export
+        import inspect
+        src = inspect.getsource(video_export.VideoExport._start)
+        self.assertIn("if options.shutter_samples > 1 and frozen:", src)
+        self.assertNotIn("if options.shutter_samples > 1 and (frozen or capture_only):", src)
+
+    def test_stage_speed_curve_starting_at_1x_journals_and_restores_host_timescale(self):
+        controller, console = stage_controller(stage="dl_hideout")
+        console.values["host_timescale"] = 1.0
+        controller._temporary_playback_value("host_timescale", 1.0, force_journal=True)
+        self.assertEqual(controller._playback_restore.get("host_timescale"), 1.0)
+        # Simulate speed curve ramping host_timescale during playback.
+        controller._request("host_timescale 0.25")
+        self.assertAlmostEqual(console.values["host_timescale"], 0.25)
+        controller._restore_playback_settings()
+        self.assertAlmostEqual(console.values["host_timescale"], 1.0)
+
+    def test_stage_movers_not_resumed_by_journal_and_reset_on_stop_and_dead_session(self):
+        bridge = FakeBridge()
+        controller, console = stage_controller(bridge=bridge, stage="dl_hideout")
+        controller._stage_pause_map_movers(True)
+        self.assertTrue(controller._stage_movers_paused)
+        # Touching _stage_journal (e.g. HUD journal before native.play) must NOT unpause movers early.
+        controller._stage_journal()
+        self.assertTrue(controller._stage_movers_paused)
+        # stop() MUST resume movers cleanly.
+        controller.stop()
+        self.assertFalse(controller._stage_movers_paused)
+        # Dead session must clear _stage_movers_paused so the next session can pause cleanly.
+        controller._stage_pause_map_movers(True)
+        self.assertTrue(controller._stage_movers_paused)
+        controller._alive = lambda: False
+        controller._stage_pause_map_movers(False)
+        self.assertFalse(controller._stage_movers_paused)
+
+    def test_effects_matte_passes_disable_shutter_linear(self):
+        from dolly import aov_profile, gui
+        from dolly.video_export import VideoOptions
+
+        base = VideoOptions(
+            Path("take.mp4"), 60, 20_000_000, fixed_step=True, shutter_samples=8,
+            shutter_angle=180,
+            aov_profile=aov_profile.AovProfile(shutter_linear=True, odt_mode="agx"),
+        ).validated()
+        eb = gui.DollyApp._pass_options(base, Path("eb.mp4"), plate="effects_black")
+        ew = gui.DollyApp._pass_options(base, Path("ew.mp4"), plate="effects_white", white_clear=True)
+        w = gui.DollyApp._pass_options(base, Path("w.mp4"), plate="world")
+        self.assertFalse(eb.aov_profile.shutter_linear)
+        self.assertFalse(ew.aov_profile.shutter_linear)
+        self.assertTrue(w.aov_profile.shutter_linear)
+
+
 if __name__ == "__main__":
     unittest.main()

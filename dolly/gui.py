@@ -1469,6 +1469,7 @@ class DollyApp:
             row.set_visible(available)
         self._range_row_visible = available
         if not available:
+            self._loop_range_locks_pov_duration = False
             if variable.get():
                 variable.set(False)
             return
@@ -1486,9 +1487,10 @@ class DollyApp:
             text = plan.get("reason", "")
         if view.video_range_text.get() != text:
             view.video_range_text.set(text)
+        self._loop_range_locks_pov_duration = bool(plan.get("on") and plan.get("ok"))
         combo = getattr(self, "video_pov_duration_combo", None)
         if combo is not None:
-            combo.state(["disabled"] if plan.get("on") and plan.get("ok") else ["!disabled"])
+            combo.state(["disabled"] if self._loop_range_locks_pov_duration else ["!disabled"])
 
     def _pov_duration_changed(self, _event=None):
         self._publish_native_editor_state()
@@ -2474,6 +2476,129 @@ class DollyApp:
         if chosen.suffix.lower() != wanted:
             self.video_path.set(str(chosen.with_suffix(wanted)))
 
+    def _build_pov_project(self, range_plan: dict | None = None):
+        if range_plan is None:
+            from .editor_publication import demo_range_plan
+            range_plan = demo_range_plan(self)
+        use_range = bool(range_plan.get("on"))
+        if use_range and not range_plan.get("ok"):
+            raise ValueError(range_plan.get("reason") or "The In/Out range cannot be exported.")
+        duration = (float(range_plan["seconds"]) if use_range
+                    else float(self.video_pov_duration.get()))
+        if not math.isfinite(duration) or not .1 <= duration <= 120:
+            raise ValueError("Choose a POV duration between 0.1 and 120 replay seconds.")
+        state = self.controller.status()
+        tick = state.get("tick")
+        if not use_range:
+            bridge_fn = getattr(self.controller, "_native_bridge", None)
+            bridge = bridge_fn() if callable(bridge_fn) else None
+            if bridge is not None:
+                try:
+                    btick = bridge.status().get("tick")
+                    if isinstance(btick, int) and not isinstance(btick, bool) and btick >= 0:
+                        tick = btick
+                except Exception:
+                    pass
+        if tick is None or not (state.get("game_ui_visible")
+                                or state.get("game_follow_active")):
+            raise ValueError("Select a hero in Follow before using Player POV.")
+        if use_range:
+            tick = int(range_plan["start_tick"])
+        return Project(
+            name="Player POV", start_tick=int(tick),
+            confetti_enabled=self.project.confetti_enabled,
+            confetti_spawn_height=self.project.confetti_spawn_height,
+            confetti_despawn_on_ground=self.project.confetti_despawn_on_ground,
+            particles_preset=self.project.particles_preset,
+            particles_intensity=self.project.particles_intensity,
+            weather=self.project.weather,
+            hud_presets=self.project.hud_presets,
+            tick_rate=self.project.tick_rate,
+            keyframes=[Keyframe(0, 0, 0, 0, 0, 0, 0), Keyframe(duration, 0, 0, 0, 0, 0, 0)],
+        )
+
+    def _preview_pov(self, *, bake_after: bool = False):
+        if self.busy:
+            self.status_text.set("Finish the current operation before previewing Player POV.")
+            return
+        try:
+            pov_proj = self._build_pov_project()
+            speed = _finite(self.speed.get(), "Playback speed")
+            if not .05 <= speed <= 4:
+                speed = 1.0
+        except (ValueError, RuntimeError) as exc:
+            self._error("Preview POV", exc)
+            return
+        self._pending_pov_bake = pov_proj if bake_after else None
+        submitted = self._submit(
+            "Baking POV path" if bake_after else "Previewing Player POV",
+            lambda: self.controller.preview_pov(pov_proj, speed=speed),
+            lambda _res=None: None,
+        )
+        if submitted is False:
+            self._pending_pov_bake = None
+
+    def _bake_pov_to_camera_path(self):
+        if self.busy:
+            self.status_text.set("Finish the current operation before baking POV to Camera path.")
+            return
+        try:
+            pov_proj = self._build_pov_project()
+        except (ValueError, RuntimeError) as exc:
+            self._error("Bake POV to camera path", exc)
+            return
+        samples = (self.controller.last_pov_samples()
+                   if callable(getattr(self.controller, "last_pov_samples", None)) else [])
+        details = getattr(self.controller, "_playback_details", None) or {}
+        last_proj = details.get("project") if isinstance(details.get("project"), dict) else None
+        last_keys = last_proj.get("keyframes") if isinstance(last_proj, dict) else None
+        last_dur = (float(last_keys[-1].get("time", 0.0))
+                    if isinstance(last_keys, list) and last_keys and isinstance(last_keys[-1], dict)
+                    else None)
+        same_segment = (
+            details.get("camera_source") == "player_pov"
+            and isinstance(last_proj, dict)
+            and last_proj.get("start_tick") == pov_proj.start_tick
+            and last_dur is not None
+            and abs(last_dur - float(pov_proj.duration)) < 1e-3
+            and len(samples) >= 4
+        )
+        if same_segment:
+            self._apply_baked_pov_samples(pov_proj, samples)
+            return
+        # Run one clean preview pass over the POV segment, then bake automatically on finish.
+        self._preview_pov(bake_after=True)
+
+    def _apply_baked_pov_samples(self, pov_proj: Project, samples: list[dict]):
+        from .proj_follow_wire import simplify_pov_samples_to_keyframes
+        baked = simplify_pov_samples_to_keyframes(samples, pov_proj.duration, max_keys=24)
+        if len(baked) < 2:
+            self.status_text.set("Not enough POV samples were captured to bake a camera path.")
+            return
+        keys = [
+            Keyframe(
+                time=k["time"], x=k["x"], y=k["y"], z=k["z"],
+                pitch=k["pitch"], yaw=k["yaw"], roll=k["roll"],
+                fov=k.get("fov", 90.0),
+            )
+            for k in baked
+        ]
+        self.project.start_tick = int(pov_proj.start_tick)
+        self.project.keyframes = keys
+        if hasattr(self, "video_source"):
+            self.video_source.set("Camera path")
+            self._video_source_changed()
+        if callable(getattr(self, "_refresh_project", None)):
+            self._refresh_project()
+        if callable(getattr(self, "_refresh_keys", None)):
+            self._refresh_keys(0.0)
+        if callable(getattr(self, "_mark_dirty", None)):
+            self._mark_dirty()
+        self._publish_native_editor_state()
+        self.status_text.set(
+            f"Baked {len(keys)} keyframes from Player POV into Camera path (editable in Curves)."
+        )
+
     def _start_video_recording(self):
         if getattr(self, "_bone_picker_context", None):
             self.status_text.set("Finish or cancel Bone Picker before recording.")
@@ -2503,37 +2628,7 @@ class DollyApp:
                 if use_range:
                     bone_project.start_tick = int(range_plan["start_tick"])
             if pov:
-                duration = (float(range_plan["seconds"]) if use_range
-                            else float(self.video_pov_duration.get()))
-                if not math.isfinite(duration) or not .1 <= duration <= 120:
-                    raise ValueError("Choose a POV duration between 0.1 and 120 replay seconds.")
-                state = self.controller.status()
-                tick = state.get("tick")
-                if not use_range:
-                    bridge_fn = getattr(self.controller, "_native_bridge", None)
-                    bridge = bridge_fn() if callable(bridge_fn) else None
-                    if bridge is not None:
-                        try:
-                            btick = bridge.status().get("tick")
-                            if isinstance(btick, int) and not isinstance(btick, bool) and btick >= 0:
-                                tick = btick
-                        except Exception:
-                            pass
-                if tick is None or not (state.get("game_ui_visible")
-                                        or state.get("game_follow_active")):
-                    raise ValueError("Choose Player POV, then select a hero in Follow.")
-                if use_range:
-                    tick = int(range_plan["start_tick"])
-                self._pov_project = Project(name="Player POV", start_tick=int(tick),
-                    confetti_enabled=self.project.confetti_enabled,
-                    confetti_spawn_height=self.project.confetti_spawn_height,
-                    confetti_despawn_on_ground=self.project.confetti_despawn_on_ground,
-                    particles_preset=self.project.particles_preset,
-                    particles_intensity=self.project.particles_intensity,
-                    weather=self.project.weather,
-                    hud_presets=self.project.hud_presets,
-                    tick_rate=self.project.tick_rate,
-                    keyframes=[Keyframe(0, 0, 0, 0, 0, 0, 0), Keyframe(duration, 0, 0, 0, 0, 0, 0)])
+                self._pov_project = self._build_pov_project(range_plan)
             codec_key = CODEC_LABEL_TO_KEY.get(self.video_codec.get(), DEFAULT_CODEC_KEY)
             container = CONTAINER_LABEL_TO_KEY.get(self.video_format.get(), DEFAULT_CONTAINER)
             resolved = resolve_container(codec_key, container,
@@ -3198,10 +3293,12 @@ class DollyApp:
         from . import aov_profile
         base_aov = getattr(base, "aov_profile", aov_profile.AOV_PROFILE_DEFAULT)
         # H2: Forward shutter weighting, centering, scene-linear mode, and ODT to
-        # auxiliary passes (with EXR pass toggles off) so World/Effects/Sky stay
-        # 100% phase-locked and tonemapped identically to Color.
+        # auxiliary passes (with EXR pass toggles off) so World/Sky stay phase-locked
+        # and tonemapped identically to Color, while Effects matte plates stay SDR
+        # so exact 0.0 / 1.0 black/white difference keying is never compressed by ODT.
+        matte_plate = plate in ("effects_black", "effects_white")
         pass_aov = aov_profile.AovProfile(
-            shutter_linear=base_aov.shutter_linear,
+            shutter_linear=False if matte_plate else base_aov.shutter_linear,
             shutter_profile=base_aov.shutter_profile,
             shutter_centered=base_aov.shutter_centered,
             odt_mode=base_aov.odt_mode,
@@ -3569,6 +3666,25 @@ class DollyApp:
         controller_message = str(controller_status.get("message") or "")
         if controller_status.get("playing") or "Playing native camera path" in controller_message:
             self._take_playing_seen = True
+        if getattr(self, "_pending_pov_bake", None) is not None and not self.busy and not self.playing:
+            details = getattr(self.controller, "_playback_details", None) or {}
+            if (controller_status.get("playback_error")
+                    or not controller_status.get("connected")
+                    or (not controller_status.get("playing")
+                        and not controller_status.get("shot_finished")
+                        and "POV preview finished" not in controller_message
+                        and details.get("camera_source") == "player_pov"
+                        and details.get("error"))):
+                self._pending_pov_bake = None
+            elif (not controller_status.get("playing")
+                  and details.get("pov_preview_only")
+                  and (controller_status.get("shot_finished")
+                       or "POV preview finished" in controller_message)):
+                bake_proj = self._pending_pov_bake
+                self._pending_pov_bake = None
+                samples = (self.controller.last_pov_samples()
+                           if callable(getattr(self.controller, "last_pov_samples", None)) else [])
+                self._apply_baked_pov_samples(bake_proj, samples)
         if (active and getattr(self, "_auto_finish_layered", False) and state == "recording"
                 and getattr(self, "_take_playing_seen", False)
                 and not self.busy and not self.playing
@@ -3631,13 +3747,19 @@ class DollyApp:
         combo_state = "disabled" if active or self.busy else "readonly"
         for widget in (self.video_fps_combo, self.video_bitrate_combo,
                        getattr(self, "video_source_combo", None),
-                       getattr(self, "video_pov_duration_combo", None),
                        getattr(self, "video_codec_combo", None),
                        getattr(self, "video_format_combo", None),
                        getattr(self, "player_processing_combo", None),
                        getattr(self, "video_speed_combo", None)):
             if widget is not None:
                 _set_widget_state(widget, combo_state)
+        pov_dur_combo = getattr(self, "video_pov_duration_combo", None)
+        if pov_dur_combo is not None:
+            loop_locked = bool(getattr(self, "_loop_range_locks_pov_duration", False))
+            _set_widget_state(
+                pov_dur_combo,
+                "disabled" if active or self.busy or getattr(self, "_stage_export", False) or loop_locked else "normal",
+            )
         if active or self.busy:
             for widget in (getattr(self, "video_blur_combo", None),
                            getattr(self, "video_shutter_combo", None)):
@@ -3824,6 +3946,21 @@ class DollyApp:
             self.reshade_status_text.set(msg)
             self._log(msg)
         self._guard("Open ReShade log", open_log)
+
+    def _configure_reshade_depth(self):
+        def setup_depth():
+            from dolly.reshade_setup import configure_depth_preprocessor, list_installed_shaders
+            from dolly.settings import reshade_config_path
+            config = reshade_config_path()
+            configure_depth_preprocessor(config)
+            packs = list_installed_shaders(config)
+            detail = f" {packs['summary']}" if packs.get("summary") else ""
+            msg = ("Deadlock DX11 Reversed-Z depth flags written to ReShade.ini "
+                   "(UPSIDE_DOWN=0, REVERSED=1, LOGARITHMIC=0). Click Reload in ReShade."
+                   + detail)
+            self.reshade_status_text.set(msg)
+            self._log(msg)
+        self._guard("Setup ReShade Reversed-Z Depth", setup_depth)
 
     def _browse_reshade_library(self):
         path = _run_file_dialog(self, filedialog.askdirectory, parent=self.root, title="Add a ReShade FX folder")

@@ -9228,8 +9228,14 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                 int chosen = f::Combo("##follow-hero", index, items.data(), int(items.size()),
                                       index >= 0 ? items[index] : "Select a hero",
                                       -(pick_w + rst_w + 16.0f), off, "Waiting for replay players");
-                if (chosen >= 0)
+                if (chosen >= 0 && chosen != index) {
+                    index = chosen;
                     d.follow_handle = roster.players[chosen].handle;
+                    if (!measuring && !off)
+                        send_apply_follow();
+                } else if (chosen >= 0) {
+                    d.follow_handle = roster.players[chosen].handle;
+                }
                 if (k::Button("Pick##pick-follow-hero", pick_w, k::Btn::Quiet, off)) {
                     d.sandbox.viewport_pick.begin(PickIntent::FollowHero, kPickReplayHeroes, 0u,
                                                   roster.sequence);
@@ -9256,11 +9262,9 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                 k::VGap(10);
                 k::Notice(s.attach_preview ? "Detach the bone preview to use Follow."
                                            : "Follow unavailable for this game build.");
-            } else {
+            } else if (!s.follow_active && index >= 0 && !off) {
                 k::VGap(10);
-                const k::Btn apply_kind =
-                    (index >= 0 && !s.follow_active && !off) ? k::Btn::Primary : k::Btn::Secondary;
-                if (k::Button("Apply follow", 0, apply_kind, index < 0 || off) && index >= 0)
+                if (k::Button("Apply follow", 0, k::Btn::Primary, false))
                     send_apply_follow();
             }
             k::VGap(12);
@@ -9634,6 +9638,16 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                                  zoom_game ? 1.0 : 0.0,
                                  double(std::clamp(blend_s, 0.0f, 3.0f))});
                 };
+                auto send_proj_v3_framing = [&](bool allow_other, std::uint32_t angle_mode,
+                                                float side_u) {
+                    if (measuring)
+                        return;
+                    d.send_pose(EditorAction::SetProjectileFollowV2,
+                                double(proj_follow_wire::kOpSetFramingV3),
+                                {allow_other ? 1.0 : 0.0,
+                                 double(angle_mode < proj_follow_wire::kAngleCount ? angle_mode : 0u),
+                                 double(std::clamp(side_u, -400.0f, 400.0f))});
+                };
                 bool proj_on = kf.projectile_follow();
                 auto send_proj = [&](bool on, bool ret_hero, float behind, float height,
                                      float ret_s) {
@@ -9643,24 +9657,64 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                                 {on ? 1.0 : 0.0, ret_hero ? 1.0 : 0.0, double(behind),
                                  double(height), double(ret_s)});
                 };
+                const auto tel = editor_proj_follow_telemetry();
                 k::BeginRow(18, 8);
                 if (k::Checkbox("Track ability projectiles##follow-proj-mode", &proj_on,
                                 locked))
                     send_proj(proj_on, kf.projectile_return_hero(), kf.proj_behind,
                               kf.proj_height, kf.proj_return_s);
-                k::InfoIcon("While following a hero and playing the replay, automatically "
-                            "chases nearby ability projectiles and returns or holds on "
-                            "impact.");
+                k::ItemTooltip("While following a hero, smoothly chases ability projectiles on "
+                               "replay time (identical between preview and fixed-step export).");
                 k::EndRow();
                 k::VGap(6);
-                const char* proj_hint =
-                    (!s.follow_active || index < 0)
-                        ? "Pick a hero above, then press Play to catch casts."
-                    : !proj_on ? "Off: camera stays on the followed hero."
-                    : !s.playing ? "Armed \xC2\xB7 press Play to track ability casts."
-                                 : "Active \xC2\xB7 tracking nearby ability casts.";
-                k::Text(proj_hint, t::text_dim, k::Role::Small, 16);
+                char proj_status_buf[128]{};
+                ImVec4 proj_status_col = t::text_dim;
+                if (!s.follow_active || index < 0) {
+                    std::snprintf(proj_status_buf, sizeof(proj_status_buf),
+                                  "Pick a hero above, then press Preview or Play.");
+                } else if (!proj_on) {
+                    std::snprintf(proj_status_buf, sizeof(proj_status_buf),
+                                  "Off: camera stays on the followed hero.");
+                } else if (tel.active &&
+                           (tel.phase == proj_follow_runtime::FollowPhase::BlendIn ||
+                            tel.phase == proj_follow_runtime::FollowPhase::Following)) {
+                    const char* tname = tel.tracked_name[0] ? tel.tracked_name : "projectile";
+                    std::snprintf(proj_status_buf, sizeof(proj_status_buf),
+                                  "Tracking: %s (%.0f u)", tname, tel.distance_hu);
+                    proj_status_col = t::status_ready;
+                } else if (tel.active &&
+                           tel.phase == proj_follow_runtime::FollowPhase::HoldImpact) {
+                    std::snprintf(proj_status_buf, sizeof(proj_status_buf),
+                                  "Holding impact frame");
+                    proj_status_col = t::status_ready;
+                } else if (tel.active &&
+                           tel.phase == proj_follow_runtime::FollowPhase::BlendOut) {
+                    std::snprintf(proj_status_buf, sizeof(proj_status_buf),
+                                  "Returning to hero camera");
+                } else if (tel.active && tel.blocked_by_slot) {
+                    std::snprintf(proj_status_buf, sizeof(proj_status_buf),
+                                  "Nearby cast filtered by Slots above");
+                    proj_status_col = t::status_busy;
+                } else if (tel.active && tel.blocked_by_owner) {
+                    std::snprintf(proj_status_buf, sizeof(proj_status_buf),
+                                  "Ignored other hero cast (Followed hero only)");
+                } else if (!s.playing) {
+                    std::snprintf(proj_status_buf, sizeof(proj_status_buf),
+                                  "Armed: press Preview or Play to catch casts.");
+                } else {
+                    std::snprintf(proj_status_buf, sizeof(proj_status_buf),
+                                  prj.allow_other_owners
+                                      ? "Watching all nearby ability casts."
+                                      : "Watching followed hero casts.");
+                }
+                k::Text(proj_status_buf, proj_status_col, k::Role::Small, 16);
                 if (proj_on) {
+                    k::VGap(10);
+                    bool hero_only = !prj.allow_other_owners;
+                    if (k::Checkbox("Followed hero only##proj-hero-only", &hero_only, locked))
+                        send_proj_v3_framing(!hero_only, prj.camera_angle, prj.side_offset);
+                    k::ItemTooltip("Only chase projectiles owned by the followed hero so nearby "
+                                   "enemy or ally spam does not steal the camera.");
                     k::VGap(10);
                     const bool all_slots = (prj.slot_mask & proj_follow_wire::kSlotAll) ==
                                            proj_follow_wire::kSlotAll;
@@ -9704,7 +9758,21 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                         }
                     }
                     k::EndRow();
-                    k::VGap(11);
+                    k::VGap(10);
+                    {
+                        int angle_idx = int(prj.camera_angle < proj_follow_wire::kAngleCount
+                                                ? prj.camera_angle
+                                                : 0u);
+                        static const char* const kAngleModes[3]{"Behind", "Side", "Front"};
+                        k::BeginRow(34, 10);
+                        k::Label("Angle", 74);
+                        if (k::Segmented("##follow-proj-angle", &angle_idx, kAngleModes, 3, 0,
+                                         locked))
+                            send_proj_v3_framing(prj.allow_other_owners,
+                                                 std::uint32_t(angle_idx), prj.side_offset);
+                        k::EndRow();
+                    }
+                    k::VGap(10);
                     int impact_idx = kf.projectile_return_hero() ? 1 : 0;
                     static const char* const kImpactModes[2]{"Hold impact",
                                                              "Return to hero"};
@@ -9715,6 +9783,55 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                         send_proj(true, impact_idx == 1, kf.proj_behind, kf.proj_height,
                                   kf.proj_return_s);
                     k::EndRow();
+                    k::VGap(10);
+                    {
+                        std::vector<std::string> tgt_labels;
+                        std::vector<std::uint32_t> tgt_ids;
+                        tgt_labels.emplace_back("Auto (next cast)");
+                        tgt_ids.push_back(0u);
+                        int cur_ti = 0;
+                        const std::uint32_t rc = std::min<std::uint32_t>(
+                            tel.recent_count,
+                            std::uint32_t(proj_follow_runtime::LiveTelemetry::kMaxRecent));
+                        for (std::uint32_t ri = 0; ri < rc; ++ri) {
+                            const auto& rp = tel.recent[ri];
+                            if (!rp.entity_index)
+                                continue;
+                            char lbl[96];
+                            std::snprintf(lbl, sizeof(lbl), "%s #%u%s",
+                                          rp.name[0] ? rp.name : "projectile",
+                                          rp.entity_index,
+                                          rp.owned_by_hero ? " (Hero)" : "");
+                            if (rp.entity_index == kf.proj_target)
+                                cur_ti = int(tgt_labels.size());
+                            tgt_labels.emplace_back(lbl);
+                            tgt_ids.push_back(rp.entity_index);
+                        }
+                        if (kf.proj_target != 0u && cur_ti == 0) {
+                            char lbl[64];
+                            std::snprintf(lbl, sizeof(lbl), "Locked #%u", kf.proj_target);
+                            cur_ti = int(tgt_labels.size());
+                            tgt_labels.emplace_back(lbl);
+                            tgt_ids.push_back(kf.proj_target);
+                        }
+                        std::vector<const char*> tgt_ptrs;
+                        tgt_ptrs.reserve(tgt_labels.size());
+                        for (const auto& s_l : tgt_labels)
+                            tgt_ptrs.push_back(s_l.c_str());
+                        k::BeginRow(34, 10);
+                        k::Label("Target", 74);
+                        const int next_t = f::Combo("##proj-target-lock", cur_ti, tgt_ptrs.data(),
+                                                    int(tgt_ptrs.size()),
+                                                    tgt_ptrs[std::size_t(cur_ti)], 0.0f, locked,
+                                                    nullptr);
+                        if (next_t >= 0 && next_t != cur_ti && !measuring)
+                            d.send_pose(EditorAction::SetProjectileFollowV2,
+                                        double(proj_follow_wire::kOpSetTargetAndBake),
+                                        {double(tgt_ids[std::size_t(next_t)]), 0.0});
+                        k::ItemTooltip("Lock onto a specific detected projectile from this "
+                                       "replay or keep Auto to catch the next cast.");
+                        k::EndRow();
+                    }
                     k::VGap(10);
                     k::Disclosure("Timing & framing##proj-tuning-disc",
                                   &d.proj_tuning_open);
@@ -9777,7 +9894,7 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                                 send_proj(true, kf.projectile_return_hero(),
                                           float(nb.value), kf.proj_height,
                                           kf.proj_return_s);
-                            k::ItemTooltip("Camera distance behind the projectile.");
+                            k::ItemTooltip("Camera distance from the projectile.");
                         }
                         k::VGap(6);
                         {
@@ -9794,6 +9911,20 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                                 send_proj(true, kf.projectile_return_hero(), kf.proj_behind,
                                           float(nh.value), kf.proj_return_s);
                         }
+                        k::VGap(6);
+                        {
+                            auto& ns = d.number("Side##proj-side", double(prj.side_offset));
+                            float p_side = float(ns.value);
+                            const auto s_e = f::SliderLine("Side##proj-side", &p_side,
+                                                           -250.f, 250.f, "%+.0f u", 74, 10,
+                                                           f::Resets(0.f));
+                            ns.value = p_side;
+                            ns.active = s_e.active;
+                            if (s_e.released || (s_e.changed && !s_e.active))
+                                send_proj_v3_framing(prj.allow_other_owners, prj.camera_angle,
+                                                     float(ns.value));
+                            k::ItemTooltip("Horizontal offset left or right of the projectile.");
+                        }
                         k::VGap(8);
                         bool vfx_fb = prj.particle_fallback;
                         k::BeginRow(18, 8);
@@ -9802,10 +9933,21 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                                         &vfx_fb, locked))
                             send_proj_v2_slots(prj.slot_mask, prj.blend_in_s,
                                                prj.blend_out_s, prj.hold_s, vfx_fb);
-                        k::InfoIcon("Tracks abilities that spawn particle effects without "
-                                    "a physical projectile.");
+                        k::ItemTooltip("Tracks abilities that spawn particle effects without "
+                                       "a physical projectile.");
                         k::EndRow();
                     }
+                }
+                if (s.follow_active) {
+                    k::VGap(10);
+                    if (k::Button("Bake POV to camera path##proj-bake-path", 0,
+                                  k::Btn::Secondary, locked || s.playing) &&
+                        !measuring)
+                        d.send_pose(EditorAction::SetProjectileFollowV2,
+                                    double(proj_follow_wire::kOpSetTargetAndBake),
+                                    {double(kf.proj_target), 1.0});
+                    k::ItemTooltip("Converts this Player POV and projectile chase into "
+                                   "editable spline keyframes you can tweak in Curves.");
                 }
                 k::VGap(12);
                 k::Divider();
@@ -9922,6 +10064,59 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                 }
                 if (offset_committed && !off)
                     send_follow_live();
+            }
+            if (s.follow_active && !s.attach_preview) {
+                k::VGap(14);
+                k::Divider();
+                k::VGap(12);
+                const auto fws = editor_demo_workspace_snapshot();
+                EditorLiteReplayInfo finfo{};
+                const bool have_finfo = editor_lite_replay_info(finfo);
+                const bool have_range = fws && fws->available() && fws->complete() && fws->range_ok() &&
+                                        have_finfo && finfo.tick_rate > 1.0;
+                char pov_range_line[80]{};
+                if (have_range) {
+                    const double secs = double(fws->range_ticks > 0 ? fws->range_ticks
+                                                                    : (fws->out_tick - fws->in_tick)) /
+                                        finfo.tick_rate;
+                    std::snprintf(pov_range_line, sizeof(pov_range_line),
+                                  "POV take \xC2\xB7 In/Out %.1f s", secs);
+                } else {
+                    std::snprintf(pov_range_line, sizeof(pov_range_line),
+                                  "POV take \xC2\xB7 %.1f s from playhead", s.pov_duration);
+                }
+                const bool f_recording =
+                    rec.state == video::State::starting || rec.state == video::State::recording;
+                const bool f_finishing = rec.state == video::State::finalizing;
+                k::BeginRow(18, 6);
+                k::Text(pov_range_line, t::text_dim, k::Role::Small, 18);
+                k::EndRow();
+                k::VGap(8);
+                k::BeginRow(32, 6);
+                if (k::Button("In##follow-set-in", 40.0f, k::Btn::Secondary,
+                              !have_finfo || locked) &&
+                    have_finfo && !measuring)
+                    d.send(EditorAction::SetLoopIn, double(s.tick));
+                k::ItemTooltip("Set replay In point ([) at current tick.");
+                if (k::Button("Out##follow-set-out", 46.0f, k::Btn::Secondary,
+                              !have_finfo || locked) &&
+                    have_finfo && !measuring)
+                    d.send(EditorAction::SetLoopOut, double(s.tick));
+                k::ItemTooltip("Set replay Out point (]) at current tick.");
+                if (k::Button("Preview##follow-pov-prev", 76.0f, k::Btn::Secondary,
+                              locked || s.playing || f_recording || f_finishing) &&
+                    !measuring) {
+                    d.send(EditorAction::PlayPath, 1.0);
+                }
+                k::ItemTooltip("Preview this Player POV segment with smoothing and projectile follow.");
+                if (k::Button(f_recording ? "Stop##follow-pov-rec" : "Record POV##follow-pov-rec",
+                              0.0f, k::Btn::Primary,
+                              f_finishing || (!f_recording && (locked || s.playing))) &&
+                    !measuring) {
+                    d.send(f_recording ? EditorAction::StopVideo : EditorAction::StartVideo,
+                           f_recording ? 0.0 : 1.0);
+                }
+                k::EndRow();
             }
         }
         break;
@@ -10701,14 +10896,16 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                     measuring)) {
                 k::VGap(15);
                 k::BeginRow(34, 6);
-                button("Play shot", EditorAction::PlayPath, 84.0f, 0,
-                       locked || s.camera_count < 2 || s.playing || pov);
-                button("Hero + plate", EditorAction::TakeScreenshot, 132.0f, 0,
-                       finishing || s.playing || pov);
+                const bool can_preview = pov ? (s.follow_active && !locked && !s.playing)
+                                             : (!locked && s.camera_count >= 2 && !s.playing);
+                button(pov ? "Preview POV" : "Play shot", EditorAction::PlayPath,
+                       pov ? 98.0f : 84.0f, 0, !can_preview);
+                button("Hero + plate", EditorAction::TakeScreenshot, 122.0f, 0,
+                       finishing || s.playing);
                 k::ItemTooltip("Capture layered hero cutout + background plate (+ optional depth) "
                                "to your Export output folder.");
                 button("Screenshot", EditorAction::TakeScreenshot, 0, 1,
-                       finishing || s.playing || pov);
+                       finishing || s.playing);
                 k::ItemTooltip("Capture a full-frame screenshot (or active True-Lens / tiled "
                                "still below) to your Export output folder.");
                 k::EndRow();
@@ -10896,6 +11093,18 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                                         s.video_fps, speed);
                                 k::Text(line, t::text_muted);
                                 k::VGap(10);
+                            }
+                            const bool layered_warn =
+                                s.video_layer_world || s.video_layer_players ||
+                                s.video_layer_npcs || s.video_layer_effects || s.video_layer_sky;
+                            post_fx::Settings pfx_chk{};
+                            const bool has_pfx_warp = post_fx_runtime::panel_settings(pfx_chk) &&
+                                                      pfx_chk.warp != post_fx::kWarpOff;
+                            if (layered_warn && has_pfx_warp) {
+                                k::Notice("Layered export holds off lens warp so matte passes "
+                                          "align cleanly with shutter blur.",
+                                          t::status_busy);
+                                k::VGap(8);
                             }
                         }
                     }
@@ -11116,6 +11325,24 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                             k::EndRow();
                         }
                     }
+                    if (!s.stage && pov) {
+                        k::VGap(8);
+                        k::BeginRow(30, 6);
+                        k::Label("Set range", 89);
+                        if (k::Button("Set In##exp-pov-in", 64.0f, k::Btn::Secondary, !loop_rate) &&
+                            loop_rate && !measuring)
+                            d.send(EditorAction::SetLoopIn, double(s.tick));
+                        if (k::Button("Set Out##exp-pov-out", 70.0f, k::Btn::Secondary,
+                                      !loop_rate) &&
+                            loop_rate && !measuring)
+                            d.send(EditorAction::SetLoopOut, double(s.tick));
+                        if (loop_region && k::Button("Clear##exp-pov-clr", 0.0f, k::Btn::Secondary,
+                                                     !loop_region) &&
+                            !measuring) {
+                            d.send(EditorAction::ClearLoopRegion, 0.0);
+                        }
+                        k::EndRow();
+                    }
                     if (!s.stage && ((pov && !loop_range_on) ||
                                      (s.camera_count == 1 && s.attach_selected))) {
                         k::VGap(10);
@@ -11128,14 +11355,16 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                             k::Field(len, 0, true);
                             k::EndRow();
                         } else {
-                            const char* durations[]{"1 second",   "2 seconds",  "5 seconds",
-                                                    "10 seconds", "15 seconds", "30 seconds",
-                                                    "60 seconds", "120 seconds"};
-                            const double values[]{1, 2, 5, 10, 15, 30, 60, 120};
-                            int duration = nearest(s.pov_duration, values, 8);
-                            if (row_dropdown("Replay duration", "##duration", &duration, durations,
-                                             8, false, 0, 89))
-                                d.send(EditorAction::SetPovDuration, values[duration]);
+                            auto& ndur = d.number("Replay duration##pov-dur", double(s.pov_duration));
+                            float dur_f = float(ndur.value);
+                            const auto de = f::SliderLine("Replay duration##pov-dur", &dur_f,
+                                                          0.5f, 120.f, "%.1f s", 89, 0,
+                                                          f::Resets(10.f, f::Map::Log).Hard(0.1f, 120.f));
+                            ndur.value = dur_f;
+                            ndur.active = de.active;
+                            if ((de.released || (de.changed && !de.active)) && !measuring)
+                                d.send(EditorAction::SetPovDuration,
+                                       std::clamp(ndur.value, 0.1, 120.0));
                         }
                     }
                     k::VGap(10);

@@ -67,6 +67,8 @@ SCENE_STUDIO_GROUP = "Scene Studio"
 SCENE_BUILDER_GROUPS = (SCENE_BUILDER_GROUP, SCENE_STUDIO_GROUP)
 REFERENCE_GROUP = "Viewport & Timeline"
 REFERENCE_ROWS = (
+    ("Hold-to-fly free cam", "Hold Right-click + WASD"),
+    ("Jump to camera key 1-20", "1-0 / Shift + 1-0"),
     ("Orbit camera", "Middle-drag"),
     ("Pan camera", "Shift + Middle-drag"),
     ("Dolly / zoom camera", "Scroll wheel"),
@@ -78,6 +80,71 @@ REFERENCE_ROWS = (
     ("Save shot / scene", "Ctrl + S"),
 )
 REFERENCE_TAG = "Reference.Kit.Keycap.TButton"
+
+_KEYBOARD_ROWS: tuple[tuple[tuple[str, str, float], ...], ...] = (
+    (("Esc", "Esc", 1.15), ("F1", "F1", 1.0), ("F2", "F2", 1.0), ("F3", "F3", 1.0),
+     ("F4", "F4", 1.0), ("F5", "F5", 1.0), ("F6", "F6", 1.0), ("F7", "F7", 1.0),
+     ("F8", "F8", 1.0), ("F9", "F9", 1.0), ("F10", "F10", 1.0), ("F11", "F11", 1.0),
+     ("F12", "F12", 1.0)),
+    (("1", "1", 1.0), ("2", "2", 1.0), ("3", "3", 1.0), ("4", "4", 1.0), ("5", "5", 1.0),
+     ("6", "6", 1.0), ("7", "7", 1.0), ("8", "8", 1.0), ("9", "9", 1.0), ("0", "0", 1.0),
+     ("-", "-", 1.0), ("=", "=", 1.0), ("Bksp", "Backspace", 1.4)),
+    (("Tab", "Tab", 1.3), ("Q", "Q", 1.0), ("W", "W", 1.0), ("E", "E", 1.0), ("R", "R", 1.0),
+     ("T", "T", 1.0), ("Y", "Y", 1.0), ("U", "U", 1.0), ("I", "I", 1.0), ("O", "O", 1.0),
+     ("P", "P", 1.0), ("[", "[", 1.0), ("]", "]", 1.1)),
+    (("A", "A", 1.0), ("S", "S", 1.0), ("D", "D", 1.0), ("F", "F", 1.0), ("G", "G", 1.0),
+     ("H", "H", 1.0), ("J", "J", 1.0), ("K", "K", 1.0), ("L", "L", 1.0), (";", ";", 1.0),
+     ("'", "'", 1.0), ("Enter", "Enter", 2.4)),
+    (("Shift", "Shift", 1.8), ("Z", "Z", 1.0), ("X", "X", 1.0), ("C", "C", 1.0), ("V", "V", 1.0),
+     ("B", "B", 1.0), ("N", "N", 1.0), ("M", "M", 1.0), (",", ",", 1.0), (".", ".", 1.0),
+     ("/", "/", 1.0), ("Del", "Delete", 1.6)),
+    (("Ctrl", "Ctrl", 1.4), ("Alt", "Alt", 1.4), ("Space", "Space", 4.6),
+     ("Left", "Left", 1.25), ("Down", "Down", 1.25), ("Up", "Up", 1.25), ("Right", "Right", 1.25)),
+)
+
+
+def _binding_chord_key(binding) -> tuple[object, ...] | None:
+    if binding is None:
+        return None
+    label = str(getattr(binding, "label", "") or "").strip()
+    if not label or label == UNBOUND:
+        return None
+    vk = getattr(binding, "vk", None)
+    mods = getattr(binding, "modifiers", None)
+    if vk is not None:
+        return ("vk", int(vk), int(mods or 0))
+    return ("label", label.casefold())
+
+
+def _base_key_token(label: str) -> str:
+    parts = [part.strip() for part in str(label or "").split("+") if part.strip()]
+    return parts[-1].casefold() if parts else ""
+
+
+def find_binding_conflicts(records: Sequence[tuple[str, str, str]],
+                           bindings: Mapping[str, object]) -> list[dict[str, object]]:
+    """Return same-scope duplicate shortcut bindings sorted deterministically."""
+    buckets: dict[tuple[str, tuple[object, ...]], list[tuple[str, str, str]]] = {}
+    for action, label, _group in records:
+        binding = bindings.get(action)
+        chord = _binding_chord_key(binding)
+        if chord is None:
+            continue
+        scope = tab_of(action)
+        key_text = str(getattr(binding, "label", "") or "").strip()
+        buckets.setdefault((scope, chord), []).append((action, label, key_text))
+    conflicts: list[dict[str, object]] = []
+    for (scope, _chord), entries in buckets.items():
+        if len(entries) < 2:
+            continue
+        conflicts.append({
+            "tab": scope,
+            "key": entries[0][2],
+            "actions": [item[0] for item in entries],
+            "labels": [item[1] for item in entries],
+        })
+    conflicts.sort(key=lambda item: (str(item["tab"]), str(item["key"]).casefold()))
+    return conflicts
 
 
 def tab_of(action: str) -> str:
@@ -131,6 +198,9 @@ class ControlsPage:
         self._stop_pulse = None
         self._keycaps = {}
         self._sections = []
+        self._conflicts = []
+        self._keyboard_open = False
+        self._keyboard_hits = []
         page.bind("<Destroy>", self._destroyed, add="+")
         self.toolbar = toolbar = page.band()
         self.search = tk.StringVar(parent)
@@ -144,7 +214,9 @@ class ControlsPage:
         self.feedback_info = feedback_line.controls()[-1]
         self.empty_label = _EmptyState(page)
         self._tab = TAB_REPLAY
+        self._build_conflict_banner()
         self._build_tabs()
+        self._build_keyboard_map()
         self.records = tuple(
             (action, label,
              (group if group in SCENE_BUILDER_GROUPS
@@ -191,6 +263,146 @@ class ControlsPage:
         # scroll it into view (a Tab that wraps around to it): it reveals the toolbar instead.
         self.search_entry.configure(takefocus=page.register(self._search_takes_focus))
         self._filter()
+
+    def _build_conflict_banner(self) -> None:
+        page = self.page
+        self.conflict_card = page.add_card("Shortcut Conflicts")
+        self.conflict_summary = tk.StringVar(page, "")
+        self.conflict_text = self.conflict_card.text(textvariable=self.conflict_summary)
+        row = self.conflict_card.row()
+        self.conflict_filter_button = row.button("Filter first conflict", self._filter_first_conflict)
+        self.conflict_card.set_visible(False)
+
+    def _filter_first_conflict(self) -> None:
+        if not self._conflicts:
+            return
+        self.search.set(str(self._conflicts[0]["key"]))
+
+    def _build_keyboard_map(self) -> None:
+        page = self.page
+        self.keyboard_card = page.add_card(None)
+        header = self.keyboard_card.row(height=28)
+        self.keyboard_toggle_text = tk.StringVar(page, "Show keyboard map")
+        self.keyboard_toggle_button = header.button("Show keyboard map", self.toggle_keyboard_map)
+        header.gap(10)
+        self.keyboard_hint = tk.StringVar(
+            page, "Inspect bound and conflicting keys; click any key to filter.")
+        header.label(textvariable=self.keyboard_hint, tone="dim", wrap=True)
+        self.keyboard_section = self.keyboard_card.section()
+        canvas_row = self.keyboard_section.row(height=196)
+        self.keyboard_canvas = canvas_row.widget(
+            tk.Canvas(
+                canvas_row.host,
+                height=px(page.scale, 192),
+                highlightthickness=0,
+                bd=0,
+                bg=ui_theme.TOKENS["panel"],
+                cursor="hand2",
+            ),
+            width="fill",
+        )
+        self.keyboard_canvas.bind("<Configure>", lambda _e: self._draw_keyboard_map(), add="+")
+        self.keyboard_canvas.bind("<Button-1>", self._on_keyboard_click, add="+")
+        self.keyboard_canvas.bind("<Motion>", self._on_keyboard_motion, add="+")
+        self.keyboard_section.set_visible(False)
+
+    def toggle_keyboard_map(self, visible: bool | None = None) -> None:
+        want = (not self._keyboard_open) if visible is None else bool(visible)
+        self._keyboard_open = want
+        self.keyboard_toggle_text.set("Hide keyboard map" if want else "Show keyboard map")
+        try:
+            self.keyboard_toggle_button.configure(text="Hide keyboard map" if want else "Show keyboard map")
+        except tk.TclError:
+            pass
+        self.keyboard_section.set_visible(want)
+        if want:
+            self._draw_keyboard_map()
+
+    def _keyboard_action_map(self) -> tuple[dict[str, list[str]], set[str]]:
+        bound: dict[str, list[str]] = {}
+        conflicted: set[str] = set()
+        for conflict in self._conflicts:
+            base = _base_key_token(str(conflict["key"]))
+            if base:
+                conflicted.add(base)
+        for action, label, _group in self.records:
+            binding = self._bindings.get(action)
+            if binding is None:
+                continue
+            key_text = str(getattr(binding, "label", "") or "").strip()
+            base = _base_key_token(key_text)
+            if base:
+                bound.setdefault(base, []).append(f"{label} ({key_text})")
+        return bound, conflicted
+
+    def _draw_keyboard_map(self) -> None:
+        if not self._keyboard_open:
+            return
+        canvas = self.keyboard_canvas
+        try:
+            if not canvas.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        width = max(int(canvas.winfo_width()), px(self.page.scale, 560))
+        height = max(int(canvas.winfo_height()), px(self.page.scale, 186))
+        canvas.delete("all")
+        self._keyboard_hits = []
+        bound, conflicted = self._keyboard_action_map()
+        active_query = self.search.get().strip().casefold()
+        pad = max(4, px(self.page.scale, 6))
+        gap = max(3, px(self.page.scale, 4))
+        row_count = len(_KEYBOARD_ROWS)
+        row_h = max(18, (height - 2 * pad - gap * (row_count - 1)) // row_count)
+        font_sz = max(8, int(round(9 * self.page.scale)))
+        font = (ui_theme.FONT_FAMILY, font_sz)
+        bg_idle = ui_theme.TOKENS["panel_alt"]
+        bg_bound = ui_theme.TOKENS["selected"]
+        bg_conflict = ui_theme.TOKENS["danger"]
+        border_idle = ui_theme.TOKENS["edge"]
+        border_accent = ui_theme.TOKENS["accent"]
+        fg_main = ui_theme.TOKENS["text"]
+        fg_muted = ui_theme.TOKENS["muted"]
+
+        for r_idx, row_keys in enumerate(_KEYBOARD_ROWS):
+            y0 = pad + r_idx * (row_h + gap)
+            y1 = y0 + row_h
+            total_units = sum(w for _disp, _tok, w in row_keys)
+            avail = max(120, width - 2 * pad - gap * (len(row_keys) - 1))
+            unit_w = avail / total_units
+            x = float(pad)
+            for disp, token, weight in row_keys:
+                w = unit_w * weight
+                x0, x1 = int(round(x)), int(round(x + w))
+                tok_low = token.casefold()
+                actions = bound.get(tok_low, [])
+                is_conflict = tok_low in conflicted
+                is_selected = bool(active_query) and active_query == tok_low
+                fill = bg_conflict if is_conflict else (bg_bound if actions else bg_idle)
+                outline = border_accent if is_selected else (bg_conflict if is_conflict else (border_accent if actions else border_idle))
+                outline_w = 2 if (is_selected or is_conflict) else 1
+                fg = fg_main if (actions or is_conflict or is_selected) else fg_muted
+                canvas.create_rectangle(x0, y0, x1, y1, fill=fill, outline=outline, width=outline_w)
+                canvas.create_text((x0 + x1) // 2, (y0 + y1) // 2, text=disp, fill=fg, font=font)
+                self._keyboard_hits.append((x0, y0, x1, y1, token, actions))
+                x += w + gap
+
+    def _on_keyboard_click(self, event) -> None:
+        for x0, y0, x1, y1, token, _actions in self._keyboard_hits:
+            if x0 <= event.x <= x1 and y0 <= event.y <= y1:
+                current = self.search.get().strip()
+                self.search.set("" if current.casefold() == token.casefold() else token)
+                self._draw_keyboard_map()
+                return
+
+    def _on_keyboard_motion(self, event) -> None:
+        for x0, y0, x1, y1, token, actions in self._keyboard_hits:
+            if x0 <= event.x <= x1 and y0 <= event.y <= y1:
+                if actions:
+                    self.keyboard_hint.set(f"{token}: {', '.join(actions[:3])}")
+                else:
+                    self.keyboard_hint.set(f"{token}: unbound (click to search).")
+                return
 
     def _build_tabs(self) -> None:
         page = self.page
@@ -307,8 +519,19 @@ class ControlsPage:
             binding = bindings.get(action)
             button.configure(text=binding.label if binding else UNBOUND, style=self._keycap_style(action))
             self.rows[action].clear_button.configure(state="normal" if binding else "disabled")
+        self._conflicts = find_binding_conflicts(self.records, self._bindings)
+        if self._conflicts:
+            parts = [f"{item['key']} ({', '.join(item['labels'])})" for item in self._conflicts[:3]]
+            extra = f" +{len(self._conflicts) - 3} more" if len(self._conflicts) > 3 else ""
+            noun = "conflict" if len(self._conflicts) == 1 else "conflicts"
+            self.conflict_summary.set(f"{len(self._conflicts)} shortcut {noun}: {'; '.join(parts)}{extra}.")
+            self.conflict_card.set_visible(True)
+        else:
+            self.conflict_summary.set("")
+            self.conflict_card.set_visible(False)
         self._fit_keycaps()
         self._filter()
+        self._draw_keyboard_map()
 
     def _filter(self, *_args):
         query = self.search.get().strip().casefold()
@@ -339,6 +562,7 @@ class ControlsPage:
         self.feel_card.set_visible(replay)
         self.movement_card.set_visible(replay)
         self.empty_label.set_visible(bool(query) and not shown and not reference)
+        self._draw_keyboard_map()
         if self._filter_after is None:
             self._filter_after = self.page.after_idle(self._refresh_filter_geometry)
 

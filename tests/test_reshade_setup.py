@@ -352,6 +352,54 @@ class ReShadeLogAndDiagnosticsTests(unittest.TestCase):
         field_names = {f.name for f in dataclasses.fields(SettingsActions)}
         self.assertIn("open_reshade_log", field_names)
         self.assertIn("open_reshade_custom_folder", field_names)
+        self.assertIn("configure_reshade_depth", field_names)
+
+    def test_configure_depth_preprocessor_merges_reversed_z_flags_and_preserves_custom(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        ini = root / "ReShade.ini"
+        ini.write_text(
+            "[GENERAL]\r\n"
+            "PreprocessorDefinitions=MY_CUSTOM=42,RESHADE_DEPTH_INPUT_IS_REVERSED=0\r\n",
+            encoding="utf-8",
+        )
+        res = reshade_setup.configure_depth_preprocessor(ini)
+        self.assertTrue(res["changed"])
+        text = ini.read_text(encoding="utf-8")
+        self.assertIn("MY_CUSTOM=42", text)
+        self.assertIn("RESHADE_DEPTH_INPUT_IS_UPSIDE_DOWN=0", text)
+        self.assertIn("RESHADE_DEPTH_INPUT_IS_REVERSED=1", text)
+        self.assertIn("RESHADE_DEPTH_INPUT_IS_LOGARITHMIC=0", text)
+        # Idempotent second run.
+        self.assertFalse(reshade_setup.configure_depth_preprocessor(ini)["changed"])
+
+    def test_prepare_config_seeds_depth_defs_only_when_missing(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        ini = root / "ReShade.ini"
+        reshade_setup.prepare_config(ini)
+        text = ini.read_text(encoding="utf-8")
+        self.assertIn("RESHADE_DEPTH_INPUT_IS_REVERSED=1", text)
+
+        # User custom value is preserved by passive prepare_config.
+        ini.write_text("[GENERAL]\nPreprocessorDefinitions=RESHADE_DEPTH_INPUT_IS_REVERSED=0\n",
+                       encoding="utf-8")
+        reshade_setup.prepare_config(ini)
+        self.assertIn("RESHADE_DEPTH_INPUT_IS_REVERSED=0", ini.read_text(encoding="utf-8"))
+
+    def test_list_installed_shaders_groups_custom_packs(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        ini = root / "ReShade.ini"
+        pack_a = root / "Custom" / "Shaders" / "iMMERSE"
+        pack_a.mkdir(parents=True)
+        (pack_a / "MXAO.fx").write_text("// mxao", encoding="utf-8")
+        (pack_a / "RTGI.fx").write_text("// rtgi", encoding="utf-8")
+        info = reshade_setup.list_installed_shaders(ini)
+        self.assertGreaterEqual(info["total_fx"], 2)
+        pack_dict = dict(info["packs"])
+        self.assertEqual(pack_dict.get("iMMERSE"), 2)
+        self.assertIn("iMMERSE (2)", str(info["summary"]))
 
 
 if __name__ == "__main__":

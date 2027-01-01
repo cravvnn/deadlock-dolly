@@ -3564,16 +3564,53 @@ static int infer_ability_slot_from_name(const char* name) noexcept {
     if (attach_runtime::str_contains_ci(name, "ability4") ||
         attach_runtime::str_contains_ci(name, "ability_4") ||
         attach_runtime::str_contains_ci(name, "ultimate") ||
-        attach_runtime::str_contains_ci(name, "_ult"))
+        attach_runtime::str_contains_ci(name, "_ult") ||
+        attach_runtime::str_contains_ci(name, "guided_owl") ||
+        attach_runtime::str_contains_ci(name, "owl") ||
+        attach_runtime::str_contains_ci(name, "black_hole") ||
+        attach_runtime::str_contains_ci(name, "snipe") ||
+        attach_runtime::str_contains_ci(name, "assassinate") ||
+        attach_runtime::str_contains_ci(name, "hyper_beam") ||
+        attach_runtime::str_contains_ci(name, "missile_barrage") ||
+        attach_runtime::str_contains_ci(name, "soul_exchange") ||
+        attach_runtime::str_contains_ci(name, "goo_ball"))
         return 4;
     if (attach_runtime::str_contains_ci(name, "ability3") ||
-        attach_runtime::str_contains_ci(name, "ability_3"))
+        attach_runtime::str_contains_ci(name, "ability_3") ||
+        attach_runtime::str_contains_ci(name, "hook") ||
+        attach_runtime::str_contains_ci(name, "sleep") ||
+        attach_runtime::str_contains_ci(name, "snare") ||
+        attach_runtime::str_contains_ci(name, "swap") ||
+        attach_runtime::str_contains_ci(name, "kudzu") ||
+        attach_runtime::str_contains_ci(name, "malice") ||
+        attach_runtime::str_contains_ci(name, "turret"))
         return 3;
     if (attach_runtime::str_contains_ci(name, "ability2") ||
-        attach_runtime::str_contains_ci(name, "ability_2"))
+        attach_runtime::str_contains_ci(name, "ability_2") ||
+        attach_runtime::str_contains_ci(name, "grenade") ||
+        attach_runtime::str_contains_ci(name, "nade") ||
+        attach_runtime::str_contains_ci(name, "cube") ||
+        attach_runtime::str_contains_ci(name, "flask") ||
+        attach_runtime::str_contains_ci(name, "bat") ||
+        attach_runtime::str_contains_ci(name, "trap") ||
+        attach_runtime::str_contains_ci(name, "bell"))
         return 2;
     if (attach_runtime::str_contains_ci(name, "ability1") ||
-        attach_runtime::str_contains_ci(name, "ability_1"))
+        attach_runtime::str_contains_ci(name, "ability_1") ||
+        attach_runtime::str_contains_ci(name, "arrow") ||
+        attach_runtime::str_contains_ci(name, "stake") ||
+        attach_runtime::str_contains_ci(name, "bomb") ||
+        attach_runtime::str_contains_ci(name, "dagger") ||
+        attach_runtime::str_contains_ci(name, "card") ||
+        attach_runtime::str_contains_ci(name, "fireball") ||
+        attach_runtime::str_contains_ci(name, "slash") ||
+        attach_runtime::str_contains_ci(name, "orb") ||
+        attach_runtime::str_contains_ci(name, "spear") ||
+        attach_runtime::str_contains_ci(name, "bolt") ||
+        attach_runtime::str_contains_ci(name, "knife") ||
+        attach_runtime::str_contains_ci(name, "rocket") ||
+        attach_runtime::str_contains_ci(name, "missile") ||
+        attach_runtime::str_contains_ci(name, "lance"))
         return 1;
     return 0;
 }
@@ -4070,11 +4107,20 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         static attach_runtime::SceneEntity tracked_ent{};
         static bool have_tracked_ent = false;
         static int rescan_cooldown = 0;
-        static std::vector<attach_runtime::SceneEntity> proj_scratch;
+        static std::array<attach_runtime::SceneEntity, 64> proj_scratch{};
+        std::size_t proj_scratch_count = 0;
         static std::array<confetti::ActiveEffect, 256> active_eff_scratch{};
         static std::array<std::uintptr_t, 256> baseline_eff{};
         static std::size_t baseline_eff_count = 0;
         static bool baseline_primed = false;
+        static double prev_demo_time = -1.0;
+        static int prev_demo_tick = -1;
+        static std::uint32_t prev_cmd_id = 0;
+        static bool prev_play_active = false;
+        static std::array<proj_follow_runtime::RecentProjectileInfo,
+                          proj_follow_runtime::LiveTelemetry::kMaxRecent>
+            recent_list{};
+        static std::uint32_t recent_count = 0;
 
         const auto ed = editor_snapshot();
         const auto kf = editor_killfeed_config();
@@ -4085,16 +4131,73 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
                              demo_ok && !demo.seeking && ed.follow_active &&
                              kf.projectile_follow() && gCameraCache.basis != nullptr &&
                              gClient != 0;
-        if (!base_ok) {
+        const auto clear_all_state = [&](bool clear_recent) noexcept {
             prj_v2.reset();
             have_tracked_ent = false;
             rescan_cooldown = 0;
             baseline_eff_count = 0;
             baseline_primed = false;
+            prev_demo_time = -1.0;
+            prev_demo_tick = -1;
+            if (clear_recent)
+                recent_count = 0;
+        };
+        if (!base_ok) {
+            clear_all_state(!ed.follow_active || !kf.projectile_follow());
+            prev_cmd_id = 0;
+            prev_play_active = false;
+            proj_follow_runtime::LiveTelemetry tel{};
+            tel.active = false;
+            tel.recent_count = recent_count;
+            for (std::uint32_t i = 0; i < recent_count; ++i) {
+                tel.recent[i] = recent_list[i];
+                tel.recent[i].active_now = false;
+            }
+            editor_publish_proj_follow_telemetry(tel);
             return false;
         }
 
-        const float dt = float(std::clamp(real_delta, 1.0 / 240.0, 0.1));
+        // Deterministic reset on rewind, jump, or new POV take command so preview and
+        // fixed-step export produce identical projectile blend curves.
+        const std::uint32_t cur_cmd_id = command ? command->wire.command : 0u;
+        const bool cur_play_active =
+            command && command->wire.mode == std::uint32_t(Mode::Play) &&
+            (command->wire.flags & kGamePov) != 0u;
+        const bool timeline_jumped =
+            (prev_demo_tick >= 0 && demo.tick < prev_demo_tick) ||
+            (prev_demo_time >= 0.0 &&
+             (demo.time < prev_demo_time - 0.05 || demo.time > prev_demo_time + 1.5)) ||
+            (cur_play_active && (!prev_play_active || cur_cmd_id != prev_cmd_id));
+        if (timeline_jumped)
+            clear_all_state(false);
+        prev_cmd_id = cur_cmd_id;
+        prev_play_active = cur_play_active;
+
+        // Compute deterministic replay-time dt (immune to fixed-step wall-clock slowdowns).
+        // Distinguish the initial primed frame (prev_demo_time < 0) from stalled/duplicate
+        // frames (demo.idle_record or demo.time <= prev_demo_time) so we never fabricate
+        // a phantom demo.interval step or decay velocity toward zero on paused/duplicate views.
+        const std::uint32_t fixed_fps = video::fixed_step_fps();
+        const bool clock_stalled =
+            demo.idle_record || (prev_demo_time >= 0.0 && demo.time <= prev_demo_time);
+        const bool step_paused = !demo.playing || demo.paused || clock_stalled;
+        double game_dt = 0.0;
+        if (!step_paused) {
+            if (prev_demo_time >= 0.0 && demo.time > prev_demo_time) {
+                game_dt = demo.time - prev_demo_time;
+            } else if (fixed_fps > 0 && cur_play_active && command) {
+                game_dt = double(command->wire.speed) / double(fixed_fps);
+            } else if (demo.interval > 1e-6) {
+                game_dt = demo.interval;
+            } else {
+                game_dt = real_delta;
+            }
+        }
+        prev_demo_time = demo.time;
+        prev_demo_tick = demo.tick;
+        const float dt =
+            float(std::clamp(game_dt > 0.0 ? game_dt : (1.0 / 60.0), 1.0 / 2400.0, 0.1));
+
         proj_follow_runtime::CameraFrame hero_cam{};
         for (int i = 0; i < 3; ++i) {
             hero_cam.pos[i] = view_xyz[i];
@@ -4102,10 +4205,11 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         }
         hero_cam.fov = view_fov;
 
-        // Locate the followed hero's live origin and pawn handle from gHeroNodes.
+        // Locate the followed hero's live origin, pawn handle, and controller handle from gHeroNodes.
         float hero_origin[3]{view_xyz[0], view_xyz[1], view_xyz[2]};
         std::uintptr_t followed_pawn = 0;
         std::uint32_t followed_handle = 0;
+        std::uint32_t followed_controller = 0;
         if (const auto nodes = std::atomic_load(&gHeroNodes)) {
             float best_d2 = 450.0f * 450.0f;
             for (std::uint32_t hi = 0; hi < nodes->count; ++hi) {
@@ -4127,8 +4231,26 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
                 }
             }
         }
+        if (followed_pawn && prj_cfg.pawn_controller_offset >= 8u &&
+            prj_cfg.pawn_controller_offset <= 0x8000u) {
+            std::uint32_t ctrl_h = 0;
+            if (read_value(followed_pawn + prj_cfg.pawn_controller_offset, ctrl_h) &&
+                ctrl_h != 0xffffffffu)
+                followed_controller = ctrl_h;
+        }
+        const auto handle_matches_followed = [&](std::uint32_t oh) noexcept -> bool {
+            if (oh == 0u || oh == 0xffffffffu)
+                return false;
+            if (followed_handle &&
+                (oh == followed_handle || (oh & 0x7fffu) == (followed_handle & 0x7fffu)))
+                return true;
+            if (followed_controller &&
+                (oh == followed_controller || (oh & 0x7fffu) == (followed_controller & 0x7fffu)))
+                return true;
+            return false;
+        };
 
-        if (demo.playing)
+        if (!step_paused)
             prj_v2.observe_ability_cooldowns(nullptr, double(dt));
 
         EditorAttachConfig attach_cfg{};
@@ -4192,8 +4314,45 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             return true;
         };
 
+        auto record_recent_proj = [&](std::uint32_t ent_idx, const char* name, int slot,
+                                      float dist_hu, bool owned) noexcept {
+            if (!ent_idx || !name || !name[0])
+                return;
+            for (std::uint32_t i = 0; i < recent_count; ++i) {
+                if (recent_list[i].entity_index == ent_idx) {
+                    recent_list[i].last_seen_tick = demo.tick;
+                    recent_list[i].distance_hu = dist_hu;
+                    recent_list[i].owned_by_hero = owned;
+                    recent_list[i].active_now = true;
+                    if (slot > 0)
+                        recent_list[i].ability_slot = slot;
+                    return;
+                }
+            }
+            constexpr std::uint32_t kMax =
+                std::uint32_t(proj_follow_runtime::LiveTelemetry::kMaxRecent);
+            if (recent_count < kMax) {
+                for (std::uint32_t i = recent_count; i > 0; --i)
+                    recent_list[i] = recent_list[i - 1];
+                ++recent_count;
+            } else {
+                for (std::uint32_t i = kMax - 1; i > 0; --i)
+                    recent_list[i] = recent_list[i - 1];
+            }
+            auto& dst = recent_list[0];
+            dst = proj_follow_runtime::RecentProjectileInfo{};
+            dst.entity_index = ent_idx;
+            dst.ability_slot = slot;
+            dst.last_seen_tick = demo.tick;
+            dst.distance_hu = dist_hu;
+            dst.owned_by_hero = owned;
+            dst.active_now = true;
+            std::strncpy(dst.name, name, sizeof(dst.name) - 1);
+            dst.name[sizeof(dst.name) - 1] = '\0';
+        };
+
         // 1. Sample currently tracked entity or particle effect if active.
-        if (demo.playing &&
+        if (demo.playing && !demo.paused &&
             (prj_v2.phase == proj_follow_runtime::FollowPhase::BlendIn ||
              prj_v2.phase == proj_follow_runtime::FollowPhase::Following)) {
             if (prj_v2.source == proj_follow_runtime::TrackSource::EntityProjectile &&
@@ -4215,6 +4374,7 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
                         particle_sample.valid = true;
                         particle_sample.effect_id = prj_v2.tracked_effect_id;
                         particle_sample.ability_slot = prj_v2.tracked_slot;
+                        particle_sample.owned_by_hero = true;
                         for (int a = 0; a < 3; ++a)
                             particle_sample.origin[a] = cp0[a];
                     }
@@ -4223,139 +4383,182 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             }
         }
 
-        // 2. When Idle, periodically scan for new projectiles and particle-CP candidates.
+        // 2. When Idle, scan for new projectiles and particle-CP candidates.
+        // In fixed-step export (or explicit target lock), scan on every game tick so
+        // fast casts are never missed between render-frame cooldowns.
         proj_follow_runtime::ProjectileCandidate cands[64]{};
         std::size_t cand_count = 0;
-        if (demo.playing && prj_v2.phase == proj_follow_runtime::FollowPhase::Idle) {
-            if (rescan_cooldown <= 0) {
-                rescan_cooldown = 4;
-                if (have_attach) {
-                    std::uintptr_t entity_system = 0;
-                    if (attach_runtime::locate_entity_system(reinterpret_cast<HMODULE>(gClient),
-                                                             entity_system) &&
-                        attach_runtime::walk_projectile_entities(entity_system, offsets,
-                                                                 proj_scratch, 64)) {
-                        for (const auto& p : proj_scratch) {
-                            if (cand_count >= 64)
-                                break;
-                            auto& dst = cands[cand_count++];
-                            dst.entity_index = p.entity_index;
-                            dst.handle = p.handle;
-                            dst.ability_slot = infer_ability_slot_from_name(p.designer_name);
-                            if (dst.ability_slot == 0 && p.model_path[0])
-                                dst.ability_slot = infer_ability_slot_from_name(p.model_path);
-                            if (dst.ability_slot > 0)
-                                prj_v2.notify_ability_cast(dst.ability_slot);
-                            for (int a = 0; a < 3; ++a) {
-                                dst.origin[a] = p.origin[a];
-                                dst.angles[a] = p.angles[a];
-                            }
-                            dst.has_velocity = false;
+        const bool scan_now =
+            demo.playing && !demo.paused && prj_v2.phase == proj_follow_runtime::FollowPhase::Idle &&
+            (fixed_fps > 0 || kf.proj_target != 0u || rescan_cooldown <= 0);
+        if (scan_now) {
+            rescan_cooldown = (fixed_fps > 0) ? 0 : 2;
+            for (std::uint32_t i = 0; i < recent_count; ++i)
+                recent_list[i].active_now = false;
+            if (have_attach) {
+                std::uintptr_t entity_system = 0;
+                if (attach_runtime::locate_entity_system(reinterpret_cast<HMODULE>(gClient),
+                                                         entity_system) &&
+                    attach_runtime::walk_projectile_entities(
+                        entity_system, offsets, proj_scratch.data(), proj_scratch.size(),
+                        proj_scratch_count, prj_cfg.owner_entity_offset)) {
+                    const bool owner_schema_ready = prj_cfg.owner_entity_offset >= 8u &&
+                                                    prj_cfg.owner_entity_offset <= 0x8000u &&
+                                                    (followed_handle != 0u || followed_controller != 0u);
+                    for (std::size_t pi = 0; pi < proj_scratch_count; ++pi) {
+                        const auto& p = proj_scratch[pi];
+                        if (cand_count >= 64)
+                            break;
+                        auto& dst = cands[cand_count++];
+                        dst.entity_index = p.entity_index;
+                        dst.handle = p.handle;
+                        dst.ability_slot = infer_ability_slot_from_name(p.designer_name);
+                        if (dst.ability_slot == 0 && p.model_path[0])
+                            dst.ability_slot = infer_ability_slot_from_name(p.model_path);
+                        dst.owner_known = owner_schema_ready && (p.owner_handle != 0u &&
+                                                                 p.owner_handle != 0xffffffffu);
+                        dst.owned_by_hero = dst.owner_known && handle_matches_followed(p.owner_handle);
+                        if (dst.ability_slot > 0 && (!dst.owner_known || dst.owned_by_hero))
+                            prj_v2.notify_ability_cast(dst.ability_slot);
+                        const char* disp = p.designer_name[0] ? p.designer_name : "projectile";
+                        std::strncpy(dst.name, disp, sizeof(dst.name) - 1);
+                        dst.name[sizeof(dst.name) - 1] = '\0';
+                        for (int a = 0; a < 3; ++a) {
+                            dst.origin[a] = p.origin[a];
+                            dst.angles[a] = p.angles[a];
                         }
+                        dst.has_velocity = false;
+                        const float dx = p.origin[0] - hero_origin[0];
+                        const float dy = p.origin[1] - hero_origin[1];
+                        const float dz = p.origin[2] - hero_origin[2];
+                        const float d = std::hypot(std::hypot(dx, dy), dz);
+                        if (d <= 2200.0f || dst.owned_by_hero)
+                            record_recent_proj(p.entity_index, disp, dst.ability_slot, d,
+                                               dst.owned_by_hero);
                     }
                 }
-                if (prj_cfg.particle_fallback && cand_count == 0) {
-                    std::uintptr_t pbase = 0, psize = 0;
-                    const std::size_t n_eff = confetti::api_snapshot_active_effects(
-                        active_eff_scratch.data(), active_eff_scratch.size(), &pbase, &psize);
-                    if (!baseline_primed) {
-                        baseline_eff_count =
-                            (std::min)(n_eff, baseline_eff.size());
+            }
+            if (prj_cfg.particle_fallback && cand_count == 0) {
+                std::uintptr_t pbase = 0, psize = 0;
+                const std::size_t n_eff = confetti::api_snapshot_active_effects(
+                    active_eff_scratch.data(), active_eff_scratch.size(), &pbase, &psize);
+                if (!baseline_primed) {
+                    baseline_eff_count = (std::min)(n_eff, baseline_eff.size());
+                    for (std::size_t i = 0; i < baseline_eff_count; ++i)
+                        baseline_eff[i] = active_eff_scratch[i].effect;
+                    std::sort(baseline_eff.begin(),
+                              baseline_eff.begin() + std::ptrdiff_t(baseline_eff_count));
+                    baseline_primed = true;
+                } else {
+                    float best_p_d2 = 380.0f * 380.0f;
+                    for (std::size_t ei = 0; ei < n_eff; ++ei) {
+                        const std::uintptr_t eff = active_eff_scratch[ei].effect;
+                        const std::uintptr_t coll = active_eff_scratch[ei].collection;
+                        if (eff < 0x10000 || coll < 0x10000)
+                            continue;
+                        if (std::binary_search(
+                                baseline_eff.begin(),
+                                baseline_eff.begin() + std::ptrdiff_t(baseline_eff_count), eff))
+                            continue;
+                        float cp0[3]{};
+                        std::uintptr_t cp0_ent = 0;
+                        char norm_path[live_take::kVfxPathCap]{};
+                        if (!read_effect_cp0(coll, pbase, psize, cp0, cp0_ent, norm_path))
+                            continue;
+                        bool owned = false;
+                        if (followed_pawn || followed_handle || followed_controller) {
+                            if (cp0_ent &&
+                                (cp0_ent == followed_pawn ||
+                                 ((cp0_ent >> 32) == 0 &&
+                                  handle_matches_followed(static_cast<std::uint32_t>(cp0_ent))))) {
+                                owned = true;
+                            } else {
+                                std::uintptr_t eff_owner = 0;
+                                if (read_value(eff + 0x50, eff_owner) && eff_owner != 0 &&
+                                    (eff_owner == followed_pawn ||
+                                     ((eff_owner >> 32) == 0 &&
+                                      handle_matches_followed(
+                                          static_cast<std::uint32_t>(eff_owner))))) {
+                                    owned = true;
+                                }
+                            }
+                        }
+                        const float dx = cp0[0] - hero_origin[0];
+                        const float dy = cp0[1] - hero_origin[1];
+                        const float dz = cp0[2] - (hero_origin[2] + 48.0f);
+                        const float d2 = dx * dx + dy * dy + dz * dz;
+                        if (!owned && d2 > best_p_d2)
+                            continue;
+                        if (!norm_path[0] ||
+                            attach_runtime::str_contains_ci(norm_path, "ambient") ||
+                            attach_runtime::str_contains_ci(norm_path, "footstep") ||
+                            attach_runtime::str_contains_ci(norm_path, "ui/"))
+                            continue;
+                        const bool is_ability_fx =
+                            attach_runtime::str_contains_ci(norm_path, "abilities/") ||
+                            attach_runtime::str_contains_ci(norm_path, "projectile") ||
+                            attach_runtime::str_contains_ci(norm_path, "missile") ||
+                            attach_runtime::str_contains_ci(norm_path, "orb");
+                        if (!is_ability_fx)
+                            continue;
+                        const int slot = infer_ability_slot_from_name(norm_path);
+                        if (slot > 0 && owned)
+                            prj_v2.notify_ability_cast(slot);
+                        if (d2 < best_p_d2) {
+                            best_p_d2 = d2;
+                            particle_sample.valid = true;
+                            particle_sample.effect_id = std::uint64_t(eff);
+                            particle_sample.ability_slot = slot;
+                            particle_sample.owned_by_hero = owned;
+                            const char* slash = std::strrchr(norm_path, '/');
+                            const char* short_name = (slash && slash[1]) ? (slash + 1) : norm_path;
+                            std::strncpy(particle_sample.name, short_name,
+                                         sizeof(particle_sample.name) - 1);
+                            particle_sample.name[sizeof(particle_sample.name) - 1] = '\0';
+                            for (int a = 0; a < 3; ++a)
+                                particle_sample.origin[a] = cp0[a];
+                            particle_sample.has_velocity = false;
+                        }
+                    }
+                    if (!particle_sample.valid) {
+                        baseline_eff_count = (std::min)(n_eff, baseline_eff.size());
                         for (std::size_t i = 0; i < baseline_eff_count; ++i)
                             baseline_eff[i] = active_eff_scratch[i].effect;
                         std::sort(baseline_eff.begin(),
                                   baseline_eff.begin() + std::ptrdiff_t(baseline_eff_count));
-                        baseline_primed = true;
-                    } else {
-                        float best_p_d2 = 380.0f * 380.0f;
-                        for (std::size_t ei = 0; ei < n_eff; ++ei) {
-                            const std::uintptr_t eff = active_eff_scratch[ei].effect;
-                            const std::uintptr_t coll = active_eff_scratch[ei].collection;
-                            if (eff < 0x10000 || coll < 0x10000)
-                                continue;
-                            if (std::binary_search(
-                                    baseline_eff.begin(),
-                                    baseline_eff.begin() + std::ptrdiff_t(baseline_eff_count),
-                                    eff))
-                                continue;
-                            float cp0[3]{};
-                            std::uintptr_t cp0_ent = 0;
-                            char norm_path[live_take::kVfxPathCap]{};
-                            if (!read_effect_cp0(coll, pbase, psize, cp0, cp0_ent, norm_path))
-                                continue;
-                            bool owned = false;
-                            if (followed_pawn || followed_handle) {
-                                if (cp0_ent &&
-                                    (cp0_ent == followed_pawn ||
-                                     ((cp0_ent >> 32) == 0 &&
-                                      static_cast<std::uint32_t>(cp0_ent) == followed_handle))) {
-                                    owned = true;
-                                } else {
-                                    std::uintptr_t eff_owner = 0;
-                                    if (read_value(eff + 0x50, eff_owner) && eff_owner != 0 &&
-                                        (eff_owner == followed_pawn ||
-                                         ((eff_owner >> 32) == 0 &&
-                                          static_cast<std::uint32_t>(eff_owner) ==
-                                              followed_handle))) {
-                                        owned = true;
-                                    }
-                                }
-                            }
-                            const float dx = cp0[0] - hero_origin[0];
-                            const float dy = cp0[1] - hero_origin[1];
-                            const float dz = cp0[2] - (hero_origin[2] + 48.0f);
-                            const float d2 = dx * dx + dy * dy + dz * dz;
-                            if (!owned && d2 > best_p_d2)
-                                continue;
-                            if (!norm_path[0] ||
-                                attach_runtime::str_contains_ci(norm_path, "ambient") ||
-                                attach_runtime::str_contains_ci(norm_path, "footstep") ||
-                                attach_runtime::str_contains_ci(norm_path, "ui/"))
-                                continue;
-                            const bool is_ability_fx =
-                                attach_runtime::str_contains_ci(norm_path, "abilities/") ||
-                                attach_runtime::str_contains_ci(norm_path, "projectile") ||
-                                attach_runtime::str_contains_ci(norm_path, "missile") ||
-                                attach_runtime::str_contains_ci(norm_path, "orb");
-                            if (!is_ability_fx)
-                                continue;
-                            const int slot = infer_ability_slot_from_name(norm_path);
-                            if (slot > 0)
-                                prj_v2.notify_ability_cast(slot);
-                            if (d2 < best_p_d2) {
-                                best_p_d2 = d2;
-                                particle_sample.valid = true;
-                                particle_sample.effect_id = std::uint64_t(eff);
-                                particle_sample.ability_slot = slot;
-                                for (int a = 0; a < 3; ++a)
-                                    particle_sample.origin[a] = cp0[a];
-                                particle_sample.has_velocity = false;
-                            }
-                        }
-                        if (!particle_sample.valid) {
-                            baseline_eff_count =
-                                (std::min)(n_eff, baseline_eff.size());
-                            for (std::size_t i = 0; i < baseline_eff_count; ++i)
-                                baseline_eff[i] = active_eff_scratch[i].effect;
-                            std::sort(baseline_eff.begin(),
-                                      baseline_eff.begin() + std::ptrdiff_t(baseline_eff_count));
-                        }
                     }
                 }
-            } else {
-                --rescan_cooldown;
             }
+        } else if (demo.playing && !demo.paused && rescan_cooldown > 0) {
+            --rescan_cooldown;
         }
 
         const auto out = prj_v2.step(prj_cfg, hero_cam, hero_origin, kf.proj_behind, kf.proj_height,
-                                     kf.projectile_return_hero(), kf.proj_target, dt, !demo.playing,
+                                     kf.projectile_return_hero(), kf.proj_target, dt, step_paused,
                                      active_entity_alive, active_origin, active_angles, cands,
                                      cand_count, particle_sample);
+
+        proj_follow_runtime::LiveTelemetry tel{};
+        tel.active = true;
+        tel.phase = out.phase;
+        tel.source = out.source;
+        tel.tracked_slot = out.tracked_slot;
+        tel.tracked_entity_index = out.tracked_entity_index;
+        tel.distance_hu = out.distance_hu;
+        tel.blocked_by_slot = out.blocked_by_slot;
+        tel.blocked_by_owner = out.blocked_by_owner;
+        std::memcpy(tel.tracked_name, out.tracked_name, sizeof(tel.tracked_name));
+        tel.recent_count = recent_count;
+        for (std::uint32_t i = 0; i < recent_count; ++i)
+            tel.recent[i] = recent_list[i];
+        editor_publish_proj_follow_telemetry(tel);
+
         if (out.override_camera) {
             if (out.source == proj_follow_runtime::TrackSource::EntityProjectile &&
                 (!have_tracked_ent || tracked_ent.entity_index != out.tracked_entity_index)) {
                 have_tracked_ent = false;
-                for (const auto& p : proj_scratch) {
+                for (std::size_t pi = 0; pi < proj_scratch_count; ++pi) {
+                    const auto& p = proj_scratch[pi];
                     if (p.entity_index == out.tracked_entity_index) {
                         tracked_ent = p;
                         have_tracked_ent = true;
@@ -5185,8 +5388,10 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             command->shot && command->shot->has_speed && !(c.flags & kGamePov)
                 ? &command->shot->speed
                 : nullptr;
+        const std::uint32_t stage_sub =
+            player_capture::is_capture_active() ? editor_stage_shutter_sub_steps() : 1u;
         const std::uint32_t step_fps =
-            stage::step_fps(video::fixed_step_fps(), editor_stage_fixed_step_fps());
+            stage::step_fps(video::fixed_step_fps(), editor_stage_fixed_step_fps(), stage_sub);
         if (stage_command) {
             // No replay clock: QPC in real time, speed / fps per admitted view
             // while a fixed-step export records. Never gated on a demo tick. A
@@ -5264,6 +5469,11 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         const double pov_t =
             (c.mode == std::uint32_t(Mode::Play)) ? phase : ((demo_ok && demo.playing) ? demo.time : now);
         apply_spectate_pov_and_shake(pov_xyz, pov_ang, pov_fov, pov_t, proj_on);
+        for (int i = 0; i < 3; ++i) {
+            status.applied_pose[i] = pov_xyz[i];
+            status.applied_pose[i + 3] = pov_ang[i];
+        }
+        status.applied_fov = pov_fov;
         confetti::Camera camera{{pov_xyz[0], pov_xyz[1], pov_xyz[2]},
                                 {pov_ang[0], pov_ang[1], pov_ang[2]},
                                 pov_fov};

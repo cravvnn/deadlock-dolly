@@ -188,6 +188,38 @@ class ControlsSceneBuilderTests(unittest.TestCase):
         self.assertEqual(view.binding_buttons["scene_search"].cget("text"), "Ctrl+Alt+K")
         self.assertFalse(view.groups["Camera"].visible)
 
+    def test_conflict_banner_ignores_cross_tab_defaults_and_flags_same_scope_duplicates(self):
+        from dolly.ui.controls_page import find_binding_conflicts
+        view = self.build()
+        self.assertFalse(view.conflict_card.visible)
+        self.assertEqual(find_binding_conflicts(view.records, default_action_bindings()), [])
+
+        # Bind capture and level_view (both in Replay tab) to the exact same key.
+        dup = dict(default_action_bindings())
+        dup["level_view"] = dup["capture"]
+        conflicts = find_binding_conflicts(view.records, dup)
+        self.assertEqual(len(conflicts), 1)
+        self.assertEqual(set(conflicts[0]["actions"]), {"capture", "level_view"})
+        view.refresh(dup)
+        self.assertTrue(view.conflict_card.visible)
+        self.assertIn("1 shortcut conflict", view.conflict_summary.get())
+
+        # Restoring defaults hides the conflict banner again.
+        view.refresh(default_action_bindings())
+        self.assertFalse(view.conflict_card.visible)
+
+    def test_keyboard_map_toggles_and_filters_search(self):
+        view = self.build()
+        self.assertFalse(view.keyboard_section.visible)
+        view.toggle_keyboard_map(True)
+        self.assertTrue(view.keyboard_section.visible)
+        self.assertGreater(len(view._keyboard_hits), 40)
+        view.toggle_keyboard_map(False)
+        self.assertFalse(view.keyboard_section.visible)
+        labels = [label for label, _keys in REFERENCE_ROWS]
+        self.assertIn("Hold-to-fly free cam", labels)
+        self.assertIn("Jump to camera key 1-20", labels)
+
 
 if __name__ == "__main__":
     unittest.main()

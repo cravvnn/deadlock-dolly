@@ -222,7 +222,7 @@ class ExportPage:
         row = self.video_pov_controls = card.row()
         row.label("Replay seconds", info=POV_INFO)
         row.gap(10)
-        self.video_pov_duration_combo = row.combo(state.video_pov_duration, POV_SECONDS, width=80)
+        self.video_pov_duration_combo = row.combo(state.video_pov_duration, POV_SECONDS, width=80, state="normal")
         row.set_visible(False)
         self.video_pov_hint = card.text(POV_HINT, top=6)
         self.video_pov_hint.set_visible(False)

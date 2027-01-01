@@ -5886,7 +5886,17 @@ def _dispatch(app, event, bridge, *, publish):
         op_label, op_method = _NATIVE_OPS[action]
         _native_operation(app, op_label, getattr(app.controller, op_method), bridge)
     elif action == "play_path":
-        app._play()
+        status_fn = getattr(getattr(app, "controller", None), "status", None)
+        st = status_fn() if callable(status_fn) else {}
+        if value == 1.0 and not st.get("stage_map") and hasattr(app, "video_source"):
+            app.video_source.set("Player POV")
+        if (not st.get("stage_map")
+                and _value(app, "video_source", "Camera path") == "Player POV"
+                and (st.get("game_follow_active") or st.get("game_ui_visible"))
+                and callable(getattr(app, "_preview_pov", None))):
+            app._preview_pov()
+        else:
+            app._play()
     elif action == "prepare_cinematic":
         token = event["value"]
         pose = event.get("pose") or ()
@@ -6020,6 +6030,10 @@ def _dispatch(app, event, bridge, *, publish):
                           lambda: app.controller.set_debug_view(option_id), bridge,
                           complete=applied_view)
     elif action == "start_video":
+        status_fn = getattr(getattr(app, "controller", None), "status", None)
+        st = status_fn() if callable(status_fn) else {}
+        if value == 1.0 and not st.get("stage_map") and hasattr(app, "video_source"):
+            app.video_source.set("Player POV")
         app._start_video_recording()
     elif action == "export_blender":
         app._export_blender(destination=app._blender_auto_path())
@@ -6195,7 +6209,20 @@ def _dispatch(app, event, bridge, *, publish):
                     is_chase = getattr(settings, "mode", None) == MODE_HERO_CHASE
                     sync_fn("follow" if is_chase else "pov", hp, hero_verified=(not is_chase))
             return res
-        _native_operation(app, 'Starting Game Follow', start_follow, bridge)
+
+        def follow_ready(_res):
+            # Auto-switch Export Source to Player POV when no 2-key camera path exists
+            # so users can go straight from selecting a hero to previewing/recording POV.
+            if (len(getattr(app.project, "keyframes", ())) < 2
+                    and hasattr(app, "video_source")
+                    and app.video_source.get() != "Player POV"):
+                app.video_source.set("Player POV")
+                if callable(getattr(app, "_video_source_changed", None)):
+                    app._video_source_changed()
+            editor_publication.publish_proj_follow_v2(app, bridge=bridge, force=True)
+            publish()
+
+        _native_operation(app, 'Starting Game Follow', start_follow, bridge, complete=follow_ready)
     elif action == "set_video_source":
         if event["value"] not in (0, 1):
             raise ValueError("Unknown video camera source")
@@ -9110,9 +9137,9 @@ def _dispatch_set_physical_shake(app, event: dict, bridge, publish) -> None:
 
 
 def _dispatch_set_projectile_follow_v2(app, event: dict, bridge, publish) -> None:
-    """Action 281: D1-4 Projectile-Follow v2, Attach ADS Sub-Framing, and Invert Map."""
-    from . import editor_publication, map_edits as me, proj_follow_wire as pfw
-    op = _whole(event.get("value", 0), 0, 3, "projectile follow v2 op")
+    """Action 281: D1-4 / v3 Projectile-Follow, Attach ADS Sub-Framing, and Invert Map."""
+    from . import editor_publication, killfeed_wire as kfw, map_edits as me, proj_follow_wire as pfw
+    op = _whole(event.get("value", 0), 0, 5, "projectile follow v2 op")
     pose = _scene_pose_values(event, 7)
     cur = getattr(app.project, "proj_follow_v2", pfw.PROJ_FOLLOW_V2_DEFAULT)
     if not isinstance(cur, pfw.ProjFollowV2Settings):
@@ -9127,7 +9154,7 @@ def _dispatch_set_projectile_follow_v2(app, event: dict, bridge, publish) -> Non
             hold_s=float(pose[3]),
             particle_fallback=bool(pose[4] >= 0.5),
         )
-        msg = (f"Projectile follow v2 updated (slots 0x{updated.slot_mask:X}, "
+        msg = (f"Projectile follow updated (slots 0x{updated.slot_mask:X}, "
                f"blend {updated.blend_in_s:.2f}/{updated.blend_out_s:.2f} s).")
     elif op == pfw.OP_SET_AIMING:
         updated = cur.updated(
@@ -9144,6 +9171,32 @@ def _dispatch_set_projectile_follow_v2(app, event: dict, bridge, publish) -> Non
             aiming_hold_s=float(pose[3]),
         )
         msg = "Updated Attach ADS aiming rotation."
+    elif op == pfw.OP_SET_FRAMING_V3:
+        updated = cur.updated(
+            allow_other_owners=bool(pose[0] >= 0.5),
+            camera_angle=int(round(pose[1])),
+            side_offset=float(pose[2]),
+        )
+        angle_names = ("Chase behind", "Side track", "Front look-back")
+        aname = angle_names[updated.camera_angle] if 0 <= updated.camera_angle < 3 else "Chase behind"
+        scope = "any nearby cast" if updated.allow_other_owners else "followed hero only"
+        msg = f"Projectile framing: {aname} ({scope}, side {updated.side_offset:+.0f} u)."
+    elif op == pfw.OP_SET_TARGET_AND_BAKE:
+        updated = cur
+        target_idx = max(0, min(32767, int(round(pose[0]))))
+        want_bake = bool(pose[1] >= 0.5)
+        if not want_bake:
+            cur_kf = getattr(app.project, "kill_feed", kfw.KILLFEED_DEFAULT)
+            if not isinstance(cur_kf, kfw.KillFeedConfig):
+                cur_kf = kfw.KILLFEED_DEFAULT
+            app.project.kill_feed = cur_kf.updated(projectile_target=target_idx)
+            editor_publication.publish_killfeed(app, bridge=bridge, force=True)
+            msg = (f"Locked projectile target #{target_idx}."
+                   if target_idx else "Projectile target set to Auto.")
+        else:
+            if callable(getattr(app, "_bake_pov_to_camera_path", None)):
+                app._bake_pov_to_camera_path()
+            return
     else:  # OP_SET_INVERT_MAP
         inv = bool(pose[0] >= 0.5)
         updated = cur.updated(invert_map=inv)

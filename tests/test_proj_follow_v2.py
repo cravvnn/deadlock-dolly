@@ -301,5 +301,170 @@ class ProjFollowV2StateMachineTests(unittest.TestCase):
         self.assertEqual(w, 1.0)
 
 
+class ProjFollowV3AndPovBakeTests(unittest.TestCase):
+    def test_v3_owner_angle_and_offsets_round_trip(self):
+        cfg = pfw.ProjFollowV2Settings(
+            slot_mask=pfw.SLOT_2 | pfw.SLOT_3,
+            allow_other_owners=True,
+            camera_angle=pfw.ANGLE_FRONT,
+            side_offset=75.0,
+            owner_entity_offset=0x528,
+            pawn_controller_offset=0x10B0,
+        )
+        self.assertFalse(cfg.is_default())
+        buf = pfw.pack_proj_follow_v2(cfg, seq=4)
+        self.assertEqual(len(buf), 128)
+        dec = pfw.unpack_proj_follow_v2(buf)["settings"]
+        self.assertTrue(dec.allow_other_owners)
+        self.assertEqual(dec.camera_angle, pfw.ANGLE_FRONT)
+        self.assertAlmostEqual(dec.side_offset, 75.0, places=4)
+        self.assertEqual(dec.owner_entity_offset, 0x528)
+        self.assertEqual(dec.pawn_controller_offset, 0x10B0)
+
+        # JSON omits runtime offsets and restores framing fields cleanly.
+        d = cfg.to_dict()
+        self.assertNotIn("owner_entity_offset", d)
+        restored = pfw.ProjFollowV2Settings.from_dict(d)
+        self.assertTrue(restored.allow_other_owners)
+        self.assertEqual(restored.camera_angle, pfw.ANGLE_FRONT)
+        self.assertAlmostEqual(restored.side_offset, 75.0, places=4)
+
+    def test_simplify_pov_samples_rdp_preserves_turns_and_yaw_wrap(self):
+        # Straight line with 25 samples -> collapses cleanly to 2 endpoints.
+        straight = [
+            {"time": i * 0.1, "applied_pose": [i * 10.0, 0.0, 64.0, 0.0, 0.0, 0.0],
+             "applied_fov": 90.0}
+            for i in range(25)
+        ]
+        out_line = pfw.simplify_pov_samples_to_keyframes(straight, 2.4, pos_tol=4.0, angle_tol=1.5)
+        self.assertEqual(len(out_line), 2)
+        self.assertAlmostEqual(out_line[0]["time"], 0.0)
+        self.assertAlmostEqual(out_line[-1]["time"], 2.4)
+
+        # Sharp 90-degree turn across +/-180 yaw wrap preserves apex keyframe.
+        corner = []
+        for i in range(11):
+            corner.append({"time": i * 0.1,
+                           "applied_pose": [i * 20.0, 0.0, 64.0, 0.0, 179.0, 0.0],
+                           "applied_fov": 90.0})
+        for i in range(1, 11):
+            corner.append({"time": (10 + i) * 0.1,
+                           "applied_pose": [200.0, i * 20.0, 64.0, -5.0, -179.0, 0.0],
+                           "applied_fov": 85.0})
+        out_turn = pfw.simplify_pov_samples_to_keyframes(corner, 2.0, pos_tol=4.0, angle_tol=1.5)
+        self.assertGreaterEqual(len(out_turn), 3)
+        self.assertLessEqual(len(out_turn), 8)
+        self.assertTrue(any(abs(k["x"] - 200.0) < 1e-3 and abs(k["y"]) < 1e-3 for k in out_turn))
+
+    def test_simplify_pov_samples_deduplicates_clamped_end_timestamps(self):
+        # Samples extending past requested duration must not emit duplicate time==dur keyframes.
+        samples = [
+            {"time": i * 0.25, "applied_pose": [i * 40.0, (i % 2) * 30.0, 64.0, 0.0, 0.0, 0.0],
+             "applied_fov": 90.0}
+            for i in range(12)  # 0.0 .. 2.75 s
+        ]
+        baked = pfw.simplify_pov_samples_to_keyframes(samples, 1.0, pos_tol=2.0, angle_tol=1.0)
+        self.assertGreaterEqual(len(baked), 2)
+        times = [k["time"] for k in baked]
+        self.assertEqual(times, sorted(times))
+        for a, b in zip(times, times[1:]):
+            self.assertGreater(b - a, 1e-4, f"Duplicate/non-monotonic timestamp: {times}")
+
+    def test_attach_camera_query_forwards_owner_and_controller_to_proj_follow_publish(self):
+        from types import SimpleNamespace
+        from dolly import attach_camera, editor_publication
+
+        class StubCtrl:
+            def _request(self, cmd, **_kw):
+                if "CGameSceneNode" in cmd:
+                    return (
+                        "0 16 CGameSceneNode m_pOwner CEntityInstance*\n"
+                        "0 80 CGameSceneNode m_pChild CGameSceneNode*\n"
+                        "0 88 CGameSceneNode m_pNextSibling CGameSceneNode*\n"
+                        "0 208 CGameSceneNode m_vecAbsOrigin VectorWS\n"
+                        "0 220 CGameSceneNode m_angAbsRotation QAngle\n"
+                    )
+                if "C_BaseModelEntity" in cmd:
+                    return "0 2048 C_BaseModelEntity m_vecViewOffset CNetworkViewOffsetVector\n"
+                if "C_CitadelPlayerPawn" in cmd:
+                    return "0 5376 C_CitadelPlayerPawn m_angEyeAngles QAngle\n"
+                if "C_BaseEntity" in cmd:
+                    return (
+                        "0 808 C_BaseEntity m_pGameSceneNode CGameSceneNode*\n"
+                        "0 840 C_BaseEntity m_lifeState uint8\n"
+                        "0 1320 C_BaseEntity m_hOwnerEntity CHandle<C_BaseEntity>\n"
+                    )
+                if "C_BasePlayerPawn" in cmd:
+                    return "0 4272 C_BasePlayerPawn m_hController CHandle<CBasePlayerController>\n"
+                return ""
+
+        fields = attach_camera.query_field_offsets(StubCtrl())
+        self.assertEqual(fields.get("owner_entity"), 1320)
+        self.assertEqual(fields.get("pawn_controller"), 4272)
+
+        published = []
+
+        class StubBridge:
+            def configure_proj_follow_v2(self, cfg):
+                published.append(cfg)
+                return 2
+
+        app = SimpleNamespace(
+            project=SimpleNamespace(proj_follow_v2=pfw.PROJ_FOLLOW_V2_DEFAULT),
+            controller=SimpleNamespace(_attach_offsets=None),
+            attach_fields=fields,
+        )
+        seq = editor_publication.publish_proj_follow_v2(app, bridge=StubBridge(), force=True)
+        self.assertEqual(seq, 2)
+        self.assertEqual(published[-1].owner_entity_offset, 1320)
+        self.assertEqual(published[-1].pawn_controller_offset, 4272)
+
+    def test_target_lock_dispatch_uses_op_set_target_and_bake_not_true_pov(self):
+        from types import SimpleNamespace
+        from dolly import editor_dispatch, killfeed_wire as kfw
+
+        pov_toggles = []
+        published_kf = []
+
+        class Var:
+            def __init__(self, v=""):
+                self.v = v
+
+            def set(self, v):
+                self.v = v
+
+            def get(self):
+                return self.v
+
+        app = SimpleNamespace(
+            project=SimpleNamespace(
+                kill_feed=kfw.KILLFEED_DEFAULT,
+                proj_follow_v2=pfw.PROJ_FOLLOW_V2_DEFAULT,
+            ),
+            controller=SimpleNamespace(toggle_true_pov=lambda **kw: pov_toggles.append(kw)),
+            status_text=Var(),
+            camera_tree=None,
+            busy=False,
+            playing=False,
+            _selection_index=lambda *_a: None,
+        )
+
+        class StubBridge:
+            def configure_killfeed(self, cfg, **_kw):
+                published_kf.append(cfg)
+                return 2
+
+            def configure_proj_follow_v2(self, _cfg):
+                return 2
+
+        ev = {"action": "set_projectile_follow_v2",
+              "value": float(pfw.OP_SET_TARGET_AND_BAKE),
+              "pose": [412.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}
+        editor_dispatch.dispatch(app, ev, bridge=StubBridge(), publish=lambda: None)
+        self.assertEqual(pov_toggles, [])
+        self.assertEqual(app.project.kill_feed.projectile_target, 412)
+        self.assertTrue(published_kf)
+
+
 if __name__ == "__main__":
     unittest.main()

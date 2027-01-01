@@ -189,6 +189,7 @@ struct Session {
     std::uint32_t lut_shaper = 0;
     bool shutter_uses_linear() const noexcept {
         return shutter.active() && shutter::accumulates(plate) &&
+               plate != Plate::EffectsBlack && plate != Plate::EffectsWhite &&
                (aov_needs_hdr_tap() || shutter_linear);
     }
     std::wstring depth_directory, depth_video_path;

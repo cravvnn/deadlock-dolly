@@ -1626,6 +1626,17 @@ def publish_proj_follow_v2(app, bridge=None, *, force: bool = False) -> int:
     cfg = getattr(getattr(app, "project", None), "proj_follow_v2", pfw.PROJ_FOLLOW_V2_DEFAULT)
     if not isinstance(cfg, pfw.ProjFollowV2Settings):
         cfg = pfw.PROJ_FOLLOW_V2_DEFAULT
+    ctrl = getattr(app, "controller", None)
+    attach_offsets = getattr(app, "attach_fields", None)
+    if not isinstance(attach_offsets, dict) or not (
+        attach_offsets.get("owner_entity") or attach_offsets.get("pawn_controller")
+    ):
+        attach_offsets = getattr(ctrl, "_attach_offsets", None) or attach_offsets
+    if isinstance(attach_offsets, dict):
+        owner_off = int(attach_offsets.get("owner_entity") or 0)
+        ctrl_off = int(attach_offsets.get("pawn_controller") or 0)
+        if owner_off or ctrl_off:
+            cfg = cfg.updated(owner_entity_offset=owner_off, pawn_controller_offset=ctrl_off)
     cfg = cfg.normalized()
     if (not force
             and getattr(app, "_native_proj_follow_v2_bridge", None) is target_bridge

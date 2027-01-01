@@ -1257,6 +1257,91 @@ void test_smoke_column_and_particle_fx_filtering() {
     reset_for_test();
 }
 
+void test_emissive_window_and_lamp_bulb_all_lights_off() {
+    reset_for_test();
+    constexpr std::uintptr_t kBase = 0x7FF600000000ULL;
+    set_scene_module_base(kBase);
+
+    // Real Midtown & Hideout emissive meshes must match.
+    require(is_emissive_window_model_name(
+                "maps/dl_midtown/worldnodes/n0_lr0_agg_merge_street_lamp_illum_01_0.vmdl"),
+            "street_lamp_illum must match emissive mute");
+    require(is_emissive_window_model_name(
+                "maps/dl_midtown/worldnodes/n0_lr0_agg_merge_window_factory_01_illum_0.vmdl"),
+            "window_factory_01_illum must match emissive mute");
+    require(is_emissive_window_model_name(
+                "maps/dl_midtown/worldnodes/n0_lr0_agg_merge_chinatown_sign_emissive_01_0.vmdl"),
+            "chinatown_sign_emissive must match emissive mute");
+    require(is_emissive_window_model_name(
+                "maps/dl_midtown/worldnodes/n0_lr0_agg_merge_backdrop_sign_lit_01_0.vmdl"),
+            "backdrop_sign_lit must match emissive mute");
+    require(is_emissive_window_model_name(
+                "maps/dl_midtown/worldnodes/n0_lr0_agg_merge_prop_billboard_lamp_bulb_01_0.vmdl"),
+            "prop_billboard_lamp_bulb must match emissive mute");
+    require(is_emissive_window_model_name("models/hideout/hideout_sandbox_neonsign.vmdl"),
+            "hideout_sandbox_neonsign must match emissive mute");
+    require(is_emissive_window_model_name("models/city/building_windows_01_on.vmdl"),
+            "building_windows_01_on must match emissive mute");
+
+    // Non-emissive geometry, unlit glass, satellites, cars, frames, poles, and metal fixtures must NOT match.
+    require(!is_emissive_window_model_name(
+                "maps/dl_midtown/worldnodes/n0_lr0_agg_merge_glass_shop_01_unlit_0.vmdl"),
+            "unlit glass must never match emissive mute");
+    require(!is_emissive_window_model_name(
+                "maps/dl_midtown/worldnodes/n0_lr0_agg_merge_satellite_dishes_0.vmdl"),
+            "satellite_dishes must never match emissive mute");
+    require(!is_emissive_window_model_name("models/hideout/hideout_window_frame02.vmdl"),
+            "window frame must never match emissive mute");
+    require(!is_emissive_window_model_name("models/props_lamps/wall_lamp_02.vmdl"),
+            "physical lamp fixture wall_lamp_02 must never match emissive mute");
+    require(!is_emissive_window_model_name("models/props_city/taxi_cab_01.vmdl"),
+            "cars/taxis must never match emissive mute");
+    require(!is_emissive_window_model_name("models/props_street/streetlamp_pole_metal.vmdl"),
+            "metal lamp poles must never match emissive mute");
+
+    FakeSceneWorld world{};
+    const float pos[3]{200.0f, 0.0f, 40.0f};
+    const float bmin[3]{180.0f, -20.0f, 0.0f};
+    const float bmax[3]{220.0f, 20.0f, 80.0f};
+
+    FakeModelData win_md{
+        nullptr, "maps/dl_midtown/worldnodes/n0_lr0_agg_merge_street_lamp_illum_01_0.vmdl"};
+    FakeResHandle win_rh{&win_md};
+    FakeModelData car_md{nullptr, "models/props_city/taxi_cab_01.vmdl"};
+    FakeResHandle car_rh{&car_md};
+
+    FakeSceneObject lit_win{}, taxi{};
+    lit_win.init(kBase + kVtableAggregateObject, &world, pos, bmin, bmax);
+    *reinterpret_cast<void**>(lit_win.raw + kObjectRenderableHandle) = &win_rh;
+    taxi.init(kBase + kVtableSceneObject, &world, pos, bmin, bmax);
+    *reinterpret_cast<void**>(taxi.raw + kObjectRenderableHandle) = &car_rh;
+
+    FakeWorldEntry stat[2]{};
+    stat[0].obj = &lit_win;
+    stat[1].obj = &taxi;
+    world.set_list(kWorldStaticList, stat, 2);
+
+    mw::Config cfg{};
+    sync_desired_with_generation(&cfg, &world, 1u, nullptr, fake_sync_flags, fake_set_bounds,
+                                 nullptr, fake_light_bounds);
+    scan_scene_world(&world, 0u);
+
+    cfg.all_lights_off = true;
+    sync_desired_with_generation(&cfg, &world, 1u, nullptr, fake_sync_flags, fake_set_bounds,
+                                 nullptr, fake_light_bounds);
+    require((lit_win.type_flags() & kObjectTypeDisabledBit) != 0,
+            "All lights off must mute emissive streetlamp/window mesh");
+    require((taxi.type_flags() & kObjectTypeDisabledBit) == 0,
+            "All lights off must leave cars and physical props visible");
+
+    cfg.all_lights_off = false;
+    sync_desired_with_generation(&cfg, &world, 1u, nullptr, fake_sync_flags, fake_set_bounds,
+                                 nullptr, fake_light_bounds);
+    require((lit_win.type_flags() & kObjectTypeDisabledBit) == 0,
+            "Turning All lights off back off must restore emissive meshes cleanly");
+    reset_for_test();
+}
+
 } // namespace
 
 int main() {
@@ -1268,6 +1353,7 @@ int main() {
         test_cvar_resolver_callback_and_fail_closed();
         test_rtti_vtable_resolution_on_synthetic_pe();
         test_smoke_column_and_particle_fx_filtering();
+        test_emissive_window_and_lamp_bulb_all_lights_off();
         std::puts("map_edit_runtime_tests: OK");
         return 0;
     } catch (const std::exception& e) {

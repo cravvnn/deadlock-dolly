@@ -1033,6 +1033,9 @@ class VideoExport:
             try:
                 self._clear_export_resolution()
             finally:
+                resume_movers = getattr(self.controller, "_stage_pause_map_movers", None)
+                if callable(resume_movers) and getattr(self.controller, "_stage_movers_paused", False):
+                    resume_movers(False)
                 if pov:
                     self._clear_export_timing()
                     self.controller.finish_pov_recording()
@@ -1054,7 +1057,7 @@ class VideoExport:
         if options.camera_only and (project is None or frozen or capture_only or pov
                                     or getattr(project, "speed_keys", None)):
             raise ValueError("Camera-only export requires a normal-speed native camera path.")
-        if options.shutter_samples > 1 and (frozen or capture_only):
+        if options.shutter_samples > 1 and frozen:
             LOG.info("Motion blur is skipped for a frozen replay take.")
             options = replace(options, shutter_samples=1)
         timing_rate_speed = None

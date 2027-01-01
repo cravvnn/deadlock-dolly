@@ -1023,6 +1023,7 @@ struct SceneEntity {
     std::uintptr_t name_pointer = 0;
     std::uint32_t handle = 0;
     std::uint32_t entity_index = 0;
+    std::uint32_t owner_handle = 0;
     std::uint32_t name_offset = 0;
     std::uint64_t model = 0;
     float origin[3]{};
@@ -1373,6 +1374,7 @@ inline bool is_projectile_designer_name(const char* name) noexcept {
     static constexpr const char* kReject[] = {
         "player", "pawn", "camera", "light", "world", "env_", "info_", "point_",
         "func_", "trigger_", "trooper", "boss", "neutral", "shop", "zipline", "ragdoll",
+        "prop_", "combat", "discard", "balance",
     };
     for (const char* r : kReject)
         if (str_contains_ci(name, r))
@@ -1380,7 +1382,9 @@ inline bool is_projectile_designer_name(const char* name) noexcept {
     static constexpr const char* kMatch[] = {
         "projectile", "missile", "rocket", "orb", "bomb", "grenade",
         "arrow", "spear", "hook", "dagger", "bolt", "nade", "flask", "kudzu",
-        "fireball", "card", "claw", "knife", "sleep", "snare",
+        "fireball", "card", "claw", "knife", "sleep", "snare", "_owl", "owl_", "stake",
+        "_bat", "bat_", "bell", "goo", "cube", "turret", "_mine", "mine_", "trap", "slash",
+        "_lance", "lance_", "shuriken", "kunai", "javelin", "_disc", "disc_",
     };
     for (const char* m : kMatch)
         if (str_contains_ci(name, m))
@@ -1563,12 +1567,14 @@ inline bool walk_map_lamp_entities(std::uintptr_t entity_system, const Offsets& 
 
 // Walks live Deadlock projectile entities without requiring a CModel (many
 // Deadlock ability projectiles are particle-only / model-less scene nodes).
+// Uses a static scratch buffer to avoid heap allocations on the render thread.
 inline bool walk_projectile_entities(std::uintptr_t entity_system, const Offsets& offsets,
-                                     std::vector<SceneEntity>& out,
-                                     std::size_t max_candidates = 128) noexcept {
-    out.clear();
+                                     SceneEntity* out, std::size_t max_candidates,
+                                     std::size_t& out_count,
+                                     std::uint32_t owner_entity_offset = 0) noexcept {
+    out_count = 0;
     const auto base = reinterpret_cast<std::uintptr_t>(configured_client);
-    if (!entity_system || !base)
+    if (!entity_system || !base || !out || max_candidates == 0)
         return false;
     const std::uintptr_t player_vtable = base + active_player_pawn_vtable_rva();
     const std::uintptr_t clone_vtable = base + active_familiar_clone_vtable_rva();
@@ -1576,21 +1582,17 @@ inline bool walk_projectile_entities(std::uintptr_t entity_system, const Offsets
     constexpr unsigned chunk_slots = 512;
     constexpr std::size_t stride = dolly::reviewed::FollowTarget::IDENTITY_STRIDE;
     constexpr std::size_t handle_off = dolly::reviewed::FollowTarget::IDENTITY_HANDLE;
-    std::vector<unsigned char> chunk_buf;
-    try {
-        chunk_buf.resize(chunk_slots * stride);
-    } catch (...) {
-        return false;
-    }
+    static unsigned char chunk_buf[chunk_slots * stride]{};
+    const bool read_owner = owner_entity_offset >= 8u && owner_entity_offset <= 0x8000u;
     DesignerNameMemo memo{};
     for (unsigned chunk_index = 0; chunk_index < chunk_count; ++chunk_index) {
         std::uintptr_t chunk = 0;
         if (!read_value(entity_system + 8 * chunk_index, chunk) || !chunk)
             continue;
-        if (!read_memory(chunk, chunk_buf.data(), chunk_buf.size()))
+        if (!read_memory(chunk, chunk_buf, chunk_slots * stride))
             continue;
         for (unsigned slot = 0; slot < chunk_slots; ++slot) {
-            const unsigned char* entry = chunk_buf.data() + stride * slot;
+            const unsigned char* entry = chunk_buf + stride * slot;
             std::uintptr_t instance = 0;
             std::memcpy(&instance, entry, sizeof(instance));
             if (!instance)
@@ -1629,6 +1631,11 @@ inline bool walk_projectile_entities(std::uintptr_t entity_system, const Offsets
             ent.node = node;
             std::memcpy(&ent.handle, entry + handle_off, sizeof(ent.handle));
             ent.entity_index = ent.handle & 0x7fffu;
+            if (read_owner) {
+                std::uint32_t oh = 0;
+                if (read_value(instance + owner_entity_offset, oh))
+                    ent.owner_handle = oh;
+            }
             std::memcpy(ent.designer_name, cached.name, sizeof(ent.designer_name));
             if (discover_model_name(node, ent.name_offset, ent.name_pointer, ent.model))
                 read_c_string(ent.name_pointer, ent.model_path, sizeof(ent.model_path));
@@ -1636,17 +1643,12 @@ inline bool walk_projectile_entities(std::uintptr_t entity_system, const Offsets
                 ent.origin[i] = origin[i];
                 ent.angles[i] = angles[i];
             }
-            try {
-                out.push_back(ent);
-            } catch (...) {
-                out.clear();
-                return false;
-            }
-            if (out.size() >= max_candidates)
+            out[out_count++] = ent;
+            if (out_count >= max_candidates)
                 return true;
         }
     }
-    return !out.empty();
+    return out_count > 0;
 }
 
 inline bool sample_projectile_entity(const Offsets& offsets, const SceneEntity& ent,

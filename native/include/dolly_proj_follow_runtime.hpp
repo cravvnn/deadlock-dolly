@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 namespace dolly::proj_follow_runtime {
 
@@ -44,6 +45,9 @@ struct ProjectileCandidate {
     float angles[3]{};
     float velocity[3]{};
     bool has_velocity = false;
+    bool owned_by_hero = false;
+    bool owner_known = false;
+    char name[64]{};
 };
 
 struct ParticleCpSample {
@@ -53,6 +57,8 @@ struct ParticleCpSample {
     float origin[3]{};
     float velocity[3]{};
     bool has_velocity = false;
+    bool owned_by_hero = false;
+    char name[64]{};
 };
 
 struct FollowOutput {
@@ -64,7 +70,36 @@ struct FollowOutput {
     std::uint32_t tracked_handle = 0;
     std::uint64_t tracked_effect_id = 0;
     float blend_weight = 0.0f;
+    float distance_hu = 0.0f;
+    bool blocked_by_slot = false;
+    bool blocked_by_owner = false;
+    char tracked_name[64]{};
     CameraFrame camera{};
+};
+
+struct RecentProjectileInfo {
+    std::uint32_t entity_index = 0;
+    int ability_slot = 0;
+    int last_seen_tick = 0;
+    float distance_hu = 0.0f;
+    bool owned_by_hero = false;
+    bool active_now = false;
+    char name[64]{};
+};
+
+struct LiveTelemetry {
+    static constexpr std::size_t kMaxRecent = 8;
+    bool active = false;
+    FollowPhase phase = FollowPhase::Idle;
+    TrackSource source = TrackSource::None;
+    int tracked_slot = 0;
+    std::uint32_t tracked_entity_index = 0;
+    float distance_hu = 0.0f;
+    bool blocked_by_slot = false;
+    bool blocked_by_owner = false;
+    char tracked_name[64]{};
+    std::uint32_t recent_count = 0;
+    RecentProjectileInfo recent[kMaxRecent]{};
 };
 
 inline float smoothstep01(float u) noexcept {
@@ -95,7 +130,9 @@ inline CameraFrame blend_camera(const CameraFrame& from, const CameraFrame& to,
 
 inline CameraFrame compute_chase_camera(const float origin[3], const float vel[3],
                                         const float fallback_angles[3], float behind_dist,
-                                        float height_offset, float fov) noexcept {
+                                        float height_offset, float fov,
+                                        float side_offset = 0.0f,
+                                        std::uint32_t camera_angle = proj_follow_wire::kAngleChase) noexcept {
     constexpr float kRadToDeg = 180.0f / 3.14159265358979323846f;
     constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
     const float horiz = std::hypot(vel[0], vel[1]);
@@ -103,28 +140,68 @@ inline CameraFrame compute_chase_camera(const float origin[3], const float vel[3
     float fwd[3]{1.0f, 0.0f, 0.0f};
     CameraFrame out{};
     out.fov = fov;
+    float base_pitch = 0.0f;
+    float base_yaw = 0.0f;
     if (speed > 20.0f) {
         fwd[0] = vel[0] / speed;
         fwd[1] = vel[1] / speed;
         fwd[2] = vel[2] / speed;
-        out.angles[0] = std::clamp(std::atan2(-vel[2], horiz) * kRadToDeg, -70.0f, 70.0f);
-        out.angles[1] = std::atan2(vel[1], vel[0]) * kRadToDeg;
-        out.angles[2] = 0.0f;
+        base_pitch = std::clamp(std::atan2(-vel[2], horiz) * kRadToDeg, -70.0f, 70.0f);
+        base_yaw = std::atan2(vel[1], vel[0]) * kRadToDeg;
     } else {
         const float yaw_r = fallback_angles[1] * kDegToRad;
         fwd[0] = std::cos(yaw_r);
         fwd[1] = std::sin(yaw_r);
         fwd[2] = 0.0f;
-        out.angles[0] = std::clamp(fallback_angles[0], -70.0f, 70.0f);
-        out.angles[1] = fallback_angles[1];
-        out.angles[2] = 0.0f;
+        base_pitch = std::clamp(fallback_angles[0], -70.0f, 70.0f);
+        base_yaw = fallback_angles[1];
+    }
+    // Horizontal right vector in Source Z-up coordinates: cross(fwd, +Z) = (fwd.y, -fwd.x, 0).
+    float rx = fwd[1], ry = -fwd[0];
+    const float rlen = std::hypot(rx, ry);
+    if (rlen > 1e-4f) {
+        rx /= rlen;
+        ry /= rlen;
+    } else {
+        rx = 0.0f;
+        ry = -1.0f;
     }
     const float behind = std::clamp(std::isfinite(behind_dist) ? behind_dist : 120.0f, 24.0f, 900.0f);
     const float height =
         std::clamp(std::isfinite(height_offset) ? height_offset : 32.0f, -200.0f, 300.0f);
-    out.pos[0] = origin[0] - fwd[0] * behind;
-    out.pos[1] = origin[1] - fwd[1] * behind;
-    out.pos[2] = origin[2] - fwd[2] * behind + height;
+    const float side = std::clamp(std::isfinite(side_offset) ? side_offset : 0.0f, -400.0f, 400.0f);
+
+    if (camera_angle == proj_follow_wire::kAngleSide) {
+        const float lateral = (side < 0.0f) ? (-behind + side) : (behind + side);
+        out.pos[0] = origin[0] + rx * lateral - fwd[0] * (behind * 0.15f);
+        out.pos[1] = origin[1] + ry * lateral - fwd[1] * (behind * 0.15f);
+        out.pos[2] = origin[2] + height;
+    } else if (camera_angle == proj_follow_wire::kAngleFront) {
+        out.pos[0] = origin[0] + fwd[0] * behind + rx * side;
+        out.pos[1] = origin[1] + fwd[1] * behind + ry * side;
+        out.pos[2] = origin[2] + fwd[2] * behind + height;
+    } else {
+        out.pos[0] = origin[0] - fwd[0] * behind + rx * side;
+        out.pos[1] = origin[1] - fwd[1] * behind + ry * side;
+        out.pos[2] = origin[2] - fwd[2] * behind + height;
+    }
+
+    if (camera_angle == proj_follow_wire::kAngleSide ||
+        camera_angle == proj_follow_wire::kAngleFront || std::abs(side) > 1.0f) {
+        const float dx = origin[0] - out.pos[0];
+        const float dy = origin[1] - out.pos[1];
+        const float dz = origin[2] - out.pos[2];
+        const float dxy = std::hypot(dx, dy);
+        if (dxy > 1e-3f || std::abs(dz) > 1e-3f) {
+            out.angles[0] = std::clamp(std::atan2(-dz, dxy) * kRadToDeg, -70.0f, 70.0f);
+            out.angles[1] = std::atan2(dy, dx) * kRadToDeg;
+            out.angles[2] = 0.0f;
+            return out;
+        }
+    }
+    out.angles[0] = base_pitch;
+    out.angles[1] = base_yaw;
+    out.angles[2] = 0.0f;
     return out;
 }
 
@@ -218,6 +295,7 @@ struct ProjectileFollowV2State {
     std::uint32_t tracked_entity_index = 0;
     std::uint32_t tracked_handle = 0;
     std::uint64_t tracked_effect_id = 0;
+    char tracked_name[64]{};
     float last_origin[3]{};
     float velocity[3]{};
     CameraFrame hold_cam{};
@@ -233,6 +311,7 @@ struct ProjectileFollowV2State {
         tracked_entity_index = 0;
         tracked_handle = 0;
         tracked_effect_id = 0;
+        tracked_name[0] = '\0';
         for (int i = 0; i < 3; ++i) {
             last_origin[i] = 0.0f;
             velocity[i] = 0.0f;
@@ -275,8 +354,16 @@ struct ProjectileFollowV2State {
         }
 
         const float dt = std::clamp(std::isfinite(dt_raw) ? dt_raw : (1.0f / 60.0f),
-                                    1.0f / 240.0f, 0.1f);
+                                    1.0f / 2400.0f, 0.1f);
         const float* ref_origin = (hero_origin && finite3(hero_origin)) ? hero_origin : hero_cam.pos;
+        const auto copy_tracked_name = [&](char dst[64]) noexcept {
+            std::memcpy(dst, tracked_name, 64);
+            dst[63] = '\0';
+        };
+        const auto dist_to_ref = [&](const float p[3]) noexcept -> float {
+            return std::hypot(std::hypot(p[0] - ref_origin[0], p[1] - ref_origin[1]),
+                              p[2] - ref_origin[2]);
+        };
 
         // 1. Update live tracking (BlendIn / Following).
         if (phase == FollowPhase::BlendIn || phase == FollowPhase::Following) {
@@ -318,7 +405,8 @@ struct ProjectileFollowV2State {
                         ? active_entity_angles
                         : hero_cam.angles;
                 const CameraFrame target_cam = compute_chase_camera(
-                    live_origin, velocity, fallback_ang, behind_dist, height_offset, hero_cam.fov);
+                    live_origin, velocity, fallback_ang, behind_dist, height_offset, hero_cam.fov,
+                    cfg.side_offset, cfg.camera_angle);
 
                 float w = 1.0f;
                 if (phase == FollowPhase::BlendIn) {
@@ -346,6 +434,8 @@ struct ProjectileFollowV2State {
                 out.tracked_handle = tracked_handle;
                 out.tracked_effect_id = tracked_effect_id;
                 out.blend_weight = w;
+                out.distance_hu = dist_to_ref(live_origin);
+                copy_tracked_name(out.tracked_name);
                 out.camera = blended;
                 return out;
             }
@@ -370,17 +460,18 @@ struct ProjectileFollowV2State {
             float best_d2 = kDefaultMaxSpawnDistHU * kDefaultMaxSpawnDistHU;
 
             if (candidates && candidate_count > 0) {
+                bool saw_slot_block = false;
+                bool saw_owner_block = false;
                 for (std::size_t i = 0; i < candidate_count; ++i) {
                     const auto& c = candidates[i];
                     if (!finite3(c.origin) || !finite3(c.angles))
                         continue;
-                    const int slot = casts.match_slot(cfg, c.ability_slot, false);
-                    if (slot < 0)
-                        continue;
                     if (explicit_target_entity != 0) {
                         if (c.entity_index == explicit_target_entity) {
                             best = &c;
-                            best_slot = slot;
+                            best_slot = (c.ability_slot >= 1 && c.ability_slot <= 4)
+                                            ? c.ability_slot
+                                            : 0;
                             break;
                         }
                         continue;
@@ -389,11 +480,24 @@ struct ProjectileFollowV2State {
                     const float dy = c.origin[1] - ref_origin[1];
                     const float dz = c.origin[2] - ref_origin[2];
                     const float d2 = dx * dx + dy * dy + dz * dz;
-                    if (d2 < best_d2) {
-                        best_d2 = d2;
-                        best = &c;
-                        best_slot = slot;
+                    if (d2 >= best_d2)
+                        continue;
+                    if (!cfg.allow_other_owners && c.owner_known && !c.owned_by_hero) {
+                        saw_owner_block = true;
+                        continue;
                     }
+                    const int slot = casts.match_slot(cfg, c.ability_slot, false);
+                    if (slot < 0) {
+                        saw_slot_block = true;
+                        continue;
+                    }
+                    best_d2 = d2;
+                    best = &c;
+                    best_slot = slot;
+                }
+                if (!best) {
+                    out.blocked_by_slot = saw_slot_block;
+                    out.blocked_by_owner = saw_owner_block;
                 }
             }
 
@@ -403,6 +507,8 @@ struct ProjectileFollowV2State {
                 tracked_entity_index = best->entity_index;
                 tracked_handle = best->handle;
                 tracked_effect_id = 0;
+                std::memcpy(tracked_name, best->name, 64);
+                tracked_name[63] = '\0';
                 for (int i = 0; i < 3; ++i)
                     last_origin[i] = best->origin[i];
                 if (best->has_velocity && finite3(best->velocity)) {
@@ -419,17 +525,21 @@ struct ProjectileFollowV2State {
                        particle_sample.effect_id != 0 && finite3(particle_sample.origin)) {
                 // Particle-CP fallback requires either an explicit allowed slot
                 // or a recent allowed ability cast so ambient map VFX never trigger.
+                const bool owner_ok = cfg.allow_other_owners || particle_sample.owned_by_hero;
                 const int slot = casts.match_slot(cfg, particle_sample.ability_slot, true);
                 const float dx = particle_sample.origin[0] - ref_origin[0];
                 const float dy = particle_sample.origin[1] - ref_origin[1];
                 const float dz = particle_sample.origin[2] - ref_origin[2];
                 const float d2 = dx * dx + dy * dy + dz * dz;
-                if (slot >= 0 && d2 <= kDefaultMaxSpawnDistHU * kDefaultMaxSpawnDistHU) {
+                const bool in_range = d2 <= kDefaultMaxSpawnDistHU * kDefaultMaxSpawnDistHU;
+                if (owner_ok && slot >= 0 && in_range) {
                     source = TrackSource::ParticleCpFallback;
                     tracked_slot = slot;
                     tracked_entity_index = 0;
                     tracked_handle = 0;
                     tracked_effect_id = particle_sample.effect_id;
+                    std::memcpy(tracked_name, particle_sample.name, 64);
+                    tracked_name[63] = '\0';
                     for (int i = 0; i < 3; ++i)
                         last_origin[i] = particle_sample.origin[i];
                     if (particle_sample.has_velocity && finite3(particle_sample.velocity)) {
@@ -443,13 +553,17 @@ struct ProjectileFollowV2State {
                         velocity[2] = float(axes.forward[2] * 600.0);
                     }
                     acquired = true;
+                } else if (in_range && !owner_ok) {
+                    out.blocked_by_owner = true;
+                } else if (in_range && slot < 0) {
+                    out.blocked_by_slot = true;
                 }
             }
 
             if (acquired) {
                 const CameraFrame target_cam = compute_chase_camera(
                     last_origin, velocity, hero_cam.angles, behind_dist, height_offset,
-                    hero_cam.fov);
+                    hero_cam.fov, cfg.side_offset, cfg.camera_angle);
                 phase_elapsed = 0.0f;
                 float w = 1.0f;
                 if (cfg.blend_in_s > 1.0e-4f) {
@@ -473,6 +587,8 @@ struct ProjectileFollowV2State {
                 out.tracked_handle = tracked_handle;
                 out.tracked_effect_id = tracked_effect_id;
                 out.blend_weight = w;
+                out.distance_hu = dist_to_ref(last_origin);
+                copy_tracked_name(out.tracked_name);
                 out.camera = initial;
                 return out;
             }
@@ -501,6 +617,7 @@ struct ProjectileFollowV2State {
                     out.tracked_handle = tracked_handle;
                     out.tracked_effect_id = tracked_effect_id;
                     out.blend_weight = w;
+                    copy_tracked_name(out.tracked_name);
                     out.camera = blended;
                     if (u >= 1.0f)
                         clear_track();
@@ -519,6 +636,7 @@ struct ProjectileFollowV2State {
             out.tracked_handle = tracked_handle;
             out.tracked_effect_id = tracked_effect_id;
             out.blend_weight = 1.0f;
+            copy_tracked_name(out.tracked_name);
             out.camera = hold_cam;
             return out;
         }
@@ -540,6 +658,7 @@ struct ProjectileFollowV2State {
             out.tracked_handle = tracked_handle;
             out.tracked_effect_id = tracked_effect_id;
             out.blend_weight = w;
+            copy_tracked_name(out.tracked_name);
             out.camera = blended;
             if (u >= 1.0f)
                 clear_track();
@@ -557,6 +676,7 @@ private:
         tracked_entity_index = 0;
         tracked_handle = 0;
         tracked_effect_id = 0;
+        tracked_name[0] = '\0';
         phase_elapsed = 0.0f;
         last_blend_weight = 0.0f;
     }

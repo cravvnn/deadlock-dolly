@@ -1677,10 +1677,41 @@ static void kara_overlay_spec_regressions(const char* output) {
                     "Wave D1: Replay Follow Smooth tab overlapped bottom transport bar at 1080p");
             capture("47b_replay_follow_smooth");
             panel.set_follow_tab(2);
+            const bool prev_follow_47c = snapshot.follow_active;
+            snapshot.follow_active = true;
+            {
+                dolly::proj_follow_runtime::LiveTelemetry telem{};
+                telem.active = true;
+                telem.phase = dolly::proj_follow_runtime::FollowPhase::Following;
+                telem.source = dolly::proj_follow_runtime::TrackSource::EntityProjectile;
+                telem.tracked_slot = 3;
+                telem.tracked_entity_index = 412;
+                telem.distance_hu = 184.0f;
+                std::snprintf(telem.tracked_name, sizeof(telem.tracked_name),
+                              "paradox_carbine_proj");
+                telem.recent_count = 2;
+                telem.recent[0].entity_index = 412;
+                telem.recent[0].ability_slot = 3;
+                telem.recent[0].distance_hu = 184.0f;
+                telem.recent[0].owned_by_hero = true;
+                telem.recent[0].active_now = true;
+                std::snprintf(telem.recent[0].name, sizeof(telem.recent[0].name),
+                              "paradox_carbine_proj");
+                telem.recent[1].entity_index = 408;
+                telem.recent[1].ability_slot = 1;
+                telem.recent[1].distance_hu = 510.0f;
+                telem.recent[1].owned_by_hero = true;
+                telem.recent[1].active_now = false;
+                std::snprintf(telem.recent[1].name, sizeof(telem.recent[1].name),
+                              "paradox_pulse_grenade");
+                dolly::editor_set_proj_follow_telemetry_for_test(&telem);
+            }
             settle(20);
             require(panel.rail_drawer_rect(dolly::OverlayPanel::kRailTabFollow).w < 795.f,
                     "Wave D1: Replay Follow Projectiles tab overlapped bottom transport bar at 1080p");
             capture("47c_replay_follow_projectiles");
+            snapshot.follow_active = prev_follow_47c;
+            dolly::editor_set_proj_follow_telemetry_for_test(nullptr);
             panel.set_follow_tab(3);
             settle(20);
             require(panel.rail_drawer_rect(dolly::OverlayPanel::kRailTabFollow).w < 795.f,
@@ -1688,6 +1719,27 @@ static void kara_overlay_spec_regressions(const char* output) {
             capture("47d_replay_follow_offset");
             panel.close_rail_drawers();
             settle(20);
+
+            // Shot 47e: Replay Export drawer in Player POV mode (Set In / Set Out, duration slider, Hero + plate).
+            {
+                const bool prev_pov = snapshot.video_pov;
+                const bool prev_follow = snapshot.follow_active;
+                snapshot.video_pov = true;
+                snapshot.follow_active = true;
+                panel.kara_section_set_collapsed(13, false, 0); // ExportStills
+                panel.kara_section_set_collapsed(14, false, 0); // ExportCapture
+                panel.kara_section_set_collapsed(15, false, 0); // ExportSource
+                panel.open_rail_tab(dolly::OverlayPanel::kRailTabExport, false);
+                settle(40);
+                const ImVec4 exp_pov_r = panel.rail_drawer_rect(dolly::OverlayPanel::kRailTabExport);
+                require(rect_w(exp_pov_r) > 360.f && exp_pov_r.w < 795.f,
+                        "Track A: Replay POV Export drawer overlapped bottom transport bar at 1080p");
+                capture("47e_replay_export_pov");
+                panel.close_rail_drawers();
+                snapshot.video_pov = prev_pov;
+                snapshot.follow_active = prev_follow;
+                settle(20);
+            }
 
             // Shots 48..48d: Replay Camera drawer across all 4 clean tabs (Shot | Shake | Motion | Guides).
             panel.kara_section_set_collapsed(0, false, 0); // CamShot

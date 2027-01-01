@@ -38,6 +38,7 @@ enum LightKind : std::uint8_t {
     kLightBarn = 1,
     kLightScene = 2,
     kLightProbe = 3,
+    kLightEmissiveMesh = 4,
 };
 
 inline bool is_piece_class_movable(std::uint8_t piece_class) noexcept {
@@ -182,7 +183,7 @@ struct BoolCvarBackup {
     std::uint8_t orig_val = 0;
 };
 
-constexpr std::size_t kMaxBulkLightBackups = 2048;
+constexpr std::size_t kMaxBulkLightBackups = 4096;
 
 // Fixed-capacity static storage (zero heap allocations on hot paths).
 std::atomic<std::uintptr_t> gSceneBase{0};
@@ -204,6 +205,7 @@ std::atomic_flag gCacheLock = ATOMIC_FLAG_INIT;
 ObservedObject gObjects[kMaxObservedObjects]{};
 ObservedLamp gLamps[kMaxObservedLamps]{};
 ObservedProbe gProbes[kMaxObservedProbes]{};
+ObservedProbe gEmissives[kMaxObservedEmissives]{};
 std::atomic<std::uint32_t> gLatestFrame{0};
 std::atomic<std::uint32_t> gScanEpoch{0};
 
@@ -1290,6 +1292,9 @@ void clear_world_caches_locked(void* keep_world) noexcept {
     for (auto& p : gProbes)
         if (p.occupied && (!keep_world || p.world_ptr != keep_world))
             p = ObservedProbe{};
+    for (auto& e : gEmissives)
+        if (e.occupied && (!keep_world || e.world_ptr != keep_world))
+            e = ObservedProbe{};
 }
 
 void clear_bulk_lights_no_write() noexcept {
@@ -1520,6 +1525,30 @@ void register_probe_locked(void* obj, void* world_ptr, std::uint32_t world_gen,
     }
     const std::size_t target = (empty_idx != kMaxObservedProbes) ? empty_idx : oldest_idx;
     gProbes[target] = ObservedProbe{true, obj, world_ptr, world_gen, frame};
+}
+
+void register_emissive_locked(void* obj, void* world_ptr, std::uint32_t world_gen,
+                              std::uint32_t frame) noexcept {
+    std::size_t empty_idx = kMaxObservedEmissives;
+    std::size_t oldest_idx = 0;
+    std::uint32_t oldest_frame = 0xFFFFFFFFu;
+    for (std::size_t i = 0; i < kMaxObservedEmissives; ++i) {
+        auto& slot = gEmissives[i];
+        if (slot.occupied && slot.obj == obj && slot.world_ptr == world_ptr) {
+            slot.world_generation = world_gen;
+            slot.last_seen_frame = frame;
+            return;
+        }
+        if (!slot.occupied) {
+            if (empty_idx == kMaxObservedEmissives)
+                empty_idx = i;
+        } else if (slot.last_seen_frame < oldest_frame) {
+            oldest_frame = slot.last_seen_frame;
+            oldest_idx = i;
+        }
+    }
+    const std::size_t target = (empty_idx != kMaxObservedEmissives) ? empty_idx : oldest_idx;
+    gEmissives[target] = ObservedProbe{true, obj, world_ptr, world_gen, frame};
 }
 
 // Inserts or refreshes a verified renderable map piece into gObjects (caller holds gCacheLock).
@@ -1784,6 +1813,69 @@ bool is_excluded_fx_model_name(const char* name) noexcept {
     return false;
 }
 
+bool is_emissive_window_model_name(const char* name) noexcept {
+    if (!name || !name[0])
+        return false;
+    char low[192]{};
+    std::size_t n = 0;
+    while (n + 1 < sizeof(low) && name[n]) {
+        unsigned char c = static_cast<unsigned char>(name[n]);
+        if (c == '\\')
+            c = '/';
+        else if (c >= 'A' && c <= 'Z')
+            c = static_cast<unsigned char>(c - 'A' + 'a');
+        low[n++] = static_cast<char>(c);
+    }
+    low[n] = '\0';
+
+    // Never hide structural frames, unlit glass, cars, poles, metal props, or magic liquids.
+    static constexpr const char* kDeny[] = {
+        "unlit",        "satellite",   "_off",      "frame",     "window_board",
+        "board_sign",   "cardboard",   "drape",     "snowdrift", "awning",
+        "car_",         "_car",        "taxi",      "vehicle",   "truck",
+        "van_",         "_pole",       "pole_",     "_post",     "scaffold",
+        "metal",        "artifact",    "liquid",
+    };
+    for (const char* bad : kDeny) {
+        if (std::strstr(low, bad) != nullptr)
+            return false;
+    }
+
+    static constexpr const char* kAllow[] = {
+        "_illum",
+        "_emissive",
+        "_neon",
+        "neonsign",
+        "neon_sign",
+        "_lit_",
+        "_lit.",
+        "lit_window",
+        "window_lit",
+        "windows_01_on",
+        "window_on",
+        "window_glow",
+        "sign_glow",
+        "_glow_",
+        "_glow.",
+        "_bulb_",
+        "blockout_glow",
+        "lamp_02_light",
+        "lightbox_tintable",
+    };
+    for (const char* pat : kAllow) {
+        if (std::strstr(low, pat) != nullptr)
+            return true;
+    }
+    // Also match trailing emissive suffixes without trailing index/extension.
+    static constexpr const char* kSuffixes[] = {"_lit", "_glow", "_illum", "_neon", "_emissive"};
+    for (const char* suf : kSuffixes) {
+        const std::size_t slen = std::strlen(suf);
+        if (n >= slen && std::memcmp(low + (n - slen), suf, slen) == 0)
+            return true;
+    }
+    return false;
+}
+
 void compose_piece_transform(const float orig_matrix[3][4], const float pivot_pos[3],
                              const float target_pos[3], const float delta_angles[3], float scale,
                              const float orig_mins[3], const float orig_maxs[3],
@@ -1928,6 +2020,10 @@ void scan_scene_world(void* world, std::uint32_t frame) noexcept {
                 if (list_off == kWorldDynamicList && !is_backed_up_obj(obj) &&
                     (raw.owner == 0u || raw.owner == kNoOwner))
                     continue;
+                if (raw.model_name[0] && is_emissive_window_model_name(raw.model_name) &&
+                    (is_backed_up_obj(obj) || (raw.type_flags & kObjectTypeDisabledBit) == 0)) {
+                    register_emissive_locked(obj, world, world_gen, f);
+                }
                 register_piece_locked(obj, raw, piece_class, raw.owner, f, true, epoch);
             }
         }
@@ -1965,6 +2061,11 @@ void observe_scene_object(void* obj, std::uint32_t owner, std::uint32_t frame) n
     std::uint8_t piece_class = kPieceUnknown;
     if (!classify_vtable(raw.vtable, is_light, light_kind, piece_class) || is_light)
         return;
+    if (raw.model_name[0] && is_emissive_window_model_name(raw.model_name) &&
+        (is_backed_up_obj(obj) || (raw.type_flags & kObjectTypeDisabledBit) == 0)) {
+        const std::uint32_t wg = gActiveWorldGen.load(std::memory_order_acquire);
+        register_emissive_locked(obj, raw.world_ptr, wg, frame);
+    }
     register_piece_locked(obj, raw, piece_class, owner, frame, false, 0u);
 }
 
@@ -2749,6 +2850,14 @@ void sync_desired_with_generation(const map_edit_wire::Config* desired, void* wo
             if (ref_n < kMaxBulkLightBackups)
                 refs[ref_n++] = {pr.obj, kLightProbe};
         }
+        for (const auto& em : gEmissives) {
+            if (!em.occupied || em.world_ptr != world || !em.obj)
+                continue;
+            if (is_dolly_owned_fast(em.obj))
+                continue;
+            if (ref_n < kMaxBulkLightBackups)
+                refs[ref_n++] = {em.obj, kLightEmissiveMesh};
+        }
         gCacheLock.clear(std::memory_order_release);
 
         for (std::size_t ri = 0; ri < ref_n && gBulkCount < kMaxBulkLightBackups; ++ri) {
@@ -2844,6 +2953,9 @@ void on_world_destroyed(void* dying_world) noexcept {
     for (auto& p : gProbes)
         if (p.occupied && (!dying_world || p.world_ptr == dying_world))
             p = ObservedProbe{};
+    for (auto& e : gEmissives)
+        if (e.occupied && (!dying_world || e.world_ptr == dying_world))
+            e = ObservedProbe{};
     gCacheLock.clear(std::memory_order_release);
     gSyncLock.clear(std::memory_order_release);
 }

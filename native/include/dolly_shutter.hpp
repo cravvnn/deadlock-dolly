@@ -98,7 +98,8 @@ inline std::uint32_t limit_samples(std::uint32_t fps, double speed, std::uint32_
     return 1;
 }
 constexpr bool accumulates(video::Plate p) noexcept {
-    return p == video::Plate::Unspecified || p == video::Plate::Color || p == video::Plate::World;
+    return p == video::Plate::Unspecified || p == video::Plate::Color || p == video::Plate::World ||
+           p == video::Plate::EffectsBlack || p == video::Plate::EffectsWhite;
 }
 constexpr bool needs_accumulator(const Plan& p, video::Plate plate) noexcept {
     return p.active() && accumulates(plate);

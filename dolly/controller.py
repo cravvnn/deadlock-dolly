@@ -2702,10 +2702,10 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 raise RuntimeError("Pause the selected replay and finish recording before Game Follow.")
             if ((not self._game_ui_visible and not self._follow_active and not _from_selection)
                     or self._native_active or self._native_manual):
-                raise RuntimeError("Press F9 and select a hero before starting Game Follow.")
+                raise RuntimeError("Select a hero in Follow before starting Player POV.")
             mode = read_cvar_value("citadel_spectator_mode", self._request("citadel_spectator_mode"))
             if mode not in (2, 3):
-                raise RuntimeError("Choose Hero Chase or PlayerView in F9 before Game Follow.")
+                raise RuntimeError("Select Hero chase or Player POV in Follow before starting.")
             if self._follow_transaction is not None and not self._follow_active:
                 raise RuntimeError("Restore the pending Game Follow settings before starting again.")
             if self._follow_monitor is None:
@@ -2815,11 +2815,16 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             if project.tracks or project.setup_values or any(k.source != "free" for k in project.all_camera_keys()):
                 raise ValueError("POV export requires a segment without camera/effect overrides.")
             bridge = self._require_recording_bridge("POV recording requires the native recorder.")
-            if not bridge.status().get("paused"):
-                raise RuntimeError("Pause the replay at the POV segment's start before recording.")
+            b_status = bridge.status()
+            if not b_status.get("paused"):
+                if self._fast_active():
+                    self._fast.pause()
+                else:
+                    self._request("demo_pause", timeout=2.0, allow_error=True)
+                self._wait_paused_native_view(bridge, int(b_status.get("frame_count", 0)))
             following = bool(self._follow_active)
             if not self._game_ui_visible and not following:
-                raise RuntimeError("Choose Player POV, then select a hero with Follow, or press F9 to select a hero.")
+                raise RuntimeError("Select a hero in Follow before starting Player POV.")
             if not following:
                 self.stop()
             self._stop_event.clear()
@@ -2850,7 +2855,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self.finish_pov_recording()
                 raise
 
-    def play_pov(self, project, speed=1.0):
+    def play_pov(self, project, speed=1.0, *, preview_only=False):
         with self._op_lock:
             bridge = self._native_bridge()
             if not getattr(self, "_pov_active", False) or bridge is None:
@@ -2858,22 +2863,31 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             self._native_pause_intent = None
             self._hold_loop_for_play()
             try:
-                self._wait_for_recorder_ready()
+                if not preview_only:
+                    self._wait_for_recorder_ready()
                 self._prepare_native_shot_replay()
                 self._native_active = True
                 self._native_manual = False
                 if self._fast_active():
                     self._fast.rate = float(speed)
-                    if self._recorder_active():
+                    if not preview_only and self._recorder_active():
                         self._begin_fast_export(project, 0)
                 bridge.prepare(project, 0, speed, False, self._session_name(), pov=True)
                 bridge.play()
                 self._demo_speed_changed = True
                 self._request("demo_timescale " + numeric(speed) + "; demo_resume")
-                self._playback_details = {"project": project.to_dict(), "camera_source": "player_pov", "speed": speed}
-                self._message("Playing POV segment.", playing=True, playback_error=None, time=0)
+                self._playback_samples.clear()
+                self._playback_details = {
+                    "project": project.to_dict(),
+                    "camera_source": "player_pov",
+                    "speed": speed,
+                    "pov_preview_only": bool(preview_only),
+                }
+                self._message("Previewing POV segment." if preview_only else "Playing POV segment.",
+                              playing=True, playback_error=None, time=0)
                 self._thread = threading.Thread(target=self._run_native,
-                    args=(project, 0, speed, 60, False), daemon=True, name="DollyPOVPlayback")
+                    args=(project, 0, speed, 120 if preview_only else 60, False),
+                    daemon=True, name="DollyPOVPlayback")
                 try:
                     self._thread.start()
                 except RuntimeError:
@@ -2883,6 +2897,16 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._release_play_loop_hold()
                 self.finish_pov_recording()
                 raise
+
+    def preview_pov(self, project, speed=1.0):
+        """Play a Player POV segment (with POV smoothing and Projectile Follow) without recording."""
+        self.prepare_pov_recording(project)
+        self.play_pov(project, speed=speed, preview_only=True)
+
+    def last_pov_samples(self) -> list[dict]:
+        """Snapshot of samples captured during the most recent POV preview or take."""
+        with self._state_lock:
+            return list(self._playback_samples)
 
     def finish_pov_recording(self):
         if not getattr(self, "_pov_active", False):
@@ -3464,14 +3488,16 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             return self.apply_camera_kind_hud(kind, cfg, plate="color",
                                               hero_verified=hero_verified)
 
-    def _temporary_playback_value(self, name, target):
+    def _temporary_playback_value(self, name, target, *, force_journal=False):
         try:
             value = read_cvar_value(name, self._request(name))
         except (ValueError, RuntimeError) as exc:
             LOG.info("Optional playback setting %s unavailable: %s", name, exc)
             return
+        if force_journal:
+            self._playback_restore.setdefault(name, value)
         if value != target:
-            self._playback_restore[name] = value
+            self._playback_restore.setdefault(name, value)
             self._request(name + " " + numeric(target))
 
     def _restore_playback_settings(self):
@@ -6432,6 +6458,29 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 except Exception:  # noqa: BLE001 - the finish path still restores
                     LOG.debug("Speed curve timescale restore failed", exc_info=True)
             details = self._playback_details or {}
+            if details.get("pov_preview_only"):
+                try:
+                    self.finish_pov_recording()
+                except Exception as pov_exc:  # noqa: BLE001 - report restore warning cleanly
+                    restoration = str(pov_exc)
+                else:
+                    restoration = None
+                if self._demo_speed_changed:
+                    try:
+                        chosen = self._chosen_replay_speed()
+                        if self._fast_active():
+                            self._fast.rate = float(chosen)
+                        self._request("demo_timescale " + numeric(chosen), allow_error=True)
+                        self._demo_speed_changed = False
+                    except Exception:  # noqa: BLE001 - finish path already ran
+                        LOG.debug("POV preview speed restore skipped", exc_info=True)
+                if failure or restoration:
+                    self._message(" ".join(part for part in (failure, restoration) if part),
+                                  playing=False, playback_error=failure or restoration)
+                elif finished:
+                    self._message("POV preview finished. Back in the Dolly UI.",
+                                  playing=False, shot_finished=True)
+                return
             return_to_panel = ((finished or failure is not None)
                                and self._playback_return_to_panel(details))
             return_to_flight = (finished and bool(details.get("resume_free_camera"))
@@ -6726,6 +6775,9 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
     def stop(self, *, preserve_layers=False, preserve_speed=False, reset_speed=False,
              _native_action="release", _keep_game_ui=False):
         self._end_fast_export()
+        resume_movers = getattr(self, "_stage_pause_map_movers", None)
+        if callable(resume_movers) and getattr(self, "_stage_movers_paused", False):
+            resume_movers(False)
         hud_error = self._halt(native_action=_native_action)
         if not preserve_layers:
             self._recording_warmup = None

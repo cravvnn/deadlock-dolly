@@ -97,11 +97,21 @@ void plan_tests() {
     // 4. accumulates.
     using dolly::video::Plate;
     expect(sh::accumulates(Plate::Unspecified) && sh::accumulates(Plate::Color) &&
-               sh::accumulates(Plate::World),
-           "colour plates accumulate");
-    expect(!sh::accumulates(Plate::Players) && !sh::accumulates(Plate::EffectsBlack) &&
-               !sh::accumulates(Plate::EffectsWhite) && !sh::accumulates(Plate::Depth),
-           "sharp plates do not accumulate");
+               sh::accumulates(Plate::World) && sh::accumulates(Plate::EffectsBlack) &&
+               sh::accumulates(Plate::EffectsWhite),
+           "colour, world, and effects matte plates accumulate");
+    expect(!sh::accumulates(Plate::Players) && !sh::accumulates(Plate::Depth),
+           "players (offline blend) and depth plates stay sharp");
+
+    // 4b. Stage fixed-step sub-step rate sync (Track S: Players pass & map movers).
+    expect(dolly::stage::step_fps(0, 60, 16) == 960u,
+           "stage Players pass uses editor_fps * shutter_sub_steps to match host_framerate");
+    expect(dolly::stage::step_fps(0, 120, 8) == 960u,
+           "stage Players pass scales with editor_fps and sub_steps");
+    expect(dolly::stage::step_fps(0, 60, 1) == 60u,
+           "stage Players pass keeps editor_fps when shutter is off");
+    expect(dolly::stage::step_fps(960, 60, 16) == 960u,
+           "stage Color pass prefers live recorder sub-step rate when recorder_fps is active");
 }
 
 // ------------------------------------------------------- 5..7 sub-frame grid

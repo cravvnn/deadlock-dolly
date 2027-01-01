@@ -18,6 +18,7 @@
 #include "dolly_dxr_sun_dx11.hpp"
 #include "dolly_phys_shake_wire.hpp"
 #include "dolly_pov_smooth_wire.hpp"
+#include "dolly_proj_follow_runtime.hpp"
 #include "dolly_proj_follow_wire.hpp"
 #include "dolly_shot_timing.hpp"
 #include "dolly_speed_curve.hpp"
@@ -59,6 +60,14 @@ proj_follow_wire::Config editor_proj_follow_v2_config() noexcept {
 }
 void editor_set_proj_follow_v2_config_for_test(const proj_follow_wire::Config* cfg) noexcept {
     proj_follow_v2_stub = cfg ? *cfg : proj_follow_wire::Config{};
+}
+static proj_follow_runtime::LiveTelemetry proj_follow_telemetry_stub{};
+proj_follow_runtime::LiveTelemetry editor_proj_follow_telemetry() noexcept {
+    return proj_follow_telemetry_stub;
+}
+void editor_set_proj_follow_telemetry_for_test(
+    const proj_follow_runtime::LiveTelemetry* telem) noexcept {
+    proj_follow_telemetry_stub = telem ? *telem : proj_follow_runtime::LiveTelemetry{};
 }
 static std::shared_ptr<const map_edit_wire::Config> map_edit_stub;
 std::shared_ptr<const map_edit_wire::Config> editor_map_edit_snapshot() noexcept {

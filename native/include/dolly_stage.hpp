@@ -45,8 +45,16 @@ inline const char* game_ui_label(bool stage) noexcept {
     return stage ? "Play hero" : "Heroes / game UI";
 }
 
-inline std::uint32_t step_fps(std::uint32_t recorder_fps, std::uint32_t editor_fps) noexcept {
-    return recorder_fps ? recorder_fps : editor_fps;
+inline std::uint32_t step_fps(std::uint32_t recorder_fps, std::uint32_t editor_fps,
+                              std::uint32_t shutter_sub_steps = 1) noexcept {
+    if (recorder_fps)
+        return recorder_fps;
+    if (!editor_fps)
+        return 0;
+    const std::uint32_t mult = (shutter_sub_steps > 1 && shutter_sub_steps <= 128)
+                                   ? shutter_sub_steps
+                                   : 1u;
+    return editor_fps * mult;
 }
 
 // The stage shot clock. Real time: the phase follows the QPC wall clock from

@@ -1607,8 +1607,10 @@ float3 ApplySurfaceCoating(float3 baseColor, float3 surfPos, float3 surfNormal, 
 
     float top = 0.0;
     if (upMask * open > 0.0) {
+        // Under-arch / overhang thinning: taper snow smoothly under Midtown bridges and arches.
+        float archFeather = (preset == 6) ? smoothstep(0.08, 0.72, open) : 1.0;
         top = saturate(amount * 1.45) * lerp(0.82, 1.12, noise) * upMask * open *
-              sc.topMask * sc.roofMod;
+              lerp(0.28, 1.0, archFeather) * sc.topMask * sc.roofMod;
     }
     float fine = 1.0 - saturate(footprint / 4.0);
     if (fine > 0.0 && top > 0.0 && (sandy || top < 1.0))
@@ -1821,8 +1823,25 @@ float3 ApplySurfaceCoating(float3 baseColor, float3 surfPos, float3 surfNormal, 
     }
 
     if (preset == 6) {
-        shadeMul *= 0.95 + 0.1 * ValueNoise3(float3(surfPos.xy * 0.02, 1.0));
+        // Procedural snow micro-relief grain and view-dependent crystal sparkle (footprint-faded).
+        float grain = ValueNoise3(float3(surfPos.xy * 0.02, 1.0));
+        float fineRelief = (Fbm3(float3(surfPos.xy * 0.14, 5.7)) - 0.5) * 0.08 *
+                           (1.0 - saturate(footprint / 3.5));
+        shadeMul *= (0.95 + 0.1 * grain + fineRelief);
         lightTint *= lerp(float3(0.86, 0.92, 1.06), float3(1.0, 1.0, 1.0), saturate(light));
+        float sparkleFade = (1.0 - saturate((footprint - 0.10) / 0.85)) * upMask * saturate(light);
+        if (sparkleFade > 0.01) {
+            float3 cell = floor(surfPos * 0.42);
+            float3 h = frac(sin(float3(dot(cell, float3(127.1, 311.7, 74.7)),
+                                       dot(cell, float3(269.5, 183.3, 246.1)),
+                                       dot(cell, float3(113.5, 271.9, 124.6)))) * 43758.5453);
+            float3 flakeN = normalize(coatNormal + (h - 0.5) * 0.85);
+            float3 hv = normalize(sunDir.xyz) + viewDir;
+            float hvLen = length(hv);
+            float3 halfV = hvLen > 1e-4 ? (hv / hvLen) : float3(0.0, 0.0, 1.0);
+            float glint = pow(saturate(dot(flakeN, halfV)), 64.0) * step(0.84, h.z);
+            add += float3(0.92, 0.96, 1.05) * glint * sparkleFade * 0.65;
+        }
     } else if (sandy) {
         float warp = Fbm3(float3(surfPos.xy * 0.008, 2.0)) * 9.0;
         float p1 = dot(surfPos.xy, wdir) / 5.5 + warp;
