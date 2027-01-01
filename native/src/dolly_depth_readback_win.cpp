@@ -222,6 +222,8 @@ ReadbackResult Readback::enqueue(ID3D11Device* device, ID3D11DeviceContext* cont
     slot.frame.width = vp.vp_w;
     slot.frame.height = vp.vp_h;
     slot.frame.viewport = vp;
+    if (!slot.frame.calibration_viewport.valid())
+        slot.frame.calibration_viewport = vp;
     slot.calibration_count = calibration_count;
     ++state.count;
     return ReadbackResult::ready;
@@ -280,8 +282,11 @@ ReadbackResult Readback::poll(ID3D11DeviceContext* context, RawFrame& output) no
                 break;
             }
             Projection candidate;
+            const DepthViewportRect calib_vp = slot.frame.calibration_viewport.valid()
+                                                   ? slot.frame.calibration_viewport
+                                                   : state.viewport;
             const bool valid = read_per_view_projection(buffer.pData, slot.sizes[i],
-                                                        state.viewport, candidate);
+                                                        calib_vp, candidate);
             context->Unmap(slot.calibration[i].p, 0);
             if (valid) {
                 ++state.valid_calibrations;

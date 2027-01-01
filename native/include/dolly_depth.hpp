@@ -40,6 +40,7 @@ struct Frame {
     Projection projection;
     std::uint64_t capture_pts_100ns = 0;
     DepthViewportRect viewport{};
+    DepthViewportRect calibration_viewport{};
 };
 // Lossless ZIP16-compressed single-part scanline OpenEXR, one 32-bit FLOAT Z
 // channel, written atomically via OpenEXRCore + libdeflate. Call only on an

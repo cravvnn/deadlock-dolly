@@ -1478,6 +1478,7 @@ struct ProbeGpu {
     float view[2]{};
     std::uint32_t width = 0, height = 0;
     depth::DepthViewportRect viewport{};
+    depth::DepthViewportRect calib_viewport{};
     int attempts = 0;
 
     void reset() noexcept {
@@ -1490,6 +1491,7 @@ struct ProbeGpu {
         attempts = 0;
         width = height = 0;
         viewport = {};
+        calib_viewport = {};
     }
 };
 ProbeGpu gProbe;
@@ -1606,7 +1608,9 @@ bool finish_probe(ID3D11DeviceContext* context) noexcept {
     bool ambiguous = false;
     if (depth_ok && gProbe.calibration.count) {
         bool stalled = false;
-        resolve_calibration(context, gProbe.calibration, gProbe.viewport,
+        const depth::DepthViewportRect calib_vp =
+            gProbe.calib_viewport.valid() ? gProbe.calib_viewport : gProbe.viewport;
+        resolve_calibration(context, gProbe.calibration, calib_vp,
                             D3D11_MAP_FLAG_DO_NOT_WAIT, chosen, have_projection, ambiguous,
                             stalled);
         if (stalled)
@@ -1676,6 +1680,7 @@ void issue_probe(ID3D11Device* device, ID3D11DeviceContext* context,
     gProbe.width = vp.vp_w;
     gProbe.height = vp.vp_h;
     gProbe.viewport = vp;
+    gProbe.calib_viewport = frame->view_viewport().valid() ? frame->view_viewport() : vp;
     gProbe.attempts = 0;
     gProbe.pending = true;
 }
@@ -1766,6 +1771,7 @@ struct SurfaceSnapshot {
     CalibrationStage calibration;
     std::uint32_t copy_width = 0, copy_height = 0;
     depth::DepthViewportRect copy_viewport{};
+    depth::DepthViewportRect calib_viewport{};
     bool copied = false;
     int map_waits = 0;
 
@@ -1776,6 +1782,7 @@ struct SurfaceSnapshot {
         format = DXGI_FORMAT_UNKNOWN;
         copy_width = copy_height = 0;
         copy_viewport = {};
+        calib_viewport = {};
         copied = false;
         map_waits = 0;
     }
@@ -1857,6 +1864,7 @@ bool issue_snapshot(ID3D11Device* device, ID3D11DeviceContext* context,
     snap.copy_width = vp.vp_w;
     snap.copy_height = vp.vp_h;
     snap.copy_viewport = vp;
+    snap.calib_viewport = frame->view_viewport().valid() ? frame->view_viewport() : vp;
     snap.map_waits = 0;
     snap.copied = true;
     return true;
@@ -1882,9 +1890,12 @@ bool finish_snapshot(ID3D11DeviceContext* context, SurfaceSnapshot& snap) noexce
     context->Unmap(snap.staging.Get(), 0);
     depth::Projection chosen{};
     bool have_projection = false, ambiguous = false, stalled = false;
-    if (decoded_ok)
-        resolve_calibration(context, snap.calibration, snap.copy_viewport, 0, chosen,
+    if (decoded_ok) {
+        const depth::DepthViewportRect calib_vp =
+            snap.calib_viewport.valid() ? snap.calib_viewport : snap.copy_viewport;
+        resolve_calibration(context, snap.calibration, calib_vp, 0, chosen,
                             have_projection, ambiguous, stalled);
+    }
     const std::uint32_t width = snap.copy_width, height = snap.copy_height;
     snap.release_gpu();
     if (!decoded_ok || !have_projection || ambiguous || stalled || !chosen.valid() ||
@@ -2441,11 +2452,13 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
         if (pip ? !(gGpu && gGpu->device == device && gGpu->base_ready) : !ensure_base(device))
             return;
         if (!frame || frame->result != depth::SceneResult::ready || !frame->texture()) {
-            char text[96];
-            std::snprintf(text, sizeof(text), "weather: waiting for scene depth (%s)",
+            const char* diag = depth::scene_status_reason();
+            char text[384];
+            std::snprintf(text, sizeof(text), "weather: waiting for scene depth (%s) [%s]",
                           !frame             ? "no depth sample"
                           : frame->texture() ? "result not ready"
-                                             : "no texture");
+                                             : "no texture",
+                          diag ? diag : "");
             note(text);
             return;
         }
@@ -2530,8 +2543,10 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
         camera.width = copies.color_desc.Width;
         camera.height = copies.color_desc.Height;
         camera.reversed_z = true;
-        camera.gpu_view = gpu.view.build(ctx, candidates.data(), sizes.data(), used, depth_vp.vp_w,
-                                         depth_vp.vp_h, depth_vp.vp_x, depth_vp.vp_y);
+        const depth::DepthViewportRect calib_vp =
+            frame->view_viewport().valid() ? frame->view_viewport() : depth_vp;
+        camera.gpu_view = gpu.view.build(ctx, candidates.data(), sizes.data(), used, calib_vp.vp_w,
+                                         calib_vp.vp_h, calib_vp.vp_x, calib_vp.vp_y);
         if (profiler)
             profiler->mark(ctx);
         if (!camera.gpu_view) {

@@ -218,7 +218,13 @@ struct Test {
             if (result == ReadbackResult::pending)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
-        require(result == ReadbackResult::ready, "Selected scene calibration could not be decoded");
+        if (result != ReadbackResult::ready) {
+            char msg[512]{};
+            std::snprintf(msg, sizeof(msg),
+                          "Selected scene calibration could not be decoded (expected=%.1f res=%d count=%zu diag=%s)",
+                          expected, int(result), count, queue.diagnostic());
+            throw std::runtime_error(msg);
+        }
         std::array<float, 51> distances{};
         require(convert(raw.pixels.data(), raw.pixels.size(), 17 * 4, 17, 3, raw.format,
                         raw.frame.projection, distances.data(), distances.size()),
@@ -458,6 +464,399 @@ void check(D3D_DRIVER_TYPE driver) {
         t.context.p->Draw(3, 0);
         require(t.tracker->consume(t.context.p).result == SceneResult::incompatible_view,
                 "Fullscreen depth overwrite of a sub-rect world pass was silently accepted");
+
+        // Source 2 depth-upscale blit (<100% render scale / FSR / DLSS / dynamic
+        // resolution): a depth-only (no RTV) fullscreen ALWAYS pixel-shader blit
+        // sampling SRV0 after a verified sub-rect world pass promotes viewport to
+        // full-res while preserving calibration_viewport for PerView decoding.
+        D3D11_DEPTH_STENCIL_DESC always_ds{};
+        always_ds.DepthEnable = true;
+        always_ds.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+        always_ds.DepthFunc = D3D11_COMPARISON_ALWAYS;
+        Com<ID3D11DepthStencilState> always_state;
+        require(SUCCEEDED(t.device.p->CreateDepthStencilState(&always_ds, &always_state.p)),
+                "Create ALWAYS depth state failed");
+
+        const char* ps_src =
+            "Texture2D<float> src : register(t0);"
+            "float main(float4 pos : SV_Position) : SV_Depth {"
+            "return src.Load(int3(0, 0, 0)); }";
+        Com<ID3DBlob> ps_code, ps_err;
+        require(SUCCEEDED(D3DCompile(ps_src, std::strlen(ps_src), nullptr, nullptr, nullptr,
+                                     "main", "ps_5_0", 0, 0, &ps_code.p, &ps_err.p)),
+                "Compile upscale PS failed");
+        Com<ID3D11PixelShader> upscale_ps;
+        require(SUCCEEDED(t.device.p->CreatePixelShader(
+                    ps_code.p->GetBufferPointer(), ps_code.p->GetBufferSize(), nullptr,
+                    &upscale_ps.p)),
+                "Create upscale PS failed");
+
+        const float srv_pixel = 0.5f;
+        D3D11_TEXTURE2D_DESC srv_td{};
+        srv_td.Width = 1;
+        srv_td.Height = 1;
+        srv_td.MipLevels = srv_td.ArraySize = srv_td.SampleDesc.Count = 1;
+        srv_td.Format = DXGI_FORMAT_R32_FLOAT;
+        srv_td.Usage = D3D11_USAGE_IMMUTABLE;
+        srv_td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA srv_init{&srv_pixel, sizeof(float), 0};
+        Com<ID3D11Texture2D> srv_tex;
+        Com<ID3D11ShaderResourceView> srv0;
+        require(SUCCEEDED(t.device.p->CreateTexture2D(&srv_td, &srv_init, &srv_tex.p)) &&
+                    SUCCEEDED(t.device.p->CreateShaderResourceView(srv_tex.p, nullptr, &srv0.p)),
+                "Create upscale SRV failed");
+
+        D3D11_TEXTURE2D_DESC rtv_td{};
+        rtv_td.Width = 256;
+        rtv_td.Height = 128;
+        rtv_td.MipLevels = rtv_td.ArraySize = rtv_td.SampleDesc.Count = 1;
+        rtv_td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        rtv_td.Usage = D3D11_USAGE_DEFAULT;
+        rtv_td.BindFlags = D3D11_BIND_RENDER_TARGET;
+        Com<ID3D11Texture2D> rtv_tex;
+        Com<ID3D11RenderTargetView> rtv0;
+        require(SUCCEEDED(t.device.p->CreateTexture2D(&rtv_td, nullptr, &rtv_tex.p)) &&
+                    SUCCEEDED(t.device.p->CreateRenderTargetView(rtv_tex.p, nullptr, &rtv0.p)),
+                "Create dummy RTV failed");
+
+        const auto run_upscale_blit = [&](ID3D11DeviceContext* c, bool bind_rtv, bool bind_ps,
+                                          bool bind_srv) {
+            ID3D11RenderTargetView* rt = bind_rtv ? rtv0.p : nullptr;
+            c->OMSetRenderTargets(bind_rtv ? 1u : 0u, bind_rtv ? &rt : nullptr, sub_scene.view.p);
+            c->OMSetDepthStencilState(always_state.p, 0);
+            c->PSSetShader(bind_ps ? upscale_ps.p : nullptr, nullptr, 0);
+            ID3D11ShaderResourceView* sr = bind_srv ? srv0.p : nullptr;
+            c->PSSetShaderResources(0, 1, &sr);
+            const D3D11_VIEWPORT full_vp{0, 0, 256, 128, 0, 1};
+            c->RSSetViewports(1, &full_vp);
+            c->Draw(3, 0);
+            ID3D11ShaderResourceView* null_srv = nullptr;
+            c->PSSetShaderResources(0, 1, &null_srv);
+            c->PSSetShader(nullptr, nullptr, 0);
+        };
+
+        // 1. Immediate sub-rect world pass + depth-only fullscreen ALWAYS upscale blit.
+        t.bind(t.context.p, sub_scene.view.p, 1, 128, 64);
+        t.context.p->ClearDepthStencilView(sub_scene.view.p, D3D11_CLEAR_DEPTH, 0.0f, 0);
+        t.context.p->Draw(3, 0);
+        run_upscale_blit(t.context.p, false, true, true);
+        auto upscaled = t.tracker->consume(t.context.p);
+        require(upscaled.result == SceneResult::ready && upscaled.width == 256 &&
+                    upscaled.height == 128 && !upscaled.viewport.is_subrect() &&
+                    upscaled.viewport.vp_w == 256 && upscaled.viewport.vp_h == 128 &&
+                    upscaled.calibration_viewport.is_subrect() &&
+                    upscaled.calibration_viewport.vp_w == 128 &&
+                    upscaled.calibration_viewport.vp_h == 64 &&
+                    upscaled.view_viewport() == upscaled.calibration_viewport,
+                "Depth-only fullscreen ALWAYS upscale blit was not promoted cleanly");
+        // Verify Readback decodes PerView against calibration_viewport while reading
+        // full-res upscaled depth pixels.
+        {
+            ProjectionBuffer bindings[14]{};
+            const auto bcount = upscaled.calibration(bindings, 14);
+            require(bcount > 0, "Upscaled scene lost PerView calibration");
+            Readback queue;
+            Frame rf{256, 128, 777, 1.0, {}};
+            rf.viewport = upscaled.viewport;
+            rf.calibration_viewport = upscaled.view_viewport();
+            require(queue.enqueue(t.device.p, t.context.p, upscaled.texture(), rf, bindings,
+                                  bcount) == ReadbackResult::ready,
+                    "Upscaled scene readback enqueue failed");
+            t.context.p->Flush();
+            RawFrame raw;
+            auto res = ReadbackResult::pending;
+            const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (res == ReadbackResult::pending && std::chrono::steady_clock::now() < end) {
+                res = queue.poll(t.context.p, raw);
+                if (res == ReadbackResult::pending)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            require(res == ReadbackResult::ready, "Upscaled scene calibration decode failed");
+            std::vector<float> distances(256u * 128u, 0.0f);
+            require(convert(raw.pixels.data(), raw.pixels.size(), 256 * 4, 256, 128, raw.format,
+                            raw.frame.projection, distances.data(), distances.size()),
+                    "Upscaled depth conversion failed");
+            require(std::abs(distances[0] - 14.0f) < 0.01f &&
+                        std::abs(distances[256u * 127u + 255u] - 14.0f) < 0.01f,
+                    "Upscaled full-res depth pixels did not match expected world distance");
+        }
+
+        // 2. Deferred sub-rect world pass + depth-only fullscreen ALWAYS upscale blit.
+        t.bind(t.deferred.p, sub_scene.view.p, 1, 128, 64);
+        t.deferred.p->ClearDepthStencilView(sub_scene.view.p, D3D11_CLEAR_DEPTH, 0.0f, 0);
+        t.deferred.p->Draw(3, 0);
+        run_upscale_blit(t.deferred.p, false, true, true);
+        Com<ID3D11CommandList> upscale_cl;
+        require(SUCCEEDED(t.deferred.p->FinishCommandList(FALSE, &upscale_cl.p)),
+                "Finish deferred upscale command list failed");
+        t.context.p->ExecuteCommandList(upscale_cl.p, TRUE);
+        auto def_upscaled = t.tracker->consume(t.context.p);
+        if (!(def_upscaled.result == SceneResult::ready && !def_upscaled.viewport.is_subrect() &&
+              def_upscaled.calibration_viewport.vp_w == 128 &&
+              def_upscaled.calibration_viewport.vp_h == 64)) {
+            char msg[512]{};
+            std::snprintf(msg, sizeof(msg),
+                          "Deferred depth upscale blit did not promote identically to immediate "
+                          "(res=%d vp=%ux%u cal=%ux%u diag=%s)",
+                          int(def_upscaled.result), def_upscaled.viewport.vp_w,
+                          def_upscaled.viewport.vp_h, def_upscaled.calibration_viewport.vp_w,
+                          def_upscaled.calibration_viewport.vp_h, scene_diagnostic());
+            throw std::runtime_error(msg);
+        }
+
+        // 3. Fail-closed negative cases for ALWAYS draws:
+        // (a) RTV bound on slot 0 OR slot 1 (with slot 0 null) during ALWAYS blit must reject.
+        t.bind(t.context.p, sub_scene.view.p, 1, 128, 64);
+        t.context.p->ClearDepthStencilView(sub_scene.view.p, D3D11_CLEAR_DEPTH, 0.0f, 0);
+        t.context.p->Draw(3, 0);
+        run_upscale_blit(t.context.p, true, true, true);
+        require(t.tracker->consume(t.context.p).result == SceneResult::incompatible_view,
+                "ALWAYS draw with bound RTV0 was wrongly accepted as depth upscale");
+
+        t.bind(t.context.p, sub_scene.view.p, 1, 128, 64);
+        t.context.p->ClearDepthStencilView(sub_scene.view.p, D3D11_CLEAR_DEPTH, 0.0f, 0);
+        t.context.p->Draw(3, 0);
+        {
+            ID3D11RenderTargetView* rts[2]{nullptr, rtv0.p};
+            t.context.p->OMSetRenderTargets(2, rts, sub_scene.view.p);
+            t.context.p->OMSetDepthStencilState(always_state.p, 0);
+            t.context.p->PSSetShader(upscale_ps.p, nullptr, 0);
+            ID3D11ShaderResourceView* sr = srv0.p;
+            t.context.p->PSSetShaderResources(0, 1, &sr);
+            const D3D11_VIEWPORT full_vp{0, 0, 256, 128, 0, 1};
+            t.context.p->RSSetViewports(1, &full_vp);
+            t.context.p->Draw(3, 0);
+            ID3D11ShaderResourceView* null_srv = nullptr;
+            t.context.p->PSSetShaderResources(0, 1, &null_srv);
+            t.context.p->PSSetShader(nullptr, nullptr, 0);
+        }
+        require(t.tracker->consume(t.context.p).result == SceneResult::incompatible_view,
+                "ALWAYS draw with bound RTV1 (RTV0 null) was wrongly accepted as depth upscale");
+
+        // (b) Missing PS or missing SRV0 must reject.
+        t.bind(t.context.p, sub_scene.view.p, 1, 128, 64);
+        t.context.p->ClearDepthStencilView(sub_scene.view.p, D3D11_CLEAR_DEPTH, 0.0f, 0);
+        t.context.p->Draw(3, 0);
+        run_upscale_blit(t.context.p, false, false, true);
+        require(t.tracker->consume(t.context.p).result == SceneResult::incompatible_view,
+                "ALWAYS draw without pixel shader was wrongly accepted as depth upscale");
+
+        t.bind(t.context.p, sub_scene.view.p, 1, 128, 64);
+        t.context.p->ClearDepthStencilView(sub_scene.view.p, D3D11_CLEAR_DEPTH, 0.0f, 0);
+        t.context.p->Draw(3, 0);
+        run_upscale_blit(t.context.p, false, true, false);
+        require(t.tracker->consume(t.context.p).result == SceneResult::incompatible_view,
+                "ALWAYS draw without SRV0 was wrongly accepted as depth upscale");
+
+        // (c) Fullscreen ALWAYS after a full-res (non-sub-rect) pass must reject.
+        t.bind(t.context.p, sub_scene.view.p, 1, 256, 128);
+        t.context.p->ClearDepthStencilView(sub_scene.view.p, D3D11_CLEAR_DEPTH, 0.0f, 0);
+        t.context.p->Draw(3, 0);
+        run_upscale_blit(t.context.p, false, true, true);
+        require(t.tracker->consume(t.context.p).result == SceneResult::incompatible_view,
+                "ALWAYS draw after full-res pass was wrongly accepted as depth upscale");
+
+        // (d) Second ALWAYS blit after already-promoted upscale must reject on both
+        // immediate and deferred paths.
+        t.bind(t.context.p, sub_scene.view.p, 1, 128, 64);
+        t.context.p->ClearDepthStencilView(sub_scene.view.p, D3D11_CLEAR_DEPTH, 0.0f, 0);
+        t.context.p->Draw(3, 0);
+        run_upscale_blit(t.context.p, false, true, true);
+        run_upscale_blit(t.context.p, false, true, true);
+        require(t.tracker->consume(t.context.p).result == SceneResult::incompatible_view,
+                "Duplicate immediate ALWAYS upscale blit was silently accepted");
+
+        t.bind(t.deferred.p, sub_scene.view.p, 1, 128, 64);
+        t.deferred.p->ClearDepthStencilView(sub_scene.view.p, D3D11_CLEAR_DEPTH, 0.0f, 0);
+        t.deferred.p->Draw(3, 0);
+        run_upscale_blit(t.deferred.p, false, true, true);
+        run_upscale_blit(t.deferred.p, false, true, true);
+        Com<ID3D11CommandList> dup_cl;
+        require(SUCCEEDED(t.deferred.p->FinishCommandList(FALSE, &dup_cl.p)),
+                "Finish duplicate deferred upscale list failed");
+        t.context.p->ExecuteCommandList(dup_cl.p, TRUE);
+        require(t.tracker->consume(t.context.p).result == SceneResult::incompatible_view,
+                "Duplicate deferred ALWAYS upscale blit was silently coalesced");
+
+        // (e) Post-upscale full-res GREATER_EQUAL draw after depth_upscale_blit
+        // must fail closed on both immediate and deferred paths (cannot clobber
+        // calibration_viewport or drop the sub-rect world pass's PerView CB).
+        t.bind(t.context.p, sub_scene.view.p, 1, 128, 64);
+        t.context.p->ClearDepthStencilView(sub_scene.view.p, D3D11_CLEAR_DEPTH, 0.0f, 0);
+        t.context.p->Draw(3, 0);
+        run_upscale_blit(t.context.p, false, true, true);
+        t.bind(t.context.p, sub_scene.view.p, 1, 256, 128);
+        t.context.p->Draw(3, 0);
+        require(t.tracker->consume(t.context.p).result == SceneResult::incompatible_view,
+                "Immediate post-upscale full-res draw clobbered calibration_viewport");
+
+        t.bind(t.deferred.p, sub_scene.view.p, 1, 128, 64);
+        t.deferred.p->ClearDepthStencilView(sub_scene.view.p, D3D11_CLEAR_DEPTH, 0.0f, 0);
+        t.deferred.p->Draw(3, 0);
+        run_upscale_blit(t.deferred.p, false, true, true);
+        t.bind(t.deferred.p, sub_scene.view.p, 1, 256, 128);
+        t.deferred.p->Draw(3, 0);
+        Com<ID3D11CommandList> post_up_cl;
+        require(SUCCEEDED(t.deferred.p->FinishCommandList(FALSE, &post_up_cl.p)),
+                "Finish post-upscale deferred list failed");
+        t.context.p->ExecuteCommandList(post_up_cl.p, TRUE);
+        require(t.tracker->consume(t.context.p).result == SceneResult::incompatible_view,
+                "Deferred post-upscale full-res draw clobbered calibration_viewport");
+
+        // (f) Multi-draw incompatible passes (sub -> full -> full, and
+        // sub -> upscale_blit -> sub -> sub) must remain incompatible_view on
+        // BOTH immediate and deferred paths (never resurrect ready on draw 2).
+        t.bind(t.context.p, sub_scene.view.p, 1, 128, 64);
+        t.context.p->ClearDepthStencilView(sub_scene.view.p, D3D11_CLEAR_DEPTH, 0.0f, 0);
+        t.context.p->Draw(3, 0);
+        t.bind(t.context.p, sub_scene.view.p, 1, 256, 128);
+        t.context.p->Draw(3, 0);
+        t.context.p->Draw(3, 0);
+        require(t.tracker->consume(t.context.p).result == SceneResult::incompatible_view,
+                "Immediate multi-draw incompatible overwrite resurrected ready");
+
+        t.bind(t.context.p, sub_scene.view.p, 1, 128, 64);
+        t.context.p->ClearDepthStencilView(sub_scene.view.p, D3D11_CLEAR_DEPTH, 0.0f, 0);
+        t.context.p->Draw(3, 0);
+        run_upscale_blit(t.context.p, false, true, true);
+        t.bind(t.context.p, sub_scene.view.p, 1, 128, 64);
+        t.context.p->Draw(3, 0);
+        t.context.p->Draw(3, 0);
+        require(t.tracker->consume(t.context.p).result == SceneResult::incompatible_view,
+                "Immediate multi-draw post-upscale sub-rect pass resurrected ready");
+
+        t.bind(t.deferred.p, sub_scene.view.p, 1, 128, 64);
+        t.deferred.p->ClearDepthStencilView(sub_scene.view.p, D3D11_CLEAR_DEPTH, 0.0f, 0);
+        t.deferred.p->Draw(3, 0);
+        run_upscale_blit(t.deferred.p, false, true, true);
+        t.bind(t.deferred.p, sub_scene.view.p, 1, 128, 64);
+        t.deferred.p->Draw(3, 0);
+        t.deferred.p->Draw(3, 0);
+        Com<ID3D11CommandList> multi_incompat_cl;
+        require(SUCCEEDED(t.deferred.p->FinishCommandList(FALSE, &multi_incompat_cl.p)),
+                "Finish multi-draw incompatible deferred list failed");
+        t.context.p->ExecuteCommandList(multi_incompat_cl.p, TRUE);
+        require(t.tracker->consume(t.context.p).result == SceneResult::incompatible_view,
+                "Deferred multi-draw post-upscale sub-rect pass resurrected ready");
+    }
+    // Late non-PerView >=464B VS CB preservation + in-place CB upload replacement:
+    // Draw 1 binds PerView CB, Draw 2 unbinds it and binds a separate >=464B non-PerView
+    // CB (like bridge/veil/bone constants). PerView must stay preserved; re-uploading
+    // the same PerView CB via UpdateSubresource or Map/Unmap must replace in place
+    // without leaving a stale duplicate that triggers ambiguous calibration.
+    {
+        D3D11_BUFFER_DESC non_pv_desc{};
+        non_pv_desc.ByteWidth = 640;
+        non_pv_desc.Usage = D3D11_USAGE_DEFAULT;
+        non_pv_desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        std::array<unsigned char, 640> junk{};
+        junk.fill(0x11);
+        D3D11_SUBRESOURCE_DATA junk_init{junk.data(), 0, 0};
+        Com<ID3D11Buffer> non_pv_cb;
+        require(SUCCEEDED(t.device.p->CreateBuffer(&non_pv_desc, &junk_init, &non_pv_cb.p)),
+                "Create non-PerView CB failed");
+
+        t.calibration(7);
+        t.bind(t.context.p, scene.view.p, 1);
+        t.context.p->ClearDepthStencilView(scene.view.p, D3D11_CLEAR_DEPTH, 0, 0);
+        t.context.p->Draw(3, 0);
+        const std::array<ID3D11Buffer*, 14> empty{};
+        t.context.p->VSSetConstantBuffers(0, 14, empty.data());
+        t.context.p->VSSetConstantBuffers(0, 1, &non_pv_cb.p);
+        t.context.p->Draw(3, 0);
+        t.read(t.tracker->consume(t.context.p), 14);
+
+        // Re-uploading the same PerView CB via UpdateSubresource updates in place.
+        t.calibration(11);
+        t.bind(t.context.p, scene.view.p, 1);
+        t.context.p->Draw(3, 0);
+        t.calibration(19);
+        t.context.p->Draw(3, 0);
+        t.read(t.tracker->consume(t.context.p), 38);
+
+        // Dynamic Map/Unmap upload on a PerView CB also invalidates upload_gen and
+        // replaces the prior snapshot in place.
+        D3D11_BUFFER_DESC dyn_desc{};
+        dyn_desc.ByteWidth = 640;
+        dyn_desc.Usage = D3D11_USAGE_DYNAMIC;
+        dyn_desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        dyn_desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        Com<ID3D11Buffer> dyn_cb;
+        require(SUCCEEDED(t.device.p->CreateBuffer(&dyn_desc, nullptr, &dyn_cb.p)),
+                "Create dynamic PerView CB failed");
+        const auto write_dyn = [&](float near_clip) {
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            require(SUCCEEDED(t.context.p->Map(dyn_cb.p, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)),
+                    "Map dynamic PerView CB failed");
+            auto* bytes = static_cast<unsigned char*>(mapped.pData);
+            std::memset(bytes, 0, 640);
+            const auto put = [bytes](unsigned offset, float value) {
+                std::memcpy(bytes + offset, &value, 4);
+            };
+            for (unsigned offset : {128u, 148u, 168u, 188u, 192u, 212u, 372u, 436u})
+                put(offset, 1);
+            put(236, near_clip);
+            put(248, -1);
+            put(260, -1);
+            put(264, 1 / near_clip);
+            put(328, 17);
+            put(332, 3);
+            put(336, 1.0f / 17);
+            put(340, 1.0f / 3);
+            put(376, near_clip);
+            put(380, std::numeric_limits<float>::infinity());
+            put(456, -1);
+            t.context.p->Unmap(dyn_cb.p, 0);
+        };
+        write_dyn(8);
+        t.bind(t.context.p, scene.view.p, 1);
+        t.context.p->VSSetConstantBuffers(1, 1, &dyn_cb.p);
+        t.context.p->Draw(3, 0);
+        write_dyn(23);
+        t.context.p->Draw(3, 0);
+        t.read(t.tracker->consume(t.context.p), 46);
+
+        // Cross-command-list PerView preservation: CL1 binds PerView CB,
+        // CL2 binds only a >=464B non-PerView CB on the same depth target.
+        t.calibration(9);
+        t.bind(t.deferred.p, scene.view.p, 1);
+        t.deferred.p->ClearDepthStencilView(scene.view.p, D3D11_CLEAR_DEPTH, 0, 0);
+        t.deferred.p->Draw(3, 0);
+        Com<ID3D11CommandList> cl_world;
+        require(SUCCEEDED(t.deferred.p->FinishCommandList(FALSE, &cl_world.p)),
+                "Finish world PerView CL failed");
+
+        t.bind(t.deferred.p, scene.view.p, 1);
+        t.deferred.p->VSSetConstantBuffers(0, 14, empty.data());
+        t.deferred.p->VSSetConstantBuffers(0, 1, &non_pv_cb.p);
+        t.deferred.p->Draw(3, 0);
+        Com<ID3D11CommandList> cl_late;
+        require(SUCCEEDED(t.deferred.p->FinishCommandList(FALSE, &cl_late.p)),
+                "Finish late non-PerView CL failed");
+
+        t.context.p->ExecuteCommandList(cl_world.p, TRUE);
+        t.context.p->ExecuteCommandList(cl_late.p, TRUE);
+        t.read(t.tracker->consume(t.context.p), 18);
+
+        // Same-context interleaved depth target PerView preservation:
+        // scaled(PerView) -> scene(smaller) -> scaled(non-PerView).
+        t.calibration(12);
+        t.bind(t.context.p, scaled.view.p, 1, 19, 5);
+        t.context.p->ClearDepthStencilView(scaled.view.p, D3D11_CLEAR_DEPTH, 0, 0);
+        t.context.p->Draw(3, 0);
+        t.bind(t.context.p, scene.view.p, 1, 17, 3);
+        t.context.p->Draw(3, 0);
+        t.bind(t.context.p, scaled.view.p, 1, 19, 5);
+        t.context.p->VSSetConstantBuffers(0, 14, empty.data());
+        t.context.p->VSSetConstantBuffers(0, 1, &non_pv_cb.p);
+        t.context.p->Draw(3, 0);
+        auto interleaved = t.tracker->consume(t.context.p);
+        require(interleaved.result == SceneResult::ready && interleaved.width == 19 &&
+                    interleaved.height == 5,
+                "Interleaved depth target lost scaled scene");
+        ProjectionBuffer il_bindings[14]{};
+        require(interleaved.calibration(il_bindings, 14) >= 2,
+                "Interleaved depth target dropped earlier PerView calibration buffer");
     }
     // EQUAL depth writes can only re-store values they compared equal to, so
     // they must not invalidate the verified scene sample or its calibration.

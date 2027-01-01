@@ -556,10 +556,12 @@ ID3D11ShaderResourceView* render_optical_dof(ID3D11Device* device, ID3D11DeviceC
         ID3D11ShaderResourceView* depth_srv = prepare_depth(device, context, scene_sample, vp);
         if (!depth_srv)
             return nullptr;
-        update_calibration(device, context, scene_sample, vp);
+        const depth::DepthViewportRect calib_vp =
+            scene_sample->view_viewport().valid() ? scene_sample->view_viewport() : vp;
+        update_calibration(device, context, scene_sample, calib_vp);
         ::optical_dof_dx11::DepthInputs din{};
         din.reversed_z = true;
-        if (gCalib.valid && gCalib.valid_vp == vp && gCalib.projection.valid()) {
+        if (gCalib.valid && gCalib.valid_vp == calib_vp && gCalib.projection.valid()) {
             din.has_projection = true;
             for (int i = 0; i < 4; ++i)
                 din.inv_z[i] = static_cast<float>(gCalib.projection.inverse_z[i]);
@@ -715,8 +717,10 @@ void render_viewfinder(ID3D11Device* device, ID3D11DeviceContext* context,
             depth::DepthViewportRect vp{};
             depth_srv = prepare_depth(device, context, scene_sample, vp);
             if (depth_srv) {
-                update_calibration(device, context, scene_sample, vp);
-                if (gCalib.valid && gCalib.valid_vp == vp && gCalib.projection.valid()) {
+                const depth::DepthViewportRect calib_vp =
+                    scene_sample->view_viewport().valid() ? scene_sample->view_viewport() : vp;
+                update_calibration(device, context, scene_sample, calib_vp);
+                if (gCalib.valid && gCalib.valid_vp == calib_vp && gCalib.projection.valid()) {
                     dp.has_projection = true;
                     for (int i = 0; i < 4; ++i)
                         dp.inv_z[i] = static_cast<float>(gCalib.projection.inverse_z[i]);

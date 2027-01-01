@@ -21,9 +21,13 @@ struct SceneFrame {
     std::shared_ptr<SceneResources> resources;
     std::uint32_t width = 0, height = 0;
     DepthViewportRect viewport{};
+    DepthViewportRect calibration_viewport{};
     ID3D11Texture2D* depth_override = nullptr;
     ID3D11Texture2D* texture() const noexcept;
     std::size_t calibration(ProjectionBuffer* output, std::size_t capacity) const noexcept;
+    DepthViewportRect view_viewport() const noexcept {
+        return calibration_viewport.valid() ? calibration_viewport : viewport;
+    }
 };
 class SceneTracker {
 public:
@@ -57,6 +61,10 @@ void set_white_clear(bool enabled) noexcept;
 // many matched the reviewed scene target, hook installation state and the most
 // recent rejected texture name. Diagnostic only; never changes behavior.
 const char* scene_diagnostic() noexcept;
+// Stable, counter-free status summary (result, failure reason, last event,
+// hook state) suitable for deduplicated Present-path status text without
+// per-frame counter churn.
+const char* scene_status_reason() noexcept;
 void scene_note_hooks(bool installed) noexcept;
 void scene_note_buffer_upload() noexcept;
 

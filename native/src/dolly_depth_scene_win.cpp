@@ -135,8 +135,70 @@ struct SceneResources {
     DepthViewportRect viewport{};
     std::array<Com<ID3D11Buffer>, kBindings> buffers;
     std::array<std::uint32_t, kBindings> sizes{};
+    std::array<Com<ID3D11Buffer>, kBindings> source_buffers;
+    std::array<std::uintptr_t, kBindings> source_keys{};
+    std::array<std::uint32_t, kBindings> source_offsets{};
+    std::array<std::uint64_t, kBindings> source_gens{};
     std::size_t count = 0;
+
+    void release_source_refs() noexcept {
+        for (auto& src : source_buffers)
+            src.reset();
+    }
 };
+
+namespace {
+// Copy distinct preserved CB staging snapshots from `older` into `dst` behind
+// `dst`'s own newest snapshots, up to kBindings. Never mutates `older`.
+void merge_preserved_calibration(SceneResources& dst, const SceneResources& older) noexcept {
+    for (std::size_t k = 0; k < older.count && dst.count < kBindings; ++k) {
+        if (!older.buffers[k].p || !older.sizes[k])
+            continue;
+        bool exists = false;
+        for (std::size_t j = 0; j < dst.count; ++j) {
+            if (dst.buffers[j].p == older.buffers[k].p ||
+                (older.source_keys[k] != 0 && dst.source_keys[j] == older.source_keys[k] &&
+                 dst.source_offsets[j] == older.source_offsets[k])) {
+                exists = true;
+                break;
+            }
+        }
+        if (exists)
+            continue;
+        const std::size_t slot = dst.count++;
+        dst.buffers[slot].reset(older.buffers[k].p);
+        older.buffers[k].p->AddRef();
+        dst.sizes[slot] = older.sizes[k];
+        dst.source_buffers[slot].reset(older.source_buffers[k].p);
+        if (older.source_buffers[k].p)
+            older.source_buffers[k].p->AddRef();
+        dst.source_keys[slot] = older.source_keys[k];
+        dst.source_offsets[slot] = older.source_offsets[k];
+        dst.source_gens[slot] = older.source_gens[k];
+    }
+}
+
+std::shared_ptr<SceneResources> clone_scene_resources(const SceneResources& src) {
+    auto copy = std::make_shared<SceneResources>();
+    copy->depth.reset(src.depth.p);
+    if (src.depth.p)
+        src.depth.p->AddRef();
+    copy->width = src.width;
+    copy->height = src.height;
+    copy->viewport = src.viewport;
+    copy->count = src.count;
+    for (std::size_t i = 0; i < src.count; ++i) {
+        copy->buffers[i].reset(src.buffers[i].p);
+        if (src.buffers[i].p)
+            src.buffers[i].p->AddRef();
+        copy->sizes[i] = src.sizes[i];
+        copy->source_keys[i] = src.source_keys[i];
+        copy->source_offsets[i] = src.source_offsets[i];
+        copy->source_gens[i] = src.source_gens[i];
+    }
+    return copy;
+}
+}
 ID3D11Texture2D* SceneFrame::texture() const noexcept {
     return depth_override ? depth_override : (resources ? resources->depth.p : nullptr);
 }
@@ -154,6 +216,7 @@ struct Event {
     std::shared_ptr<SceneResources> source;
     bool incompatible_view = false;
     bool uncalibrated = false;
+    bool depth_upscale_blit = false;
 };
 // Keep the observation list as a compact state history instead of an append
 // log. Alternating scene targets otherwise overflow the per-frame budget and
@@ -162,18 +225,28 @@ struct Event {
 //   ready        rewrites the target, so it replaces every earlier event;
 //   incompatible keeps an earlier ready (ready -> incompatible matters);
 //   uncalibrated keeps an earlier ready (the frame's projection still maps);
+//   upscale_blit keeps an earlier ready sub-rect (ready -> upscale promotes it);
 //   clear        keeps an earlier ready/incompatible and only drops older clears.
 void append_event(std::vector<Event>& events, Event event) {
     if (event.source) {
         const auto* target = event.source->depth.p;
         bool keep_prior_viewport_mismatch = false;
-        if (!event.clear && !event.incompatible_view && !event.uncalibrated) {
+        if (!event.clear && !event.incompatible_view && !event.uncalibrated &&
+            !event.depth_upscale_blit) {
             for (auto it = events.rbegin(); it != events.rend(); ++it) {
                 if (!it->source || it->source->depth.p != target || it->uncalibrated)
                     continue;
-                if (!it->clear && !it->incompatible_view &&
-                    it->source->viewport != event.source->viewport)
+                if (it->clear)
+                    break;
+                if (it->incompatible_view || it->depth_upscale_blit ||
+                    it->source->viewport != event.source->viewport) {
                     keep_prior_viewport_mismatch = true;
+                } else if (it->source.get() != event.source.get()) {
+                    // Carry forward earlier PerView CBs across interleaved depth
+                    // targets on the same context before compacting the older
+                    // same-viewport ready event.
+                    merge_preserved_calibration(*event.source, *it->source);
+                }
                 break;
             }
         }
@@ -188,6 +261,8 @@ void append_event(std::vector<Event>& events, Event event) {
                                                 return existing.incompatible_view;
                                             if (event.uncalibrated)
                                                 return existing.uncalibrated;
+                                            if (event.depth_upscale_blit)
+                                                return false;
                                             return true;
                                         }),
                          events.end());
@@ -458,12 +533,34 @@ struct SceneTracker::Impl {
                          std::memory_order_relaxed);
         if (frame.result == SceneResult::ambiguous)
             return;
+        if (event.depth_upscale_blit) {
+            if (frame.result == SceneResult::ready && frame.resources &&
+                frame.resources->depth.p == event.source->depth.p &&
+                frame.viewport.is_subrect() &&
+                event.source->viewport == DepthViewportRect::full(frame.width, frame.height)) {
+                frame.calibration_viewport = frame.viewport;
+                frame.viewport = event.source->viewport;
+                return;
+            }
+            if (frame.resources && frame.resources->depth.p == event.source->depth.p) {
+                note_failure("depth function=ALWAYS");
+                gLastEvent.store(static_cast<std::uint32_t>(EventKind::incompatible),
+                                 std::memory_order_relaxed);
+                frame.resources.reset();
+                frame.result = SceneResult::incompatible_view;
+                frame.width = frame.height = 0;
+                frame.viewport = {};
+                frame.calibration_viewport = {};
+            }
+            return;
+        }
         if (event.incompatible_view) {
             if (frame.resources && frame.resources->depth.p == event.source->depth.p) {
                 frame.resources.reset();
                 frame.result = SceneResult::incompatible_view;
                 frame.width = frame.height = 0;
                 frame.viewport = {};
+                frame.calibration_viewport = {};
             }
             return;
         }
@@ -476,26 +573,39 @@ struct SceneTracker::Impl {
                 frame.result = SceneResult::missing;
                 frame.width = frame.height = 0;
                 frame.viewport = {};
+                frame.calibration_viewport = {};
             }
             return;
         }
         if (event.clear) {
-            if (frame.resources && frame.resources->depth.p == event.source->depth.p) {
+            if ((frame.resources && frame.resources->depth.p == event.source->depth.p) ||
+                (frame.result == SceneResult::incompatible_view &&
+                 first_source.p == event.source->depth.p)) {
                 frame.resources.reset();
                 frame.result = SceneResult::cleared;
                 frame.width = frame.height = 0;
                 frame.viewport = {};
+                frame.calibration_viewport = {};
             }
             return;
         }
+        // Once the chosen target has entered incompatible_view this frame, keep
+        // it failed-closed until an explicit depth clear or frame consume so
+        // multi-draw incompatible passes behave identically on immediate and
+        // deferred contexts.
+        if (frame.result == SceneResult::incompatible_view &&
+            first_source.p == event.source->depth.p)
+            return;
         if (frame.result == SceneResult::ready && frame.resources &&
             frame.resources->depth.p == event.source->depth.p && frame.viewport.valid() &&
-            event.source->viewport != frame.viewport) {
+            (event.source->viewport != frame.viewport ||
+             event.source->viewport != frame.calibration_viewport)) {
             note_failure("viewport overwrite");
             frame.resources.reset();
             frame.result = SceneResult::incompatible_view;
             frame.width = frame.height = 0;
             frame.viewport = {};
+            frame.calibration_viewport = {};
             return;
         }
         if (first_source.p) {
@@ -505,7 +615,7 @@ struct SceneTracker::Impl {
             if (!same && incoming_area < chosen_area)
                 return;
             if (!same && incoming_area == chosen_area) {
-                frame = {SceneResult::ambiguous, {}, 0, 0, {}};
+                frame = {SceneResult::ambiguous, {}, 0, 0, {}, {}};
                 return;
             }
             if (!same) {
@@ -521,8 +631,18 @@ struct SceneTracker::Impl {
             first_width = event.source->width;
             first_height = event.source->height;
         }
-        frame = {SceneResult::ready, event.source, event.source->width, event.source->height,
-                 event.source->viewport};
+        std::shared_ptr<SceneResources> chosen_resources = event.source;
+        if (frame.result == SceneResult::ready && frame.resources &&
+            frame.resources->depth.p == event.source->depth.p &&
+            frame.resources.get() != event.source.get()) {
+            // Merge earlier PerView CBs across deferred command lists or
+            // deferred->immediate transitions without mutating cached CL state.
+            auto merged = clone_scene_resources(*event.source);
+            merge_preserved_calibration(*merged, *frame.resources);
+            chosen_resources = std::move(merged);
+        }
+        frame = {SceneResult::ready, std::move(chosen_resources), event.source->width,
+                 event.source->height, event.source->viewport, event.source->viewport};
     }
     bool snapshot(ID3D11DeviceContext* context, Context& ctx_rec, SceneResources& target,
                   bool allow_dedup) {
@@ -562,9 +682,18 @@ struct SceneTracker::Impl {
             }
         }
 
-        // Build into a local count and commit only on success, so a failed
-        // snapshot leaves an existing verified calibration untouched.
-        std::size_t count = 0;
+        // Merge current draw's >=464B VS CBs into the front of target.buffers[]
+        // while preserving distinct earlier (buffer, offset) entries behind them
+        // up to kBindings. A late non-PerView draw (veil/decal/bone constants)
+        // therefore never wipes an earlier valid PerView CB, while re-uploading
+        // the same (buffer, offset) replaces its previous copy in place.
+        struct Incoming {
+            ID3D11Buffer* raw = nullptr;
+            std::uint32_t offset = 0;
+            std::uint32_t bytes = 0;
+        };
+        std::array<Incoming, kBindings> incoming{};
+        std::size_t incoming_count = 0;
         for (std::size_t slot = 0; slot < kBindings; ++slot) {
             ID3D11Buffer* raw = bindings[slot];
             if (!raw)
@@ -579,24 +708,21 @@ struct SceneTracker::Impl {
                 bytes = std::min<std::uint64_t>(bytes, std::uint64_t(counts[slot]) * 16);
             if (bytes < 464)
                 continue;
-            // Allocate fixed 640-byte staging buffers once so alternating shader
-            // CB layouts (464B..640B) never trigger mid-draw CreateBuffer thrash.
-            if (!target.buffers[count].p) {
-                D3D11_BUFFER_DESC copy{};
-                copy.ByteWidth = 640u;
-                copy.Usage = D3D11_USAGE_DEFAULT;
-                if (FAILED(device.p->CreateBuffer(&copy, nullptr, &target.buffers[count].p))) {
-                    note_failure("calibration buffer");
-                    continue;
+            bool dup = false;
+            for (std::size_t j = 0; j < incoming_count; ++j) {
+                if (incoming[j].raw == raw && incoming[j].offset == offset) {
+                    if (bytes > incoming[j].bytes)
+                        incoming[j].bytes = static_cast<std::uint32_t>(bytes);
+                    dup = true;
+                    break;
                 }
             }
-            target.sizes[count] = static_cast<std::uint32_t>(bytes);
-            D3D11_BOX range{static_cast<UINT>(offset),         0, 0,
-                            static_cast<UINT>(offset + bytes), 1, 1};
-            context->CopySubresourceRegion(target.buffers[count].p, 0, 0, 0, 0, raw, 0, &range);
-            ++count;
+            if (!dup) {
+                incoming[incoming_count++] = {raw, static_cast<std::uint32_t>(offset),
+                                              static_cast<std::uint32_t>(bytes)};
+            }
         }
-        if (!count) {
+        if (!incoming_count) {
             for (auto* b : bindings) {
                 if (b)
                     b->Release();
@@ -604,7 +730,161 @@ struct SceneTracker::Impl {
             ctx_rec.snap_valid = false;
             return false;
         }
-        target.count = count;
+
+        const std::size_t old_count = target.count;
+        std::array<ID3D11Buffer*, kBindings> old_bufs{};
+        std::array<ID3D11Buffer*, kBindings> old_srcs{};
+        for (std::size_t i = 0; i < kBindings; ++i) {
+            old_bufs[i] = target.buffers[i].p;
+            target.buffers[i].p = nullptr;
+            old_srcs[i] = target.source_buffers[i].p;
+            target.source_buffers[i].p = nullptr;
+        }
+        const auto old_sizes = target.sizes;
+        const auto old_keys = target.source_keys;
+        const auto old_offs = target.source_offsets;
+        const auto old_gens = target.source_gens;
+        std::array<bool, kBindings> old_taken{};
+
+        auto acquire_staging = [&](ID3D11Buffer*& out_buf) -> bool {
+            // Prefer an already-allocated spare staging slot (pool tail first).
+            for (std::size_t k = kBindings; k-- > old_count;) {
+                if (!old_taken[k] && old_bufs[k]) {
+                    old_taken[k] = true;
+                    out_buf = old_bufs[k];
+                    old_bufs[k] = nullptr;
+                    return true;
+                }
+            }
+            // Only evict the oldest active entry when keeping all untaken
+            // earlier entries alongside incoming bindings would exceed kBindings.
+            std::size_t untaken_old = 0;
+            for (std::size_t k = 0; k < old_count; ++k) {
+                if (!old_taken[k] && old_bufs[k])
+                    ++untaken_old;
+            }
+            if (incoming_count + untaken_old > kBindings) {
+                for (std::size_t k = old_count; k-- > 0;) {
+                    if (!old_taken[k] && old_bufs[k]) {
+                        old_taken[k] = true;
+                        out_buf = old_bufs[k];
+                        old_bufs[k] = nullptr;
+                        return true;
+                    }
+                }
+            }
+            D3D11_BUFFER_DESC copy{};
+            copy.ByteWidth = 640u;
+            copy.Usage = D3D11_USAGE_DEFAULT;
+            if (FAILED(device.p->CreateBuffer(&copy, nullptr, &out_buf))) {
+                note_failure("calibration buffer");
+                out_buf = nullptr;
+                return false;
+            }
+            return true;
+        };
+
+        // Mark matching (raw, offset) entries first so acquire_staging never
+        // steals a staging buffer that an incoming binding is about to reuse.
+        std::array<int, kBindings> match_idx{};
+        match_idx.fill(-1);
+        for (std::size_t i = 0; i < incoming_count; ++i) {
+            for (std::size_t k = 0; k < old_count; ++k) {
+                if (!old_taken[k] && old_srcs[k] == incoming[i].raw &&
+                    old_offs[k] == incoming[i].offset) {
+                    old_taken[k] = true;
+                    match_idx[i] = static_cast<int>(k);
+                    break;
+                }
+            }
+        }
+
+        std::size_t next_count = 0;
+        for (std::size_t i = 0; i < incoming_count; ++i) {
+            const auto& in = incoming[i];
+            ID3D11Buffer* dst_buf = nullptr;
+            bool need_copy = true;
+            if (match_idx[i] >= 0) {
+                const std::size_t k = static_cast<std::size_t>(match_idx[i]);
+                dst_buf = old_bufs[k];
+                old_bufs[k] = nullptr;
+                if (dst_buf && old_gens[k] == upload_gen && old_sizes[k] == in.bytes)
+                    need_copy = false;
+            }
+            if (!dst_buf && !acquire_staging(dst_buf))
+                continue;
+            if (need_copy) {
+                const D3D11_BOX range{in.offset, 0, 0, in.offset + in.bytes, 1, 1};
+                context->CopySubresourceRegion(dst_buf, 0, 0, 0, 0, in.raw, 0, &range);
+            }
+            target.buffers[next_count].p = dst_buf;
+            target.sizes[next_count] = in.bytes;
+            target.source_buffers[next_count].reset(in.raw);
+            in.raw->AddRef();
+            target.source_keys[next_count] = reinterpret_cast<std::uintptr_t>(in.raw);
+            target.source_offsets[next_count] = in.offset;
+            target.source_gens[next_count] = upload_gen;
+            ++next_count;
+        }
+        if (!next_count) {
+            // Restore previous calibration untouched if all buffer allocations failed.
+            for (std::size_t k = 0; k < kBindings; ++k) {
+                target.buffers[k].p = old_bufs[k];
+                old_bufs[k] = nullptr;
+                target.source_buffers[k].p = old_srcs[k];
+                old_srcs[k] = nullptr;
+            }
+            target.sizes = old_sizes;
+            target.source_keys = old_keys;
+            target.source_offsets = old_offs;
+            target.source_gens = old_gens;
+            target.count = old_count;
+            for (auto* b : bindings) {
+                if (b)
+                    b->Release();
+            }
+            ctx_rec.snap_valid = false;
+            return false;
+        }
+        // Preserve distinct earlier CB snapshots behind the newest draw's CBs.
+        for (std::size_t k = 0; k < old_count && next_count < kBindings; ++k) {
+            if (!old_taken[k] && old_bufs[k]) {
+                old_taken[k] = true;
+                target.buffers[next_count].p = old_bufs[k];
+                old_bufs[k] = nullptr;
+                target.sizes[next_count] = old_sizes[k];
+                target.source_buffers[next_count].p = old_srcs[k];
+                old_srcs[k] = nullptr;
+                target.source_keys[next_count] = old_keys[k];
+                target.source_offsets[next_count] = old_offs[k];
+                target.source_gens[next_count] = old_gens[k];
+                ++next_count;
+            }
+        }
+        // Release any unpreserved old source CB refs and keep spare 640B
+        // staging buffers in the tail pool.
+        std::size_t pool_slot = next_count;
+        for (std::size_t k = 0; k < kBindings; ++k) {
+            if (old_srcs[k]) {
+                old_srcs[k]->Release();
+                old_srcs[k] = nullptr;
+            }
+            if (!old_bufs[k])
+                continue;
+            if (pool_slot < kBindings) {
+                target.buffers[pool_slot].p = old_bufs[k];
+                target.sizes[pool_slot] = 0;
+                target.source_buffers[pool_slot].reset();
+                target.source_keys[pool_slot] = 0;
+                target.source_offsets[pool_slot] = 0;
+                target.source_gens[pool_slot] = 0;
+                ++pool_slot;
+            } else {
+                old_bufs[k]->Release();
+            }
+            old_bufs[k] = nullptr;
+        }
+        target.count = next_count;
         ctx_rec.snap_valid = true;
         ctx_rec.snap_depth = target.depth.p;
         ctx_rec.snap_vp = target.viewport;
@@ -682,8 +962,38 @@ void SceneTracker::draw(ID3D11DeviceContext* context) noexcept {
         const bool value_preserving = depth_func == D3D11_COMPARISON_EQUAL;
         const bool supported = valid_viewport && reversed_test;
         const bool harmless = valid_viewport && value_preserving;
+        // Under <100% render scale (mat_viewportscale < 1, FSR1/2, DLSS, or
+        // dynamic resolution), Source 2 renders the world depth pass into a
+        // sub-rect viewport and then executes a depth-only (no RTV) fullscreen
+        // ALWAYS pixel-shader blit sampling the sub-rect depth SRV to upscale
+        // depth to the full texture. Recognize that exact blit so apply() can
+        // promote the texture viewport to full-res while keeping the world
+        // pass's verified PerView calibration viewport.
+        bool depth_upscale_blit = false;
+        if (!supported && !harmless && valid_viewport &&
+            depth_func == D3D11_COMPARISON_ALWAYS && !vp_rect.is_subrect()) {
+            ID3D11RenderTargetView* rtvs[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+            context->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtvs, nullptr);
+            bool any_rtv = false;
+            for (auto* rt : rtvs) {
+                if (rt) {
+                    any_rtv = true;
+                    rt->Release();
+                }
+            }
+            if (!any_rtv) {
+                Com<ID3D11PixelShader> ps;
+                context->PSGetShader(&ps.p, nullptr, nullptr);
+                if (ps.p) {
+                    Com<ID3D11ShaderResourceView> srv0;
+                    context->PSGetShaderResources(0, 1, &srv0.p);
+                    if (srv0.p)
+                        depth_upscale_blit = true;
+                }
+            }
+        }
         impl->note_target(texture);
-        if (!supported && !harmless &&
+        if (!supported && !harmless && !depth_upscale_blit &&
             (!impl->first_source.p || impl->first_source.p == texture)) {
             if (valid_viewport) {
                 char reason[64]{};
@@ -699,6 +1009,8 @@ void SceneTracker::draw(ID3D11DeviceContext* context) noexcept {
         const bool reused = supported && !record->events.empty() &&
                             !record->events.back().clear &&
                             !record->events.back().incompatible_view &&
+                            !record->events.back().uncalibrated &&
+                            !record->events.back().depth_upscale_blit &&
                             record->events.back().source->depth.p == texture &&
                             record->events.back().source->viewport == vp_rect;
         std::shared_ptr<SceneResources> snapshot;
@@ -715,17 +1027,22 @@ void SceneTracker::draw(ID3D11DeviceContext* context) noexcept {
             snapshot->height = texture_height;
             snapshot->viewport = vp_rect;
         }
-        const bool allow_dedup = reused && !record->events.back().uncalibrated;
+        const bool allow_dedup = reused;
         const bool usable = supported && impl->snapshot(context, *record, *snapshot, allow_dedup);
         const bool uncalibrated = supported && !usable;
-        if (uncalibrated)
-            note_failure("calibration snapshot");
-        if (!reused)
-            append_event(record->events, {false, snapshot, !supported, uncalibrated});
-        else if (!supported || uncalibrated) {
-            record->events.back().incompatible_view = !supported;
-            record->events.back().uncalibrated = uncalibrated;
-            record->events.back().source = snapshot;
+        if (!reused) {
+            if (uncalibrated)
+                note_failure("calibration snapshot");
+            append_event(record->events,
+                         {false, snapshot, !supported && !depth_upscale_blit, uncalibrated,
+                          depth_upscale_blit});
+        } else if (uncalibrated) {
+            // Reused event already holds an earlier verified calibration on
+            // this exact target/viewport; keep it calibrated for deferred
+            // replay without recording a spurious failure reason.
+            gLastEvent.store(static_cast<std::uint32_t>(EventKind::uncalibrated),
+                             std::memory_order_relaxed);
+            return;
         }
         if (record->is_immediate)
             impl->apply(record->events.back());
@@ -771,6 +1088,10 @@ void SceneTracker::finish(ID3D11DeviceContext* context, ID3D11CommandList* list)
         auto found = impl->contexts.find(context);
         if (found != impl->contexts.end()) {
             data.events = std::move(found->second.events);
+            for (auto& ev : data.events) {
+                if (ev.source)
+                    ev.source->release_source_refs();
+            }
             impl->contexts.erase(found);
         }
         auto* holder = new CommandHolder(std::move(data));
@@ -818,6 +1139,8 @@ SceneFrame SceneTracker::consume(ID3D11DeviceContext* immediate) noexcept {
     try {
         std::lock_guard<std::mutex> lock(impl->mutex);
         SceneFrame result = std::move(impl->frame);
+        if (result.resources)
+            result.resources->release_source_refs();
         impl->frame = {};
         impl->first_source.reset();
         impl->first_width = impl->first_height = 0;
@@ -909,6 +1232,22 @@ const char* scene_diagnostic() noexcept {
                   static_cast<unsigned>(gConsumedTargets.load(std::memory_order_relaxed)),
                   static_cast<unsigned long long>(gDrawCalls.load(std::memory_order_relaxed)),
                   static_cast<unsigned long long>(gMatchedDraws.load(std::memory_order_relaxed)),
+                  gHooksInstalled.load(std::memory_order_relaxed) ? 1u : 0u);
+    return text;
+}
+const char* scene_status_reason() noexcept {
+    static thread_local char text[256]{};
+    char failure[128]{};
+    {
+        std::unique_lock<std::mutex> lock(gFailureMutex, std::try_to_lock);
+        if (lock.owns_lock())
+            std::snprintf(failure, sizeof(failure), "%s", gConsumedFailure);
+    }
+    std::snprintf(text, sizeof(text), "result=%s why=%s event=%s hooks=%u",
+                  scene_result_name(static_cast<SceneResult>(
+                      gLastResult.load(std::memory_order_relaxed))),
+                  failure[0] ? failure : "none",
+                  event_kind_name(gConsumedEvent.load(std::memory_order_relaxed)),
                   gHooksInstalled.load(std::memory_order_relaxed) ? 1u : 0u);
     return text;
 }

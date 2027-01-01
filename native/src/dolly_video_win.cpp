@@ -2852,7 +2852,9 @@ DepthStep enqueue_depth(Session& s, ID3D11Device* device, ID3D11DeviceContext* c
     const depth::DepthViewportRect vp =
         scene->viewport.valid() ? scene->viewport
                                 : depth::DepthViewportRect::full(scene->width, scene->height);
-    const depth::Frame metadata{vp.vp_w, vp.vp_h, gpu.submitted, replay_time, {}, 0, vp};
+    const depth::DepthViewportRect calib_vp =
+        scene->view_viewport().valid() ? scene->view_viewport() : vp;
+    const depth::Frame metadata{vp.vp_w, vp.vp_h, gpu.submitted, replay_time, {}, 0, vp, calib_vp};
     if (gpu.depth_queue.enqueue(device, context, scene->texture(), metadata, calibration,
                                 count) != depth::ReadbackResult::ready) {
         fail(s, E_FAIL, L"Could not queue depth with the current color frame.");

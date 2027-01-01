@@ -14,6 +14,16 @@ namespace dolly::depth {
 namespace {
 std::shared_ptr<SceneTracker> active;
 std::atomic<bool> gHasActiveTracker{false};
+// Software command-list playback (WARP and non-DriverCommandLists D3D11
+// drivers) re-enters the immediate context's hooked Draw/Clear vtable during
+// ExecuteCommandList. Suppress duplicate SceneTracker observation while
+// ExecuteCommandList is running because tracker->execute() is the single
+// authoritative consumer of the command list's recorded events.
+thread_local int gInExecuteCommandList = 0;
+struct ExecuteDepthGuard {
+    ExecuteDepthGuard() noexcept { ++gInExecuteCommandList; }
+    ~ExecuteDepthGuard() noexcept { --gInExecuteCommandList; }
+};
 std::mutex install_mutex;
 // Public ID3D11DeviceContext ABI, shared by Context1/2/3/4. Both immediate
 // and deferred implementations are installed; their entry points may differ.
@@ -164,7 +174,7 @@ void observe_draw(ID3D11DeviceContext* context) noexcept {
         note_scene_color_target(context);
         select_white_target();
     }
-    if (gHasActiveTracker.load(std::memory_order_acquire)) {
+    if (gInExecuteCommandList == 0 && gHasActiveTracker.load(std::memory_order_acquire)) {
         if (auto tracker = std::atomic_load(&active))
             tracker->draw(context);
     }
@@ -472,7 +482,7 @@ void STDMETHODCALLTYPE clear(ID3D11DeviceContext* c, ID3D11DepthStencilView* dsv
     using Fn =
         void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11DepthStencilView*, UINT, FLOAT, UINT8);
     reinterpret_cast<Fn>(originals[I][8])(c, dsv, flags, depth, stencil);
-    if (gHasActiveTracker.load(std::memory_order_acquire)) {
+    if (gInExecuteCommandList == 0 && gHasActiveTracker.load(std::memory_order_acquire)) {
         if (auto tracker = std::atomic_load(&active))
             tracker->clear(c, dsv, flags);
     }
@@ -481,7 +491,10 @@ template <unsigned I>
 void STDMETHODCALLTYPE execute(ID3D11DeviceContext* c, ID3D11CommandList* list, BOOL restore) {
     using Fn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11CommandList*, BOOL);
     player_capture::command(c, list, 4);
-    reinterpret_cast<Fn>(originals[I][9])(c, list, restore);
+    {
+        ExecuteDepthGuard exec_guard;
+        reinterpret_cast<Fn>(originals[I][9])(c, list, restore);
+    }
     player_capture::command(c, list, 5);
     if (hdr_tap::is_armed())
         hdr_tap::observe_execute_command_list();
@@ -538,6 +551,8 @@ void STDMETHODCALLTYPE unmap_upload(ID3D11DeviceContext* c, ID3D11Resource* reso
     if (sub == 0u && resource)
         optical_sampler::on_unmap(c, resource, sub);
     reinterpret_cast<Fn>(originals[I][13])(c, resource, sub);
+    if (gHasActiveTracker.load(std::memory_order_relaxed))
+        scene_note_buffer_upload();
 }
 template <unsigned I>
 void STDMETHODCALLTYPE update_upload(ID3D11DeviceContext* c, ID3D11Resource* resource, UINT sub,

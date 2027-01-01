@@ -3622,8 +3622,14 @@ ID3D11Texture2D* render(ID3D11Device* device, ID3D11DeviceContext* ctx,
         return nullptr;
     if (!gGpu.view_builder.ready() && !gGpu.view_builder.initialize(device))
         return nullptr;
+    const depth::DepthViewportRect calib_vp = frame->view_viewport();
+    const std::uint32_t calib_x = calib_vp.vp_w > 0 ? calib_vp.vp_x : vp_x;
+    const std::uint32_t calib_y = calib_vp.vp_h > 0 ? calib_vp.vp_y : vp_y;
+    const std::uint32_t calib_w = calib_vp.vp_w > 0 ? calib_vp.vp_w : vp_w;
+    const std::uint32_t calib_h = calib_vp.vp_h > 0 ? calib_vp.vp_h : vp_h;
     ID3D11ShaderResourceView* gpu_view_srv =
-        gGpu.view_builder.build(ctx, candidates.data(), sizes.data(), used, vp_w, vp_h, vp_x, vp_y);
+        gGpu.view_builder.build(ctx, candidates.data(), sizes.data(), used, calib_w, calib_h,
+                                calib_x, calib_y);
     if (!gpu_view_srv)
         return nullptr;
 

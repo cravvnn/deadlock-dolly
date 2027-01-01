@@ -23,8 +23,8 @@
     "name": "M3: fullscreen pass silently overwrites subrect world viewport",
     "replace": [
       [
-        "            ELSE /\\ vpSize' = 0\n                 /\\ trackerState' = \"incompatible\"\n                 /\\ UNCHANGED frameWorldVp",
-        "            ELSE /\\ vpSize' = v\n                 /\\ trackerState' = \"ready\"\n                 /\\ UNCHANGED frameWorldVp"
+        "            ELSE /\\ vpSize' = 0\n                 /\\ calibVp' = 0\n                 /\\ trackerState' = \"incompatible\"\n                 /\\ UNCHANGED frameWorldVp",
+        "            ELSE /\\ vpSize' = v\n                 /\\ calibVp' = v\n                 /\\ trackerState' = \"ready\"\n                 /\\ UNCHANGED frameWorldVp"
       ]
     ],
     "expect": "WorldViewportConsistent"
@@ -33,10 +33,30 @@
     "name": "M4: stale DepthViewportRect survives ResizeBuffers",
     "replace": [
       [
-        "    /\\ publishedTex' = 0\n    /\\ publishedVp' = 0",
-        "    /\\ UNCHANGED <<publishedTex, publishedVp>>"
+        "    /\\ publishedTex' = 0\n    /\\ publishedVp' = 0\n    /\\ publishedCalibVp' = 0",
+        "    /\\ UNCHANGED <<publishedTex, publishedVp, publishedCalibVp>>"
       ]
     ],
     "expect": "PublishedRectMatchesCurrentTexture"
+  },
+  {
+    "name": "M5: depth upscale blit overwrites calibration viewport with full texture size",
+    "replace": [
+      [
+        "    /\\ vpSize' = texSize\n    /\\ calibVp' = frameWorldVp",
+        "    /\\ vpSize' = texSize\n    /\\ calibVp' = texSize"
+      ]
+    ],
+    "expect": "WorldViewportConsistent"
+  },
+  {
+    "name": "M6: post-upscale full-res draw silently clobbers calibVp instead of failing closed",
+    "replace": [
+      [
+        "       ELSE IF v = vpSize /\\ v = calibVp\n            THEN /\\ UNCHANGED <<vpSize, calibVp, frameWorldVp, trackerState>>",
+        "       ELSE IF v = vpSize\n            THEN /\\ calibVp' = v\n                 /\\ UNCHANGED <<vpSize, frameWorldVp, trackerState>>"
+      ]
+    ],
+    "expect": "WorldViewportConsistent"
   }
 ]

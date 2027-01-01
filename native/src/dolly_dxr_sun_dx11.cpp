@@ -920,10 +920,11 @@ ID3D11ShaderResourceView* build_gpu_view_locked(ID3D11Device* device, ID3D11Devi
                                    bufs[i].buffer, 0, &box);
         ++used;
     }
-    const std::uint32_t vp_w = frame.viewport.vp_w ? frame.viewport.vp_w : fallback_w;
-    const std::uint32_t vp_h = frame.viewport.vp_h ? frame.viewport.vp_h : fallback_h;
-    const ViewBuildConstants c{used, vp_w, vp_h, kCalibStride, frame.viewport.vp_x,
-                               frame.viewport.vp_y, 0u, 0u};
+    const depth::DepthViewportRect calib_vp = frame.view_viewport();
+    const std::uint32_t vp_w = calib_vp.vp_w ? calib_vp.vp_w : fallback_w;
+    const std::uint32_t vp_h = calib_vp.vp_h ? calib_vp.vp_h : fallback_h;
+    const ViewBuildConstants c{used, vp_w, vp_h, kCalibStride, calib_vp.vp_x,
+                               calib_vp.vp_y, 0u, 0u};
     ctx->UpdateSubresource(gGpu.view_cb.Get(), 0, nullptr, &c, 0, 0);
     ID3D11ShaderResourceView* srvs[1] = {gGpu.view_candidates_srv.Get()};
     ID3D11UnorderedAccessView* uavs[1] = {gGpu.view_uav.Get()};
