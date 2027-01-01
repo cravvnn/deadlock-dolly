@@ -51,7 +51,7 @@ class UpdateUI:
 
         def run():
             try:
-                document = definitions.refresh()
+                document = definitions.refresh(allow_older=False)
                 LOG.info("Published build definitions: %s", document.describe())
             except definitions.DefinitionsError as exc:
                 LOG.info("Published build definitions were not used: %s", exc)

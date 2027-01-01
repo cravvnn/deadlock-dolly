@@ -10136,6 +10136,13 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
             else if (tres == 2)
                 d.send(EditorAction::AttachCycleTarget, 1);
             k::EndRow();
+            if (!attach_ok) {
+                k::VGap(10);
+                k::Notice("Waiting for replay camera schema fields...");
+            } else if (roster_ok && roster.count == 0) {
+                k::VGap(10);
+                k::Notice("No heroes available at this tick. Scrub forward into the match to pick a target.");
+            }
             k::VGap(10);
             const char* points[]{"Eyes", "Weapon", "Bone Picker..."};
             const char* closed = s.attach_point == 2   ? (s.attach_bone[0] ? s.attach_bone : "Bone")

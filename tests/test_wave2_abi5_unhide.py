@@ -465,6 +465,136 @@ class Wave2Abi5AndUnhideTests(unittest.TestCase):
         finally:
             definitions._ACTIVE = saved
 
+    def test_definitions_newer_bundled_beats_stale_cache_and_blocks_cdn_downgrade(self):
+        with tempfile.TemporaryDirectory(prefix="dolly-defs-fresh-") as td:
+            root = Path(td)
+            cache = root / "DOLLY_DEFINITIONS.json"
+            bundled = root / "definitions.json"
+            older_doc = {
+                "format": 1,
+                "native_abi": 5,
+                "updated": "2027-01-01T15:00:00Z",
+                "modules": {"citadel/bin/win64/client.dll": {"accepted": ["1" * 64]}},
+            }
+            newer_doc = {
+                "format": 1,
+                "native_abi": 5,
+                "updated": "2027-01-01T20:00:00Z",
+                "modules": {"citadel/bin/win64/client.dll": {"accepted": ["2" * 64]}},
+            }
+            newest_doc = {
+                "format": 1,
+                "native_abi": 5,
+                "updated": "2027-01-02T00:00:00Z",
+                "modules": {"citadel/bin/win64/client.dll": {"accepted": ["3" * 64]}},
+            }
+            obsolete_abi4 = {
+                "format": 1,
+                "native_abi": 4,
+                "updated": "2026-12-20T00:00:00Z",
+                "modules": {},
+            }
+            bundled.write_text(json.dumps(newer_doc), encoding="utf-8")
+            saved = definitions._ACTIVE
+            try:
+                with patch.object(definitions, "cache_path", return_value=cache), \
+                     patch.object(definitions, "bundled_path", return_value=bundled):
+                    # Stale ABI-5 cache from previous release must NOT shadow newer bundled definitions.
+                    cache.write_text(json.dumps(older_doc), encoding="utf-8")
+                    definitions.reset()
+                    self.assertEqual(
+                        definitions.current().modules["citadel/bin/win64/client.dll"],
+                        ("2" * 64,),
+                    )
+                    # Obsolete ABI-4 cache recovers cleanly to bundled ABI-5 definitions.
+                    cache.write_text(json.dumps(obsolete_abi4), encoding="utf-8")
+                    definitions.reset()
+                    self.assertEqual(
+                        definitions.current().modules["citadel/bin/win64/client.dll"],
+                        ("2" * 64,),
+                    )
+                    # Background startup refresh (allow_older=False) refuses CDN downgrade to older doc.
+                    with patch.object(definitions, "fetch", return_value=json.dumps(older_doc).encode("utf-8")):
+                        got = definitions.refresh(allow_older=False)
+                        self.assertEqual(got.modules["citadel/bin/win64/client.dll"], ("2" * 64,))
+                    # Newer remote doc IS adopted and cached.
+                    with patch.object(definitions, "fetch", return_value=json.dumps(newest_doc).encode("utf-8")):
+                        got = definitions.refresh(allow_older=False)
+                        self.assertEqual(got.modules["citadel/bin/win64/client.dll"], ("3" * 64,))
+            finally:
+                definitions._ACTIVE = saved
+
+    def test_compatibility_preload_pin_accepts_abi5_runtime_profile(self):
+        from dolly import compatibility
+        import hashlib
+
+        with tempfile.TemporaryDirectory(prefix="dolly-compat-abi5-") as td:
+            game = Path(td)
+            rel_client = "citadel/bin/win64/client.dll"
+            client_bytes = b"future-client-binary"
+            client_sha = hashlib.sha256(client_bytes).hexdigest()
+            base_pins = {}
+            manifest_modules = {}
+            for rel in compatibility.MODULE_RELATIVES:
+                p = game / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                data = client_bytes if rel == rel_client else f"fixture-{rel}".encode("utf-8")
+                p.write_bytes(data)
+                h = hashlib.sha256(data).hexdigest()
+                if rel == rel_client:
+                    base_pins[rel] = ("a" * 64,)
+                    manifest_modules[rel] = {
+                        "role": "client",
+                        "reviewed_utc": "2026-12-30",
+                        "latest_timestamp": 1,
+                        "accepted": ["a" * 64],
+                        "feature_pins": {"automatic preload": ["a" * 64]},
+                    }
+                else:
+                    base_pins[rel] = (h,)
+                    manifest_modules[rel] = {
+                        "role": Path(rel).stem,
+                        "reviewed_utc": "2026-12-30",
+                        "latest_timestamp": 1,
+                        "accepted": [h],
+                    }
+            manifest = {
+                "manifest_format": 1,
+                "modules": manifest_modules,
+            }
+            raw_doc = {
+                "format": 1,
+                "native_abi": 5,
+                "updated": "2027-01-01T20:00:00Z",
+                "modules": {rel_client: {"accepted": [client_sha]}},
+                "runtime": {
+                    "profiles": [{
+                        "client_sha256": client_sha,
+                        "client_image_size": "0x4700000",
+                        "preload": {
+                            "resource_sha256": "e" * 64,
+                            "resource_renderer_sha256": "4" * 64,
+                            "manager": "0x3500000",
+                            "manager_vtable": "0x2900000",
+                            "resource_global": "0x4200000",
+                            "resource_vtable": "0x3f8000",
+                            "resource_query": "0x5bc00",
+                            "intro_global": "0x4100000",
+                            "intro_vtable": "0x2e00000",
+                        },
+                    }]
+                },
+            }
+            saved = definitions._ACTIVE
+            try:
+                definitions.adopt(definitions.decode(json.dumps(raw_doc).encode("utf-8")))
+                pins = compatibility.merged_pins(base_pins, definitions.current().modules)
+                report = compatibility.scan_game_modules(game, manifest=manifest, pins=pins)
+                self.assertEqual(report.state, compatibility.SUPPORTED)
+                self.assertEqual(report.modules[0].unreviewed_features, ())
+            finally:
+                definitions._ACTIVE = saved
+
 
 if __name__ == "__main__":
     unittest.main()

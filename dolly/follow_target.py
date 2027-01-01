@@ -12,9 +12,9 @@ from ._runtime_generated import FollowTarget as _profile
 # review must not enable stale player-target data. The FollowTarget group and
 # observer schema, typed objects and target/health HUD consumers were reviewed
 # together for build 6812; the 6813/6814 relocations, the 6817 span moves and
-# the subsequent reviewed updates through build 6965 carry that review forward.
+# the subsequent reviewed updates through build 6968 carry that review forward.
 # Update only with an independent target review.
-REVIEWED_CLIENT_SHA256 = 'e1afea21fd2ad66380e0eef49b1e83e2539b3f2c4776e8f39e11f5b2db089f14'
+REVIEWED_CLIENT_SHA256 = 'a4342879daa2d3665379003f5a557e1fa60032588699b3ec77a223392ef7a5b9'
 
 TARGET_SPANS = _profile.TARGET_SPANS
 HEALTH_CONTEXT_SPANS = _profile.HEALTH_CONTEXT_SPANS

@@ -96,7 +96,7 @@ def init_legacy_editor_stubs(app):
     app.attach_bone = tk.StringVar(root, value="head")
     app.attach_vars = {
         name: tk.StringVar(root, value="0")
-        for name in ("forward", "right", "up", "pitch", "yaw", "roll")
+        for name in ("x", "y", "z", "pitch", "yaw", "roll")
     }
     app.attach_smoothing = tk.StringVar(root, value="0")
     app.attach_hide = tk.BooleanVar(root, value=True)

@@ -1024,6 +1024,7 @@ constexpr bool editor_action_accepts_pose(EditorAction a) noexcept {
     case A::SceneSandboxRename:
     case A::SceneAnimAudio:
     case A::SceneSandboxAimFromCamera:
+    case A::SceneSandboxFocusCamera:
     case A::SceneSandboxRigControl:
     case A::SceneSandboxRigBone:
     case A::SceneSandboxRigReset:
@@ -1117,6 +1118,7 @@ static_assert(editor_action_accepts_pose(EditorAction::SetCameraEase) &&
                   editor_action_accepts_pose(EditorAction::SceneSandboxRigIkSpace) &&
                   editor_action_accepts_pose(EditorAction::SceneAnimLayer) &&
                   editor_action_accepts_pose(EditorAction::SceneCurveSculpt) &&
+                  editor_action_accepts_pose(EditorAction::SceneSandboxFocusCamera) &&
                   editor_action_accepts_pose(EditorAction::SetPovSmoothing) &&
                   editor_action_accepts_pose(EditorAction::SetPhysicalShake) &&
                   editor_action_accepts_pose(EditorAction::SetProjectileFollowV2) &&

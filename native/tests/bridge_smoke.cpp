@@ -5778,6 +5778,22 @@ void run() {
                                     &ok_pose),
                 "Actions 285..287 enqueue validation failed");
 
+        // Stage Bone Camera (ApplyCameraRig ops 10/11) and Stage F-focus pose acceptance.
+        const CameraPose focus_pose{120.0, -45.0, 72.0, 0.0, 0.0, 0.0, 0.0};
+        const CameraPose bone_off{10.0, -95.0, 0.0, 12.0, 0.0, 0.0, 0.0};
+        const CameraPose bone_app{11.0, 1.5, 3.0, double(0x9a12bc34u), 1.0, 12.0, 64.5};
+        require(!editor_enqueue(EditorAction::ApplyCameraRig, 7.0, &bone_off) &&
+                    !editor_enqueue(EditorAction::ApplyCameraRig, 7.0, &bone_app),
+                "Stage Bone Camera ApplyCameraRig ops 10/11 must reject non-Stage sessions");
+        cfg.reserved = kEditorConfigStage;
+        cfg.sequence = 0x8202;
+        std::memcpy(memory.data() + kEditorConfigOffset, &cfg, sizeof(cfg));
+        editor_worker_tick(memory.data(), true);
+        require(editor_enqueue(EditorAction::ApplyCameraRig, 7.0, &bone_off) &&
+                    editor_enqueue(EditorAction::ApplyCameraRig, 7.0, &bone_app) &&
+                    editor_enqueue(EditorAction::SceneSandboxFocusCamera, 7.0, &focus_pose),
+                "Stage Bone Camera (ApplyCameraRig 10/11) or SceneSandboxFocusCamera pose failed");
+
         editor_worker_tick(memory.data(), false);
         require(!editor_actor_look_snapshot() && !actor_look_dx11::wants_render() &&
                     !editor_dxr_sun_snapshot() && !dxr_sun_dx11::wants_render(),

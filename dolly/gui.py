@@ -4710,6 +4710,7 @@ class DollyApp:
         editor_session.configure(self)
         self._ensure_pose_library_index()
         self._ensure_particle_catalog()
+        self._attach_fields_retries = 0
         self._submit("Preparing attach camera fields", self._query_attach_fields,
                      self._attach_fields_complete)
         if not hasattr(self, "full_editor") or self.full_editor.get():
@@ -4725,7 +4726,22 @@ class DollyApp:
     def _attach_fields_complete(self, fields):
         self.attach_fields = fields
         if fields:
+            self._attach_fields_retries = 0
             LOG.info("Attach camera schema fields ready: %s", fields)
+        elif not getattr(self, "closed", False) and self.controller.status().get("connected"):
+            retries = int(getattr(self, "_attach_fields_retries", 0))
+            if retries < 3:
+                self._attach_fields_retries = retries + 1
+                LOG.info("Retrying attach camera schema fields (%d/3) in 2s...", retries + 1)
+                session = getattr(self.controller, "_session", None)
+                def _retry_attach_fields(expected_session=session):
+                    if (getattr(self, "closed", False) or self.attach_fields
+                            or getattr(self.controller, "_session", None) is not expected_session
+                            or not self.controller.status().get("connected")):
+                        return
+                    self._submit("Preparing attach camera fields", self._query_attach_fields,
+                                 self._attach_fields_complete)
+                self.root.after(2000, _retry_attach_fields)
         editor_session.configure(self)
         if (not getattr(self, "native_editor_active", False)
                 and self.app_settings.action_bindings.get("capture") is not None
@@ -7654,7 +7670,7 @@ class DollyApp:
                 key.attach = AttachKey(handle=int(player.get("handle", 0)),
                     entity_id=int(player.get("entity_index", 0) or 0),
                     model=str(player.get("model_path") or ""))
-            start_attached_view(self, target, publish=self._publish_editor)
+            start_attached_view(self, target, publish=self._publish_editor, open_bone_picker=True)
         self._guard("Bone Picker", open_or_start)
 
     def _cancel_bone_picker(self):

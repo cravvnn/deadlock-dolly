@@ -2185,12 +2185,26 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         for (double v : p)
             if (!std::isfinite(v))
                 return false;
-        if (p[0] < 1.0 || p[0] > 4.0 || p[0] != std::floor(p[0]) ||
-            p[1] < 0.0 || p[1] > 3.0 || p[1] != std::floor(p[1]) ||
-            p[2] < 0.05 || p[2] > 3600.0 || p[3] < 1.0 || p[3] > 100000.0 ||
-            std::abs(p[4]) > 3600.0 || std::abs(p[5]) > 100000.0 ||
-            p[6] < 0.0 || p[6] > 1000.0 || p[6] != std::floor(p[6]))
+        if (p[0] == 10.0) {
+            if (!state.stage || !std::isfinite(value) || value < 0.0 || value != std::floor(value))
+                return false;
+            for (std::size_t i = 1; i <= 6; ++i)
+                if (std::abs(p[i]) > 100000.0)
+                    return false;
+        } else if (p[0] == 11.0) {
+            if (!state.stage || !std::isfinite(value) || value <= 0.0 || value != std::floor(value) ||
+                p[1] < 0.0 || p[1] > 86400.0 || p[2] < 0.25 || p[2] > 60.0 ||
+                p[3] < 0.0 || p[3] > 4294967295.0 || p[3] != std::floor(p[3]) ||
+                (p[4] != 0.0 && p[4] != 1.0) || p[5] < 0.0 || p[5] > 240.0 ||
+                std::abs(p[6]) > 10000.0)
+                return false;
+        } else if (p[0] < 1.0 || p[0] > 4.0 || p[0] != std::floor(p[0]) ||
+                   p[1] < 0.0 || p[1] > 3.0 || p[1] != std::floor(p[1]) ||
+                   p[2] < 0.05 || p[2] > 3600.0 || p[3] < 1.0 || p[3] > 100000.0 ||
+                   std::abs(p[4]) > 3600.0 || std::abs(p[5]) > 100000.0 ||
+                   p[6] < 0.0 || p[6] > 1000.0 || p[6] != std::floor(p[6])) {
             return false;
+        }
     }
     if (action == EditorAction::SceneStageConstraint) {
         if (!pose_override || !std::isfinite(value) || value < 0.0 || value != std::floor(value))

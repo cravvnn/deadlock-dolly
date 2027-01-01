@@ -19,6 +19,7 @@ parse without a JSON dependency.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import json
 import logging
 from pathlib import Path
@@ -903,25 +904,107 @@ _ACTIVE: Definitions | None = None
 _ACTIVE_LOCK = threading.Lock()
 
 
+def _updated_epoch(document: Definitions | None) -> float | None:
+    if document is None or not document.updated:
+        return None
+    text = document.updated.strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+def _is_strictly_newer(candidate: Definitions | None, baseline: Definitions | None) -> bool:
+    cand_ts = _updated_epoch(candidate)
+    base_ts = _updated_epoch(baseline)
+    if cand_ts is None or base_ts is None:
+        return False
+    return cand_ts > base_ts
+
+
+def _same_installation(cache_file: Path, bundled_file: Path) -> bool:
+    try:
+        cache_dir = cache_file.resolve().parent
+        bundled_dir = bundled_file.resolve().parent
+    except OSError:
+        return False
+    return bundled_dir == cache_dir or bundled_dir.parent == cache_dir
+
+
+def _load_bundled_optional(*, native_abi: int = DEFAULT_NATIVE_ABI) -> Definitions | None:
+    bundled = bundled_path()
+    if not bundled.is_file():
+        return None
+    try:
+        with bundled.open("rb") as stream:
+            raw = stream.read(MAX_BYTES + 1)
+    except OSError:
+        return None
+    try:
+        return decode(raw, native_abi=native_abi)
+    except DefinitionsError:
+        return None
+
+
+def _is_obsolete_abi_cache(path: Path, *, native_abi: int = DEFAULT_NATIVE_ABI) -> bool:
+    try:
+        with Path(path).open("rb") as stream:
+            raw = stream.read(MAX_BYTES + 1)
+        if len(raw) > MAX_BYTES:
+            return False
+        doc = json.loads(raw.decode("utf-8"))
+    except (OSError, UnicodeError, ValueError, RecursionError):
+        return False
+    return (isinstance(doc, dict)
+            and doc.get("format") == FORMAT
+            and isinstance(doc.get("native_abi"), int)
+            and not isinstance(doc.get("native_abi"), bool)
+            and doc["native_abi"] < native_abi)
+
+
 def current() -> Definitions:
     global _ACTIVE
     with _ACTIVE_LOCK:
         if _ACTIVE is None:
             target = cache_path()
+            bundled_file = bundled_path()
             if target.exists():
                 try:
-                    _ACTIVE = load(target)
+                    cached = load(target)
+                except DefinitionsError:
+                    if (_same_installation(target, bundled_file)
+                            and _is_obsolete_abi_cache(target)):
+                        bundled = _load_bundled_optional()
+                        if bundled is not None:
+                            LOG.info("Definitions: ignoring obsolete-ABI cached document; using bundled.")
+                            _ACTIVE = bundled
+                        else:
+                            _ACTIVE = EMPTY
+                    else:
+                        _ACTIVE = EMPTY
+                else:
+                    bundled = (_load_bundled_optional()
+                               if _same_installation(target, bundled_file) else None)
+                    if bundled is not None and _is_strictly_newer(bundled, cached):
+                        LOG.info(
+                            "Definitions: bundled document (%s) is newer than cached (%s); using bundled.",
+                            bundled.updated, cached.updated,
+                        )
+                        _ACTIVE = bundled
+                    else:
+                        _ACTIVE = cached
+            elif bundled_file.is_file():
+                try:
+                    _ACTIVE = load(bundled_file)
                 except DefinitionsError:
                     _ACTIVE = EMPTY
             else:
-                bundled = bundled_path()
-                if bundled.is_file():
-                    try:
-                        _ACTIVE = load(bundled)
-                    except DefinitionsError:
-                        _ACTIVE = EMPTY
-                else:
-                    _ACTIVE = EMPTY
+                _ACTIVE = EMPTY
         return _ACTIVE
 
 
@@ -980,9 +1063,19 @@ def _atomic_write(path: Path, raw: bytes) -> None:
 
 
 def refresh(url: str = URL, *, cache: Path | None = None, timeout: float = 8.0,
-            native_abi: int = DEFAULT_NATIVE_ABI) -> Definitions:
+            native_abi: int = DEFAULT_NATIVE_ABI, allow_older: bool = True) -> Definitions:
     raw = fetch(url, timeout=timeout)
     document = decode(raw, native_abi=native_abi)
+    if not allow_older:
+        active = current()
+        bundled = _load_bundled_optional()
+        floor = bundled if (bundled is not None and _is_strictly_newer(bundled, active)) else active
+        if floor is not None and _is_strictly_newer(floor, document):
+            LOG.info(
+                "Definitions: ignored older remote document (%s < %s); keeping active definitions.",
+                document.updated, floor.updated,
+            )
+            return floor
     adopt(document)
     target = cache_path() if cache is None else Path(cache)
     try:

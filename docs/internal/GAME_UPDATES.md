@@ -25,6 +25,36 @@ new `native/profiles/deadlock-*-complete.json`, re-run
 `tools/generate_compatibility.py`, and confirm `check_game_update.py` returns
 `0` before building a release.
 
+## December 30 build 6968 review
+
+Build 6968 (VersionDate Dec 30 2026 17:09:16) updates `client.dll`
+(`a4342879...`, `SizeOfImage` `0x466a000`, file size `62466200`) and
+`server.dll` (`3b8164ad...`, `SizeOfImage` `0x4c25000`). `engine2.dll`
+(`fd3cca1b...`), `tier0.dll` (`f5567818...`), `soundsystem.dll` (`b456ff18...`),
+`scenesystem.dll`, `resourcesystem.dll`, `rendersystemdx11.dll`,
+`meshsystem.dll`, `filesystem_stdio.dll`, all stock cfg/gameinfo files,
+`cfg/video_defaults_0..3.txt` + `cfg/video_version.txt`, and Stock Panorama UI
+(`pak01_dir.vpk`) remain byte-identical to build 6965.
+
+All reviewed `client.dll` RVAs were relocated and verified offline against
+retail build 6968 via `tools/generate_compatibility.py --verify-game-dir`:
+camera wrapper `0x1ae95d0`, matrix `0x1ae2fd0` (call site `0x1ae2fee`),
+producer `0x68ddb0`, aspect helper `0x23a2d10`, replay clock globals
+`0x3602210` (fallback `0x3601e40`), all 17 RTTI vtables (`CViewRender`
+`0x28fc450`, `C_CitadelPlayerPawn` `0x28e67c0`), all 57 contract spans
+(retaining `HUD_TAKEOVER_COUNT` `0x29c`, `MINIMAP_UPDATE` `0x1f7b9c0` len
+`6420`, and `PLAYER_DATA_PREDICATE_SLOT` `0xae0`), schema record
+`C_BasePlayerPawn.m_pObserverServices` (`0x355f0b0`, offset `0xe98`, getters
+`0x8cc1a0`/`0x8cc1c0`), all 10 Follow anchor spans (`composition` `0x69e3a0`,
+`blend` `0x6b52b0`, `blend_caller` `0x69e5cc`), `AttachRuntime`
+(`INITIALIZER` `0x225f2c0` + `0x30` = `0x225f2f0`, `ENTITY_VTABLE` `0x2d5da60`,
+`ENTITY_GLOBAL` `0x421c588`), `GameplayEffects` (`controller` `0x351b680`,
+`weight` `0x95c460`, `option` `0x6726a0`), `CLightObjectDesc::Normalize`
+(`0x23AAB00`) + street drop shadows (`0x6F3030`/`0x6F2850`), and
+`dolly_confetti.cpp` (`manager` `0x18ad410`, `create` `0xcee690`). Native mode
+uses built-in `tier0.dll` CCvar unhide directly without the legacy `server.dll`
+unlocker.
+
 ## December 25 build 6965 review
 
 Build 6965 (VersionDate Dec 25 2026 13:07:41, SourceRevision 11368517, Steam

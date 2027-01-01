@@ -347,6 +347,15 @@ def scan_game_modules(
             ))
             continue
         digest = digests[relative]
+        def _feature_covered(feature: str, hashes: Iterable[str]) -> bool:
+            if digest in hashes:
+                return True
+            if feature == "automatic preload" and relative == "citadel/bin/win64/client.dll":
+                from . import definitions as _defs
+                rp = _defs.runtime_profile_for(digest)
+                if rp is not None and rp.preload:
+                    return True
+            return False
         statuses.append(ModuleStatus(
             relative=relative,
             role=entry.get("role", ""),
@@ -358,7 +367,7 @@ def scan_game_modules(
             reviewed_utc=entry["reviewed_utc"],
             latest_timestamp=entry["latest_timestamp"],
             unreviewed_features=tuple(feature for feature, hashes in entry.get("feature_pins", {}).items()
-                                      if digest not in hashes),
+                                      if not _feature_covered(feature, hashes)),
         ))
     if any(not status.installed for status in statuses):
         state = INCOMPLETE

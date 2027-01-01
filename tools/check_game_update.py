@@ -1729,6 +1729,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--game-dir", type=Path, default=None,
                         help="Deadlock install root, game dir, or deadlock.exe (default: Dolly settings)")
+    parser.add_argument("--require-compiled", action="store_true",
+                        help="Fail unless compiled native profiles and generated headers cover the installed build "
+                             "without relying on definitions.json fallback")
     args = parser.parse_args(argv)
 
     selected = args.game_dir
@@ -1876,10 +1879,32 @@ def main(argv: list[str] | None = None) -> int:
         if state in ("STALE", "ERROR"):
             blockers.append(f"{label} is {state.lower()}")
 
+    defs_only_surfaces = [label for label, _mod_name, state, detail in native_surfaces
+                          if state == "ok" and "via definitions.json" in detail]
+    compiled_contract_error = None
+    if args.require_compiled:
+        import generate_compatibility  # noqa: E402
+        try:
+            generate_compatibility.check_generated(ROOT)
+            generate_compatibility.verify_game(ROOT, game_dir)
+        except Exception as exc:
+            compiled_contract_error = str(exc)
+
     if blockers:
         print("SUMMARY: Dolly release required - " + "; ".join(blockers) + ".")
         if camera_changed or other_changed:
             print("         Run the update pipeline so that release also carries the reviewed data.")
+        return 1
+    if args.require_compiled and (published_only or defs_only_surfaces or compiled_contract_error):
+        reasons = []
+        if published_only:
+            reasons.append("manifest.json missing: " + ", ".join(sorted(published_only)))
+        if defs_only_surfaces:
+            reasons.append("definitions-only surfaces: " + ", ".join(defs_only_surfaces))
+        if compiled_contract_error:
+            reasons.append("generate_compatibility: " + compiled_contract_error)
+        print("SUMMARY: compiled native profiles lag behind installed build "
+              f"{client_version} - " + "; ".join(reasons) + ".")
         return 1
     if camera_changed:
         print("SUMMARY: camera modules changed ("
@@ -1891,8 +1916,10 @@ def main(argv: list[str] | None = None) -> int:
               + ", ".join(m.name for m in other_changed)
               + "). Native camera can still be published; those features need their own review.")
         return 1
-    if published_only:
-        print("SUMMARY: covered by published definitions; no Dolly rebuild needed.")
+    if published_only or defs_only_surfaces:
+        print("SUMMARY: covered by published definitions; no hotfix rebuild needed.")
+        print("         NOTE: compiled native profiles still lag behind this game build; "
+              "update native/profiles/* and verify with --require-compiled before shipping a full Dolly release.")
         return 0
     if server_state == "CHANGED":
         print(f"SUMMARY: build {client_version} matches a reviewed Native Dolly profile "

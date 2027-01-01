@@ -104,7 +104,7 @@ docs/GETTING_STARTED.md
 docs/IN_GAME_EDITOR.md
 docs/LAYER_EXPORT.md
 docs/README.md
-docs/RELEASE_NOTES_0.9.46-beta.md
+docs/RELEASE_NOTES_0.9.47-beta.md
 docs/REPLAY_MODE.md
 docs/SCREENSHOTS.md
 docs/STAGE_AND_RIGGING.md
@@ -386,6 +386,7 @@ docs/releases/RELEASE_NOTES_0.9.42-beta.md
 docs/releases/RELEASE_NOTES_0.9.43-beta.md
 docs/releases/RELEASE_NOTES_0.9.44-beta.md
 docs/releases/RELEASE_NOTES_0.9.45-beta.md
+docs/releases/RELEASE_NOTES_0.9.46-beta.md
 docs/releases/RELEASE_NOTES_0.9.5-beta.md
 docs/releases/RELEASE_NOTES_0.9.6-beta.md
 docs/releases/RELEASE_NOTES_0.9.7-beta.md
@@ -1206,6 +1207,7 @@ native/profiles/deadlock-2026-12-24-6960-complete.json
 native/profiles/deadlock-2026-12-25-6961-complete.json
 native/profiles/deadlock-2026-12-25-6962-complete.json
 native/profiles/deadlock-2026-12-25-6965-complete.json
+native/profiles/deadlock-2026-12-30-6968-complete.json
 native/profiles/manifest.json
 native/profiles/runtime-contracts.json
 native/profiles/scenesystem-2026-12-06-6899.json
