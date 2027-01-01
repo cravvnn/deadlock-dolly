@@ -11,8 +11,8 @@
   "video_sha256": "9d2366e991da6f2a58d2015897b63a1b7934eaa7db482664a7e883844867cc10",
   "cfg_manifest_sha256": "1a16c9a408429cc0bb1b8c97cf1904ab17db9d36fe738d888e9e2eea5dac5aa0",
   "stock_gameinfo_sha1": "4035ec91c3f4e9e0dfe6bf4bdecc6b7f9c52396b",
-  "stock_gameinfo_depot": "1422456_293171971873237150",
-  "stock_provenance_sha256": "2f8dae89bf523a083c4a719c2579d588684806ef4b097f387f192518f3a6e200",
+  "stock_gameinfo_depot": "1422456_2950091206387472957",
+  "stock_provenance_sha256": "62f29689e0b8d717458ad95c45504cf071b5ca11af72066cae06dc32a9bdcfab",
   "configuration_modules": {
     "bin/win64/engine2.dll": "fd3cca1b1a057f4768180e3a338a7f333c23473260c440c56f797d73310dbc04",
     "bin/win64/tier0.dll": "f5567818eacdbf9643a76f3e15ea7acb345b3f4593f95971e5261e146643e0f0",

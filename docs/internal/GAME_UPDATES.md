@@ -25,6 +25,26 @@ new `native/profiles/deadlock-*-complete.json`, re-run
 `tools/generate_compatibility.py`, and confirm `check_game_update.py` returns
 `0` before building a release.
 
+## January 1 build 6969 review
+
+Build 6969 (VersionDate Jan 01 2027 15:20:04, SourceRevision 11376277, Steam
+buildid 27844057) updates `server.dll` (`c53f992d...`) and Steam depot
+manifests (`1422451: 6166240966214110159`, `1422452: 9084221938837036865`,
+`1422456: 2950091206387472957`). `client.dll` (`a4342879...`), `engine2.dll`
+(`fd3cca1b...`), `tier0.dll` (`f5567818...`), `soundsystem.dll` (`b456ff18...`),
+`scenesystem.dll`, `resourcesystem.dll`, `rendersystemdx11.dll`,
+`meshsystem.dll`, `panorama.dll`, `particles.dll`, `filesystem_stdio.dll`, all
+stock cfg/gameinfo files, `cfg/video_defaults_0..3.txt` +
+`cfg/video_version.txt`, and Stock Panorama UI (`pak01_dir.vpk`) remain
+byte-identical to build 6968.
+
+Added build 6969's reviewed Steam depot triple to
+`assets/editing/stock-provenance.json`, `assets/editing/profile.json`, and
+`definitions.json`, verified offline across all 22 feature surfaces via
+`tools/check_game_update.py --require-compiled`, and live-verified across both
+Replay and Stage (`dl_hideout`) sessions. Native mode continues using Dolly's
+built-in `tier0.dll` CCvar unhide directly without touching `server.dll`.
+
 ## December 30 build 6968 review
 
 Build 6968 (VersionDate Dec 30 2026 17:09:16) updates `client.dll`
